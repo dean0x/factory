@@ -79,6 +79,9 @@ import {
   schema1,
   schema2,
   schemaIds,
+  reportKeys,
+  boardDocKeys,
+  boardWords,
   sessionNames,
   setupAcceptance,
   stateKeys,
@@ -87,6 +90,7 @@ import {
   tmuxNames,
   trackedFiles,
   typing,
+  usageNames,
   values,
   workItemDisplayKeys,
   workerRowKeys,
@@ -132,10 +136,10 @@ const flat = (...groups: readonly Record<string, unknown>[]): string[] =>
 /**
  * Flags that are plain words too, which the source uses for other things: `text` is the level of a line of output, `title`
  * and `stage` are keys of an item, `file` is the kind of an entry in a folder, `closed` is a state of an item and of a pane, and
- * `after` is also a side of a file change. A literal that equals one of them is no breach. A literal that holds the flag with its two
- * dashes (`--text`) still is one: the check of the flags below has no such exemption.
+ * `after` is a side of a file change. The CLI uses `usage` for its error kind. A literal that equals one of these words is valid.
+ * A literal with two dashes (`--text`) still fails the flag check below.
  */
-const PLAIN_WORD_FLAGS: ReadonlySet<string> = new Set([flags.text, flags.title, flags.stage, flags.file, flags.closed, flags.after]);
+const PLAIN_WORD_FLAGS: ReadonlySet<string> = new Set([flags.text, flags.title, flags.stage, flags.file, flags.closed, flags.after, flags.usage]);
 
 /** Subcommands that are plain words too: `tree` is also the kind of an entry in a git tree. A literal that equals one of them is no breach. */
 const PLAIN_WORD_SUBCOMMANDS: ReadonlySet<string> = new Set([nodeCommands.tree]);
@@ -321,6 +325,21 @@ const propertyNamesOf = (tree: Readonly<Record<string, unknown>>): string[] =>
     name,
     ...(typeof value === 'object' && value !== null ? propertyNamesOf(value as Record<string, unknown>) : []),
   ]);
+
+describe('the names of the usage panel', () => {
+  it('names the flags and the facts outside the report', () => {
+    expect(flags).toMatchObject({ usage: 'usage', tokenmeter: 'tokenmeter', usageDataDir: 'usage-data-dir' });
+    expect(schemaIds.usage).toBe('factory.usage/v1');
+    expect(boardDocKeys.usage).toBe('usage');
+    expect(boardWords.headings.usage).toBe('Usage');
+    expect(boardWords.summary).toContain('usage');
+    expect(Object.values(reportKeys)).not.toContain('usage');
+  });
+
+  it('keeps the one-line width of the usage panel at or below 100', () => {
+    expect(usageNames.oneLineWidth).toBeLessThanOrEqual(100);
+  });
+});
 
 describe('the limits of the track list', () => {
   it('holds the track lines to the output cap minus the summary line, the table heading and the more-tracks line', () => {
