@@ -49,11 +49,14 @@ import {
 } from './deps.js';
 
 const DEFAULT_RUN_TIMEOUT_MS = 30_000;
-const MAX_RUN_OUTPUT_BYTES = 1_048_576;
+export const MAX_RUN_OUTPUT_BYTES = 1_048_576;
+export const OUTPUT_TOO_LARGE = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+export const RUN_NOT_FOUND = 'ENOENT';
+export const TIME_LIMIT_SIGNAL = 'SIGTERM';
+/** The signal that stops a process group at the time limit. A process can not catch it. */
+export const GROUP_STOP_SIGNAL = 'SIGKILL';
 /** The value of `process.platform` on native Windows, which has no process groups of this kind. */
 const NATIVE_WINDOWS = 'win32';
-/** The signal that stops a process group at the time limit. A process can not catch it. */
-const GROUP_STOP_SIGNAL = 'SIGKILL';
 /** After the stop of a group, the run waits this long for the first process to end. Then the run ends without it. */
 const GROUP_STOP_GRACE_MS = 200;
 /** The code that Node gives to the error of an abort. A run that is aborted before it starts fails with this code. */
@@ -497,6 +500,7 @@ const runPlain = (command: string, args: readonly string[], options: RunOptions 
       {
         cwd: options?.cwd ?? process.cwd(),
         timeout: options?.timeoutMs ?? DEFAULT_RUN_TIMEOUT_MS,
+        killSignal: TIME_LIMIT_SIGNAL,
         maxBuffer: MAX_RUN_OUTPUT_BYTES,
         encoding: 'utf8',
         windowsHide: true,

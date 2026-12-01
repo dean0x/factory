@@ -17,6 +17,8 @@ export interface RunCall {
   readonly cwd: string | undefined;
   /** True when the caller asked for the environment of the process as it is. */
   readonly inheritEnv?: boolean;
+  /** True when the caller asked for the UTC time zone. */
+  readonly utc?: true;
   /** The time limit that the caller asked for. */
   readonly timeoutMs?: number;
   /** The text that the caller gave to the standard input of the program. */
@@ -433,6 +435,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         args,
         cwd: runOptions?.cwd,
         inheritEnv: runOptions?.inheritEnv === true,
+        ...(runOptions?.utc === undefined ? {} : { utc: runOptions.utc }),
         ...(runOptions?.timeoutMs === undefined ? {} : { timeoutMs: runOptions.timeoutMs }),
         ...(runOptions?.input === undefined ? {} : { input: runOptions.input }),
         ...(runOptions?.processGroup === undefined ? {} : { processGroup: runOptions.processGroup }),

@@ -25,7 +25,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createNodeDeps, programArgvOf } from '../../src/core/node-deps.js';
+import { createNodeDeps, MAX_RUN_OUTPUT_BYTES, OUTPUT_TOO_LARGE, programArgvOf } from '../../src/core/node-deps.js';
 import { hookNames } from '../../src/names.js';
 import { isOwnChildPid, killKeptGroups, pidOfReadyText, readyPid, textWhenThere } from '../helpers/own-group.js';
 
@@ -69,6 +69,13 @@ describe('node deps: run', () => {
   it('returns an error when the time limit passes', async () => {
     const result = await deps.run('node', ['-e', 'setTimeout(() => {}, 5000)'], { timeoutMs: 100 });
     expect(result.ok).toBe(false);
+  });
+
+  it('allows the status output budget and refuses one byte over the runner cap', async () => {
+    const result = await deps.run(process.execPath, ['-e', 'process.stdout.write("x".repeat(1048577))']);
+    expect(MAX_RUN_OUTPUT_BYTES).toBeGreaterThan(900 * 1024 + 1);
+    expect(OUTPUT_TOO_LARGE).toBe('ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+    expect(result).toEqual({ ok: false, error: { kind: 'failure', message: `cannot run ${process.execPath}: ${OUTPUT_TOO_LARGE}` } });
   });
 
   it('runs in the folder that the caller names', async () => {

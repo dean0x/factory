@@ -13,7 +13,7 @@ type Environment = Readonly<Record<string, string | undefined>>;
 export const STORE_INSIDE_FOLDER_REMEDY = `Set the state folder to a folder outside the ${places.folder}, then run "${commandText(commands.init)}" again.`;
 
 /** The value of an environment variable when it is an absolute path, else undefined. */
-const absoluteEnv = (environment: Environment, name: string): string | undefined => {
+export const absoluteEnv = (environment: Environment, name: string): string | undefined => {
   const value = environment[name];
   return value !== undefined && value !== '' && isAbsolute(value) ? resolve(value) : undefined;
 };
