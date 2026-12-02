@@ -26,6 +26,7 @@ import { runState } from '../commands/state.js';
 import { runStatus } from '../commands/status.js';
 import { runTrack } from '../commands/track.js';
 import { runUpgrade } from '../commands/upgrade.js';
+import { runUsage } from '../commands/usage.js';
 import { runVersion } from '../commands/version.js';
 import { runWorker } from '../commands/worker.js';
 import type { Deps } from '../core/deps.js';
@@ -68,12 +69,14 @@ import {
   trackCommands,
   trackLimits,
   typing,
+  usageNames,
   values,
   workerCommands,
   workerHold,
 } from '../names.js';
 import { recipeIds, recipes, type RecipeRegistry } from '../recipes/index.js';
 import { FACTORY_BUILD, FACTORY_VERSION } from '../version.js';
+import { usageCallOf } from '../workers/usage.js';
 import { safetyRefusal, usageError, type CliResult } from './errors.js';
 import { foundHomeOption } from './home-option.js';
 import type { CommandOutput } from './output.js';
@@ -314,10 +317,31 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.status,
-    summary: `Show each ${roles.worker} with its state, its work item and its idle state.`,
-    usage: `${commandText(commands.status)} [${flagText(flags.home)} DIR]`,
-    options: { [flags.home]: foundHomeOption },
-    run: (given, deps) => runStatus(deps, { home: given.string(flags.home) }, registry, boardWorkItems(registry)),
+    summary: `Show each ${roles.worker} with its state, its work item and its idle state. Or show token use and limits.`,
+    usage: [
+      `${commandText(commands.status)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commands.status)} ${flagText(flags.usage)} [${flagText(flags.tokenmeter)} PROGRAM] [${flagText(flags.usageDataDir)} DIR]`,
+    ].join('\n       '),
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.usage]: { type: 'boolean', description: `Show token use and limits. Do not use with ${flagText(flags.home)} DIR.` },
+      [flags.tokenmeter]: { type: 'string', placeholder: 'PROGRAM', description: `With ${flagText(flags.usage)}: ${usageNames.program} or an absolute program path.` },
+      [flags.usageDataDir]: { type: 'string', placeholder: 'DIR', description: `With ${flagText(flags.usage)}: an absolute usage data folder path.` },
+    },
+    run: async (given, deps) => {
+      const home = given.string(flags.home);
+      const meter = given.string(flags.tokenmeter);
+      const dataDir = given.string(flags.usageDataDir);
+      const usageFlag = flagText(flags.usage);
+      if (given.bool(flags.usage)) {
+        if (home !== undefined) return usageError(usageNames.invalidOption, `Remove ${flagText(flags.home)} when you use ${usageFlag}.`);
+        const call = usageCallOf(meter, dataDir);
+        return call.ok ? runUsage(deps, call.value) : call;
+      }
+      if (meter !== undefined) return usageError(usageNames.invalidOption, `Use ${usageFlag} with ${flagText(flags.tokenmeter)}.`);
+      if (dataDir !== undefined) return usageError(usageNames.invalidOption, `Use ${usageFlag} with ${flagText(flags.usageDataDir)}.`);
+      return runStatus(deps, { home }, registry, boardWorkItems(registry));
+    },
   },
   {
     name: commands.report,

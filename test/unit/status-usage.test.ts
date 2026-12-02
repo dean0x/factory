@@ -1,0 +1,177 @@
+import { describe, expect, it, vi } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
+import { runCli } from '../../src/cli/run.js';
+import type { RunOutput } from '../../src/core/deps.js';
+import { ok } from '../../src/core/result.js';
+import { reportKeys, schemaIds, usageNames as names } from '../../src/names.js';
+import { createFakeDeps, withFsWatch, type FakeOptions } from '../helpers/fake-deps.js';
+import { seedConfig } from '../helpers/sample-config.js';
+import { captureSink } from '../helpers/sink.js';
+import { tokenmeterAnswer, tokenmeterError, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
+
+const home = '/Users/example';
+const session = `${home}/work`;
+const program = `${home}/Local Tools/tokenmeter`;
+const dataDir = `${home}/usage data; test`;
+const { data } = tokenmeterAnswer;
+const setup = (options: FakeOptions = {}) => createFakeDeps({
+  cwd: session, env: { HOME: home }, now: new Date(data.collect.at), run: () => ok(tokenmeterRun()), ...options,
+});
+const executable = () => {
+  const deps = setup();
+  deps.seed(program, '');
+  deps.modes.set(program, 0o755);
+  return deps;
+};
+const status = async (args: readonly string[], deps = setup()) => {
+  const sink = captureSink();
+  const exit = await runCli(['status', ...args], deps, sink);
+  return { exit, out: sink.out, text: sink.out.join(''), error: sink.errors.join('') };
+};
+
+const patchData = (values: Record<string, unknown>): RunOutput =>
+  tokenmeterRun((answer) => ({ ...answer, data: { ...data, ...values } }));
+
+describe('status usage', () => {
+  it('status --usage shows tokens and limits for two subscriptions', async () => {
+    const deps = setup();
+    const fs = vi.fn();
+    const run = vi.spyOn(deps, 'run');
+    const result = await status(['--usage'], withFsWatch(deps, fs));
+
+    expect(result).toMatchObject({ exit: 0, error: '', text: expect.stringContaining('counted 12:00 UTC') });
+    expect(result.text).toContain('Claude 5h 25%');
+    expect(result.text).toContain('Codex 5h 25%');
+    expect(result.text).toContain('7d in 24k');
+    expect(run.mock.calls).toStrictEqual([['tokenmeter', ['status'], { cwd: home, timeoutMs: 10_000, input: '' }]]);
+    expect(fs).not.toHaveBeenCalled();
+  });
+
+  it('uses the same default program in a factory folder and does not write a report', async () => {
+    const deps = setup({ env: { HOME: home, FACTORY_HOME: session, TOKENMETER: program } });
+    seedConfig(deps, session);
+    const fs = vi.fn();
+
+    expect(await status(['--usage'], withFsWatch(deps, fs))).toMatchObject({ exit: 0, error: '' });
+    expect(deps.calls.map(({ command }) => command)).toEqual(['tokenmeter']);
+    expect(fs).not.toHaveBeenCalled();
+    expect(Object.values(reportKeys)).not.toContain('usage');
+  });
+
+  it('passes an absolute executable and the data folder as separate values', async () => {
+    const deps = executable();
+    const fs = vi.fn();
+    const result = await status(['--usage', '--tokenmeter', program, '--usage-data-dir', dataDir], withFsWatch(deps, fs));
+
+    expect(result).toMatchObject({ exit: 0, error: '' });
+    expect(deps.calls).toEqual([{
+      command: program, args: ['status', '--data-dir', dataDir], cwd: home, timeoutMs: 10_000, input: '', inheritEnv: false,
+    }]);
+    expect(fs.mock.calls).toEqual([['statInfo', program]]);
+  });
+
+  it.each([undefined, 'relative/home'])('uses root as the child folder when HOME is %j', async (HOME) => {
+    const deps = setup({ env: { HOME } });
+    expect((await status(['--usage'], deps)).exit).toBe(0);
+    expect(deps.calls.map(({ cwd }) => cwd)).toEqual(['/']);
+  });
+
+  it.each([
+    ['--home with --usage', ['--usage', '--home', session], 'Invalid usage option.', 'Remove --home when you use --usage.'],
+    ['a program without --usage', ['--tokenmeter', program], 'Invalid usage option.', 'Use --usage with --tokenmeter.'],
+    ['a data folder without --usage', ['--usage-data-dir', dataDir], 'Invalid usage option.', 'Use --usage with --usage-data-dir.'],
+    ['a different bare program', ['--usage', '--tokenmeter', 'other-tool'], 'Invalid usage option.', names.programHint],
+    ['a relative program', ['--usage', '--tokenmeter', 'tools/tokenmeter'], 'Invalid usage option.', names.programHint],
+    ['a relative data folder', ['--usage', '--usage-data-dir', 'usage/data'], 'Invalid usage option.', names.dataDirHint],
+    ['a flag with no value', ['--usage', '--usage-data-dir'], 'argument missing', 'Run "factory status --help".'],
+  ] as const)('refuses %s before any read or call', async (_label, args, message, hint) => {
+    const deps = executable();
+    const fs = vi.fn();
+    const result = await status(args, withFsWatch(deps, fs));
+
+    expect(result).toMatchObject({ exit: 2, out: [] });
+    expect(result.error).toContain(message);
+    expect(result.error).toContain(hint);
+    expect(deps.calls).toEqual([]);
+    expect(fs).not.toHaveBeenCalled();
+  });
+
+  it.each(['folder', 'no execute bit', 'path with arguments'] as const)('does not start a program with %s', async (problem) => {
+    const deps = executable();
+    let path = program;
+    if (problem === 'folder') {
+      deps.files.delete(program);
+      deps.seedDir(program);
+    } else if (problem === 'no execute bit') {
+      deps.modes.set(program, 0o644);
+    } else {
+      path = `${program} --help`;
+    }
+
+    const result = await status(['--usage', '--tokenmeter', path], deps);
+
+    expect(result).toMatchObject({ exit: 1, text: `${names.errorLines.not_installed}\n`, error: '' });
+    expect(deps.calls).toEqual([]);
+  });
+
+  it('shows both command forms and the option labels in help', async () => {
+    const result = await status(['--help']);
+    expect(result.exit).toBe(0);
+    expect(result.text).toContain('factory status [--home DIR]\n       factory status --usage [--tokenmeter PROGRAM] [--usage-data-dir DIR]');
+    expect(result.text).toContain('--tokenmeter PROGRAM');
+    expect(result.text).toContain('--usage-data-dir DIR');
+  });
+});
+
+describe('the usage document', () => {
+  it('prints one document with only checked fields', async () => {
+    const deps = setup({ run: () => ok(patchData({ extra: 'unused extra field' })) });
+    const result = await status(['--usage', '--json'], deps);
+    const { d7, d30 } = data.rolling;
+    const limit = { pct: 25, at: data.collect.at, resetsAt: data.collect.at + 3_600_000 };
+
+    expect(result).toMatchObject({ exit: 0, error: '' });
+    expect(result.out).toHaveLength(1);
+    expect(JSON.parse(result.text)).toEqual({
+      schema: schemaIds.usage, state: 'ok', reason: null,
+      collect: { at: data.collect.at, state: 'ok', progressPct: 100 },
+      limits: [
+        { id: 'claude', fiveHour: limit, sevenDay: { ...limit, pct: 42 } },
+        { id: 'codex', fiveHour: limit, sevenDay: { ...limit, pct: 81 } },
+      ],
+      noLimit: ['cursor', 'kimi'], skippedProviders: 0,
+      d7: { complete: true, in: 24_000, out: 6_000, models: d7.models, modelsOther: 3, skippedModels: 0, skippedProviders: 0 },
+      d30: { complete: true, in: 48_000, out: 12_000, models: d30.models, modelsOther: 3, skippedModels: 0, skippedProviders: 0 },
+      cache: { claude: { hitRate: 0.75 }, codex: { hitRate: 0.5 } },
+    });
+    expect(result.text).not.toContain('unused');
+  });
+
+  it.each(Object.entries(names.errorLines))('shows the factory line and exits 1 for %s', async (code, line) => {
+    const answer = { ...tokenmeterError, error: { code, hint: 'decoy collect command' } };
+    const deps = setup({ run: () => ok(tokenmeterRun(() => answer, 1)) });
+
+    expect(await status(['--usage'], deps)).toMatchObject({ exit: 1, text: `${line}\n`, error: '' });
+    const result = await status(['--usage', '--json'], deps);
+    expect(result).toMatchObject({ exit: 1, error: '' });
+    expect(JSON.parse(result.text)).toEqual({
+      schema: schemaIds.usage, state: code, reason: code, collect: null,
+      limits: null, noLimit: null, skippedProviders: null, d7: null, d30: null, cache: null,
+    });
+  });
+
+  it.each([
+    ['bad_answer', () => ok({ ...tokenmeterRun(), stdout: tokenmeterRun().stdout.slice(0, -1) }), names.faultLines.bad_answer],
+    ['too_old', () => ok(patchData({ limits: undefined })), names.faultLines.too_old],
+    ['cannot_run', () => failure('cannot run tokenmeter: EACCES'), 'Cannot run tokenmeter (EACCES).'],
+    ['not_installed', () => failure('cannot run tokenmeter: ENOENT'), names.errorLines.not_installed],
+    ['too_large', () => failure('cannot run tokenmeter: ERR_CHILD_PROCESS_STDIO_MAXBUFFER'), names.faultLines.too_large],
+    ['timed_out', () => failure('cannot run tokenmeter: SIGTERM'), names.faultLines.timed_out],
+  ] as const)('prints the fixed text and JSON state for %s', async (state, run, line) => {
+    const deps = setup({ run });
+    expect(await status(['--usage'], deps)).toMatchObject({ exit: 1, text: `${line}\n`, error: '' });
+    const result = await status(['--usage', '--json'], deps);
+    expect(result).toMatchObject({ exit: 1, error: '' });
+    expect(JSON.parse(result.text)).toMatchObject({ schema: schemaIds.usage, state, reason: state, d7: null, d30: null });
+  });
+});
