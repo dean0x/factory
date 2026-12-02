@@ -11,7 +11,7 @@ import { sampleConfigWithBoard, seedConfig } from './sample-config.js';
 import { captureSink } from './sink.js';
 import { tokenmeterRun } from './tokenmeter-fake.js';
 
-export const BOARD_HOME = '/w/demo';
+export const BOARD_HOME = '/Users/example/demo';
 export const BOARD_TIME = '2030-01-02T03:04:05.678Z';
 
 /** One home for the board command and its section contracts. No real process runs. */

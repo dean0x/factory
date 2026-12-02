@@ -1,6 +1,6 @@
 {
   "schema": "factory.board/v1",
-  "home": "/w/demo",
+  "home": "/Users/example/demo",
   "requests": [
     {
       "id": "D-1",
@@ -103,6 +103,236 @@
     "power": {
       "source": "ac",
       "percent": 64
+    }
+  },
+  "usage": {
+    "state": "ok",
+    "reason": null,
+    "collect": {
+      "at": 1767355200000,
+      "state": "ok",
+      "progressPct": 100
+    },
+    "limits": [
+      {
+        "id": "claude",
+        "fiveHour": {
+          "pct": 25,
+          "at": 1767355200000,
+          "resetsAt": 1767358800000
+        },
+        "sevenDay": {
+          "pct": 42,
+          "at": 1767355200000,
+          "resetsAt": 1767358800000
+        }
+      },
+      {
+        "id": "codex",
+        "fiveHour": {
+          "pct": 25,
+          "at": 1767355200000,
+          "resetsAt": 1767358800000
+        },
+        "sevenDay": {
+          "pct": 81,
+          "at": 1767355200000,
+          "resetsAt": 1767358800000
+        }
+      }
+    ],
+    "noLimit": [
+      "cursor",
+      "kimi"
+    ],
+    "skippedProviders": 0,
+    "d7": {
+      "complete": true,
+      "in": 24000,
+      "out": 6000,
+      "models": [
+        {
+          "model": "model-1",
+          "in": 900,
+          "out": 100
+        },
+        {
+          "model": "model-2",
+          "in": 850,
+          "out": 100
+        },
+        {
+          "model": "model-3",
+          "in": 800,
+          "out": 100
+        },
+        {
+          "model": "model-4",
+          "in": 750,
+          "out": 100
+        },
+        {
+          "model": "model-5",
+          "in": 700,
+          "out": 100
+        },
+        {
+          "model": "model-6",
+          "in": 650,
+          "out": 100
+        },
+        {
+          "model": "model-7",
+          "in": 600,
+          "out": 100
+        },
+        {
+          "model": "model-8",
+          "in": 550,
+          "out": 100
+        },
+        {
+          "model": "model-9",
+          "in": 500,
+          "out": 100
+        },
+        {
+          "model": "model-10",
+          "in": 450,
+          "out": 100
+        },
+        {
+          "model": "model-11",
+          "in": 400,
+          "out": 100
+        },
+        {
+          "model": "model-12",
+          "in": 350,
+          "out": 100
+        },
+        {
+          "model": "model-13",
+          "in": 300,
+          "out": 100
+        },
+        {
+          "model": "model-14",
+          "in": 250,
+          "out": 100
+        },
+        {
+          "model": "model-15",
+          "in": 200,
+          "out": 100
+        },
+        {
+          "model": "model-16",
+          "in": 150,
+          "out": 100
+        }
+      ],
+      "modelsOther": 3,
+      "skippedModels": 0,
+      "skippedProviders": 0
+    },
+    "d30": {
+      "complete": true,
+      "in": 48000,
+      "out": 12000,
+      "models": [
+        {
+          "model": "older-model",
+          "in": 100,
+          "out": 50
+        },
+        {
+          "model": "model-15",
+          "in": 200,
+          "out": 100
+        },
+        {
+          "model": "model-14",
+          "in": 250,
+          "out": 100
+        },
+        {
+          "model": "model-13",
+          "in": 300,
+          "out": 100
+        },
+        {
+          "model": "model-12",
+          "in": 350,
+          "out": 100
+        },
+        {
+          "model": "model-11",
+          "in": 400,
+          "out": 100
+        },
+        {
+          "model": "model-10",
+          "in": 450,
+          "out": 100
+        },
+        {
+          "model": "model-9",
+          "in": 500,
+          "out": 100
+        },
+        {
+          "model": "model-8",
+          "in": 550,
+          "out": 100
+        },
+        {
+          "model": "model-7",
+          "in": 600,
+          "out": 100
+        },
+        {
+          "model": "model-6",
+          "in": 650,
+          "out": 100
+        },
+        {
+          "model": "model-5",
+          "in": 700,
+          "out": 100
+        },
+        {
+          "model": "model-4",
+          "in": 750,
+          "out": 100
+        },
+        {
+          "model": "model-3",
+          "in": 800,
+          "out": 100
+        },
+        {
+          "model": "model-2",
+          "in": 850,
+          "out": 100
+        },
+        {
+          "model": "model-1",
+          "in": 900,
+          "out": 100
+        }
+      ],
+      "modelsOther": 3,
+      "skippedModels": 0,
+      "skippedProviders": 0
+    },
+    "cache": {
+      "claude": {
+        "hitRate": 0.75
+      },
+      "codex": {
+        "hitRate": 0.5
+      }
     }
   },
   "itemsMore": 0,

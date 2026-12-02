@@ -25,3 +25,25 @@ Machine
 [ok] disk    300 GB free, at least 20 GB needed
 [ok] load    2.2 in the last minute, at most 8 allowed
 [ok] cpus    8
+
+Usage
+counted 12:00 UTC · data 2103304 min old
+Claude 5h 25% reset | 7d [####......] 42% reset
+Codex 5h 25% reset | 7d [########..] 81% reset
+no limit data: Cursor, Kimi
+7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k
+Model     7d   30d
+model-1   1k   1k
+model-2   950  950
+model-3   900  900
+model-4   850  850
+model-5   800  800
+model-6   750  750
+model-7   700  700
+model-8   650  650
+model-9   600  600
+model-10  550  550
+Total     30k  60k
+10 more models
+Claude cache 7d: 75%
+Codex cache 7d: 50%
