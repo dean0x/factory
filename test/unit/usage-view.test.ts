@@ -108,11 +108,11 @@ describe('the usage panel', () => {
     const rows = (values: readonly [string, number][]) => values.map(([model, value]) => ({ model, in: value, out: 0 }));
     const rolling = {
       d7: { ...d7, models: rows([[model, 190], ['bad\nid', 700], ['last', 990]]), models_other: { count: 0 } },
-      d30: { ...d30, models: rows([['older', 400], ['bad\tid', 300], [model, 800], ['last', 900]]), models_other: { count: 0 } },
+      d30: { ...d30, models: rows([['bad\tid', 300], ['older', 400], [model, 800], ['last', 900]]), models_other: { count: 0 } },
     };
     const lines = linesOf(answerOf({ rolling }));
     expect(lines.slice(6, 11).map((line) => line.trim().split(/\s+/))).toEqual([
-      ['abcdefghijklmnopqrstuvwx', '190', '800'], ['?', '700', '?'], ['last', '990', '900'],
+      ['last', '990', '900'], ['?', '700', '?'], ['abcdefghijklmnopqrstuvwx', '190', '800'],
       ['older', '?', '400'], ['?', '?', '300'],
     ]);
     expect(lines.join('\n')).not.toContain(model);
@@ -130,9 +130,16 @@ describe('the usage panel', () => {
     const models = [...d7.models.slice(1).reverse(), ...d7.models.slice(0, 1)];
     const lines = linesOf(withD7({ models }), 40);
     const shown = lines.filter((line) => line.startsWith('model-')).map((line) => line.split(/\s+/)[0]);
-    expect(shown).toEqual(['model-7', 'model-6', 'model-5', 'model-4', 'model-3', 'model-2', 'model-1']);
+    expect(shown).toEqual(['model-1', 'model-2', 'model-3', 'model-4', 'model-5', 'model-6', 'model-7']);
     expect(lines).toContain('12 more models');
     expect(lines).toContain('Codex cache 7d: 50%');
+  });
+
+  it('sorts by 7d input plus output and keeps meter order for ties', () => {
+    const models = d7.models.map((row) => row.model === 'model-1' ? { ...row, out: 0 } : row);
+    const lines = linesOf(withD7({ models }));
+    const shown = lines.filter((line) => line.startsWith('model-')).map((line) => line.split(/\s+/)[0]);
+    expect(shown.slice(0, 3)).toEqual(['model-2', 'model-1', 'model-3']);
   });
 
   it('does not count a shown 7d model again in the 30d remainder', () => {

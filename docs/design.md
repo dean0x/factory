@@ -1265,7 +1265,7 @@ Software recipe: the stages are `ticket`, `planning`, `plan-approved`, `building
 | Count time | `counted HH:MM UTC`. If the data is more than 15 minutes old, the panel adds `data N min old`. |
 | Limits | For each reported subscription with a limit, show `5h` and `7d` percents and time to reset. The `7d` bar fill stays within 0 to 100 percent. `no limit data:` lists only reported providers with no limit, in provider order. |
 | Highlights | `7d in`, `7d out`, `30d in` and `30d out` use the totals from tokenmeter. |
-| Tokens by model | The `7d` and `30d` columns show input plus output. Factory matches model ids in `7d` order, then adds models that appear only in `30d`. `Total` uses the window totals, not a sum of the displayed rows. |
+| Tokens by model | The `7d` and `30d` columns show input plus output. Factory joins rows by model id. It sorts models with a `7d` count from largest to smallest. It then lists `30d`-only models from largest to smallest by `30d` count. Ties keep tokenmeter order. `Total` uses the window totals, not a sum of the displayed rows. |
 | Cache | The `7d` hit rates from tokenmeter for Claude and Codex. If a provider has no tokens in the window, its row says `no use in 7d`. |
 
 - **Marks.** An incomplete window adds `+` to its token counts. If the count is in progress, rolling values show `?` and the time line has a `counting, N% done` note. A null hit rate shows `-`. Absent or invalid values show `?`. Token counts use `k`, `M` and `B`. Percents use whole numbers, or `<1%` for a positive value below 0.5 percent.

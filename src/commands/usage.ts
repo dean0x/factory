@@ -165,6 +165,13 @@ interface JoinedModel {
   readonly thirty: number | null;
 }
 
+const compareModelUse = (a: JoinedModel, b: JoinedModel): number => {
+  if (a.seven === null && b.seven === null) return (b.thirty ?? 0) - (a.thirty ?? 0);
+  if (a.seven === null) return 1;
+  if (b.seven === null) return -1;
+  return b.seven - a.seven;
+};
+
 const joinedModels = (d7: WindowFacts | null, d30: WindowFacts | null): readonly JoinedModel[] => {
   const joined = new Map<string | number, JoinedModel>();
   // A replacement mark is not an id. Each replacement has its own key.
@@ -175,15 +182,7 @@ const joinedModels = (d7: WindowFacts | null, d30: WindowFacts | null): readonly
     const key = model === names.unknownModel ? names.maxModels + i : model;
     joined.set(key, { model, seven: joined.get(key)?.seven ?? null, thirty: input + out });
   });
-  return [...joined.values()].slice(0, names.maxJoinedModels);
-};
-
-const modelSelection = (rows: readonly JoinedModel[], keep: number): readonly JoinedModel[] => {
-  if (keep >= rows.length) return rows;
-  // Rank by size for the cut. Use the original order for display.
-  const byUse = [...rows].sort((a, b) => (b.seven ?? 0) - (a.seven ?? 0));
-  const selected = new Set(byUse.slice(0, keep));
-  return rows.filter((row) => selected.has(row));
+  return [...joined.values()].sort(compareModelUse).slice(0, names.maxJoinedModels);
 };
 
 // Both windows end on the same day. Models from the shorter window also count in the longer one.
@@ -194,7 +193,7 @@ const modelLines = ({ d7, d30 }: UsageFacts, width: number, budget: number): rea
   const rows = joinedModels(d7, d30);
   const unlisted = BigInt(Math.max(outsideJoin(d7, rows.length), outsideJoin(d30, rows.length)));
   const allFit = unlisted === 0n && rows.length + 2 <= budget;
-  const shown = modelSelection(rows, allFit ? rows.length : Math.max(0, budget - 3));
+  const shown = allFit ? rows : rows.slice(0, Math.max(0, budget - 3));
   const counts = (seven: number | null, thirty: number | null) => [tokensOf(seven, d7), tokensOf(thirty, d30)] as const;
   const total = counts(d7 === null ? null : d7.in + d7.out, d30 === null ? null : d30.in + d30.out);
   const values = shown.map(({ model, seven, thirty }) => ({ model, counts: counts(seven, thirty) }));
