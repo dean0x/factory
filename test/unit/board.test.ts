@@ -1,7 +1,9 @@
 import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
+import { GROUP_OUTPUT_TOO_LARGE } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { files, usageNames, usageOptionHints } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
@@ -108,6 +110,7 @@ describe('board', () => {
 
   const meterFaults: ReadonlyArray<readonly [string, RunHandler, string]> = [
     ['invalid JSON', () => ok({ ...tokenmeterRun(), stdout: 'unused child answer' }), usageNames.faultLines.bad_answer],
+    ['excess output', () => failure(`cannot run tokenmeter: ${GROUP_OUTPUT_TOO_LARGE}`), usageNames.faultLines.too_large],
     ['an unreadable store', () => ok(tokenmeterRun(() => ({ ...tokenmeterError, error: { ...tokenmeterError.error, code: 'store_corrupt' } }), 1)), usageNames.errorLines.store_corrupt],
     ['a runner exception', () => { throw new Error('unused runner error'); }, usageNames.faultLines.cannot_run],
   ];
@@ -143,6 +146,7 @@ describe('board', () => {
     expect(result).toMatchObject({ code: 0, json: expected, stderr: '' });
     expect(deps.calls.filter(({ command }) => command === meterProgram)).toEqual([{
       command: meterProgram, args: ['status', '--data-dir', meterDataDir], cwd: '/', timeoutMs: 3000, input: '', inheritEnv: false,
+      processGroup: true, signal: expect.any(AbortSignal),
     }]);
     expect(fs.mock.calls.filter(([, path]) => path === meterProgram || path === meterDataDir)).toEqual([['statInfo', meterProgram]]);
   });
@@ -182,8 +186,15 @@ describe('board', () => {
       signal?.addEventListener('abort', () => resolve(), { once: true });
     });
     const run = deps.run;
+    const stopped = vi.fn();
     const slowPrograms: Readonly<Record<string, string | undefined>> = { workers: 'tmux', machine: 'df', power: 'pmset', usage: 'tokenmeter' };
-    deps.run = (command, args, options) => source === 'all' || command === slowPrograms[source] ? new Promise(() => {}) : run(command, args, options);
+    deps.run = (command, args, options) => {
+      if (source !== 'all' && command !== slowPrograms[source]) return run(command, args, options);
+      if (command === 'tokenmeter' && options?.processGroup === true) {
+        options.signal?.addEventListener('abort', stopped, { once: true });
+      }
+      return new Promise(() => {});
+    };
     const lstat = deps.fs.lstat;
     const slowPaths: Readonly<Record<string, string | undefined>> = { requests: join(layoutOf(BOARD_HOME).stateDir, files.waiting), board: boardPath };
     deps.fs.lstat = (path) => path === slowPaths[source] || (source === 'all' && Object.values(slowPaths).includes(path))
@@ -209,6 +220,7 @@ describe('board', () => {
     });
     expect(waits).toHaveLength(6);
     expect(waits.every((wait) => wait.ms === 3000 && wait.signal?.aborted)).toBe(true);
+    expect(stopped).toHaveBeenCalledTimes(hidden.includes('usage') ? 1 : 0);
   });
 
   it('caps each process call below the shortest pane time limit and cancels the deadline waits', async () => {
@@ -223,7 +235,10 @@ describe('board', () => {
     expect(result.stdout).toContain('\n\nMachine\n');
     expect(deps.calls).toContainEqual(expect.objectContaining({ command: 'tmux', timeoutMs: 3000 }));
     expect(deps.calls.filter(({ command }) => command === 'tokenmeter')).toEqual([
-      { command: 'tokenmeter', args: ['status'], timeoutMs: 3000, input: '', cwd: '/', inheritEnv: false },
+      {
+        command: 'tokenmeter', args: ['status'], timeoutMs: 3000, input: '', cwd: '/', inheritEnv: false,
+        processGroup: true, signal: expect.any(AbortSignal),
+      },
     ]);
     expect(deps.calls.every((call) => call.timeoutMs !== undefined && call.timeoutMs <= 3000)).toBe(true);
     expect(signals).toHaveLength(6);

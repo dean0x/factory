@@ -25,7 +25,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createNodeDeps, MAX_RUN_OUTPUT_BYTES, OUTPUT_TOO_LARGE, programArgvOf } from '../../src/core/node-deps.js';
+import { createNodeDeps, GROUP_STOP_SIGNAL, OUTPUT_TOO_LARGE, programArgvOf } from '../../src/core/node-deps.js';
 import { hookNames } from '../../src/names.js';
 import { isOwnChildPid, killKeptGroups, pidOfReadyText, readyPid, textWhenThere } from '../helpers/own-group.js';
 
@@ -71,9 +71,8 @@ describe('node deps: run', () => {
     expect(result.ok).toBe(false);
   });
 
-  it('allows the status output budget and refuses one byte over the runner cap', async () => {
+  it('refuses one byte over the plain runner cap', async () => {
     const result = await deps.run(process.execPath, ['-e', 'process.stdout.write("x".repeat(1048577))']);
-    expect(MAX_RUN_OUTPUT_BYTES).toBeGreaterThan(900 * 1024 + 1);
     expect(OUTPUT_TOO_LARGE).toBe('ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
     expect(result).toEqual({ ok: false, error: { kind: 'failure', message: `cannot run ${process.execPath}: ${OUTPUT_TOO_LARGE}` } });
   });
@@ -146,7 +145,7 @@ describe('node deps: run', () => {
         timeoutMs: 200,
         processGroup: true,
       });
-      expect(result.ok).toBe(false);
+      expect(result).toEqual({ ok: false, error: { kind: 'failure', message: `cannot run /bin/sh: ${GROUP_STOP_SIGNAL}` } });
       expect(Date.now() - started).toBeLessThan(STOPPED_BY_MS);
       await wait(LATE_WAIT_MS);
       expect(await exists(late)).toBe(false);
@@ -163,6 +162,21 @@ describe('node deps: run', () => {
       expect(Date.now() - started).toBeLessThan(STOPPED_BY_MS);
       await wait(LATE_WAIT_MS);
       expect(await exists(late)).toBe(false);
+    });
+
+    it('keeps every byte at the group cap and refuses one byte more', async () => {
+      const cap = 1_048_576;
+      const write = (bytes: number) => deps.run(process.execPath, [
+        '-e', 'process.stdout.write("x".repeat(Number(process.argv[1])))', String(bytes),
+      ], { processGroup: true });
+
+      const atCap = await write(cap);
+      expect(atCap).toMatchObject({ ok: true, value: { exitCode: 0, stderr: '' } });
+      expect(atCap.ok && Buffer.byteLength(atCap.value.stdout)).toBe(cap);
+      expect(await write(cap + 1)).toEqual({
+        ok: false,
+        error: { kind: 'failure', message: `cannot run ${process.execPath}: its output is larger than 1048576 bytes` },
+      });
     });
 
     it('returns an error and stops the group when the output passes the byte cap', async () => {

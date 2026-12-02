@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { exitCodeFor, failure } from '../../src/cli/errors.js';
+import { GROUP_OUTPUT_TOO_LARGE, GROUP_STOP_SIGNAL } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { parseUsageAnswer, readUsage, usageCallOf } from '../../src/workers/usage.js';
 import { createFakeDeps, type RunHandler } from '../helpers/fake-deps.js';
@@ -169,7 +170,9 @@ describe('the tokenmeter call', () => {
     expect(await read(deps)).toMatchObject({ state: 'ok' });
     expect(deps.calls).toHaveLength(1);
     expect(deps.calls[0]).not.toHaveProperty('utc');
-    expect(runner.mock.calls).toStrictEqual([['tokenmeter', ['status'], { cwd: '/Users/example', timeoutMs: 10_000, input: '' }]]);
+    expect(runner.mock.calls).toStrictEqual([
+      ['tokenmeter', ['status'], { cwd: '/Users/example', timeoutMs: 10_000, input: '', processGroup: true }],
+    ]);
   });
 
   it.each([undefined, 'relative/home'])('uses the root folder when HOME is %s', async (HOME) => {
@@ -230,7 +233,8 @@ describe('the tokenmeter call', () => {
   it.each([
     ['ENOENT', notInstalled],
     ['SIGTERM', { state: 'timed_out', reason: 'timed_out', line: 'Tokenmeter did not answer in time.' }],
-    ['SIGKILL', { state: 'timed_out', reason: 'timed_out', line: 'Tokenmeter did not answer in time.' }],
+    [GROUP_STOP_SIGNAL, { state: 'timed_out', reason: 'timed_out', line: 'Tokenmeter did not answer in time.' }],
+    [GROUP_OUTPUT_TOO_LARGE, { state: 'too_large', reason: 'too_large', line: 'The tokenmeter answer is too large.' }],
     ['ERR_CHILD_PROCESS_STDIO_MAXBUFFER', { state: 'too_large', reason: 'too_large', line: 'The tokenmeter answer is too large.' }],
     ['EACCES', { state: 'cannot_run', reason: 'cannot_run', line: 'Cannot run tokenmeter (EACCES).' }],
     ['/Users/example/unused', { state: 'cannot_run', reason: 'cannot_run', line: 'Cannot run tokenmeter.' }],

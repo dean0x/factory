@@ -61,7 +61,7 @@ const readItems = async (board: OpenBoard) => {
 };
 
 /** A section and all its process calls share one deadline. Cancel its timer on every exit. */
-const readInTime = async <T>(deps: Deps, read: (timed: Deps) => Promise<CliResult<T>>): Promise<CliResult<T>> => {
+const readInTime = async <T>(deps: Deps, read: (timed: Deps, signal: AbortSignal) => Promise<CliResult<T>>): Promise<CliResult<T>> => {
   const controller = new AbortController();
   const deadline = deps.now().getTime() + boardWords.sectionTimeoutMs;
   const timed: Deps = {
@@ -75,7 +75,7 @@ const readInTime = async <T>(deps: Deps, read: (timed: Deps) => Promise<CliResul
   const late = deps.sleep(boardWords.sectionTimeoutMs, controller.signal).then(() => failure(boardWords.lateSection));
   try {
     return await Promise.race([
-      read(timed).then((result) => deps.now().getTime() >= deadline ? failure(boardWords.lateSection) : result),
+      read(timed, controller.signal).then((result) => deps.now().getTime() >= deadline ? failure(boardWords.lateSection) : result),
       late,
     ]);
   } finally {
@@ -108,8 +108,8 @@ export const runBoard = async (
       const [report, power] = await Promise.all([gatherMachine(timed, home, config.core.limits), readPower(timed)]);
       return ok({ report, power });
     }),
-    readInTime(deps, async (timed) => {
-      const read = await readUsage(timed, usageCall.value);
+    readInTime(deps, async (timed, signal) => {
+      const read = await readUsage(timed, usageCall.value, signal);
       if (read.state === usageNames.ok || read.state === 'not_installed' || read.state === 'not_collected') return ok(read);
       return failure(read.line);
     }),

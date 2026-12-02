@@ -1,7 +1,11 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import type { RunOutput } from '../../src/core/deps.js';
+import type { Deps, RunOutput } from '../../src/core/deps.js';
+import { createNodeDeps, GROUP_OUTPUT_TOO_LARGE, GROUP_STOP_SIGNAL } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { reportKeys, schemaIds, usageNames as names, usageOptionHints } from '../../src/names.js';
 import { createFakeDeps, withFsWatch, type FakeOptions } from '../helpers/fake-deps.js';
@@ -23,7 +27,7 @@ const executable = () => {
   deps.modes.set(program, 0o755);
   return deps;
 };
-const status = async (args: readonly string[], deps = setup()) => {
+const status = async (args: readonly string[], deps: Deps = setup()) => {
   const sink = captureSink();
   const exit = await runCli(['status', ...args], deps, sink);
   return { exit, out: sink.out, text: sink.out.join(''), error: sink.errors.join('') };
@@ -43,8 +47,8 @@ describe('status usage', () => {
     expect(result.text).toContain('Claude 5h 25%');
     expect(result.text).toContain('Codex 5h 25%');
     expect(result.text).toContain('7d in 24k');
-    expect(run.mock.calls).toStrictEqual([['tokenmeter', ['status'], { cwd: home, timeoutMs: 10_000, input: '' }]]);
-    expect(fs).not.toHaveBeenCalled();
+    expect(run.mock.calls).toStrictEqual([['tokenmeter', ['status'], { cwd: home, timeoutMs: 10_000, input: '', processGroup: true }]]);
+    expect(fs.mock.calls).toEqual([['stat', home]]);
   });
 
   it('uses the same default program in a factory folder and does not write a report', async () => {
@@ -54,7 +58,7 @@ describe('status usage', () => {
 
     expect(await status(['--usage'], withFsWatch(deps, fs))).toMatchObject({ exit: 0, error: '' });
     expect(deps.calls.map(({ command }) => command)).toEqual(['tokenmeter']);
-    expect(fs).not.toHaveBeenCalled();
+    expect(fs.mock.calls).toEqual([['stat', home]]);
     expect(Object.values(reportKeys)).not.toContain('usage');
   });
 
@@ -65,15 +69,30 @@ describe('status usage', () => {
 
     expect(result).toMatchObject({ exit: 0, error: '' });
     expect(deps.calls).toEqual([{
-      command: program, args: ['status', '--data-dir', dataDir], cwd: home, timeoutMs: 10_000, input: '', inheritEnv: false,
+      command: program, args: ['status', '--data-dir', dataDir], cwd: home, timeoutMs: 10_000, input: '', inheritEnv: false, processGroup: true,
     }]);
-    expect(fs.mock.calls).toEqual([['statInfo', program]]);
+    expect(fs.mock.calls).toEqual([['statInfo', program], ['stat', home]]);
   });
 
   it.each([undefined, 'relative/home'])('uses root as the child folder when HOME is %j', async (HOME) => {
     const deps = setup({ env: { HOME } });
     expect((await status(['--usage'], deps)).exit).toBe(0);
     expect(deps.calls.map(({ cwd }) => cwd)).toEqual(['/']);
+  });
+
+  it('starts the same executable when the absolute HOME folder does not exist', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'factory-status-usage-'));
+    try {
+      const executablePath = join(folder, 'tokenmeter');
+      await writeFile(executablePath, `#!/bin/sh\n/bin/cat <<'ANSWER'\n${tokenmeterRun().stdout}\nANSWER\n`, { mode: 0o755 });
+      const deps = { ...createNodeDeps(), env: { HOME: folder }, now: () => new Date(data.collect.at) };
+      const args = ['--usage', '--tokenmeter', executablePath];
+      const valid = await status(args, deps);
+      expect(valid).toMatchObject({ exit: 0, error: '' });
+      expect(await status(args, { ...deps, env: { ...deps.env, HOME: join(folder, 'missing') } })).toEqual(valid);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -165,8 +184,8 @@ describe('the usage document', () => {
     ['too_old', () => ok(patchData({ limits: undefined })), names.faultLines.too_old],
     ['cannot_run', () => failure('cannot run tokenmeter: EACCES'), 'Cannot run tokenmeter (EACCES).'],
     ['not_installed', () => failure('cannot run tokenmeter: ENOENT'), names.errorLines.not_installed],
-    ['too_large', () => failure('cannot run tokenmeter: ERR_CHILD_PROCESS_STDIO_MAXBUFFER'), names.faultLines.too_large],
-    ['timed_out', () => failure('cannot run tokenmeter: SIGTERM'), names.faultLines.timed_out],
+    ['too_large', () => failure(`cannot run tokenmeter: ${GROUP_OUTPUT_TOO_LARGE}`), names.faultLines.too_large],
+    ['timed_out', () => failure(`cannot run tokenmeter: ${GROUP_STOP_SIGNAL}`), names.faultLines.timed_out],
   ] as const)('prints the fixed text and JSON state for %s', async (state, run, line) => {
     const deps = setup({ run });
     expect(await status(['--usage'], deps)).toMatchObject({ exit: 1, text: `${line}\n`, error: '' });

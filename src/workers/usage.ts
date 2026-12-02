@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { usageError, type CliResult } from '../cli/errors.js';
 import type { Deps, RunOutput } from '../core/deps.js';
-import { GROUP_STOP_SIGNAL, OUTPUT_TOO_LARGE, RUN_NOT_FOUND, TIME_LIMIT_SIGNAL } from '../core/node-deps.js';
+import { GROUP_OUTPUT_TOO_LARGE, GROUP_STOP_SIGNAL, OUTPUT_TOO_LARGE, RUN_NOT_FOUND, TIME_LIMIT_SIGNAL } from '../core/node-deps.js';
 import { absoluteEnv } from '../core/private-file.js';
 import { ok } from '../core/result.js';
 import { env, usageNames as names, usageOptionHints } from '../names.js';
@@ -125,6 +125,7 @@ const runnerFault = (program: string, message: string): UsageRead => {
   const code = message.startsWith(prefix) ? message.slice(prefix.length) : '';
   switch (code) {
     case RUN_NOT_FOUND: return fault('not_installed');
+    case GROUP_OUTPUT_TOO_LARGE:
     case OUTPUT_TOO_LARGE: return fault('too_large');
     case TIME_LIMIT_SIGNAL:
     case GROUP_STOP_SIGNAL: return fault('timed_out');
@@ -141,12 +142,25 @@ const isExecutable = async (deps: Deps, path: string): Promise<boolean> => {
   }
 };
 
-/** Run the status call once. The stat checks only an explicit program path. */
-export const readUsage = async (deps: Deps, call: UsageCall): Promise<UsageRead> => {
+const usageFolder = async (deps: Deps): Promise<string> => {
+  const home = absoluteEnv(deps.env, env.userHome);
+  if (home === undefined) return '/';
+  const folder = await deps.fs.stat(home);
+  return folder.ok && folder.value === 'dir' ? home : '/';
+};
+
+/** Run the status call once, with no shell. */
+export const readUsage = async (deps: Deps, call: UsageCall, signal?: AbortSignal): Promise<UsageRead> => {
   if (call.program !== names.program && !(await isExecutable(deps, call.program))) return fault('not_installed');
   try {
-    const cwd = absoluteEnv(deps.env, env.userHome) ?? '/';
-    const run = await deps.run(call.program, call.argv, { cwd, timeoutMs: names.callTimeoutMs, input: '' });
+    const cwd = await usageFolder(deps);
+    const run = await deps.run(call.program, call.argv, {
+      cwd,
+      timeoutMs: names.callTimeoutMs,
+      input: '',
+      processGroup: true,
+      ...(signal === undefined ? {} : { signal }),
+    });
     return run.ok ? parseUsageAnswer(run.value) : runnerFault(call.program, run.error.message);
   } catch {
     return fault('cannot_run');

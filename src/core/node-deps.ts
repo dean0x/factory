@@ -51,6 +51,7 @@ import {
 const DEFAULT_RUN_TIMEOUT_MS = 30_000;
 export const MAX_RUN_OUTPUT_BYTES = 1_048_576;
 export const OUTPUT_TOO_LARGE = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+export const GROUP_OUTPUT_TOO_LARGE = `its output is larger than ${MAX_RUN_OUTPUT_BYTES} bytes`;
 export const RUN_NOT_FOUND = 'ENOENT';
 export const TIME_LIMIT_SIGNAL = 'SIGTERM';
 /** The signal that stops a process group at the time limit. A process can not catch it. */
@@ -562,7 +563,7 @@ const runInGroup = (command: string, args: readonly string[], options: RunOption
     };
     const stoppedResult = (): CliResult<RunOutput> =>
       output.tooLarge
-        ? failure(`cannot run ${command}: its output is larger than ${MAX_RUN_OUTPUT_BYTES} bytes`)
+        ? failure(`cannot run ${command}: ${GROUP_OUTPUT_TOO_LARGE}`)
         : failure(`cannot run ${command}: ${GROUP_STOP_SIGNAL}`);
     const stop = (): void => {
       stopGroup(child.pid);
