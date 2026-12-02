@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { runUsage, usageFactsOf, usageLines } from '../../src/commands/usage.js';
 import { ok } from '../../src/core/result.js';
 import { maxDisplayWidth, usageNames as names } from '../../src/names.js';
-import { parseUsageAnswer, usageCallOf } from '../../src/workers/usage.js';
+import { parseUsageAnswer, usageCallOf, usageHistoryOf, type UsageHighlightHistory } from '../../src/workers/usage.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { tokenmeterAnswer, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
 
@@ -14,6 +16,25 @@ const answerOf = (patch: Record<string, unknown> = {}) =>
   parseUsageAnswer(tokenmeterRun((answer) => ({ ...answer, data: { ...data, ...patch } })));
 const withD7 = (patch: Record<string, unknown>) => answerOf({ rolling: { ...data.rolling, d7: { ...d7, ...patch } } });
 const linesOf = (read = answerOf(), width = maxDisplayWidth, at = now) => usageLines(read, width, at).map(({ text }) => text);
+
+const expectedHistory = z.object({ n: z.number(), low: z.number(), high: z.number(), avg: z.number(), mark: z.number() })
+  .or(z.object({ n: z.literal(0) })).nullable();
+const fixture = z.object({
+  cells: z.number(),
+  cases: z.array(z.object({
+    name: z.string(),
+    data: z.object({ rolling: z.object({ d7: z.object({}).passthrough(), d30: z.object({}).passthrough() }) }).passthrough(),
+    expect: z.object({ d7_in: expectedHistory, d7_out: expectedHistory, d30_in: expectedHistory, d30_out: expectedHistory }),
+  })),
+}).parse(JSON.parse(readFileSync(new URL('../fixtures/highlights-days.json', import.meta.url), 'utf8')));
+const historyAnswer = ({ data: sample }: (typeof fixture.cases)[number], patch: Record<string, unknown> = {}) => answerOf({
+  ...sample,
+  rolling: { d7: { ...d7, ...sample.rolling.d7 }, d30: { ...d30, ...sample.rolling.d30 } },
+  ...patch,
+});
+const shortSample = fixture.cases.find(({ name }) => name === 'short_history_43_days');
+if (shortSample === undefined) throw new Error('The 43-day fixture case is absent.');
+
 const atWidth = (modelWidth: number, count: number) => {
   const row = (id: string, seven: string, thirty: string) => `${id.padEnd(modelWidth)}  ${seven.padEnd(3)}  ${thirty}`;
   return [
@@ -27,6 +48,80 @@ const atWidth = (modelWidth: number, count: number) => {
   ];
 };
 
+describe('highlight history', () => {
+  it.each(fixture.cases)('matches every highlight in $name', (sample) => {
+    const statsOf = (history: UsageHighlightHistory) => {
+      if (history === null || !('low' in history)) return history;
+      const { markAt, ...stats } = history;
+      return { ...stats, mark: markAt(fixture.cells) };
+    };
+    const read = historyAnswer(sample);
+    const seven = usageHistoryOf(read, 'd7');
+    const thirty = usageHistoryOf(read, 'd30');
+    expect({ d7_in: statsOf(seven.in), d7_out: statsOf(seven.out), d30_in: statsOf(thirty.in), d30_out: statsOf(thirty.out) }).toEqual(sample.expect);
+  });
+
+  it.each([40, 100, 120])('shows history without clipping at width %s', (width) => {
+    const lines = linesOf(historyAnswer(shortSample), width);
+    expect(lines).toContainEqual(expect.stringContaining('avg 10.4M · 5×7d'));
+    expect(lines).toContainEqual(expect.stringContaining('avg 98.4k · 5×7d'));
+    expect(lines).toContainEqual(expect.stringContaining('needs full 30d'));
+    expect(lines.join('\n')).toMatch(/9\.7M ░+┃ 11\.2M/);
+    expect(lines.join('\n')).toMatch(/93\.1k ░+┃░+ 103\.9k/);
+    expect(lines.every((line) => line.length <= width)).toBe(true);
+  });
+
+  it('gives each bar as many cells as fit at width 40', () => {
+    const lines = linesOf(historyAnswer(shortSample), 40);
+    const first = lines.findIndex((line) => line.startsWith('7d in '));
+    expect(lines.slice(first, first + 5)).toEqual([
+      '7d in 11.6M        |  7d out 101.7k',
+      'avg 10.4M · 5×7d      avg 98.4k · 5×7d',
+      '9.7M ░░░░░┃ 11.2M     93.1k ░░┃░ 103.9k',
+      '30d in 47M      |  30d out 424.1k',
+      'needs full 30d     needs full 30d',
+    ]);
+  });
+
+  it('stops at a missing day before a complete older window', () => {
+    const days = Array.from({ length: 28 }, (_, i) => ({
+      start: new Date(Date.UTC(2026, 0, i - 25)).toISOString().slice(0, 10),
+      full: true, subs: { total: { in: 100, out: 2 } },
+    }));
+    const read = answerOf({ periods: { days: days.filter((_, i) => i !== 8) } });
+    const history = usageHistoryOf(read, 'd7');
+    expect(history.in).toMatchObject({ n: 1, low: 700, high: 700, avg: 700 });
+  });
+
+  it('keeps the full range on a line when two boxes cannot fit', () => {
+    const days = Array.from({ length: 60 }, (_, i) => ({
+      start: new Date(Date.UTC(2026, 0, i - 57)).toISOString().slice(0, 10),
+      full: true, subs: { total: { in: names.maxTokens, out: names.maxTokens } },
+    }));
+    const lines = linesOf(answerOf({ periods: { days } }), 40);
+    const first = lines.findIndex((line) => line.startsWith('30d in '));
+    expect(lines.slice(first, first + 6)).toEqual([
+      '30d in 48k', 'avg 30000000B · 1×30d', '30000000B ░░░░┃░░░░░ 30000000B',
+      '30d out 12k', 'avg 30000000B · 1×30d', '30000000B ░░░░┃░░░░░ 30000000B',
+    ]);
+  });
+
+  it('shows unknown history while the meter counts', () => {
+    const collect = { ...data.collect, state: 'counting', progress_pct: 50 };
+    const lines = linesOf(historyAnswer(shortSample, { collect }));
+    const first = lines.findIndex((line) => line.startsWith('7d in '));
+    expect(lines[first + 1]?.trim().split(/\s+/)).toEqual(['?', '?', '?', '?']);
+  });
+
+  it('keeps history without a mark when the current total is unknown', () => {
+    const rolling = { d7: { ...d7, ...shortSample.data.rolling.d7, total: null }, d30: { ...d30, ...shortSample.data.rolling.d30 } };
+    const lines = linesOf(historyAnswer(shortSample, { rolling }));
+    expect(lines.join('\n')).toMatch(/7d in \?/);
+    expect(lines.join('\n')).toMatch(/9\.7M ░{10} 11\.2M/);
+    expect(lines.join('\n')).not.toContain('┃');
+  });
+});
+
 describe('the usage panel', () => {
   it.each([100, 120])('shows the full-width panel at width %s', (width) => {
     expect(linesOf(answerOf(), width, stale)).toEqual([
@@ -35,6 +130,7 @@ describe('the usage panel', () => {
       'Codex 5h 25% 44m | 7d [########..] 81% 44m',
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k',
+      '?             ?             ?              ?',
       ...atWidth(8, 10),
     ]);
   });
@@ -50,7 +146,9 @@ describe('the usage panel', () => {
       '  7d [########..] 81% 44m',
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k',
+      '?             ?',
       '30d in 48k  |  30d out 12k',
+      '?              ?',
       ...atWidth(7, 6),
     ]);
     expect(lines.every((line) => line.length > 0 && line.length <= 40)).toBe(true);
@@ -119,7 +217,8 @@ describe('the usage panel', () => {
       d30: { ...d30, models: rows([['bad\tid', 300], ['older', 400], [model, 800], ['last', 900]]), models_other: { count: 0 } },
     };
     const lines = linesOf(answerOf({ rolling }));
-    expect(lines.slice(6, 11).map((line) => line.trim().split(/\s+/))).toEqual([
+    const modelHeader = lines.findIndex((line) => line.startsWith('Model '));
+    expect(lines.slice(modelHeader + 1, modelHeader + 6).map((line) => line.trim().split(/\s+/))).toEqual([
       ['last', '990', '900'], ['?', '700', '?'], ['abcdefghijklmnopqrstuvwx', '190', '800'],
       ['older', '?', '400'], ['?', '?', '300'],
     ]);
@@ -164,10 +263,13 @@ describe('the usage panel', () => {
   it('drops cache only after it drops all model rows and keeps limits and highlights', () => {
     const limits = Object.keys(names.providerLabels).map((id) => ({ ...data.limits[0], id }));
     const lines = linesOf(answerOf({ limits }), 40, stale);
-    expect(lines).toHaveLength(20);
+    expect(lines).toHaveLength(22);
     expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(7);
     expect(lines.filter((line) => line.startsWith('  7d ['))).toHaveLength(7);
-    expect(lines.slice(-4)).toEqual(['7d in 24k  |  7d out 6k', '30d in 48k  |  30d out 12k', 'Total  30k  60k', '19 more models']);
+    expect(lines.slice(-6)).toEqual([
+      '7d in 24k  |  7d out 6k', '?             ?', '30d in 48k  |  30d out 12k', '?              ?',
+      'Total  30k  60k', '19 more models',
+    ]);
   });
 
   it('fits full highlights, reset values and percentages at the numeric bounds', () => {

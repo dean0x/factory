@@ -32,6 +32,7 @@ Claude 5h 25% reset | 7d [####......] 42% reset
 Codex 5h 25% reset | 7d [########..] 81% reset
 no limit data: Cursor, Kimi
 7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k
+?             ?             ?              ?
 Model     7d   30d
 model-1   1k   1k
 model-2   950  950

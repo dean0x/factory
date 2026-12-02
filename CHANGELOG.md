@@ -2,6 +2,7 @@
 
 ## 0.2.0 (not released)
 
+- Compare each 7-day and 30-day usage highlight with earlier full windows. The panel shows the average, window count and current position in the range.
 - Add `factory status --usage` for subscription limits, token totals for the last 7 and 30 days, tokens by model and 7-day cache hit rates. `factory board` and the optional board mod show the same panel. Factory reads `tokenmeter status` and never runs `tokenmeter collect`.
 - Add `factory item rank ID --after ID|--first|--last`. It changes the place of an open item in the order of `items` in `board.json`, which is one list for each board. Every other write keeps the place of an item, and `item add` puts a new item last. `--json` prints `action`, `id`, `after`, `place` and `changed`.
 - Add `factory worker relay ID --decision D-n`. It types a pointer to a recorded owner decision into an idle worker and checks for a later turn. `factory decide read --json` adds `option_text` and `request_kind`.

@@ -546,7 +546,9 @@ Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer. Set y
 
 Both `factory status --usage` and `factory board` take the two usage options. The program defaults to `tokenmeter` on `PATH`. If you supply a path, use an absolute path to a regular file with an execute bit. Do not add arguments. Use an absolute path for a custom data folder. If you omit `--usage-data-dir`, tokenmeter uses its default. Do not use `--home` with `status --usage`.
 
-The panel shows reported five-hour and seven-day limits, rolling token totals and tokens by model for 7 and 30 days. It also shows 7-day cache hit rates for Claude and Codex. `--json` prints `factory.usage/v1`. Status exits 0 for an accepted answer, 1 when there is no usable answer, and 2 for invalid options. For the marks and the result states, see [the usage panel design](docs/design.md#411-sessions-in-tmux-workers-view-and-the-lifecycle).
+The panel shows five-hour and seven-day limits, rolling token totals, and tokens by model. The `7d in`, `7d out`, `30d in` and `30d out` highlights compare the current totals with earlier full windows of the same length. Each comparison shows the average, the number of windows and a bar from the lowest to the highest total. The panel also shows 7-day cache hit rates for Claude and Codex.
+
+`--json` prints `factory.usage/v1`. Status exits 0 for an accepted answer, 1 when there is no usable answer, and 2 for invalid options. For the marks and the result states, see [the usage panel design](docs/design.md#411-sessions-in-tmux-workers-view-and-the-lifecycle).
 
 ### Show the report
 
