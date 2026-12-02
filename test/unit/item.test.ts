@@ -385,6 +385,7 @@ describe('item move: relay an owner move', () => {
   it.each([
     { name: 'the same time in a different form', extra: {}, stamp: '2029-12-31T23:59:59Z', reason: 'does not match the stored stage time' },
     { name: 'no stored stage time', extra: { [boardKeys.stageAt]: undefined }, stamp: STAMP, reason: 'has no stored stage time' },
+    { name: 'a pin that matches invalid stored text', extra: { [boardKeys.stageAt]: 'not-a-time' }, stamp: 'not-a-time', reason: 'has no stored stage time' },
     { name: 'the stage time of another item at plan-review', extra: {}, stamp: DECOY_STAMP, reason: 'does not match the stored stage time' },
   ])('refuses a relay with $name and changes no file', async ({ extra, stamp, reason }) => {
     const board = boardForRelay(extra);
@@ -396,8 +397,8 @@ describe('item move: relay an owner move', () => {
     expectUntouched(repo, board);
   });
 
-  it('refuses the relay when the item is not at plan-review', async () => {
-    const board = boardForRelay({ stage: 'planning' });
+  it.each(['planning', 'plan-approved'])('refuses the relay when the item is at %s', async (stage) => {
+    const board = boardForRelay({ stage });
     const repo = await boardNode({ board, env: relayEnv });
     const result = await relay(repo);
     expect(result.code, result.err).toBe(2);

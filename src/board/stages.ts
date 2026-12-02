@@ -5,6 +5,7 @@ import { allOn, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
 import { guardIds, maxEchoChars } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
+import { storedTimeOf } from './stored-time.js';
 
 /**
  * The stages of an item. The recipe gives the list, the first stage of a new item and the stages that only a flow sets. The core
@@ -68,12 +69,13 @@ export const checkGateMove = (
   if (since !== undefined && !relay) {
     return usageError('a stage time pin applies only to the owner gate move', 'Remove the stage time pin.');
   }
-  if (gate === undefined) return ok(undefined);
+  if (gate === undefined || from === to) return ok(undefined);
   if (relay) {
     const remedy = gateRemedy(gate.back);
     if (since === undefined) return safetyRefusal(`the move to ${gate.next} needs the stage time pin`, remedy);
-    if (typeof storedSince !== 'string' || storedSince === '') return safetyRefusal('the item has no stored stage time', remedy);
-    if (since !== storedSince) return safetyRefusal('the pin does not match the stored stage time', remedy);
+    const stamp = storedTimeOf(storedSince);
+    if (stamp === null) return safetyRefusal('the item has no stored stage time in the required UTC format', remedy);
+    if (since !== stamp) return safetyRefusal('the pin does not match the stored stage time', remedy);
     return ok(undefined);
   }
   if (to !== gate.back) {

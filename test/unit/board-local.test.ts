@@ -3842,11 +3842,11 @@ describe('the local connector: the time of the last stage change', () => {
     expect(Object.keys(itemAfter(repo, 'B-1'))).toEqual(['id', 'title', 'status', 'stage', boardKeys.stageAt]);
   });
 
-  it('keeps the stored time, and makes no commit, when a move sets the stage that the item has', async () => {
-    const board = boardWith([item('B-1', { stage: 'building', [boardKeys.stageAt]: STAGE_AT })]);
+  it.each(['building', 'plan-review', 'plan-approved'])('keeps the stored time and makes no commit for a repeat move to %s', async (stage) => {
+    const board = boardWith([item('B-1', { stage, [boardKeys.stageAt]: STAGE_AT })]);
     const repo = await repoWith(board);
     repo.deps.advance(5_000);
-    const moved = valueOf(await connectorOf(repo).moveItem('B-1', { stage: 'building' }));
+    const moved = valueOf(await connectorOf(repo).moveItem('B-1', { stage }));
     expect(moved.changed).toBe(false);
     expectUntouched(repo, board);
   });

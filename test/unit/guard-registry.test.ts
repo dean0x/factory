@@ -1433,7 +1433,7 @@ describe('the text rows of the registry', () => {
     'settle-relay-text': ['The row of a relayed answer names the coordinator as the decider.'],
     'name-decider-text': ['Each relay of a decision names who made it', 'name who made it: the owner, the coordinator, or a delegate.'],
     'stage-not-approval-text': ['A stage is never proof of an approval.'],
-    'stage-not-approval-glossary-text': ['It is never an approval.'],
+    'stage-not-approval-glossary-text': ['It does not prove approval.'],
     'worker-idle-text': ['that the worker is idle.'],
     'permission-mode-text': ['Run every session in auto permission mode. Never skip permissions.'],
     'proxy-from-config-text': ['Use a proxy only when', 'clears a stray'],
