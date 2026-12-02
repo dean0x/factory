@@ -56,6 +56,14 @@ describe('the usage panel', () => {
     expect(lines.every((line) => line.length > 0 && line.length <= 40)).toBe(true);
   });
 
+  it('fits all seven providers with no limit on two lines at width 40', () => {
+    const limits = Object.keys(names.providerLabels).map((id) => ({ id, has_limit: false }));
+    expect(linesOf(answerOf({ limits }), 40).slice(1, 3)).toEqual([
+      'no limit data: Claude, Codex, Cursor,',
+      '  Gemini, Kimi, Together, Other proxy',
+    ]);
+  });
+
   it('marks each count from an incomplete window', () => {
     const lines = linesOf(withD7({ complete: false }));
     expect(lines).toContain('7d in 24k+  |  7d out 6k+  |  30d in 48k  |  30d out 12k');
