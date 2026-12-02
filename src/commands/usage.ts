@@ -1,0 +1,235 @@
+import type { CliResult } from '../cli/errors.js';
+import { displayLine, tableLines, type CommandOutput, type OutLine } from '../cli/output.js';
+import type { Deps } from '../core/deps.js';
+import { ok } from '../core/result.js';
+import { maxDisplayWidth, schemaIds, usageNames as names } from '../names.js';
+import { readUsage, type UsageCall, type UsageProviderId, type UsageRead, type UsageWindow } from '../workers/usage.js';
+
+type Limit = NonNullable<Extract<UsageRead, { state: typeof names.ok }>['limits']>['rows'][number];
+type Quota = Extract<Limit, { has_limit: true }>['five_hour'];
+const providerOrder = Object.keys(names.providerLabels);
+const cacheProviders = ['claude', 'codex'] as const;
+
+const windowFactsOf = (window: UsageWindow) => ({
+  complete: window.complete, in: window.total.in, out: window.total.out,
+  models: window.models.map(({ model, in: input, out }) => ({ model, in: input, out })),
+  modelsOther: window.models_other.count, skippedModels: window.skippedModels, skippedProviders: window.skippedProviders,
+});
+const quotaFactsOf = (quota: Quota) => quota === null ? null : { pct: quota.pct, at: quota.at, resetsAt: quota.resets_at };
+const cacheFactOf = (window: UsageWindow, id: UsageProviderId) => {
+  const row = window.providers.find((provider) => provider.id === id);
+  return row === undefined || row.in + row.out === 0 ? null : { hitRate: row.cache_hit_rate };
+};
+
+const usageViewOf = (read: UsageRead) => {
+  if (read.state !== names.ok) {
+    return {
+      faultLine: read.line,
+      facts: {
+        state: read.state, reason: read.reason, collect: null, limits: null, noLimit: null,
+        skippedProviders: null, d7: null, d30: null, cache: null,
+      },
+    } as const;
+  }
+  const { collect, limits } = read;
+  const rolling = collect.state === 'counting' ? null : read.rolling;
+  const rows = limits === null ? null : providerOrder.flatMap((id) => limits.rows.filter((row) => row.id === id));
+  return {
+    faultLine: null,
+    facts: {
+      state: read.state, reason: read.rollingError,
+      collect: { at: collect.at, state: collect.state, progressPct: collect.progress_pct },
+      limits: rows?.flatMap((row) => row.has_limit
+        ? [{ id: row.id, fiveHour: quotaFactsOf(row.five_hour), sevenDay: quotaFactsOf(row.seven_day) }] : []) ?? null,
+      noLimit: rows?.flatMap((row) => row.has_limit ? [] : [row.id]) ?? null,
+      skippedProviders: limits?.skippedProviders ?? null,
+      d7: rolling === null ? null : windowFactsOf(rolling.d7),
+      d30: rolling === null ? null : windowFactsOf(rolling.d30),
+      cache: rolling === null ? null : {
+        claude: cacheFactOf(rolling.d7, 'claude'), codex: cacheFactOf(rolling.d7, 'codex'),
+      },
+    },
+  } as const;
+};
+
+type UsageView = ReturnType<typeof usageViewOf>;
+type UsageFacts = UsageView['facts'];
+
+/** The same checked facts serve both the status command and the board. */
+export const usageFactsOf = (read: UsageRead): UsageFacts => usageViewOf(read).facts;
+
+type WindowFacts = NonNullable<UsageFacts['d7']>;
+type QuotaFacts = ReturnType<typeof quotaFactsOf>;
+const minuteMs = 60_000;
+const hourMinutes = 60;
+const dayHours = 24;
+const barChars = 10;
+const unknown = '?';
+const tokenUnits = [[1e3, 'k'], [1e6, 'M'], [1e9, 'B']] as const;
+
+const formatNumber = (value: number | null, kind: 'tokens' | 'percent'): string => {
+  if (value === null || !Number.isFinite(value) || value < 0) return unknown;
+  if (kind === 'percent') return value > 0 && value < 0.5 ? '<1%' : `${Math.round(value)}%`;
+  if (Math.round(value) < 1000) return String(Math.round(value));
+  for (const [scale, suffix] of tokenUnits) {
+    const rounded = Math.round(value / (scale / 10)) / 10;
+    if (rounded < 1000 || suffix === 'B') return `${rounded}${suffix}`;
+  }
+  return unknown;
+};
+
+const tokensOf = (value: number | null, window: WindowFacts | null): string => {
+  const shown = formatNumber(value, 'tokens');
+  return displayLine(shown === unknown || window?.complete !== false ? shown : `${shown}+`);
+};
+
+const clockPart = (value: number): string => String(value).padStart(2, '0');
+const collectLines = (collect: NonNullable<UsageFacts['collect']>, width: number, now: number): readonly string[] => {
+  const minutes = Math.floor(collect.at / minuteMs);
+  const hh = clockPart(Math.floor(minutes / hourMinutes) % dayHours);
+  const mm = clockPart(minutes % hourMinutes);
+  const counted = `counted ${hh}:${mm} UTC`;
+  const age = now - collect.at;
+  const time = age > names.staleAfterMs ? `data ${Math.floor(age / minuteMs)} min old` : null;
+  const header = [counted];
+  if (time !== null) {
+    if (width < names.oneLineWidth) header.push(time);
+    else header[0] = `${counted} · ${time}`;
+  }
+  return collect.state === 'counting'
+    ? [...header, `counting, ${displayLine(formatNumber(collect.progressPct, 'percent'))} done`]
+    : header;
+};
+
+const resetText = (at: number, now: number): string => {
+  if (!Number.isFinite(now) || at <= now) return 'reset';
+  const minutes = Math.ceil((at - now) / minuteMs);
+  const hours = Math.floor(minutes / hourMinutes);
+  const days = Math.floor(hours / dayHours);
+  if (days > 0) return hours % dayHours === 0 ? `${days}d` : `${days}d${hours % dayHours}h`;
+  if (hours > 0) return minutes % hourMinutes === 0 ? `${hours}h` : `${hours}h${minutes % hourMinutes}m`;
+  return `${minutes}m`;
+};
+
+const barOf = (pct: number): string => {
+  const safe = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
+  const fill = Math.round(safe * barChars / 100);
+  return `[${'#'.repeat(fill)}${'.'.repeat(barChars - fill)}]`;
+};
+const quotaText = (quota: QuotaFacts, now: number): string => quota === null
+  ? unknown : `${displayLine(formatNumber(quota.pct, 'percent'))} ${displayLine(resetText(quota.resetsAt, now))}`;
+
+const noLimitLines = (ids: readonly UsageProviderId[], width: number): readonly string[] => {
+  if (ids.length === 0) return [];
+  const lines: string[] = [];
+  let line = 'no limit data:';
+  ids.forEach((id, index) => {
+    const label = displayLine(names.providerLabels[id]);
+    const value = `${label}${index < ids.length - 1 ? ',' : ''}`;
+    if (line.length + 1 + value.length > width) {
+      lines.push(line);
+      line = `  ${value}`;
+    } else {
+      line += ` ${value}`;
+    }
+  });
+  return [...lines, line];
+};
+
+const limitLines = ({ limits, noLimit }: UsageFacts, width: number, now: number): readonly string[] => {
+  if (limits === null) return ['limits ?'];
+  const lines = limits.flatMap(({ id, fiveHour, sevenDay }) => {
+    const five = `${displayLine(names.providerLabels[id])} 5h ${quotaText(fiveHour, now)}`;
+    const bar = sevenDay === null ? '' : `${displayLine(barOf(sevenDay.pct))} `;
+    const seven = `7d ${bar}${quotaText(sevenDay, now)}`;
+    return width < names.oneLineWidth ? [five, `  ${seven}`] : [`${five} | ${seven}`];
+  });
+  return [...lines, ...noLimitLines(noLimit ?? [], width)];
+};
+
+const highlights = ({ d7, d30 }: UsageFacts, width: number): readonly string[] => {
+  const seven = `7d in ${tokensOf(d7?.in ?? null, d7)}  |  7d out ${tokensOf(d7?.out ?? null, d7)}`;
+  const thirty = `30d in ${tokensOf(d30?.in ?? null, d30)}  |  30d out ${tokensOf(d30?.out ?? null, d30)}`;
+  return width < names.oneLineWidth ? [seven, thirty] : [`${seven}  |  ${thirty}`];
+};
+
+const cacheLines = (cache: UsageFacts['cache']): readonly string[] => cacheProviders.map((id) => {
+  const rate = cache?.[id];
+  let value = unknown;
+  if (rate === null) value = 'no use in 7d';
+  else if (rate !== undefined) value = rate.hitRate === null ? '-' : formatNumber(rate.hitRate * 100, 'percent');
+  return `${displayLine(names.providerLabels[id])} cache 7d: ${displayLine(value)}`;
+});
+
+interface JoinedModel {
+  readonly model: string;
+  readonly seven: number | null;
+  readonly thirty: number | null;
+}
+
+const joinedModels = (d7: WindowFacts | null, d30: WindowFacts | null): readonly JoinedModel[] => {
+  const joined = new Map<string | number, JoinedModel>();
+  // A replacement mark is not an id. Each replacement has its own key.
+  d7?.models.forEach(({ model, in: input, out }, i) => {
+    joined.set(model === names.unknownModel ? i : model, { model, seven: input + out, thirty: null });
+  });
+  d30?.models.forEach(({ model, in: input, out }, i) => {
+    const key = model === names.unknownModel ? names.maxModels + i : model;
+    joined.set(key, { model, seven: joined.get(key)?.seven ?? null, thirty: input + out });
+  });
+  return [...joined.values()].slice(0, names.maxJoinedModels);
+};
+
+const modelSelection = (rows: readonly JoinedModel[], keep: number): readonly JoinedModel[] => {
+  if (keep >= rows.length) return rows;
+  // Rank by size for the cut. Use the original order for display.
+  const byUse = [...rows].sort((a, b) => (b.seven ?? 0) - (a.seven ?? 0));
+  const selected = new Set(byUse.slice(0, keep));
+  return rows.filter((row) => selected.has(row));
+};
+
+const modelLines = ({ d7, d30 }: UsageFacts, width: number, budget: number): readonly OutLine[] => {
+  const rows = joinedModels(d7, d30);
+  // The two counts can describe the same models. The larger count avoids adding both counts.
+  const unlisted = BigInt(Math.max(d7?.modelsOther ?? 0, d30?.modelsOther ?? 0));
+  const allFit = unlisted === 0n && rows.length + 2 <= budget;
+  const shown = modelSelection(rows, allFit ? rows.length : Math.max(0, budget - 3));
+  const counts = (seven: number | null, thirty: number | null) => [tokensOf(seven, d7), tokensOf(thirty, d30)] as const;
+  const total = counts(d7 === null ? null : d7.in + d7.out, d30 === null ? null : d30.in + d30.out);
+  const values = shown.map(({ model, seven, thirty }) => ({ model, counts: counts(seven, thirty) }));
+  const title = ['Model', '7d', '30d'];
+  const sevenWidth = Math.max(2, total[0].length, ...values.map((row) => row.counts[0].length));
+  const thirtyWidth = Math.max(3, total[1].length, ...values.map((row) => row.counts[1].length));
+  const modelWidth = Math.min(names.modelChars, width - sevenWidth - thirtyWidth - 4);
+  const table = tableLines(title, [...values.map((row) => [displayLine(row.model, modelWidth), ...row.counts]), ['Total', ...total]]);
+  const more = unlisted + BigInt(rows.length - shown.length);
+  return [
+    ...(shown.length === 0 ? table.slice(1) : table),
+    ...(more > 0n ? [{ level: 'text' as const, text: `${more} more models` }] : []),
+  ];
+};
+
+const textLine = (text: string): OutLine => ({ level: 'text', text });
+
+const renderUsage = (view: UsageView, width: number, now: number): readonly OutLine[] => {
+  if (view.faultLine !== null) return [textLine(displayLine(view.faultLine, width))];
+  const { facts } = view;
+  const fixed = [...collectLines(facts.collect, width, now), ...limitLines(facts, width, now), ...highlights(facts, width)];
+  const cache = cacheLines(facts.cache);
+  const budget = names.lineCap - fixed.length;
+  const models = modelLines(facts, width, budget - cache.length);
+  const shown = [...fixed.map(textLine), ...models, ...cache.slice(0, Math.max(0, budget - models.length)).map(textLine)];
+  return shown.map((line) => ({ ...line, text: displayLine(line.text, width) }));
+};
+
+export const usageLines = (read: UsageRead, width: number, now: Date): readonly OutLine[] =>
+  renderUsage(usageViewOf(read), width, now.getTime());
+
+export const runUsage = async (deps: Deps, call: UsageCall): Promise<CliResult<CommandOutput>> => {
+  const view = usageViewOf(await readUsage(deps, call));
+  return ok({
+    lines: renderUsage(view, maxDisplayWidth, deps.now().getTime()),
+    json: { schema: schemaIds.usage, ...view.facts },
+    warnings: [], failed: view.faultLine !== null, width: maxDisplayWidth,
+  });
+};
