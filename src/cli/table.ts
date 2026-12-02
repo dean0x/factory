@@ -592,12 +592,18 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.board,
     summary: boardWords.summary,
-    usage: `${commandText(commands.board)} [${flagText(flags.home)} DIR] [${flagText(flags.width)} N]`,
+    usage: `${commandText(commands.board)} [${flagText(flags.home)} DIR] [${flagText(flags.width)} N] ` +
+      `[${flagText(flags.tokenmeter)} PROGRAM] [${flagText(flags.usageDataDir)} DIR]`,
     options: {
       [flags.home]: foundHomeOption,
       [flags.width]: { type: 'string', placeholder: 'N', description: boardWords.widthDescription },
+      [flags.tokenmeter]: { type: 'string', placeholder: 'PROGRAM', description: `${usageNames.program} or an absolute program path.` },
+      [flags.usageDataDir]: { type: 'string', placeholder: 'DIR', description: 'An absolute usage data folder path.' },
     },
-    run: (given, deps) => runBoard(deps, { home: given.string(flags.home), width: given.string(flags.width), json: given.bool(flags.json) }, registry, boardWorkItems(registry)),
+    run: (given, deps) => runBoard(deps, {
+      home: given.string(flags.home), width: given.string(flags.width), json: given.bool(flags.json),
+      tokenmeter: given.string(flags.tokenmeter), usageDataDir: given.string(flags.usageDataDir),
+    }, registry, boardWorkItems(registry)),
   },
   {
     name: commands.upgrade,
