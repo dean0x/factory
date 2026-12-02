@@ -1,15 +1,45 @@
 import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import { files } from '../../src/names.js';
+import { GROUP_OUTPUT_TOO_LARGE } from '../../src/core/node-deps.js';
+import { ok } from '../../src/core/result.js';
+import { files, usageNames, usageOptionHints } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { BOARD_HOME, BOARD_TIME, boardCommand, boardFixture } from '../helpers/board-fixture.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
-import { createFakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, missingProgram, withFsWatch, type RunHandler } from '../helpers/fake-deps.js';
 import { captureSink } from '../helpers/sink.js';
+import { tokenmeterAnswer, tokenmeterError, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
 
 const boardPath = join(layoutOf(BOARD_HOME).stateDir, files.board);
+const meterProgram = '/Users/example/Local Tools/tokenmeter';
+const meterDataDir = '/Users/example/usage data; next';
+const meterArgs = ['--tokenmeter', meterProgram, '--usage-data-dir', meterDataDir] as const;
+const { collect, rolling } = tokenmeterAnswer.data;
+const quota = { pct: 25, at: collect.at, resetsAt: collect.at + 3_600_000 };
+const expectWindow = (window: typeof rolling.d7) => ({
+  complete: true, in: window.total.in, out: window.total.out, models: window.models, modelsOther: 3,
+  skippedModels: 0, skippedProviders: 0,
+});
+const usage = {
+  state: 'ok', reason: null,
+  collect: { at: collect.at, state: 'ok', progressPct: 100 },
+  limits: [
+    { id: 'claude', fiveHour: quota, sevenDay: { ...quota, pct: 42 } },
+    { id: 'codex', fiveHour: quota, sevenDay: { ...quota, pct: 81 } },
+  ],
+  noLimit: ['cursor', 'kimi'], skippedProviders: 0,
+  d7: expectWindow(rolling.d7), d30: expectWindow(rolling.d30),
+  cache: { claude: { hitRate: 0.75 }, codex: { hitRate: 0.5 } },
+};
+const meterFixture = async () => {
+  const deps = await boardFixture({ program: meterProgram });
+  deps.seed(meterProgram, '');
+  deps.modes.set(meterProgram, 0o755);
+  return deps;
+};
 
 const expected = {
   schema: 'factory.board/v1', home: BOARD_HOME,
@@ -35,6 +65,7 @@ const expected = {
     ],
     power: { source: 'ac', percent: 64 },
   },
+  usage,
   faults: [],
 };
 
@@ -49,6 +80,92 @@ describe('board', () => {
     expect(deps.calls.some((call) => call.command === 'git')).toBe(false);
   });
 
+  it('puts the standalone usage panel last and keeps its facts without the schema', async () => {
+    const deps = await boardFixture();
+    const text = captureSink();
+    const json = captureSink();
+    expect(await runCli(['status', '--usage'], deps, text)).toBe(0);
+    expect(await runCli(['status', '--usage', '--json'], deps, json)).toBe(0);
+    expect(JSON.parse(json.out.join(''))).toEqual({ schema: 'factory.usage/v1', ...usage });
+
+    const board = await boardCommand(deps, ['board', '--width', '120']);
+    expect(board.stdout.split('\n\nUsage\n')).toEqual([expect.stringContaining('\n\nMachine\n'), text.out.join('')]);
+    expect((await boardCommand(deps, ['board', '--json'])).json).toHaveProperty('usage', usage);
+  });
+
+  it.each([
+    ['not_installed', () => missingProgram('tokenmeter')],
+    ['not_collected', () => ok(tokenmeterRun(() => tokenmeterError, 1))],
+  ] as const)('shows %s without a board fault', async (state, run) => {
+    const deps = await boardFixture({ run });
+    const result = await boardCommand(deps, ['board', '--json']);
+    expect(result).toMatchObject({ code: 0, stderr: '' });
+    expect(result.json).toEqual({ ...expected, usage: {
+      state, reason: state, collect: null, limits: null, noLimit: null,
+      skippedProviders: null, d7: null, d30: null, cache: null,
+    } });
+    const text = await boardCommand(deps, ['board']);
+    expect(text.stdout.split('\n\nUsage\n')[1]).toBe(`${usageNames.errorLines[state]}\n`);
+  });
+
+  const meterFaults: ReadonlyArray<readonly [string, RunHandler, string]> = [
+    ['invalid JSON', () => ok({ ...tokenmeterRun(), stdout: 'unused child answer' }), usageNames.faultLines.bad_answer],
+    ['excess output', () => failure(`cannot run tokenmeter: ${GROUP_OUTPUT_TOO_LARGE}`), usageNames.faultLines.too_large],
+    ['an unreadable store', () => ok(tokenmeterRun(() => ({ ...tokenmeterError, error: { ...tokenmeterError.error, code: 'store_corrupt' } }), 1)), usageNames.errorLines.store_corrupt],
+    ['a runner exception', () => { throw new Error('unused runner error'); }, usageNames.faultLines.cannot_run],
+  ];
+  it.each(meterFaults)('keeps the other five sections when usage has %s', async (_case, run, error) => {
+    const deps = await boardFixture({ run });
+    const result = await boardCommand(deps, ['board', '--json']);
+    expect(result).toMatchObject({ code: 0, stderr: '' });
+    expect(result.json).toEqual({ ...expected, usage: null, faults: [{ section: 'usage', error }] });
+    const text = await boardCommand(deps, ['board']);
+    expect(text.stdout.split('\n\nUsage\n')[1]).toBe(`Cannot read this section: ${error}\n`);
+  });
+
+  it('fits usage at width 40 and fills at most ten marks in a bar', async () => {
+    const deps = await boardFixture({ run: () => ok(tokenmeterRun((answer) => ({ ...answer, data: {
+      ...answer.data,
+      limits: answer.data.limits.map((limit) => limit.id === 'claude' && limit.seven_day !== undefined
+        ? { ...limit, seven_day: { ...limit.seven_day, pct: 1e6 } } : limit),
+    } }))) });
+    const text = await boardCommand(deps, ['board', '--width', '40']);
+    expect(text).toMatchObject({ code: 0, stderr: '' });
+    expect(text.stdout.split('\n\nUsage\n')[1]).toEqual(expect.stringContaining('Claude 5h 25% reset\n  7d [##########] 1000000% reset\n'));
+    expect(text.stdout.split('\n').every((line) => line.length <= 40)).toBe(true);
+    const result = await boardCommand(deps, ['board', '--json']);
+    expect(result.json).toEqual({ ...expected, usage: { ...usage, limits: [
+      { ...usage.limits[0], sevenDay: { ...quota, pct: 1e6 } }, usage.limits[1],
+    ] } });
+  });
+
+  it('starts an absolute executable once and does not access the data folder', async () => {
+    const deps = await meterFixture();
+    const fs = vi.fn();
+    const result = await boardCommand(withFsWatch(deps, fs), ['board', '--json', ...meterArgs]);
+    expect(result).toMatchObject({ code: 0, json: expected, stderr: '' });
+    expect(deps.calls.filter(({ command }) => command === meterProgram)).toEqual([{
+      command: meterProgram, args: ['status', '--data-dir', meterDataDir], cwd: '/', timeoutMs: 3000, input: '', inheritEnv: false,
+      processGroup: true, signal: expect.any(AbortSignal),
+    }]);
+    expect(fs.mock.calls.filter(([, path]) => path === meterProgram || path === meterDataDir)).toEqual([['statInfo', meterProgram]]);
+  });
+
+  it.each([
+    ['a relative program path', ['--tokenmeter', 'tools/tokenmeter', '--usage-data-dir', meterDataDir], usageOptionHints.program],
+    ['a different bare program', ['--tokenmeter', 'other-tool', '--usage-data-dir', meterDataDir], usageOptionHints.program],
+    ['a relative data folder', ['--tokenmeter', meterProgram, '--usage-data-dir', 'usage/data'], usageOptionHints.dataDir],
+  ] as const)('refuses %s before any board read or program call', async (_case, args, hint) => {
+    const deps = await meterFixture();
+    const fs = vi.fn();
+    const result = await boardCommand(withFsWatch(deps, fs), ['board', ...args]);
+    expect(result).toMatchObject({ code: 2, stdout: '' });
+    expect(result.stderr).toContain('Invalid usage option.');
+    expect(result.stderr).toContain(hint);
+    expect(fs).not.toHaveBeenCalled();
+    expect(deps.calls).toEqual([]);
+  });
+
   it('keeps the readable sections when the board file is broken', async () => {
     const deps = await boardFixture();
     deps.seed(boardPath, '{');
@@ -61,7 +178,7 @@ describe('board', () => {
     ]);
   });
 
-  it.each(['requests', 'workers', 'board', 'machine', 'power', 'all'] as const)('limits a slow %s read to its own sections', async (source) => {
+  it.each(['requests', 'workers', 'board', 'machine', 'power', 'usage', 'all'] as const)('limits a slow %s read to its own sections', async (source) => {
     const deps = await boardFixture();
     const waits: { readonly ms: number; readonly signal: AbortSignal | undefined; readonly expire: () => void }[] = [];
     deps.sleep = (ms, signal?: AbortSignal) => new Promise<void>((resolve) => {
@@ -69,8 +186,15 @@ describe('board', () => {
       signal?.addEventListener('abort', () => resolve(), { once: true });
     });
     const run = deps.run;
-    const slowPrograms: Readonly<Record<string, string | undefined>> = { workers: 'tmux', machine: 'df', power: 'pmset' };
-    deps.run = (command, args, options) => source === 'all' || command === slowPrograms[source] ? new Promise(() => {}) : run(command, args, options);
+    const stopped = vi.fn();
+    const slowPrograms: Readonly<Record<string, string | undefined>> = { workers: 'tmux', machine: 'df', power: 'pmset', usage: 'tokenmeter' };
+    deps.run = (command, args, options) => {
+      if (source !== 'all' && command !== slowPrograms[source]) return run(command, args, options);
+      if (command === 'tokenmeter' && options?.processGroup === true) {
+        options.signal?.addEventListener('abort', stopped, { once: true });
+      }
+      return new Promise(() => {});
+    };
     const lstat = deps.fs.lstat;
     const slowPaths: Readonly<Record<string, string | undefined>> = { requests: join(layoutOf(BOARD_HOME).stateDir, files.waiting), board: boardPath };
     deps.fs.lstat = (path) => path === slowPaths[source] || (source === 'all' && Object.values(slowPaths).includes(path))
@@ -85,7 +209,7 @@ describe('board', () => {
     const result = await pending;
     const sections: Readonly<Record<string, readonly string[]>> = {
       requests: ['requests'], workers: ['workers'], board: ['workers', 'items', 'queue'], machine: ['machine'], power: ['machine'],
-      all: ['requests', 'workers', 'items', 'queue', 'machine'],
+      usage: ['usage'], all: ['requests', 'workers', 'items', 'queue', 'machine', 'usage'],
     };
     const hidden = sections[source] ?? [];
     expect(result.code).toBe(source === 'all' ? 1 : 0);
@@ -94,8 +218,9 @@ describe('board', () => {
       ...Object.fromEntries(hidden.map((section) => [section, null])),
       faults: hidden.map((section) => ({ section, error: 'Section read timed out.' })),
     });
-    expect(waits).toHaveLength(5);
+    expect(waits).toHaveLength(6);
     expect(waits.every((wait) => wait.ms === 3000 && wait.signal?.aborted)).toBe(true);
+    expect(stopped).toHaveBeenCalledTimes(hidden.includes('usage') ? 1 : 0);
   });
 
   it('caps each process call below the shortest pane time limit and cancels the deadline waits', async () => {
@@ -109,8 +234,14 @@ describe('board', () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('\n\nMachine\n');
     expect(deps.calls).toContainEqual(expect.objectContaining({ command: 'tmux', timeoutMs: 3000 }));
+    expect(deps.calls.filter(({ command }) => command === 'tokenmeter')).toEqual([
+      {
+        command: 'tokenmeter', args: ['status'], timeoutMs: 3000, input: '', cwd: '/', inheritEnv: false,
+        processGroup: true, signal: expect.any(AbortSignal),
+      },
+    ]);
     expect(deps.calls.every((call) => call.timeoutMs !== undefined && call.timeoutMs <= 3000)).toBe(true);
-    expect(signals).toHaveLength(5);
+    expect(signals).toHaveLength(6);
     expect(signals.every((signal) => signal?.aborted)).toBe(true);
   });
 

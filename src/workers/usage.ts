@@ -1,0 +1,168 @@
+import { isAbsolute } from 'node:path';
+import { z } from 'zod';
+import { usageError, type CliResult } from '../cli/errors.js';
+import type { Deps, RunOutput } from '../core/deps.js';
+import { GROUP_OUTPUT_TOO_LARGE, GROUP_STOP_SIGNAL, OUTPUT_TOO_LARGE, RUN_NOT_FOUND, TIME_LIMIT_SIGNAL } from '../core/node-deps.js';
+import { absoluteEnv } from '../core/private-file.js';
+import { ok } from '../core/result.js';
+import { env, usageNames as names, usageOptionHints } from '../names.js';
+import { parseJsonText } from '../state/load.js';
+
+export interface UsageCall {
+  readonly program: string;
+  readonly argv: readonly string[];
+}
+
+const absolutePath = (value: string): boolean => isAbsolute(value) && !value.includes('\0');
+
+export const usageCallOf = (program: string = names.program, dataDir?: string): CliResult<UsageCall> => {
+  if (program !== names.program && !absolutePath(program)) return usageError(names.invalidOption, usageOptionHints.program);
+  if (dataDir !== undefined && !absolutePath(dataDir)) return usageError(names.invalidOption, usageOptionHints.dataDir);
+  return ok({ program, argv: dataDir === undefined ? names.args : [...names.args, names.dataDirFlag, dataDir] });
+};
+
+export type UsageProviderId = keyof typeof names.providerLabels;
+type TokenmeterCode = keyof typeof names.errorLines;
+type UsageFaultState = keyof typeof names.faultLines | TokenmeterCode;
+
+const wholeMatch = (pattern: RegExp, value: string): boolean => pattern.exec(value)?.[0] === value;
+const boundedList = <T extends z.ZodType>(row: T, cap: number) =>
+  z.custom<unknown[]>((value) => Array.isArray(value) && value.length <= cap).pipe(z.array(row));
+const unique = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
+const providerId = (value: string): value is UsageProviderId => Object.hasOwn(names.providerLabels, value);
+const hasKnownProvider = <T extends { id: string }>(row: T): row is T & { id: UsageProviderId } => providerId(row.id);
+const knownProviders = <T extends { id: string }>(rows: readonly T[]) => {
+  const known = rows.filter(hasKnownProvider);
+  return { rows: known, skippedProviders: rows.length - known.length };
+};
+
+const count = z.number().int().nonnegative();
+const tokens = z.number().min(0).max(names.maxTokens);
+const pct = z.number().min(0).max(names.maxPct);
+const totals = z.object({ in: tokens, out: tokens });
+const collect = z.object({ at: count, state: z.enum(names.collectStates), progress_pct: pct });
+const model = totals.extend({ model: z.string() });
+const provider = totals.extend({ id: z.string(), cache_hit_rate: z.number().min(0).max(1).nullable() });
+const models = boundedList(model, names.maxModels).refine((rows) => unique(rows.map((row) => row.model)));
+const providers = boundedList(provider, names.maxProviders).refine((rows) => unique(rows.map((row) => row.id)));
+const window = z.object({ complete: z.boolean(), total: totals, models, providers, models_other: z.object({ count }) })
+  .transform(({ models, providers, ...facts }) => {
+    const known = knownProviders(providers);
+    const checked = models.map((row) => wholeMatch(names.modelId, row.model) ? row : { ...row, model: names.unknownModel });
+    return {
+      ...facts,
+      models: checked,
+      providers: known.rows,
+      skippedModels: checked.filter((row) => row.model === names.unknownModel).length,
+      skippedProviders: known.skippedProviders,
+    };
+  });
+const rolling = z.object({ d7: window, d30: window });
+const quota = z.object({ pct, resets_at: count, at: count }).nullable();
+const limit = z.discriminatedUnion('has_limit', [
+  z.object({ id: z.string(), has_limit: z.literal(true), five_hour: quota, seven_day: quota }),
+  z.object({ id: z.string(), has_limit: z.literal(false) }),
+]);
+const limits = boundedList(limit, names.maxProviders).refine((rows) => unique(rows.map((row) => row.id))).transform(knownProviders);
+const rollingError = z.enum(names.rollingErrors);
+const unchecked = z.unknown().optional();
+const body = z.object({ collect: unchecked, rolling: unchecked, limits: unchecked, rolling_error: unchecked });
+const errorBody = z.object({ code: z.custom<TokenmeterCode>((value) => typeof value === 'string' && Object.hasOwn(names.errorLines, value)) });
+const envelope = z.object({ schema: z.literal(names.schema), ok: z.boolean(), data: unchecked, error: unchecked });
+
+export type UsageWindow = z.output<typeof window>;
+export type UsageQuota = z.output<typeof quota>;
+export type UsageRead =
+  | {
+    readonly state: typeof names.ok;
+    readonly collect: z.output<typeof collect>;
+    readonly rolling: z.output<typeof rolling> | null;
+    readonly rollingError: z.output<typeof rollingError> | null;
+    readonly limits: z.output<typeof limits> | null;
+  }
+  | { readonly state: UsageFaultState; readonly reason: UsageFaultState; readonly line: string };
+
+const lines = { ...names.errorLines, ...names.faultLines };
+const fault = (state: UsageFaultState, line: string = lines[state]): UsageRead => ({ state, reason: state, line });
+const BAD_ANSWER = fault('bad_answer');
+
+const parseBody = (value: unknown): UsageRead => {
+  const parsed = body.safeParse(value);
+  if (!parsed.success) return BAD_ANSWER;
+  const data = parsed.data;
+  if (data.rolling === undefined || data.limits === undefined) return fault('too_old');
+  const collected = collect.safeParse(data.collect);
+  if (!collected.success) return BAD_ANSWER;
+  const issue = rollingError.safeParse(data.rolling_error);
+  if (data.rolling === null && !issue.success) return BAD_ANSWER;
+  const rolls = rolling.safeParse(data.rolling);
+  const caps = limits.safeParse(data.limits);
+  return {
+    state: names.ok,
+    collect: collected.data,
+    rolling: rolls.success ? rolls.data : null,
+    rollingError: data.rolling === null && issue.success ? issue.data : null,
+    limits: caps.success ? caps.data : null,
+  };
+};
+
+/** Keep only checked status values. Never keep the child's hint or standard error. */
+export const parseUsageAnswer = ({ stdout, exitCode }: RunOutput): UsageRead => {
+  const json = parseJsonText(stdout);
+  const parsed = envelope.safeParse(json.ok ? json.value : undefined);
+  if (!parsed.success) {
+    if (Number.isSafeInteger(exitCode) && exitCode > 2) return fault('cannot_run', names.cannotRunLine(`exit ${exitCode}`));
+    return BAD_ANSWER;
+  }
+  if (parsed.data.ok) return exitCode === 0 ? parseBody(parsed.data.data) : BAD_ANSWER;
+  if (exitCode !== 1 && exitCode !== 2) return BAD_ANSWER;
+  const error = errorBody.safeParse(parsed.data.error);
+  return error.success ? fault(error.data.code) : BAD_ANSWER;
+};
+
+const runnerFault = (program: string, message: string): UsageRead => {
+  const prefix = `cannot run ${program}: `;
+  const code = message.startsWith(prefix) ? message.slice(prefix.length) : '';
+  switch (code) {
+    case RUN_NOT_FOUND: return fault('not_installed');
+    case GROUP_OUTPUT_TOO_LARGE:
+    case OUTPUT_TOO_LARGE: return fault('too_large');
+    case TIME_LIMIT_SIGNAL:
+    case GROUP_STOP_SIGNAL: return fault('timed_out');
+    default: return wholeMatch(names.runnerCode, code) ? fault('cannot_run', names.cannotRunLine(code)) : fault('cannot_run');
+  }
+};
+
+const isExecutable = async (deps: Deps, path: string): Promise<boolean> => {
+  try {
+    const stat = await deps.fs.statInfo(path);
+    return stat.ok && stat.value?.kind === 'file' && (stat.value.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+};
+
+const usageFolder = async (deps: Deps): Promise<string> => {
+  const home = absoluteEnv(deps.env, env.userHome);
+  if (home === undefined) return '/';
+  const folder = await deps.fs.stat(home);
+  return folder.ok && folder.value === 'dir' ? home : '/';
+};
+
+/** Run the status call once, with no shell. */
+export const readUsage = async (deps: Deps, call: UsageCall, signal?: AbortSignal): Promise<UsageRead> => {
+  if (call.program !== names.program && !(await isExecutable(deps, call.program))) return fault('not_installed');
+  try {
+    const cwd = await usageFolder(deps);
+    const run = await deps.run(call.program, call.argv, {
+      cwd,
+      timeoutMs: names.callTimeoutMs,
+      input: '',
+      processGroup: true,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    return run.ok ? parseUsageAnswer(run.value) : runnerFault(call.program, run.error.message);
+  } catch {
+    return fault('cannot_run');
+  }
+};

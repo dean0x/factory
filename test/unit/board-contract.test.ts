@@ -2,7 +2,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { displayLine } from '../../src/cli/output.js';
+import { runCli } from '../../src/cli/run.js';
+import { usageLines } from '../../src/commands/usage.js';
+import { maxDisplayWidth } from '../../src/names.js';
+import { parseUsageAnswer } from '../../src/workers/usage.js';
 import { BOARD_HOME, boardCommand, boardFixture } from '../helpers/board-fixture.js';
+import { captureSink } from '../helpers/sink.js';
+import { tokenmeterRun } from '../helpers/tokenmeter-fake.js';
 
 const docOf = (value: unknown): Readonly<Record<string, unknown>> => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a JSON document');
@@ -38,8 +44,12 @@ describe('board section contracts', () => {
     const queue = await boardCommand(deps, ['queue', 'show', '--json']);
     const workers = await boardCommand(deps, ['worker', 'list', '--json']);
     const machine = await boardCommand(deps, ['machine', '--json']);
-    expect([board.code, requests.code, queue.code, workers.code, machine.code]).toEqual([0, 0, 0, 0, 0]);
+    const usage = captureSink();
+    const usageCode = await runCli(['status', '--usage', '--json'], deps, usage);
+    expect([board.code, requests.code, queue.code, workers.code, machine.code, usageCode]).toEqual([0, 0, 0, 0, 0, 0]);
     const { schema: _schema, home: _home, ...machineFacts } = docOf(machine.json);
+    const { schema: usageSchema, ...usageFacts } = docOf(JSON.parse(usage.out.join('')));
+    expect(usageSchema).toBe('factory.usage/v1');
     expect(board.json).toMatchObject({
       schema: 'factory.board/v1', home: BOARD_HOME,
       faults: [],
@@ -49,6 +59,7 @@ describe('board section contracts', () => {
     expect(boardFacts['queue']).toEqual(docOf(queue.json)['rows']);
     expect(boardFacts['workers']).toEqual(docOf(workers.json)['workers']);
     expect(boardFacts['machine']).toEqual(machineFacts);
+    expect(boardFacts['usage']).toEqual(usageFacts);
   });
 
   it.each([40, 100, 120])('uses exactly the section command text at width %s', async (width) => {
@@ -60,8 +71,15 @@ describe('board section contracts', () => {
     const queue = await boardCommand(deps, ['queue', 'show']);
     const machine = await boardCommand(deps, ['machine']);
     expect([board.code, requests.code, workers.code, items.code, queue.code, machine.code]).toEqual([0, 0, 0, 0, 0, 0]);
+    const usage = usageLines(parseUsageAnswer(tokenmeterRun()), width, deps.now()).map(({ text }) => text).join('\n');
+    if (width === maxDisplayWidth) {
+      const sink = captureSink();
+      expect(await runCli(['status', '--usage'], deps, sink)).toBe(0);
+      expect(sink.out.join('')).toBe(`${usage}\n`);
+    }
     const sections = [
       ['Requests', requests.stdout], ['Workers', workers.stdout], ['Board', items.stdout], ['Queue', queue.stdout], ['Machine', machine.stdout],
+      ['Usage', usage],
     ] as const;
     const expected = sections.map(([heading, stdout]) => `${heading}\n${stdout.trimEnd().split('\n').map((line) => displayLine(line, width)).join('\n')}`).join('\n\n');
     expect(board.stdout).toBe(`${expected}\n`);

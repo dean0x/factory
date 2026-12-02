@@ -41,6 +41,7 @@ Accept the marketplace with `y`, then select the install scope. Set the `command
 Run `/board` to open the pane. By default, the mod opens no pane until you ask.
 The mod comes from this repo, not from the npm package.
 See [the mod guide](plugins/factory-board/README.md) for the options and update steps.
+For the Usage widget and its data source, see the [desktop guide](plugins/factory-board/DESKTOP.md).
 
 ## Commands
 
@@ -52,6 +53,7 @@ See [the mod guide](plugins/factory-board/README.md) for the options and update 
 | `factory restart ID` | Stop one worker and start it again with its session id. The other workers keep their panes. See "Shut down, restart and reboot". |
 | `factory reboot` | Stop every worker and start each recorded worker again with its session id. Outside the session it also ends the session and starts it again. See "Shut down, restart and reboot". |
 | `factory status` | List each worker with its state, its work item and its idle state. It writes only the report file. See "Show the status". |
+| `factory status --usage [--tokenmeter PROGRAM] [--usage-data-dir DIR] [--json]` | Show subscription limits, token counts for the last 7 and 30 days, and 7-day cache hit rates. It needs no factory folder and writes no file. See [Show token usage](#show-token-usage). |
 | `factory report [--since CURSOR]` | Show the report of this node: a verdict line, then one row for each child node. `--json` prints the whole report. It writes only the report file. `--since` is not available yet. See "Show the report". |
 | `factory dismiss ID` | End a worker and free its work copy, when its work is pushed. It is a dry run until `--yes`. `factory dismiss --idle` lists the idle workers that have no open work, and you pick which to dismiss. `factory dismiss ID --closed` is the one free that the coordinator runs in its own session. Add `--ask-owner` to open a request instead. See "Dismiss a worker". |
 | `factory worker new ID --project PROJECT [--assignment FILE]` | Make a worker: a work copy of the project on the new branch `worker/ID`, and a pane in the window `workers` that runs the worker. It asks before it writes the hook settings of the work copy; `--yes` agrees. `--assignment` copies a task file to the assignment folder of the worker. See "Make a worker" and "Give work to a worker". |
@@ -80,7 +82,7 @@ See [the mod guide](plugins/factory-board/README.md) for the options and update 
 | `factory guard confirm` | Show the exact owner prefix and ask for consent to record it for this folder. Run it in a terminal window outside factory and Claude Code sessions. See "Guards". |
 | `factory doctor` | Run 33 checks. See "Doctor". |
 | `factory machine` | Judge the free memory, the free disk space and the load of this machine against the `limits` of `factory.yaml`. See "Machine". |
-| `factory board [--home DIR] [--width N] [--json]` | Show requests, workers, open items, the queue and machine facts. Text width is 40 to 120 characters, with 120 as the default. `--json` prints `factory.board/v1` and ignores width. A section that cannot be read is `null`, with its reason in `faults`. Other sections remain visible. It changes nothing. |
+| `factory board [--home DIR] [--width N] [--tokenmeter PROGRAM] [--usage-data-dir DIR] [--json]` | Show requests, workers, open items, the queue, machine facts and Usage, in that order. Text width is 40 to 120 characters. The default is 120. `--json` prints `factory.board/v1` and ignores width. A section that cannot be read is `null`, with its reason in `faults`. Other sections remain visible. If tokenmeter or its data is absent, Usage gives a note, not a fault. It changes nothing. |
 | `factory lock run [--priority] -- COMMAND [ARG]...` | Run one heavy command, such as a full test run, after the other heavy runs of this user have ended. The double dash is required. See "Run a heavy command". |
 | `factory check PR [--head SHA] [--project ID]` | Check one pull request and its board item. `READY` gives no approval. See [Check a pull request](#check-a-pull-request). |
 | `factory pr merge PR --head SHA [--admin] [--project ID]` | Merge at the full head SHA and record the merge on the board. See [Merge a pull request](#merge-a-pull-request). |
@@ -531,6 +533,20 @@ The work item comes from the local board (see "Use the local board"). A worker g
 The text, the `--json` object and the exit code of `status` do not depend on the report file, with one case: a link at the report file, at its folder or at `.factory/` gives exit code 4. Any other fault of the write gives one warning, `the report file was not written: REASON`, and the exit code stays as it is. A board that cannot be read gives that warning too. A node with no `.factory/` folder gets no file.
 
 `status --json` prints the object `factory.status/v1` with the keys `schema`, `home`, `running`, `workers` and `invalid`. Each worker holds `id`, `project`, `pane`, `dead`, `state`, `contextPct`, `mark`, `workItem`, `idle` and the eleven keys of the worker row (see "List the workers"). `state` is `stopped` for a worker with no live pane, and `sessionState` keeps the raw state of the last hook event. `workItem` holds the evidence of the board and nothing else: `state` (`known` or `unknown`) and, for a known work item, `item`, `closed`, `parked` and `mergedPrHeads`. The eleven keys of the worker row are `itemId`, `itemTitle`, `itemStatus`, `stage`, `stageAt`, `parkedCount`, `paneLive`, `sessionState`, `activityAt`, `stalled` and `hold`. Their null rules, their word sets and the rule of `stalled` are the same as in "List the workers". The title, the stage and the stage time of the item are in the worker row only. They are display data and never proof, so no check of factory reads them.
+
+### Show token usage
+
+```sh
+factory status --usage
+factory status --usage --json
+factory status --usage --tokenmeter /Users/example/bin/tokenmeter --usage-data-dir /Users/example/usage-data
+```
+
+Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer. Set your own collect schedule. Factory never runs `tokenmeter collect`. It runs `tokenmeter status` to read the last result. It takes no lock and loads no factory config.
+
+Both `factory status --usage` and `factory board` take the two usage options. The program defaults to `tokenmeter` on `PATH`. If you supply a path, use an absolute path to a regular file with an execute bit. Do not add arguments. Use an absolute path for a custom data folder. If you omit `--usage-data-dir`, tokenmeter uses its default. Do not use `--home` with `status --usage`.
+
+The panel shows reported five-hour and seven-day limits, rolling token totals and tokens by model for 7 and 30 days. It also shows 7-day cache hit rates for Claude and Codex. `--json` prints `factory.usage/v1`. Status exits 0 for an accepted answer, 1 when there is no usable answer, and 2 for invalid options. For the marks and the result states, see [the usage panel design](docs/design.md#411-sessions-in-tmux-workers-view-and-the-lifecycle).
 
 ### Show the report
 

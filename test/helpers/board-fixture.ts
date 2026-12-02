@@ -1,19 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runCli } from '../../src/cli/run.js';
+import { ok } from '../../src/core/result.js';
 import { files } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { boardText, itemRecord } from './board-node.js';
-import { createFakeDeps, exited, missingProgram, registerRoot, type FakeDeps } from './fake-deps.js';
+import { createFakeDeps, exited, missingProgram, registerRoot, type FakeDeps, type RunHandler } from './fake-deps.js';
 import { sampleConfigWithBoard, seedConfig } from './sample-config.js';
 import { captureSink } from './sink.js';
+import { tokenmeterRun } from './tokenmeter-fake.js';
 
-export const BOARD_HOME = '/w/demo';
+export const BOARD_HOME = '/Users/example/demo';
 export const BOARD_TIME = '2030-01-02T03:04:05.678Z';
 
 /** One home for the board command and its section contracts. No real process runs. */
-export const boardFixture = async (): Promise<FakeDeps> => {
+export const boardFixture = async (meter: { readonly program?: string; readonly run?: RunHandler } = {}): Promise<FakeDeps> => {
   const fixture = (name: string): string => readFileSync(join(__dirname, '..', 'fixtures', 'machine', 'macos', name), 'utf8');
   const answers: Readonly<Record<string, string>> = {
     memory_pressure: fixture('memory_pressure.txt'),
@@ -25,6 +27,7 @@ export const boardFixture = async (): Promise<FakeDeps> => {
     os: 'darwin',
     env: { XDG_STATE_HOME: '/state' },
     run: (call) => {
+      if (call.command === (meter.program ?? 'tokenmeter')) return meter.run?.(call) ?? ok(tokenmeterRun());
       if (call.command === 'tmux') return exited(1);
       if (call.command === 'sysctl') return exited(0, fixture(call.args.includes('vm.loadavg') ? 'sysctl-loadavg.txt' : 'sysctl-ncpu.txt'));
       const answer = answers[call.command];

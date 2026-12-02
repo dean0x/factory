@@ -5,23 +5,27 @@ import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { boardDocKeys, boardWords, capitalize, commands, flags, flagText, maxDisplayWidth, schemaIds } from '../names.js';
+import { boardDocKeys, boardWords, capitalize, commands, flags, flagText, maxDisplayWidth, schemaIds, usageNames } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { gatherMachine } from '../workers/machine.js';
 import { readPower } from '../workers/power.js';
 import { readStatus } from '../workers/status-read.js';
+import { readUsage, usageCallOf } from '../workers/usage.js';
 import type { WorkItemPort } from '../workers/work-items.js';
 import { openBoard, type OpenBoard } from './board-open.js';
 import { epicOf } from './item.js';
 import { machineFactsOf, machineOutput } from './machine.js';
 import { queueRowsJsonOf } from './queue.js';
 import { requestRowsOf } from './request.js';
+import { usageFactsOf, usageLines } from './usage.js';
 import { workerListView, workerRowsOf } from './worker-list.js';
 
 export interface BoardOptions {
   readonly home: string | undefined;
   readonly width: string | undefined;
   readonly json: boolean;
+  readonly tokenmeter: string | undefined;
+  readonly usageDataDir: string | undefined;
 }
 
 type SectionName = keyof typeof boardWords.headings;
@@ -57,7 +61,7 @@ const readItems = async (board: OpenBoard) => {
 };
 
 /** A section and all its process calls share one deadline. Cancel its timer on every exit. */
-const readInTime = async <T>(deps: Deps, read: (timed: Deps) => Promise<CliResult<T>>): Promise<CliResult<T>> => {
+const readInTime = async <T>(deps: Deps, read: (timed: Deps, signal: AbortSignal) => Promise<CliResult<T>>): Promise<CliResult<T>> => {
   const controller = new AbortController();
   const deadline = deps.now().getTime() + boardWords.sectionTimeoutMs;
   const timed: Deps = {
@@ -71,7 +75,7 @@ const readInTime = async <T>(deps: Deps, read: (timed: Deps) => Promise<CliResul
   const late = deps.sleep(boardWords.sectionTimeoutMs, controller.signal).then(() => failure(boardWords.lateSection));
   try {
     return await Promise.race([
-      read(timed).then((result) => deps.now().getTime() >= deadline ? failure(boardWords.lateSection) : result),
+      read(timed, controller.signal).then((result) => deps.now().getTime() >= deadline ? failure(boardWords.lateSection) : result),
       late,
     ]);
   } finally {
@@ -88,12 +92,14 @@ export const runBoard = async (
 ): Promise<CliResult<CommandOutput>> => {
   const width = widthOf(options);
   if (!width.ok) return width;
+  const usageCall = usageCallOf(options.tokenmeter, options.usageDataDir);
+  if (!usageCall.ok) return usageCall;
   const opened = await openBoard(deps, options.home, registry, commands.board);
   if (!opened.ok) return opened;
   const board = opened.value;
   const { home, config, connector } = board;
   const rowFields = declaredFields(config.core.board, rowTarget);
-  const [requests, workers, items, queue, machine] = await Promise.all([
+  const [requests, workers, items, queue, machine, usage] = await Promise.all([
     readInTime(deps, () => connector.listRequests()),
     readInTime(deps, (timed) => readStatus(timed, { home, config, workItems })),
     readInTime(deps, () => readItems(board)),
@@ -101,6 +107,11 @@ export const runBoard = async (
     readInTime(deps, async (timed) => {
       const [report, power] = await Promise.all([gatherMachine(timed, home, config.core.limits), readPower(timed)]);
       return ok({ report, power });
+    }),
+    readInTime(deps, async (timed, signal) => {
+      const read = await readUsage(timed, usageCall.value, signal);
+      if (read.state === usageNames.ok || read.state === 'not_installed' || read.state === 'not_collected') return ok(read);
+      return failure(read.line);
     }),
   ]);
   const sections: readonly Section[] = [
@@ -112,6 +123,7 @@ export const runBoard = async (
     })),
     sectionOf(boardDocKeys.queue, queue, (rows) => ({ facts: queueRowsJsonOf(rows, rowFields), lines: queueView({ rows, fields: rowFields }) })),
     sectionOf(boardDocKeys.machine, machine, ({ report, power }) => ({ facts: machineFactsOf(report, power), lines: machineOutput(home, report, power).lines })),
+    sectionOf(boardDocKeys.usage, usage, (read) => ({ facts: usageFactsOf(read), lines: usageLines(read, width.value, deps.now()) })),
   ];
   const lines = sections.flatMap((section, index): readonly OutLine[] => [
     ...(index === 0 ? [] : [{ level: 'text' as const, text: '' }]),
