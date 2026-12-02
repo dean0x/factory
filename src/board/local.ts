@@ -81,6 +81,7 @@ import {
   checkWorkerField,
   closeItemIn,
   closeRequestIn,
+  hasMovePin,
   linkDocIn,
   linkRequestDocIn,
   logDecisionIn,
@@ -120,7 +121,7 @@ import { requestsOf, type RequestLinkRules } from './requests.js';
 export interface LocalBoardOptions {
   /** The key of the queue in `board.json`: `queueKeyOf` of the recipe. */
   readonly queueKey: string;
-  /** The stage data of the recipe. */
+  /** The board rules of the recipe. */
   readonly recipe: RecipeBoard;
   /** The `board` block of the config, or undefined when the setup has none. */
   readonly config: BoardConfig | undefined;
@@ -137,7 +138,7 @@ const commitMessages = {
   addItem: 'chore: add an item to the board',
   updateItem: (id: string): string => `chore: change item ${id}`,
   moveItem: (id: string): string => `chore: move item ${id}`,
-  relayMove: (id: string): string => `chore: move item ${id} (owner move, relayed; not proven)`,
+  relayMove: (id: string): string => `chore: move item ${id} (${roles.owner} move, relayed; not proven)`,
   rankItem: (id: string): string => `chore: rank item ${id}`,
   noteItem: (id: string, text: string): string => `chore: note item ${id}: ${text}`,
   closeItem: (id: string, reason?: string): string => `chore: close item ${id}${reason === undefined ? '' : `: ${reason}`}`,
@@ -658,10 +659,10 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
-      const pinned = 'stage' in move && move.since !== undefined;
+      const pinned = hasMovePin(move);
       if (pinned && inFactorySession(deps)) {
         return safetyRefusal(
-          `a ${places.session} cannot relay an owner move`,
+          `a ${places.session} cannot relay an ${roles.owner} move`,
           `Run "${commandText(commandLines.itemMove)}" outside a ${places.session}.`,
         );
       }

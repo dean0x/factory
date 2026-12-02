@@ -226,8 +226,12 @@ export type CheckedMove =
   | { readonly key: typeof boardKeys.status; readonly value: string }
   | { readonly key: typeof boardKeys.stage; readonly value: string; readonly board: RecipeBoard; readonly since?: string | undefined };
 
+const isStageMove = (move: ItemMove) => 'stage' in move;
+
+export const hasMovePin = (move: ItemMove): boolean => isStageMove(move) && move.since !== undefined;
+
 export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues = allOn): CliResult<CheckedMove> => {
-  if ('stage' in move) {
+  if (isStageMove(move)) {
     const stage = requireSettableStage(setup.recipe, move.stage, guards);
     return stage.ok ? ok({ key: boardKeys.stage, value: stage.value, board: setup.recipe, since: move.since }) : stage;
   }

@@ -3,7 +3,7 @@ import { displayLine } from '../cli/output.js';
 import { ok } from '../core/result.js';
 import { allOn, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
-import { guardIds, maxEchoChars } from '../names.js';
+import { commandLines, commandText, flags, flagText, guardIds, maxEchoChars, roles } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
 import { storedTimeOf } from './stored-time.js';
 
@@ -46,7 +46,11 @@ export const requireSettableStage = (board: RecipeBoard, stage: string, guards: 
   return flow === undefined || !isGuardOn(guards, guardIds.boardEdits) ? listed : usageError(`the stage ${stage} is set only by the ${flow}`);
 };
 
-const gateRemedy = (back: string): string => `Move it back to ${back}, or wait for the owner's move.`;
+const stageMoveCommand = (stage: string): string =>
+  `${commandText(commandLines.itemMove)} <id> ${flagText(flags.stage)} ${stage}`;
+
+const gateRemedy = (back: string): string =>
+  `Move it back to ${back}, or wait for the ${roles.owner}'s move. To move it back, run "${stageMoveCommand(back)}".`;
 
 /** Refuse an operation that must not act on an item at the owner gate. */
 export const checkGateHeld = (board: RecipeBoard, stage: string | null): CliResult<void> => {
@@ -67,7 +71,10 @@ export const checkGateMove = (
   const gate = board.ownerGate;
   const relay = gate !== undefined && from === gate.stage && to === gate.next;
   if (since !== undefined && !relay) {
-    return usageError('a stage time pin applies only to the owner gate move', 'Remove the stage time pin.');
+    return usageError(
+      `a stage time pin applies only to the ${roles.owner} gate move`,
+      `Remove the stage time pin. Run "${stageMoveCommand('<stage>')}" with a permitted stage.`,
+    );
   }
   if (gate === undefined || from === to) return ok(undefined);
   if (relay) {
@@ -82,7 +89,7 @@ export const checkGateMove = (
     const held = checkGateHeld(board, from);
     if (!held.ok) return held;
   }
-  const enter = `First move it to ${gate.stage}. Then wait for the owner's move.`;
+  const enter = `First move it to ${gate.stage} with "${stageMoveCommand(gate.stage)}". Then wait for the ${roles.owner}'s move.`;
   if (to === gate.next) return safetyRefusal(`an item can move to ${gate.next} only from ${gate.stage}`, enter);
   const stages = stagesOf(board);
   if (from === gate.back && stages.indexOf(to) > stages.indexOf(gate.stage)) {

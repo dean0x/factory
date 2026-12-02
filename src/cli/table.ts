@@ -726,8 +726,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'STAMP',
         description:
-          `With ${itemCommands.move}: the exact stored stage time for the owner gate move. ` +
-          `Run outside a ${places.session}. This relays an owner move and does not prove it.`,
+          `With ${itemCommands.move}: the exact stored stage time for the ${roles.owner} gate move. ` +
+          `Run outside a ${places.session}. This relays an ${roles.owner} move and does not prove it.`,
       },
       [flags.after]: {
         type: 'string',

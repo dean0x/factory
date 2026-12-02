@@ -77,7 +77,7 @@ const boardEditRows: readonly GuardRow[] = [
   alwaysOnRow({
     id: 'board-owner-gate',
     guard: guardIds.boardEdits,
-    name: 'The owner gate limits stage moves and refuses a check-in while it holds an item',
+    name: `The ${owner} gate limits stage moves and refuses a check-in while it holds an item`,
     applies: 'Item move and check-in',
     harm: true,
     sites: [...at('src/board/stages.ts', 'checkGateMove', 'checkGateHeld'), ...at('src/board/edit.ts', 'moveItemIn', 'recordCheckedIn')],

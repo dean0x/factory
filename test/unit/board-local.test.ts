@@ -3729,7 +3729,7 @@ describe.each([
     expect(result).toMatchObject({ ok: false, error: {
       kind: 'safety',
       message: expect.stringContaining('held at plan-review'),
-      hint: "Move it back to planning, or wait for the owner's move.",
+      hint: `Move it back to planning, or wait for the owner's move. To move it back, run "factory item move <id> --stage planning".`,
     } });
     expectUntouched(repo, board);
   });
@@ -3793,7 +3793,7 @@ describe('a checked move with a stage time pin', () => {
     expect(pinnedMove('plan-approved', stored, pin)).toMatchObject({ ok: false, error: {
       kind: 'safety',
       message: expect.stringContaining(reason),
-      hint: "Move it back to planning, or wait for the owner's move.",
+      hint: `Move it back to planning, or wait for the owner's move. To move it back, run "factory item move <id> --stage planning".`,
     } });
   });
 
@@ -3801,7 +3801,7 @@ describe('a checked move with a stage time pin', () => {
     expect(pinnedMove('planning', SINCE)).toMatchObject({ ok: false, error: {
       kind: 'usage',
       message: expect.stringContaining('only to the owner gate move'),
-      hint: 'Remove the stage time pin.',
+      hint: 'Remove the stage time pin. Run "factory item move <id> --stage <stage>" with a permitted stage.',
     } });
   });
 });
