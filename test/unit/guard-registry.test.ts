@@ -614,6 +614,7 @@ describe('the rows of the registry', () => {
       'merge-quality': ['merge-head-text'],
       'board-edits': [
         'board-flow-stages',
+        'board-owner-gate',
         'board-worker-field',
         'board-former-worker-mark',
         'board-reserved-names',
@@ -999,6 +1000,18 @@ describe('the rows of the registry', () => {
     });
   });
 
+  it('lists the stage move and record checks of the owner gate in one always-on row', () => {
+    expect(software.rows.find((row) => row.id === 'board-owner-gate')).toMatchObject({
+      guard: guardIds.boardEdits, kind: guardKinds.code, harm: true, alwaysOn: true,
+      sites: [
+        { path: 'src/board/stages.ts', symbol: 'checkGateMove' },
+        { path: 'src/board/stages.ts', symbol: 'checkGateHeld' },
+        { path: 'src/board/edit.ts', symbol: 'moveItemIn' },
+        { path: 'src/board/edit.ts', symbol: 'recordCheckedIn' },
+      ],
+    });
+  });
+
   it('lists the checks of an owner decision relay in an always-on row', () => {
     expect(software.rows.find((row) => row.id === 'worker-relay-owner-go')).toMatchObject({
       guard: guardIds.ownerGo, kind: guardKinds.code, harm: true, alwaysOn: true, applies: commandLines.workerRelay,
@@ -1031,7 +1044,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the split between core rows and recipe rows', () => {
-    expect(guardRowsFor(publishRecipe)).toHaveLength(241);
+    expect(guardRowsFor(publishRecipe)).toHaveLength(242);
     expect(softwareRecipe.guardRows).toHaveLength(108);
   });
 
@@ -1048,14 +1061,14 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the rows that are always on: rows of the data form, the safe write, the config parse, the home and a new folder, and their texts', () => {
-    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(181);
+    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(182);
     const pinned = Object.fromEntries(
       software.guards
         .map((guard) => [guard.id, rowsOf(guard).filter((row) => row.alwaysOn).map((row) => row.id)] as const)
         .filter(([, ids]) => ids.length > 0),
     );
     expect(pinned).toEqual({
-      'board-edits': ['board-former-worker-mark', 'board-reserved-names', 'board-file-links', 'board-doc-local-config', 'board-commit-paths', 'board-reserved-names-text'],
+      'board-edits': ['board-owner-gate', 'board-former-worker-mark', 'board-reserved-names', 'board-file-links', 'board-doc-local-config', 'board-commit-paths', 'board-reserved-names-text'],
       'clone-rules': [
         'clone-source', 'clone-option-end', 'clone-inside-folder', 'clone-missing-folder', 'clone-received-local', 'clone-url',
         'clone-project-path', 'clone-unique-targets',
@@ -1419,7 +1432,7 @@ describe('the text rows of the registry', () => {
     'answered-row-not-proof-text': ['Only a record in the owner store proves an answer of the owner.'],
     'settle-relay-text': ['The row of a relayed answer names the coordinator as the decider.'],
     'name-decider-text': ['Each relay of a decision names who made it', 'name who made it: the owner, the coordinator, or a delegate.'],
-    'stage-not-approval-text': ['A stage is never an approval.'],
+    'stage-not-approval-text': ['A stage is never proof of an approval.'],
     'stage-not-approval-glossary-text': ['It is never an approval.'],
     'worker-idle-text': ['that the worker is idle.'],
     'permission-mode-text': ['Run every session in auto permission mode. Never skip permissions.'],
