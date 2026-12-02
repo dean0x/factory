@@ -85,11 +85,14 @@ export interface RecipeRoles {
  * - `stages` lists the stages of an item, in order. A new item gets the first one. Without it the recipe has no stages.
  * - `flowOnly` maps a stage that only a flow sets to the name of that flow. Each key is a listed stage.
  *   No board command sets such a stage.
+ * - `ownerGate` names the review stage, the next stage after approval, and the stage to return to.
+ *   Each value is a listed stage.
  */
 export interface RecipeBoard {
   readonly queueKey?: string | undefined;
   readonly stages?: readonly string[] | undefined;
   readonly flowOnly?: Readonly<Record<string, string>> | undefined;
+  readonly ownerGate?: Readonly<{ stage: string; next: string; back: string }> | undefined;
 }
 
 declare const checkedBrand: unique symbol;

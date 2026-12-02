@@ -399,7 +399,7 @@ describe('the read of the board files', () => {
 
 describe('the stages of the recipe', () => {
   it('gives the stage list of the recipe, and an empty list for a recipe with no stages', () => {
-    expect(stagesOf(softwareBoard)).toEqual(['ticket', 'planning', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released']);
+    expect(stagesOf(softwareBoard)).toEqual(['ticket', 'planning', 'plan-review', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released']);
     expect(stagesOf({})).toEqual([]);
   });
 
@@ -414,12 +414,12 @@ describe('the stages of the recipe', () => {
   });
 
   it('puts planning right after ticket, and lets an item skip it', async () => {
-    expect(stagesOf(softwareBoard).slice(0, 3)).toEqual(['ticket', 'planning', 'plan-approved']);
+    expect(stagesOf(softwareBoard).slice(0, 4)).toEqual(['ticket', 'planning', 'plan-review', 'plan-approved']);
     expect(valueOf(requireStage(softwareBoard, 'planning'))).toBe('planning');
     const connector = connectorOf(await repoWith(EMPTY_BOARD));
     const added = valueOf(await connector.addItem({ title: 'Skip planning', fields: { priority: 'P1' } }));
-    const moved = valueOf(await connector.moveItem(added.id, { stage: 'plan-approved' }));
-    expect(moved).toEqual({ id: added.id, from: 'ticket', to: 'plan-approved', changed: true });
+    const moved = valueOf(await connector.moveItem(added.id, { stage: 'building' }));
+    expect(moved).toEqual({ id: added.id, from: 'ticket', to: 'building', changed: true });
   });
 
   it('refuses an unknown stage with exit 2 and lists the stages', () => {

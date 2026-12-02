@@ -12,6 +12,7 @@ describe('the board data of the software recipe', () => {
     expect(softwareRecipe.board.stages).toEqual([
       'ticket',
       'planning',
+      'plan-review',
       'plan-approved',
       'building',
       'review',
@@ -19,6 +20,14 @@ describe('the board data of the software recipe', () => {
       'merged',
       'released',
     ]);
+  });
+
+  it('names the owner gate and its two destinations', () => {
+    expect(softwareRecipe.board).toHaveProperty('ownerGate', {
+      stage: 'plan-review',
+      next: 'plan-approved',
+      back: 'planning',
+    });
   });
 
   it('marks merged and released as flow-only, and names the flow of each', () => {

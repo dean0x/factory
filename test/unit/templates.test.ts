@@ -251,16 +251,16 @@ it.each([1, 2])('removes the resume and routine instructions from layer %i when 
 // The coordinator and safety hashes follow the merge and release modes.
 it.each([
   [owner, owner,
-    'fb8700e66266f9a853f83599c4661eebf8c0d88813308993faae573c6d684916',
+    '6ab0b766c2d1c16e5646d46789f2b21eb8be6c766e2053dde0fe18dad569bdc0',
     '03ca8b1bcb9385e74a322ed9f3f4c456f60c489b13dc2d2c5c247f4a50b59a41'],
   [delegated, owner,
-    '1c0c1b48ecd18db732bab3871fa05f54dbb2d005c7fc8c942ff2bd5c771adb68',
+    'c38c39a5872af03bd28b38bbaeb7f4a2f9a00708bccfc0ad6d27411a0d53066f',
     'e9ac704b9a1d2d27a1383df7510d755705ca7910d1fab2518a1ed5c7ed53973c'],
   [owner, delegated,
-    'bd3326144d15530e09ddeb34e30465ce8177e30323c6ce8fdc7092a47e8a05ae',
+    '19a02529638187d0ad25e433f2f8df63a6e01ea2f57078e549893c5626d0ca29',
     '43142523d806d9c7634e6a482661f055ae420e4406312fe93924ed4de187c59d'],
   [delegated, delegated,
-    '01af22913cad01dd61ac7ee88479e8ebb8f84f8e9e9c75815c170d15952c6680',
+    '72ca83f5c601e482af3a4a3299d1af333b90edbcf26b6c218660bdc910882536',
     '951bcfac48d42deb37a270018c26164a233b8fa7eeb7314238336f4db18dad59'],
 ] as const)('keeps the base text and block versions with merge %s and release %s when every guard is on',
   (merge, release, coordinatorHash, safetyHash) => {

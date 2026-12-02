@@ -1320,6 +1320,15 @@ describe('the item and track commands in the command line', () => {
     });
   });
 
+  it('moves an item to plan-review and keeps its stored stage list', async () => {
+    const stages = ['ticket', 'planning', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released'];
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { stage: 'planning', stages })]) });
+    const sink = captureSink();
+    const code = await runCli(['item', 'move', 'B-1', '--stage', 'plan-review', '--home', BOARD_HOME], repo.deps, sink);
+    expect(code, sink.errors.join('')).toBe(0);
+    expect(JSON.parse(repo.textOf(files.board) ?? '')).toMatchObject({ items: [{ stage: 'plan-review', stages }] });
+  });
+
   it('prints the document of item add for the JSON flag', async () => {
     const repo = await boardNode({ board: boardText([], []) });
     const sink = captureSink();
@@ -1335,7 +1344,7 @@ describe('the item and track commands in the command line', () => {
         stage: 'ticket',
         track: null,
         epic: null,
-        stages: ['ticket', 'planning', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released'],
+        stages: ['ticket', 'planning', 'plan-review', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released'],
         docs: [],
       },
     });
