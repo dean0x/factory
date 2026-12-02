@@ -71,6 +71,7 @@ const errorBody = z.object({ code: z.custom<TokenmeterCode>((value) => typeof va
 const envelope = z.object({ schema: z.literal(names.schema), ok: z.boolean(), data: unchecked, error: unchecked });
 
 export type UsageWindow = z.output<typeof window>;
+export type UsageQuota = z.output<typeof quota>;
 export type UsageRead =
   | {
     readonly state: typeof names.ok;

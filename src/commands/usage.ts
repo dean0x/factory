@@ -3,10 +3,8 @@ import { displayLine, tableLines, type CommandOutput, type OutLine } from '../cl
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { maxDisplayWidth, schemaIds, usageNames as names } from '../names.js';
-import { readUsage, type UsageCall, type UsageProviderId, type UsageRead, type UsageWindow } from '../workers/usage.js';
+import { readUsage, type UsageCall, type UsageProviderId, type UsageQuota, type UsageRead, type UsageWindow } from '../workers/usage.js';
 
-type Limit = NonNullable<Extract<UsageRead, { state: typeof names.ok }>['limits']>['rows'][number];
-type Quota = Extract<Limit, { has_limit: true }>['five_hour'];
 const providerOrder = Object.keys(names.providerLabels);
 const cacheProviders = ['claude', 'codex'] as const;
 
@@ -15,7 +13,7 @@ const windowFactsOf = (window: UsageWindow) => ({
   models: window.models.map(({ model, in: input, out }) => ({ model, in: input, out })),
   modelsOther: window.models_other.count, skippedModels: window.skippedModels, skippedProviders: window.skippedProviders,
 });
-const quotaFactsOf = (quota: Quota) => quota === null ? null : { pct: quota.pct, at: quota.at, resetsAt: quota.resets_at };
+const quotaFactsOf = (quota: UsageQuota) => quota === null ? null : { pct: quota.pct, at: quota.at, resetsAt: quota.resets_at };
 const cacheFactOf = (window: UsageWindow, id: UsageProviderId) => {
   const row = window.providers.find((provider) => provider.id === id);
   return row === undefined || row.in + row.out === 0 ? null : { hitRate: row.cache_hit_rate };
