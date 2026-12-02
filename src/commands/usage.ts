@@ -164,7 +164,7 @@ const barLabelWidth = ({ low, high }: NonNullable<HighlightBox['range']>): numbe
 const minBoxWidth = ({ title, summary, range }: HighlightBox): number =>
   Math.max(title.length, summary.length, range === null ? 0 : barLabelWidth(range) + 1);
 
-const highlightGroup = (boxes: readonly [HighlightBox, ...HighlightBox[]], width: number): readonly string[] => {
+const highlightGroup = (boxes: readonly [HighlightBox, ...HighlightBox[]], width: number) => {
   const boxWidth = Math.floor((width - (boxes.length - 1) * highlightGap.length) / boxes.length);
   const columns = boxes.map(({ title, summary, range }) => {
     if (range === null) return [title, summary, ''] as const;
@@ -175,18 +175,31 @@ const highlightGroup = (boxes: readonly [HighlightBox, ...HighlightBox[]], width
   });
   const widths = columns.map((lines) => Math.max(...lines.map((line) => line.length)));
   const detailsGap = ' '.repeat(highlightGap.length);
-  return ([0, 1, 2] as const).map((row) => columns.map((lines, i) => lines[row].padEnd(widths[i] ?? 0))
-    .join(row === 0 ? highlightGap : detailsGap).trimEnd()).filter((line) => line !== '');
+  const rowOf = (row: 0 | 1 | 2, gap: string): string =>
+    columns.map((lines, i) => lines[row].padEnd(widths[i] ?? 0)).join(gap).trimEnd();
+  return [rowOf(0, highlightGap), rowOf(1, detailsGap), rowOf(2, detailsGap)] as const;
 };
 
-const highlights = (read: UsageRead, { d7, d30 }: UsageFacts, width: number): readonly string[] => {
+const highlights = (read: UsageRead, { d7, d30 }: UsageFacts, width: number, budget: number): readonly string[] => {
   const seven = usageHistoryOf(read, 'd7');
   const thirty = usageHistoryOf(read, 'd30');
   const boxes7 = [highlightBox('7d', 'in', d7, seven.in), highlightBox('7d', 'out', d7, seven.out)] as const;
   const boxes30 = [highlightBox('30d', 'in', d30, thirty.in), highlightBox('30d', 'out', d30, thirty.out)] as const;
-  if (width >= names.oneLineWidth) return highlightGroup([...boxes7, ...boxes30], width);
-  return [boxes7, boxes30].flatMap((boxes) => boxes.every((box) => 2 * minBoxWidth(box) + highlightGap.length <= width)
-    ? highlightGroup(boxes, width) : boxes.flatMap((box) => highlightGroup([box], width)));
+  const groups = width >= names.oneLineWidth
+    ? [highlightGroup([...boxes7, ...boxes30], width)]
+    : [boxes7, boxes30].flatMap((boxes) => boxes.every((box) => 2 * minBoxWidth(box) + highlightGap.length <= width)
+      ? [highlightGroup(boxes, width)] : boxes.map((box) => highlightGroup([box], width)));
+  const summarySlots = budget - groups.length;
+  let barSlots = summarySlots - groups.length;
+  return groups.slice(0, budget).flatMap(([title, summary, bar], i) => {
+    const rows = [title];
+    if (i < summarySlots) rows.push(summary);
+    if (bar !== '' && barSlots > 0) {
+      rows.push(bar);
+      barSlots -= 1;
+    }
+    return rows;
+  });
 };
 
 const cacheLines = (cache: UsageFacts['cache']): readonly string[] => cacheProviders.map((id) => {
@@ -253,11 +266,10 @@ const renderUsage = (read: UsageRead, view: UsageView, width: number, now: numbe
   if (view.faultLine !== null) return [textLine(displayLine(view.faultLine, width))];
   const { facts } = view;
   const header = [...collectLines(facts.collect, width, now), ...limitLines(facts, width, now)];
-  const fixed = [...header, ...highlights(read, facts, width)];
+  const fixed = [...header, ...highlights(read, facts, width, names.lineCap - header.length)];
   const cache = cacheLines(facts.cache);
-  // History rows have their own budget. Keep the usual space for the model table and cache.
-  const budget = names.lineCap - header.length - (width < names.oneLineWidth ? 2 : 1);
-  const models = modelLines(facts, width, budget - cache.length);
+  const budget = names.lineCap - fixed.length;
+  const models = modelLines(facts, width, budget - cache.length).slice(0, budget);
   const shown = [...fixed.map(textLine), ...models, ...cache.slice(0, Math.max(0, budget - models.length)).map(textLine)];
   return shown.map((line) => ({ ...line, text: displayLine(line.text, width) }));
 };

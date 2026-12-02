@@ -33,10 +33,11 @@ const historyAnswer = ({ data: sample }: (typeof fixture.cases)[number], patch: 
   ...patch,
 });
 const shortSample = fixture.cases.find(({ name }) => name === 'short_history_43_days');
-if (shortSample === undefined) throw new Error('The 43-day fixture case is absent.');
+const longSample = fixture.cases.find(({ name }) => name === 'cap_long_history');
+if (shortSample === undefined || longSample === undefined) throw new Error('A required history fixture case is absent.');
 
-const atWidth = (modelWidth: number, count: number) => {
-  const row = (id: string, seven: string, thirty: string) => `${id.padEnd(modelWidth)}  ${seven.padEnd(3)}  ${thirty}`;
+const modelRows = (count: number) => {
+  const row = (id: string, seven: string, thirty: string) => `${id.padEnd(7)}  ${seven.padEnd(3)}  ${thirty}`;
   return [
     row('Model', '7d', '30d'),
     ...['1k', '950', '900', '850', '800', '750', '700', '650', '600', '550'].slice(0, count)
@@ -71,6 +72,36 @@ describe('highlight history', () => {
     expect(lines.every((line) => line.length <= width)).toBe(true);
   });
 
+  it.each([40, 100, 120])('keeps a full model table and long history within the line cap at width %s', (width) => {
+    const lines = linesOf(historyAnswer(longSample), width);
+    expect(lines.length).toBeLessThanOrEqual(20);
+    expect(lines).toContainEqual(expect.stringContaining('more models'));
+    if (width === 40) {
+      expect(lines).toEqual([
+        'counted 12:00 UTC',
+        'Claude 5h 25% 1h',
+        '  7d [####......] 42% 1h',
+        'Codex 5h 25% 1h',
+        '  7d [########..] 81% 1h',
+        'no limit data: Cursor, Kimi',
+        '7d in 11.6M',
+        'avg 9.4M · 12×7d',
+        '7.3M ░░░░░░░░░┃ 11.4M',
+        '7d out 101.7k',
+        'avg 101.1k · 12×7d',
+        '93.1k ░░░░░┃░░░░ 109.8k',
+        '30d in 47M',
+        'avg 42.1M · 6×30d',
+        '36.3M ░░░░░░┃░░░ 52.6M',
+        '30d out 424.1k',
+        'avg 440.8k · 6×30d',
+        '434k ┃░░░░░░░░░ 445.7k',
+        'Total  11.7M  47.4M',
+        '19 more models',
+      ]);
+    }
+  });
+
   it('gives each bar as many cells as fit at width 40', () => {
     const lines = linesOf(historyAnswer(shortSample), 40);
     const first = lines.findIndex((line) => line.startsWith('7d in '));
@@ -93,17 +124,34 @@ describe('highlight history', () => {
     expect(history.in).toMatchObject({ n: 1, low: 700, high: 700, avg: 700 });
   });
 
+  const largeDays = Array.from({ length: 60 }, (_, i) => ({
+    start: new Date(Date.UTC(2026, 0, i - 57)).toISOString().slice(0, 10),
+    full: true, subs: { total: { in: names.maxTokens, out: names.maxTokens } },
+  }));
+
   it('keeps the full range on a line when two boxes cannot fit', () => {
-    const days = Array.from({ length: 60 }, (_, i) => ({
-      start: new Date(Date.UTC(2026, 0, i - 57)).toISOString().slice(0, 10),
-      full: true, subs: { total: { in: names.maxTokens, out: names.maxTokens } },
-    }));
-    const lines = linesOf(answerOf({ periods: { days } }), 40);
+    const lines = linesOf(answerOf({ periods: { days: largeDays } }), 40);
     const first = lines.findIndex((line) => line.startsWith('30d in '));
     expect(lines.slice(first, first + 6)).toEqual([
       '30d in 48k', 'avg 30000000B · 1×30d', '30000000B ░░░░┃░░░░░ 30000000B',
       '30d out 12k', 'avg 30000000B · 1×30d', '30000000B ░░░░┃░░░░░ 30000000B',
     ]);
+  });
+
+  it.each([
+    { providers: 4, summaries: 4, bars: 2 },
+    { providers: 7, summaries: 0, bars: 0 },
+  ])('keeps all current values within the cap with $providers limits', ({ providers, summaries, bars }) => {
+    const limits = Object.keys(names.providerLabels).slice(0, providers).map((id) => ({ ...data.limits[0], id }));
+    const read = answerOf({ limits, periods: { days: largeDays } });
+    const lines = linesOf(read, 40, stale);
+    expect(lines).toHaveLength(20);
+    expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(providers);
+    expect(lines.filter((line) => /^(7d|30d) (in|out) /.test(line))).toEqual([
+      '7d in 24k', '7d out 6k', '30d in 48k', '30d out 12k',
+    ]);
+    expect(lines.filter((line) => line.startsWith('avg '))).toHaveLength(summaries);
+    expect(lines.filter((line) => line.includes('░'))).toHaveLength(bars);
   });
 
   it('shows unknown history while the meter counts', () => {
@@ -131,7 +179,7 @@ describe('the usage panel', () => {
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k',
       '?             ?             ?              ?',
-      ...atWidth(8, 10),
+      ...modelRows(9),
     ]);
   });
 
@@ -149,7 +197,7 @@ describe('the usage panel', () => {
       '?             ?',
       '30d in 48k  |  30d out 12k',
       '?              ?',
-      ...atWidth(7, 6),
+      ...modelRows(4),
     ]);
     expect(lines.every((line) => line.length > 0 && line.length <= 40)).toBe(true);
   });
@@ -237,8 +285,8 @@ describe('the usage panel', () => {
     const models = [...d7.models.slice(1).reverse(), ...d7.models.slice(0, 1)];
     const lines = linesOf(withD7({ models }), 40);
     const shown = lines.filter((line) => line.startsWith('model-')).map((line) => line.split(/\s+/)[0]);
-    expect(shown).toEqual(['model-1', 'model-2', 'model-3', 'model-4', 'model-5', 'model-6', 'model-7']);
-    expect(lines).toContain('12 more models');
+    expect(shown).toEqual(['model-1', 'model-2', 'model-3', 'model-4', 'model-5']);
+    expect(lines).toContain('14 more models');
     expect(lines).toContain('Codex cache 7d: 50%');
   });
 
@@ -256,19 +304,18 @@ describe('the usage panel', () => {
     };
     const lines = linesOf(answerOf({ rolling }));
     expect(lines.find((line) => line.startsWith('recent'))).toMatch(/^recent\s+100\s+\?$/);
-    // Ten rows fit. The 30d window has sixteen listed models and one other model.
-    expect(lines).toContain('7 more models');
+    // Nine rows fit. The 30d window has sixteen listed models and one other model.
+    expect(lines).toContain('8 more models');
   });
 
-  it('drops cache only after it drops all model rows and keeps limits and highlights', () => {
+  it('keeps limits and highlights when no model or cache rows fit', () => {
     const limits = Object.keys(names.providerLabels).map((id) => ({ ...data.limits[0], id }));
     const lines = linesOf(answerOf({ limits }), 40, stale);
-    expect(lines).toHaveLength(22);
+    expect(lines).toHaveLength(20);
     expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(7);
     expect(lines.filter((line) => line.startsWith('  7d ['))).toHaveLength(7);
-    expect(lines.slice(-6)).toEqual([
+    expect(lines.slice(-4)).toEqual([
       '7d in 24k  |  7d out 6k', '?             ?', '30d in 48k  |  30d out 12k', '?              ?',
-      'Total  30k  60k', '19 more models',
     ]);
   });
 
