@@ -61,6 +61,8 @@ export interface ItemOptions {
   readonly fields: readonly string[];
   readonly state: string | undefined;
   readonly stage: string | undefined;
+  /** The exact stored stage time. Only a stage move takes it. */
+  readonly since?: string | undefined;
   readonly all: boolean;
   /** Draw the list again at each change of the board, until the reader goes. Only `list` takes it. */
   readonly follow: boolean;
@@ -99,7 +101,7 @@ const SUBCOMMANDS = Object.values(itemCommands).join(', ');
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.field],
   [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.field],
-  [itemCommands.move]: [flags.state, flags.stage],
+  [itemCommands.move]: [flags.state, flags.stage, flags.since],
   [itemCommands.close]: [flags.reason],
   [itemCommands.list]: [flags.all, flags.track, flags.follow],
   [itemCommands.record]: [flags.ref, flags.project],
@@ -122,6 +124,7 @@ const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResu
     [flags.field, options.fields.length > 0],
     [flags.state, options.state !== undefined],
     [flags.stage, options.stage !== undefined],
+    [flags.since, options.since !== undefined],
     [flags.all, options.all],
     [flags.follow, options.follow],
     [flags.ref, options.ref !== undefined],
@@ -223,8 +226,9 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
       if (!id.ok) return id;
       const both = `${flagText(flags.state)} and ${flagText(flags.stage)}`;
       if (options.state !== undefined && options.stage !== undefined) return needsUsage(`${subcommand} takes one of ${both}, not both`);
+      if (options.stage !== undefined) return ok({ kind: subcommand, id: id.value, move: { stage: options.stage, since: options.since } });
+      if (options.since !== undefined) return needsUsage(`${flagText(flags.since)} requires ${flagText(flags.stage)}`);
       if (options.state !== undefined) return ok({ kind: subcommand, id: id.value, move: { state: options.state } });
-      if (options.stage !== undefined) return ok({ kind: subcommand, id: id.value, move: { stage: options.stage } });
       return needsUsage(`${subcommand} needs one of ${both}`);
     }
     case itemCommands.close: {

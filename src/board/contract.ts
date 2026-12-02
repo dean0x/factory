@@ -61,8 +61,8 @@ export interface ItemPatch {
   readonly fields?: FieldValues;
 }
 
-/** A move sets the state of an item, or its stage. Exactly one of the two. */
-export type ItemMove = { readonly state: string } | { readonly stage: string };
+/** A move sets the state of an item, or its stage. A stage move can carry the exact stored stage time. */
+export type ItemMove = { readonly state: string } | { readonly stage: string; readonly since?: string | undefined };
 
 /** What a move did: the id, the old and the new value of the part that it set, and whether the board changed. */
 export interface ItemMoved {

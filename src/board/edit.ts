@@ -229,7 +229,7 @@ export type CheckedMove =
 export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues = allOn): CliResult<CheckedMove> => {
   if ('stage' in move) {
     const stage = requireSettableStage(setup.recipe, move.stage, guards);
-    return stage.ok ? ok({ key: boardKeys.stage, value: stage.value, board: setup.recipe }) : stage;
+    return stage.ok ? ok({ key: boardKeys.stage, value: stage.value, board: setup.recipe, since: move.since }) : stage;
   }
   const states = setup.config?.states ?? [];
   if (states.length === 0) return usageError(NO_STATES);

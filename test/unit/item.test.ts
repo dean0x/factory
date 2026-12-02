@@ -12,7 +12,7 @@ import { recordDelegation } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
 import { guardsFor } from '../../src/guards/registry.js';
-import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, files as fileNames, guardIds, maxFileBytes, program, stateLock } from '../../src/names.js';
+import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, maxFileBytes, program, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
@@ -352,6 +352,82 @@ describe('item add and update with a track', () => {
     const board = boardText([itemRecord('B-1', { status: 'done' }), itemRecord('B-5')], TRACKS);
     const repo = await boardNode({ board });
     expect(await textOf(repo, { words: ['add'], title: 'New', fields: ['priority=P1'] })).toContain('Added B-6');
+  });
+});
+
+describe('item move: relay an owner move', () => {
+  const STAMP = '2029-12-31T23:59:59.000Z';
+  const DECOY_STAMP = '2029-12-31T23:59:58.000Z';
+  const boardForRelay = (extra: Record<string, unknown> = {}): string => boardText([
+    itemRecord('B-2', { stage: 'plan-review', [boardKeys.stageAt]: DECOY_STAMP }),
+    itemRecord('B-1', { stage: 'plan-review', [boardKeys.stageAt]: STAMP, ...extra }),
+  ]);
+  const relayEnv = { PATH: '/bin', XDG_STATE_HOME: '/state', [env.claudeCode]: '1' };
+  const relay = async (repo: BoardRepo, target: readonly string[] = ['--stage', 'plan-approved'], stamp = STAMP) => {
+    const sink = captureSink();
+    const code = await runCli(['item', 'move', 'B-1', ...target, '--since', stamp, '--home', HOME], repo.deps, sink);
+    return { code, out: sink.out.join(''), err: sink.errors.join('') };
+  };
+
+  it('accepts the exact stage time outside a factory session and labels the commit as a relay, not proof', async () => {
+    const repo = await boardNode({ board: boardForRelay(), env: relayEnv });
+    const result = await relay(repo);
+    expect(result.code, result.err).toBe(0);
+    expect(result.out).toBe('B-1 stage: plan-review -> plan-approved\n');
+    expect(JSON.parse(repo.textOf(fileNames.board) ?? '')).toMatchObject({ items: [
+      { id: 'B-2', stage: 'plan-review', [boardKeys.stageAt]: DECOY_STAMP },
+      { id: 'B-1', stage: 'plan-approved', [boardKeys.stageAt]: repo.deps.now().toISOString() },
+    ] });
+    expect(repo.commits).toEqual([{ message: expect.stringContaining('owner move, relayed; not proven'), staged: [fileNames.board] }]);
+    expect(repo.deps.files.has(join('/state', program, fileNames.ownerRecords))).toBe(false);
+  });
+
+  it.each([
+    { name: 'the same time in a different form', extra: {}, stamp: '2029-12-31T23:59:59Z', reason: 'does not match the stored stage time' },
+    { name: 'no stored stage time', extra: { [boardKeys.stageAt]: undefined }, stamp: STAMP, reason: 'has no stored stage time' },
+    { name: 'the stage time of another item at plan-review', extra: {}, stamp: DECOY_STAMP, reason: 'does not match the stored stage time' },
+  ])('refuses a relay with $name and changes no file', async ({ extra, stamp, reason }) => {
+    const board = boardForRelay(extra);
+    const repo = await boardNode({ board, env: relayEnv });
+    const result = await relay(repo, ['--stage', 'plan-approved'], stamp);
+    expect(result.code, result.err).toBe(4);
+    expect(result.err).toContain(reason);
+    expect(result.err).toContain("Move it back to planning, or wait for the owner's move.");
+    expectUntouched(repo, board);
+  });
+
+  it('refuses the relay when the item is not at plan-review', async () => {
+    const board = boardForRelay({ stage: 'planning' });
+    const repo = await boardNode({ board, env: relayEnv });
+    const result = await relay(repo);
+    expect(result.code, result.err).toBe(2);
+    expect(result.err).toContain('a stage time pin applies only to the owner gate move');
+    expect(result.err).toContain('Remove the stage time pin.');
+    expectUntouched(repo, board);
+  });
+
+  it('refuses the relay inside a factory session and changes no file', async () => {
+    const board = boardForRelay();
+    const repo = await boardNode({ board, env: { ...relayEnv, [env.session]: 'sample-session' } });
+    const result = await relay(repo);
+    expect(result.code, result.err).toBe(4);
+    expect(result.err).toContain('a factory session cannot relay an owner move');
+    expect(result.err).toContain('Run "factory item move" outside a factory session.');
+    expectUntouched(repo, board);
+  });
+
+  it.each([
+    { name: 'a state', target: ['--state', 'doing'], reason: '--since requires --stage', hint: 'Run "factory item --help".' },
+    { name: 'no stage flag', target: [], reason: '--since requires --stage', hint: 'Run "factory item --help".' },
+    { name: 'a stage other than the approval stage', target: ['--stage', 'planning'], reason: 'only to the owner gate move', hint: 'Remove the stage time pin.' },
+  ])('returns a usage error for a pin with $name', async ({ target, reason, hint }) => {
+    const board = boardForRelay();
+    const repo = await boardNode({ board, env: relayEnv });
+    const result = await relay(repo, target);
+    expect(result.code, result.err).toBe(2);
+    expect(result.err).toContain(reason);
+    expect(result.err).toContain(hint);
+    expectUntouched(repo, board);
   });
 });
 
