@@ -150,10 +150,10 @@ const limitLines = ({ limits, noLimit }: UsageFacts, width: number, now: number)
 
 const highlightBox = (label: '7d' | '30d', direction: 'in' | 'out', window: WindowFacts | null, history: UsageHighlightHistory) => {
   const title = `${label} ${direction} ${tokensOf(window?.[direction] ?? null, window)}`;
-  if (history === null) return { title, summary: unknown, range: null };
-  if (!('low' in history)) return { title, summary: `needs full ${label}`, range: null };
+  if (history === null) return { title, note: unknown, range: null };
+  if (!('low' in history)) return { title, note: `needs full ${label}`, range: null };
   return {
-    title, summary: `avg ${tokensOf(history.avg, null)} · ${history.n}×${label}`,
+    title, note: '',
     range: { low: tokensOf(history.low, null), high: tokensOf(history.high, null), markAt: history.markAt },
   };
 };
@@ -161,8 +161,8 @@ const highlightBox = (label: '7d' | '30d', direction: 'in' | 'out', window: Wind
 type HighlightBox = ReturnType<typeof highlightBox>;
 const highlightGap = '  |  ';
 const barLabelWidth = ({ low, high }: NonNullable<HighlightBox['range']>): number => low.length + high.length + 2;
-const minBoxWidth = ({ title, summary, range }: HighlightBox): number =>
-  Math.max(title.length, summary.length, range === null ? 0 : barLabelWidth(range) + 1);
+const minBoxWidth = ({ title, note, range }: HighlightBox): number =>
+  Math.max(title.length, note.length, range === null ? 0 : barLabelWidth(range) + 1);
 
 type HighlightGroup = readonly [HighlightBox, ...HighlightBox[]];
 const boxWidthOf = (boxes: HighlightGroup, width: number): number =>
@@ -172,18 +172,18 @@ const groupFits = (boxes: HighlightGroup, width: number): boolean =>
 
 const highlightGroup = (boxes: HighlightGroup, width: number) => {
   const boxWidth = boxWidthOf(boxes, width);
-  const columns = boxes.map(({ title, summary, range }) => {
-    if (range === null) return [title, summary, ''] as const;
+  const columns = boxes.map(({ title, note, range }) => {
+    if (range === null) return [title, note] as const;
     const cells = Math.min(barChars, Math.max(1, boxWidth - barLabelWidth(range)));
     const mark = range.markAt(cells);
     const bar = mark === null ? '░'.repeat(cells) : `${'░'.repeat(mark)}┃${'░'.repeat(cells - mark - 1)}`;
-    return [title, summary, `${range.low} ${bar} ${range.high}`] as const;
+    return [title, `${range.low} ${bar} ${range.high}`] as const;
   });
   const widths = columns.map((lines) => Math.max(...lines.map((line) => line.length)));
   const detailsGap = ' '.repeat(highlightGap.length);
-  const rowOf = (row: 0 | 1 | 2, gap: string): string =>
+  const rowOf = (row: 0 | 1, gap: string): string =>
     columns.map((lines, i) => lines[row].padEnd(widths[i] ?? 0)).join(gap).trimEnd();
-  return [rowOf(0, highlightGap), rowOf(1, detailsGap), rowOf(2, detailsGap)] as const;
+  return [rowOf(0, highlightGap), rowOf(1, detailsGap)] as const;
 };
 
 const highlights = (read: UsageRead, { d7, d30 }: UsageFacts, width: number, budget: number): readonly string[] => {
@@ -196,17 +196,8 @@ const highlights = (read: UsageRead, { d7, d30 }: UsageFacts, width: number, bud
     ? [highlightGroup(boxes, width)]
     : [boxes7, boxes30].flatMap((pair) => groupFits(pair, width)
       ? [highlightGroup(pair, width)] : pair.map((box) => highlightGroup([box], width)));
-  const summarySlots = Math.max(0, budget - groups.length);
-  let barSlots = Math.max(0, summarySlots - groups.length);
-  return groups.flatMap(([title, summary, bar], i) => {
-    const rows = [title];
-    if (i < summarySlots) rows.push(summary);
-    if (bar !== '' && barSlots > 0) {
-      rows.push(bar);
-      barSlots -= 1;
-    }
-    return rows;
-  });
+  const historySlots = Math.max(0, budget - groups.length);
+  return groups.flatMap(([title, history], i) => (i < historySlots ? [title, history] : [title]));
 };
 
 const cacheLines = (cache: UsageFacts['cache']): readonly string[] => cacheProviders.map((id) => {

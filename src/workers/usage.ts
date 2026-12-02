@@ -189,7 +189,6 @@ export const usageHistoryOf = (read: UsageRead, key: HistoryWindow): HistoryPair
     windows.push({ in: input, out: output });
   }
 
-  const current = read.rolling?.[key].total;
   const rangeOf = (direction: 'in' | 'out'): UsageHighlightHistory => {
     const n = windows.length;
     if (n === 0) return { n: 0 };
@@ -197,11 +196,12 @@ export const usageHistoryOf = (read: UsageRead, key: HistoryWindow): HistoryPair
     const low = Math.min(...values);
     const high = Math.max(...values);
     const avg = Math.round(values.reduce((sum, value) => sum + value, 0) / n);
+    /** The bar cell of the average of the earlier windows. */
     const markAt = (cells: number): number | null => {
-      if (current === undefined || !Number.isSafeInteger(cells) || cells < 1) return null;
+      if (!Number.isSafeInteger(cells) || cells < 1) return null;
       const last = cells - 1;
       if (high === low) return Math.floor(last / 2);
-      const index = Math.round((current[direction] - low) / (high - low) * last);
+      const index = Math.round((avg - low) / (high - low) * last);
       return Math.max(0, Math.min(last, index));
     };
     return { n, low, high, avg, markAt };
