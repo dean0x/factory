@@ -218,6 +218,16 @@ describe('item move with a stage', () => {
     expect(stored).toContain('"status": "open"');
   });
 
+  it('moves an item to plan review and keeps its stored stage list', async () => {
+    const stages = ['ticket', 'planning', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released'];
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { stage: 'planning', stages })]) });
+    const at = repo.deps.now().toISOString();
+    const text = await textOf(repo, { words: ['move', 'B-1'], stage: 'plan-review' });
+    expect(text.trimEnd()).toBe('B-1 stage: planning -> plan-review');
+    expect(JSON.parse(repo.textOf(fileNames.board) ?? '')).toMatchObject({ items: [{ stage: 'plan-review', [boardKeys.stageAt]: at, stages }] });
+    expect(repo.commits).toHaveLength(1);
+  });
+
   it('works in a new setup with no board block', async () => {
     const repo = await boardNode({ board: START, config: sampleConfig() });
     const text = await textOf(repo, { words: ['move', 'B-1'], stage: 'review' });
