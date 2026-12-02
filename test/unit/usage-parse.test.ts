@@ -8,6 +8,10 @@ import { tokenmeterAnswer, tokenmeterError, tokenmeterRun } from '../helpers/tok
 
 const { data } = tokenmeterAnswer;
 const { d7 } = data.rolling;
+const day = { start: '2025-12-31', full: true, subs: { total: { raw: {}, in: 100, out: 2 } }, models: 'unused models' };
+const nextDay = { ...day, start: '2026-01-01' };
+const validHistory = { periods: { days: [day, nextDay] }, periods_error: null };
+const checkedDay = ({ start, full }: typeof day) => ({ start, full, subs: { total: { in: 100, out: 2 } } });
 const patchData = (patch: Record<string, unknown>) => tokenmeterRun((answer) => ({ ...answer, data: { ...data, ...patch } }));
 const patchD7 = (patch: Record<string, unknown>) => patchData({ rolling: { ...data.rolling, d7: { ...d7, ...patch } } });
 const bad = { state: 'bad_answer', reason: 'bad_answer', line: 'No usable answer from tokenmeter.' };
@@ -48,7 +52,8 @@ const read = async (deps: ReturnType<typeof createFakeDeps>, program?: string, d
 describe('the tokenmeter answer', () => {
   it('keeps only the checked values from the status answer', () => {
     expect(parseUsageAnswer(tokenmeterRun())).toEqual({
-      state: 'ok', collect: data.collect, rollingError: null,
+      state: 'ok', collect: data.collect, rollingError: null, periods: null,
+      rollingEnds: { d7: { end: d7.end }, d30: { end: data.rolling.d30.end } },
       rolling: {
         d7: {
           complete: true, total: { in: 24_000, out: 6_000 },
@@ -73,6 +78,39 @@ describe('the tokenmeter answer', () => {
         skippedProviders: 0,
       },
     });
+  });
+
+  const datedDays = Array.from({ length: 212 }, (_, i) => ({
+    ...day, start: new Date(Date.UTC(2026, 0, i - 208)).toISOString().slice(0, 10),
+  }));
+  const [oldest, ...recentDays] = datedDays;
+  const currentDays = recentDays.slice(0, 210);
+
+  it.each([
+    ['valid rows', datedDays.slice(0, 211)],
+    ['an invalid oldest row', [{ ...oldest, full: 'true' }, ...currentDays]],
+    ['a row after the rolling end', datedDays],
+  ])('keeps only the 210 days through the rolling end with %s', (_name, days) => {
+    const parsed = parseUsageAnswer(patchData({ periods: { days, weeks: 'unused weeks' } }));
+    expect(parsed.state).toBe('ok');
+    if (parsed.state === 'ok') expect(parsed.periods).toEqual({ days: currentDays.map(checkedDay) });
+  });
+
+  it.each([
+    ['valid rows', {}, { days: [day, nextDay].map(checkedDay) }],
+    ['a missing key', { periods: undefined }, null],
+    ['a null value', { periods: null }, null],
+    ['a bad date', { periods: { days: [{ ...day, start: '2025-12-32' }, nextDay] } }, null],
+    ['a bad total', { periods: { days: [{ ...day, subs: { total: { ...day.subs.total, out: -1 } } }, nextDay] } }, null],
+    ['a bad full flag', { periods: { days: [{ ...day, full: 'true' }, nextDay] } }, null],
+    ['days out of order', { periods: { days: [nextDay, day] } }, null],
+    ['a repeated day', { periods: { days: [day, { ...nextDay, start: day.start }] } }, null],
+    ['a history error', { periods_error: 'store_corrupt' }, null],
+  ])('checks history and keeps rolling values with %s', (_name, patch, expected) => {
+    const run = patchData({ ...validHistory, ...patch });
+    const parsed = parseUsageAnswer(run);
+    expect(parsed).toMatchObject({ state: 'ok', rolling: { d7: { total: { in: 24_000, out: 6_000 } } } });
+    if (parsed.state === 'ok') expect(parsed.periods).toEqual(expected);
   });
 
   it.each(knownErrors)('uses fixed text for the %s error', (code, line) => {

@@ -404,7 +404,8 @@ In the local board part of FAC-M5, a hosted kind has no connector. Every write s
   - Both commands reject invalid options before the program starts. The child uses the home folder or `/`. Factory checks an explicit program path but does not check the data folder. Each argument stays separate.
   - The reader checks schema, process exit and error code. Missing `rolling` or `limits` gives `too_old`. Invalid output gives no unchecked facts. Text uses fixed reasons and does not copy program paths, hints or standard error.
   - Model ids, provider ids, list sizes and numeric values have bounds. Invalid model ids show as `?`, unknown providers are skipped, and duplicate ids make the affected part unknown.
-  - Text at widths 40, 100 and 120 shows limits, rolling totals, the joined model table and cache hit rates. The tests cover the `+`, `?` and `-` marks and the number format. The 20-line cap cuts the smallest `7d` model rows first.
+  - Text at widths 40, 100 and 120 shows limits, rolling totals, highlight history, the joined model table and cache hit rates. If four highlights do not fit on one line, the panel uses one group per window. The panel uses up to 20 lines and cuts the smallest `7d` model rows first. If the time, limits and highlights need more space, the panel drops history rows from the last group up. The current totals stay.
+  - History uses at most 210 day rows through the rolling end date. Rows after that date do not reduce the history.
   - Status JSON has only checked facts in `factory.usage/v1`. Its exit is 0 for an accepted answer, 1 for no answer and 2 for invalid options.
   - Status asks for a 10 s timeout. The board limits each section to 3 s. A Usage fault keeps the other board facts. An absent tokenmeter or usage data adds no fault.
   - The mod passes only set usage options and refuses invalid values. The widget shows Usage before the request count and keeps the last good text after a failed run.

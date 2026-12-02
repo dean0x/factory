@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { usageError, type CliResult } from '../cli/errors.js';
 import type { Deps, RunOutput } from '../core/deps.js';
-import { GROUP_OUTPUT_TOO_LARGE, GROUP_STOP_SIGNAL, OUTPUT_TOO_LARGE, RUN_NOT_FOUND, TIME_LIMIT_SIGNAL } from '../core/node-deps.js';
+import { GROUP_OUTPUT_TOO_LARGE, GROUP_STOP_SIGNAL, MAX_RUN_OUTPUT_BYTES, OUTPUT_TOO_LARGE, RUN_NOT_FOUND, TIME_LIMIT_SIGNAL } from '../core/node-deps.js';
 import { absoluteEnv } from '../core/private-file.js';
 import { ok } from '../core/result.js';
 import { env, usageNames as names, usageOptionHints } from '../names.js';
@@ -58,6 +58,48 @@ const window = z.object({ complete: z.boolean(), total: totals, models, provider
     };
   });
 const rolling = z.object({ d7: window, d30: window });
+const historyWindows = { d7: { days: 7, cap: 12 }, d30: { days: 30, cap: 6 } } as const;
+type HistoryWindow = keyof typeof historyWindows;
+const maxDayRows = historyWindows.d30.days * (1 + historyWindows.d30.cap);
+const date = z.iso.date();
+const dayMs = 86_400_000;
+const dayNumber = (start: string): number => Date.parse(start) / dayMs;
+const windowEnd = z.object({ end: date }).nullable().catch(null);
+const rollingEnds = z.object({ d7: windowEnd, d30: windowEnd });
+const dayStart = z.object({ start: date });
+const day = dayStart.extend({ full: z.boolean(), subs: z.object({ total: totals }) });
+const days = boundedList(day, maxDayRows)
+  .refine((rows) => rows.every((row, i) => i === 0 || row.start > (rows[i - 1]?.start ?? '')));
+const periodsInput = z.object({
+  days: z.custom<unknown[]>((value) => Array.isArray(value) && value.length <= MAX_RUN_OUTPUT_BYTES),
+});
+type UsagePeriods = { readonly days: z.output<typeof days> };
+
+const selectDayRows = (rows: readonly unknown[], end: string | undefined): unknown[] | null => {
+  if (end === undefined) return rows.slice(-maxDayRows);
+  const last = dayNumber(end);
+  const first = last - maxDayRows + 1;
+  const selected: unknown[] = [];
+  // Check dates first. Check the full rows only within the date and row limits.
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const start = dayStart.safeParse(rows[i]);
+    if (start.success) {
+      const number = dayNumber(start.data.start);
+      if (number < first || number > last) continue;
+      if (selected.length === maxDayRows) return null;
+    } else if (selected.length === maxDayRows) continue;
+    selected.push(rows[i]);
+  }
+  return selected.reverse();
+};
+
+const readPeriods = (value: unknown, end: string | undefined): UsagePeriods | null => {
+  const input = periodsInput.safeParse(value);
+  if (!input.success) return null;
+  const checked = days.safeParse(selectDayRows(input.data.days, end));
+  return checked.success ? { days: checked.data } : null;
+};
+const periodsError = z.string().nullish();
 const quota = z.object({ pct, resets_at: count, at: count }).nullable();
 const limit = z.discriminatedUnion('has_limit', [
   z.object({ id: z.string(), has_limit: z.literal(true), five_hour: quota, seven_day: quota }),
@@ -66,7 +108,9 @@ const limit = z.discriminatedUnion('has_limit', [
 const limits = boundedList(limit, names.maxProviders).refine((rows) => unique(rows.map((row) => row.id))).transform(knownProviders);
 const rollingError = z.enum(names.rollingErrors);
 const unchecked = z.unknown().optional();
-const body = z.object({ collect: unchecked, rolling: unchecked, limits: unchecked, rolling_error: unchecked });
+const body = z.object({
+  collect: unchecked, rolling: unchecked, limits: unchecked, rolling_error: unchecked, periods: unchecked, periods_error: unchecked,
+});
 const errorBody = z.object({ code: z.custom<TokenmeterCode>((value) => typeof value === 'string' && Object.hasOwn(names.errorLines, value)) });
 const envelope = z.object({ schema: z.literal(names.schema), ok: z.boolean(), data: unchecked, error: unchecked });
 
@@ -78,6 +122,8 @@ export type UsageRead =
     readonly collect: z.output<typeof collect>;
     readonly rolling: z.output<typeof rolling> | null;
     readonly rollingError: z.output<typeof rollingError> | null;
+    readonly rollingEnds: z.output<typeof rollingEnds> | null;
+    readonly periods: UsagePeriods | null;
     readonly limits: z.output<typeof limits> | null;
   }
   | { readonly state: UsageFaultState; readonly reason: UsageFaultState; readonly line: string };
@@ -96,14 +142,71 @@ const parseBody = (value: unknown): UsageRead => {
   const issue = rollingError.safeParse(data.rolling_error);
   if (data.rolling === null && !issue.success) return BAD_ANSWER;
   const rolls = rolling.safeParse(data.rolling);
+  const ends = rollingEnds.safeParse(data.rolling);
+  const checkedEnds = ends.success ? ends.data : null;
+  const end = checkedEnds?.d30?.end ?? checkedEnds?.d7?.end;
+  const historyError = periodsError.safeParse(data.periods_error);
   const caps = limits.safeParse(data.limits);
   return {
     state: names.ok,
     collect: collected.data,
     rolling: rolls.success ? rolls.data : null,
     rollingError: data.rolling === null && issue.success ? issue.data : null,
+    rollingEnds: checkedEnds,
+    periods: historyError.success && historyError.data == null ? readPeriods(data.periods, end) : null,
     limits: caps.success ? caps.data : null,
   };
+};
+
+export type UsageHighlightHistory = null | { readonly n: 0 } | {
+  readonly n: number;
+  readonly low: number;
+  readonly high: number;
+  readonly avg: number;
+  readonly markAt: (cells: number) => number | null;
+};
+type HistoryPair = Readonly<Record<'in' | 'out', UsageHighlightHistory>>;
+const unknownHistory = { in: null, out: null } as const;
+
+export const usageHistoryOf = (read: UsageRead, key: HistoryWindow): HistoryPair => {
+  if (read.state !== names.ok || read.collect.state === 'counting' || read.periods === null) return unknownHistory;
+  const end = read.rollingEnds?.[key]?.end;
+  if (end === undefined) return unknownHistory;
+  const { days, cap } = historyWindows[key];
+  const today = dayNumber(end);
+  const byDay = new Map(read.periods.days.map((row) => [dayNumber(row.start), row]));
+  const windows: { in: number; out: number }[] = [];
+  earlier: for (let k = 1; k <= cap; k += 1) {
+    const last = today - days * k;
+    let input = 0;
+    let output = 0;
+    for (let offset = 0; offset < days; offset += 1) {
+      const row = byDay.get(last - offset);
+      if (row?.full !== true) break earlier;
+      input += row.subs.total.in;
+      output += row.subs.total.out;
+    }
+    windows.push({ in: input, out: output });
+  }
+
+  const rangeOf = (direction: 'in' | 'out'): UsageHighlightHistory => {
+    const n = windows.length;
+    if (n === 0) return { n: 0 };
+    const values = windows.map((totals) => totals[direction]);
+    const low = Math.min(...values);
+    const high = Math.max(...values);
+    const avg = Math.round(values.reduce((sum, value) => sum + value, 0) / n);
+    /** The bar cell of the average of the earlier windows. */
+    const markAt = (cells: number): number | null => {
+      if (!Number.isSafeInteger(cells) || cells < 1) return null;
+      const last = cells - 1;
+      if (high === low) return Math.floor(last / 2);
+      const index = Math.round((avg - low) / (high - low) * last);
+      return Math.max(0, Math.min(last, index));
+    };
+    return { n, low, high, avg, markAt };
+  };
+  return { in: rangeOf('in'), out: rangeOf('out') };
 };
 
 /** Keep only checked status values. Never keep the child's hint or standard error. */

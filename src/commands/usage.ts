@@ -3,7 +3,10 @@ import { displayLine, tableLines, type CommandOutput, type OutLine } from '../cl
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { maxDisplayWidth, schemaIds, usageNames as names } from '../names.js';
-import { readUsage, type UsageCall, type UsageProviderId, type UsageQuota, type UsageRead, type UsageWindow } from '../workers/usage.js';
+import {
+  readUsage, usageHistoryOf, type UsageCall, type UsageHighlightHistory,
+  type UsageProviderId, type UsageQuota, type UsageRead, type UsageWindow,
+} from '../workers/usage.js';
 
 const providerOrder = Object.keys(names.providerLabels);
 const cacheProviders = ['claude', 'codex'] as const;
@@ -145,10 +148,56 @@ const limitLines = ({ limits, noLimit }: UsageFacts, width: number, now: number)
   return [...lines, ...noLimitLines(noLimit ?? [], width)];
 };
 
-const highlights = ({ d7, d30 }: UsageFacts, width: number): readonly string[] => {
-  const seven = `7d in ${tokensOf(d7?.in ?? null, d7)}  |  7d out ${tokensOf(d7?.out ?? null, d7)}`;
-  const thirty = `30d in ${tokensOf(d30?.in ?? null, d30)}  |  30d out ${tokensOf(d30?.out ?? null, d30)}`;
-  return width < names.oneLineWidth ? [seven, thirty] : [`${seven}  |  ${thirty}`];
+const highlightBox = (label: '7d' | '30d', direction: 'in' | 'out', window: WindowFacts | null, history: UsageHighlightHistory) => {
+  const title = `${label} ${direction} ${tokensOf(window?.[direction] ?? null, window)}`;
+  if (history === null) return { title, note: unknown, range: null };
+  if (!('low' in history)) return { title, note: `needs full ${label}`, range: null };
+  return {
+    title, note: '',
+    range: { low: tokensOf(history.low, null), high: tokensOf(history.high, null), markAt: history.markAt },
+  };
+};
+
+type HighlightBox = ReturnType<typeof highlightBox>;
+const highlightGap = '  |  ';
+const barLabelWidth = ({ low, high }: NonNullable<HighlightBox['range']>): number => low.length + high.length + 2;
+const minBoxWidth = ({ title, note, range }: HighlightBox): number =>
+  Math.max(title.length, note.length, range === null ? 0 : barLabelWidth(range) + 1);
+
+type HighlightGroup = readonly [HighlightBox, ...HighlightBox[]];
+const boxWidthOf = (boxes: HighlightGroup, width: number): number =>
+  Math.floor((width - (boxes.length - 1) * highlightGap.length) / boxes.length);
+const groupFits = (boxes: HighlightGroup, width: number): boolean =>
+  boxes.every((box) => minBoxWidth(box) <= boxWidthOf(boxes, width));
+
+const highlightGroup = (boxes: HighlightGroup, width: number) => {
+  const boxWidth = boxWidthOf(boxes, width);
+  const columns = boxes.map(({ title, note, range }) => {
+    if (range === null) return [title, note] as const;
+    const cells = Math.min(barChars, Math.max(1, boxWidth - barLabelWidth(range)));
+    const mark = range.markAt(cells);
+    const bar = mark === null ? '░'.repeat(cells) : `${'░'.repeat(mark)}┃${'░'.repeat(cells - mark - 1)}`;
+    return [title, `${range.low} ${bar} ${range.high}`] as const;
+  });
+  const widths = columns.map((lines) => Math.max(...lines.map((line) => line.length)));
+  const detailsGap = ' '.repeat(highlightGap.length);
+  const rowOf = (row: 0 | 1, gap: string): string =>
+    columns.map((lines, i) => lines[row].padEnd(widths[i] ?? 0)).join(gap).trimEnd();
+  return [rowOf(0, highlightGap), rowOf(1, detailsGap)] as const;
+};
+
+const highlights = (read: UsageRead, { d7, d30 }: UsageFacts, width: number, budget: number): readonly string[] => {
+  const seven = usageHistoryOf(read, 'd7');
+  const thirty = usageHistoryOf(read, 'd30');
+  const boxes7 = [highlightBox('7d', 'in', d7, seven.in), highlightBox('7d', 'out', d7, seven.out)] as const;
+  const boxes30 = [highlightBox('30d', 'in', d30, thirty.in), highlightBox('30d', 'out', d30, thirty.out)] as const;
+  const boxes = [...boxes7, ...boxes30] as const;
+  const groups = width >= names.oneLineWidth && groupFits(boxes, width)
+    ? [highlightGroup(boxes, width)]
+    : [boxes7, boxes30].flatMap((pair) => groupFits(pair, width)
+      ? [highlightGroup(pair, width)] : pair.map((box) => highlightGroup([box], width)));
+  const historySlots = Math.max(0, budget - groups.length);
+  return groups.flatMap(([title, history], i) => (i < historySlots ? [title, history] : [title]));
 };
 
 const cacheLines = (cache: UsageFacts['cache']): readonly string[] => cacheProviders.map((id) => {
@@ -211,24 +260,26 @@ const modelLines = ({ d7, d30 }: UsageFacts, width: number, budget: number): rea
 
 const textLine = (text: string): OutLine => ({ level: 'text', text });
 
-const renderUsage = (view: UsageView, width: number, now: number): readonly OutLine[] => {
+const renderUsage = (read: UsageRead, view: UsageView, width: number, now: number): readonly OutLine[] => {
   if (view.faultLine !== null) return [textLine(displayLine(view.faultLine, width))];
   const { facts } = view;
-  const fixed = [...collectLines(facts.collect, width, now), ...limitLines(facts, width, now), ...highlights(facts, width)];
+  const header = [...collectLines(facts.collect, width, now), ...limitLines(facts, width, now)];
+  const fixed = [...header, ...highlights(read, facts, width, names.lineCap - header.length)];
   const cache = cacheLines(facts.cache);
-  const budget = names.lineCap - fixed.length;
-  const models = modelLines(facts, width, budget - cache.length);
+  const budget = Math.max(0, names.lineCap - fixed.length);
+  const models = modelLines(facts, width, Math.max(0, budget - cache.length)).slice(0, budget);
   const shown = [...fixed.map(textLine), ...models, ...cache.slice(0, Math.max(0, budget - models.length)).map(textLine)];
   return shown.map((line) => ({ ...line, text: displayLine(line.text, width) }));
 };
 
 export const usageLines = (read: UsageRead, width: number, now: Date): readonly OutLine[] =>
-  renderUsage(usageViewOf(read), width, now.getTime());
+  renderUsage(read, usageViewOf(read), width, now.getTime());
 
 export const runUsage = async (deps: Deps, call: UsageCall): Promise<CliResult<CommandOutput>> => {
-  const view = usageViewOf(await readUsage(deps, call));
+  const read = await readUsage(deps, call);
+  const view = usageViewOf(read);
   return ok({
-    lines: renderUsage(view, maxDisplayWidth, deps.now().getTime()),
+    lines: renderUsage(read, view, maxDisplayWidth, deps.now().getTime()),
     json: { schema: schemaIds.usage, ...view.facts },
     warnings: [], failed: view.faultLine !== null, width: maxDisplayWidth,
   });

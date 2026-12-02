@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { runUsage, usageFactsOf, usageLines } from '../../src/commands/usage.js';
 import { ok } from '../../src/core/result.js';
 import { maxDisplayWidth, usageNames as names } from '../../src/names.js';
-import { parseUsageAnswer, usageCallOf } from '../../src/workers/usage.js';
+import { parseUsageAnswer, usageCallOf, usageHistoryOf, type UsageHighlightHistory } from '../../src/workers/usage.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { tokenmeterAnswer, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
 
@@ -14,8 +16,28 @@ const answerOf = (patch: Record<string, unknown> = {}) =>
   parseUsageAnswer(tokenmeterRun((answer) => ({ ...answer, data: { ...data, ...patch } })));
 const withD7 = (patch: Record<string, unknown>) => answerOf({ rolling: { ...data.rolling, d7: { ...d7, ...patch } } });
 const linesOf = (read = answerOf(), width = maxDisplayWidth, at = now) => usageLines(read, width, at).map(({ text }) => text);
-const atWidth = (modelWidth: number, count: number) => {
-  const row = (id: string, seven: string, thirty: string) => `${id.padEnd(modelWidth)}  ${seven.padEnd(3)}  ${thirty}`;
+
+const expectedHistory = z.object({ n: z.number(), low: z.number(), high: z.number(), avg: z.number(), mark: z.number() })
+  .or(z.object({ n: z.literal(0) })).nullable();
+const fixture = z.object({
+  cells: z.number(),
+  cases: z.array(z.object({
+    name: z.string(),
+    data: z.object({ rolling: z.object({ d7: z.object({}).passthrough(), d30: z.object({}).passthrough() }) }).passthrough(),
+    expect: z.object({ d7_in: expectedHistory, d7_out: expectedHistory, d30_in: expectedHistory, d30_out: expectedHistory }),
+  })),
+}).parse(JSON.parse(readFileSync(new URL('../fixtures/highlights-days.json', import.meta.url), 'utf8')));
+const historyAnswer = ({ data: sample }: (typeof fixture.cases)[number], patch: Record<string, unknown> = {}) => answerOf({
+  ...sample,
+  rolling: { d7: { ...d7, ...sample.rolling.d7 }, d30: { ...d30, ...sample.rolling.d30 } },
+  ...patch,
+});
+const shortSample = fixture.cases.find(({ name }) => name === 'short_history_43_days');
+const longSample = fixture.cases.find(({ name }) => name === 'cap_long_history');
+if (shortSample === undefined || longSample === undefined) throw new Error('A required history fixture case is absent.');
+
+const modelRows = (count: number) => {
+  const row = (id: string, seven: string, thirty: string) => `${id.padEnd(7)}  ${seven.padEnd(3)}  ${thirty}`;
   return [
     row('Model', '7d', '30d'),
     ...['1k', '950', '900', '850', '800', '750', '700', '650', '600', '550'].slice(0, count)
@@ -27,6 +49,231 @@ const atWidth = (modelWidth: number, count: number) => {
   ];
 };
 
+describe('highlight history', () => {
+  it.each(fixture.cases)('matches every highlight in $name', (sample) => {
+    const statsOf = (history: UsageHighlightHistory) => {
+      if (history === null || !('low' in history)) return history;
+      const { markAt, ...stats } = history;
+      return { ...stats, mark: markAt(fixture.cells) };
+    };
+    const read = historyAnswer(sample);
+    const seven = usageHistoryOf(read, 'd7');
+    const thirty = usageHistoryOf(read, 'd30');
+    expect({ d7_in: statsOf(seven.in), d7_out: statsOf(seven.out), d30_in: statsOf(thirty.in), d30_out: statsOf(thirty.out) }).toEqual(sample.expect);
+  });
+
+  it.each([40, 100, 120])('shows the history range with its average mark and no avg line at width %s', (width) => {
+    const lines = linesOf(historyAnswer(shortSample), width);
+    expect(lines.filter((line) => line.startsWith('avg ') || line.includes('×'))).toEqual([]);
+    expect(lines).toContainEqual(expect.stringContaining('needs full 30d'));
+    expect(lines.join('\n')).toMatch(/9\.7M ░+┃░+ 11\.2M/);
+    expect(lines.join('\n')).toMatch(/93\.1k ░+┃░+ 103\.9k/);
+  });
+
+  it('shows all long history in two groups, five model rows and the cache rates at width 40', () => {
+    expect(linesOf(historyAnswer(longSample), 40)).toEqual([
+      'counted 12:00 UTC',
+      'Claude 5h 25% 1h',
+      '  7d [####......] 42% 1h',
+      'Codex 5h 25% 1h',
+      '  7d [########..] 81% 1h',
+      'no limit data: Cursor, Kimi',
+      '7d in 11.6M        |  7d out 101.7k',
+      '7.3M ░░░┃░░ 11.4M     93.1k ░┃░░ 109.8k',
+      '30d in 47M         |  30d out 424.1k',
+      '36.3M ░┃░░░ 52.6M     434k ░░┃░░ 445.7k',
+      'Model    7d     30d',
+      'model-1  1k     1k',
+      'model-2  950    950',
+      'model-3  900    900',
+      'model-4  850    850',
+      'model-5  800    800',
+      'Total    11.7M  47.4M',
+      '14 more models',
+      'Claude cache 7d: 75%',
+      'Codex cache 7d: 50%',
+    ]);
+  });
+
+  it('shows the complete long history and nine model rows at width 100', () => {
+    const lines = linesOf(historyAnswer(longSample), 100);
+    expect(lines).toHaveLength(20);
+    expect(lines.filter((line) => line.startsWith('model-'))).toHaveLength(9);
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "counted 12:00 UTC
+      Claude 5h 25% 1h | 7d [####......] 42% 1h
+      Codex 5h 25% 1h | 7d [########..] 81% 1h
+      no limit data: Cursor, Kimi
+      7d in 11.6M            |  7d out 101.7k          |  30d in 47M             |  30d out 424.1k
+      7.3M ░░░░░┃░░░░ 11.4M     93.1k ░░░┃░░░░ 109.8k     36.3M ░░░┃░░░░░ 52.6M     434k ░░░░░┃░░░ 445.7k
+      Model    7d     30d
+      model-1  1k     1k
+      model-2  950    950
+      model-3  900    900
+      model-4  850    850
+      model-5  800    800
+      model-6  750    750
+      model-7  700    700
+      model-8  650    650
+      model-9  600    600
+      Total    11.7M  47.4M
+      10 more models
+      Claude cache 7d: 75%
+      Codex cache 7d: 50%"
+    `);
+  });
+
+  it('shows the complete long history and nine model rows at width 120', () => {
+    const lines = linesOf(historyAnswer(longSample), 120);
+    expect(lines).toHaveLength(20);
+    expect(lines.filter((line) => line.startsWith('model-'))).toHaveLength(9);
+    expect(lines.slice(4, 6)).toMatchInlineSnapshot(`
+      [
+        "7d in 11.6M            |  7d out 101.7k            |  30d in 47M              |  30d out 424.1k",
+        "7.3M ░░░░░┃░░░░ 11.4M     93.1k ░░░░┃░░░░░ 109.8k     36.3M ░░░┃░░░░░░ 52.6M     434k ░░░░░┃░░░░ 445.7k",
+      ]
+    `);
+    expect(lines).toContain('10 more models');
+  });
+
+  it('gives each bar as many cells as fit at width 40', () => {
+    const lines = linesOf(historyAnswer(shortSample), 40);
+    const first = lines.findIndex((line) => line.startsWith('7d in '));
+    expect(lines.slice(first, first + 4)).toEqual([
+      '7d in 11.6M        |  7d out 101.7k',
+      '9.7M ░░░┃░░ 11.2M     93.1k ░┃░░ 103.9k',
+      '30d in 47M      |  30d out 424.1k',
+      'needs full 30d     needs full 30d',
+    ]);
+  });
+
+  it('stops at a missing day before a complete older window', () => {
+    const days = Array.from({ length: 28 }, (_, i) => ({
+      start: new Date(Date.UTC(2026, 0, i - 25)).toISOString().slice(0, 10),
+      full: true, subs: { total: { in: 100, out: 2 } },
+    }));
+    const read = answerOf({ periods: { days: days.filter((_, i) => i !== 8) } });
+    const history = usageHistoryOf(read, 'd7');
+    expect(history.in).toMatchObject({ n: 1, low: 700, high: 700, avg: 700 });
+  });
+
+  const largeDays = Array.from({ length: 60 }, (_, i) => ({
+    start: new Date(Date.UTC(2026, 0, i - 57)).toISOString().slice(0, 10),
+    full: true, subs: { total: { in: names.maxTokens, out: names.maxTokens } },
+  }));
+
+  it('keeps the full range on a line when two boxes cannot fit', () => {
+    const lines = linesOf(answerOf({ periods: { days: largeDays } }), 40);
+    const first = lines.findIndex((line) => line.startsWith('30d in '));
+    expect(lines.slice(first, first + 4)).toEqual([
+      '30d in 48k', '30000000B ░░░░┃░░░░░ 30000000B',
+      '30d out 12k', '30000000B ░░░░┃░░░░░ 30000000B',
+    ]);
+  });
+
+  it('fits the largest meter totals and all four ranges at width 100', () => {
+    const total = { in: names.maxTokens, out: names.maxTokens };
+    const rolling = { d7: { ...d7, total }, d30: { ...d30, total } };
+    const lines = linesOf(answerOf({ rolling, periods: { days: largeDays } }), 100);
+    expect(lines.find((line) => line.startsWith('7d in '))).toMatch(/^7d in 1000000B +\| +7d out 1000000B +\| +30d in 1000000B +\| +30d out 1000000B$/);
+    expect(lines.filter((line) => line.includes('░'))).toEqual([
+      '7000000B ░┃░ 7000000B     7000000B ░┃░ 7000000B     30000000B ┃ 30000000B     30000000B ┃ 30000000B',
+    ]);
+  });
+
+  it('uses two groups if the four boxes exceed width 100', () => {
+    const read = answerOf({ periods: { days: largeDays } });
+    expect(read.state).toBe('ok');
+    if (read.state !== 'ok') return;
+    expect(read.periods).not.toBeNull();
+    if (read.periods === null) return;
+    // Use longer labels than the meter permits to exercise the fallback.
+    const total = { in: 10 * names.maxTokens, out: 10 * names.maxTokens };
+    const days = read.periods.days.map((row) => ({ ...row, subs: { total } }));
+    const lines = linesOf({ ...read, periods: { days } }, 100);
+    expect(lines.filter((line) => line.includes('░'))).toEqual([
+      '70000000B ░░░░┃░░░░░ 70000000B     70000000B ░░░░┃░░░░░ 70000000B',
+      '300000000B ░░░░┃░░░░░ 300000000B     300000000B ░░░░┃░░░░░ 300000000B',
+    ]);
+  });
+
+  it.each([
+    { providers: 4, bars: 4 },
+    { providers: 5, bars: 4 },
+    { providers: 6, bars: 2 },
+    { providers: 7, bars: 0 },
+  ])('keeps all current values within the cap with $providers limits', ({ providers, bars }) => {
+    const limits = Object.keys(names.providerLabels).slice(0, providers).map((id) => ({ ...data.limits[0], id }));
+    const read = answerOf({ limits, periods: { days: largeDays } });
+    const lines = linesOf(read, 40, stale);
+    expect(lines).toHaveLength(20);
+    expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(providers);
+    expect(lines.filter((line) => /^(7d|30d) (in|out) /.test(line))).toEqual([
+      '7d in 24k', '7d out 6k', '30d in 48k', '30d out 12k',
+    ]);
+    expect(lines.filter((line) => line.includes('░'))).toHaveLength(bars);
+  });
+
+  it('keeps every current total within the cap with stale data, count progress and seven limits', () => {
+    const collect = { ...data.collect, state: 'counting', progress_pct: 50 };
+    const limits = Object.keys(names.providerLabels).map((id) => ({ ...data.limits[0], id }));
+    const lines = linesOf(historyAnswer(longSample, { collect, limits }), 40, stale);
+    expect(lines).toHaveLength(20);
+    expect(lines.slice(0, 3)).toEqual(['counted 12:00 UTC', 'data 16 min old', 'counting, 50% done']);
+    expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(7);
+    expect(lines.slice(-3)).toEqual(['7d in ?  |  7d out ?', '?           ?', '30d in ?  |  30d out ?']);
+  });
+
+  it('shows unknown history for both windows when rolling is null', () => {
+    const rolling_error = 'store_corrupt';
+    expect(usageHistoryOf(historyAnswer(longSample, { rolling_error }), 'd30').in).toMatchObject({ n: 6 });
+    const read = historyAnswer(longSample, { rolling: null, rolling_error });
+    expect(usageHistoryOf(read, 'd7')).toEqual({ in: null, out: null });
+    expect(usageHistoryOf(read, 'd30')).toEqual({ in: null, out: null });
+    expect(linesOf(read)[5]?.trim().split(/\s+/)).toEqual(['?', '?', '?', '?']);
+  });
+
+  it.each([
+    ['absent', undefined], ['invalid', '2026-11-31'],
+  ])('shows unknown 7d history but keeps 30d history when only the 7d end is %s', (_name, end) => {
+    const { rolling } = longSample.data;
+    const read = historyAnswer(longSample, { rolling: {
+      d7: { ...d7, ...rolling.d7, end }, d30: { ...d30, ...rolling.d30 },
+    } });
+    expect(usageHistoryOf(read, 'd7')).toEqual({ in: null, out: null });
+    expect(usageHistoryOf(read, 'd30').in).toMatchObject({ n: 6 });
+    const words = linesOf(read)[5]?.trim().split(/\s+/) ?? [];
+    expect([...words.slice(0, 3), words[4], words[5], words[7]]).toEqual(['?', '?', '36.3M', '52.6M', '434k', '445.7k']);
+    expect([words[3], words[6]]).toEqual([expect.stringMatching(/^░+┃░+$/), expect.stringMatching(/^░+┃░+$/)]);
+  });
+
+  it('shows unknown history while the meter counts', () => {
+    const collect = { ...data.collect, state: 'counting', progress_pct: 50 };
+    const lines = linesOf(historyAnswer(shortSample, { collect }));
+    const first = lines.findIndex((line) => line.startsWith('7d in '));
+    expect(lines[first + 1]?.trim().split(/\s+/)).toEqual(['?', '?', '?', '?']);
+  });
+
+  it('keeps history and its average mark when the current total is unknown', () => {
+    const rolling = { d7: { ...d7, ...shortSample.data.rolling.d7, total: null }, d30: { ...d30, ...shortSample.data.rolling.d30 } };
+    const unknownTotal = linesOf(historyAnswer(shortSample, { rolling }));
+    const knownTotal = linesOf(historyAnswer(shortSample));
+    expect(unknownTotal.join('\n')).toMatch(/7d in \?/);
+    expect(unknownTotal.join('\n')).toMatch(/9\.7M ░+┃░+ 11\.2M/);
+    expect(unknownTotal.filter((line) => line.includes('┃'))).toEqual(knownTotal.filter((line) => line.includes('┃')));
+  });
+
+  it('marks the average of the earlier windows, not the current total', () => {
+    const above = fixture.cases.find(({ name }) => name === 'current_above_high');
+    if (above === undefined) throw new Error('fixture case current_above_high is missing');
+    const history = usageHistoryOf(historyAnswer(above), 'd7').in;
+    if (history === null || !('low' in history)) throw new Error('7d in history is missing');
+    // The current total (1e12) is above the high end, so a mark of the current total is cell 9.
+    expect(history).toMatchObject({ low: 7324576, high: 11436545, avg: 9445716 });
+    expect(history.markAt(10)).toBe(5);
+  });
+});
+
 describe('the usage panel', () => {
   it.each([100, 120])('shows the full-width panel at width %s', (width) => {
     expect(linesOf(answerOf(), width, stale)).toEqual([
@@ -35,7 +282,8 @@ describe('the usage panel', () => {
       'Codex 5h 25% 44m | 7d [########..] 81% 44m',
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k',
-      ...atWidth(8, 10),
+      '?             ?             ?              ?',
+      ...modelRows(9),
     ]);
   });
 
@@ -50,8 +298,10 @@ describe('the usage panel', () => {
       '  7d [########..] 81% 44m',
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k',
+      '?             ?',
       '30d in 48k  |  30d out 12k',
-      ...atWidth(7, 6),
+      '?              ?',
+      ...modelRows(4),
     ]);
     expect(lines.every((line) => line.length > 0 && line.length <= 40)).toBe(true);
   });
@@ -119,7 +369,8 @@ describe('the usage panel', () => {
       d30: { ...d30, models: rows([['bad\tid', 300], ['older', 400], [model, 800], ['last', 900]]), models_other: { count: 0 } },
     };
     const lines = linesOf(answerOf({ rolling }));
-    expect(lines.slice(6, 11).map((line) => line.trim().split(/\s+/))).toEqual([
+    const modelHeader = lines.findIndex((line) => line.startsWith('Model '));
+    expect(lines.slice(modelHeader + 1, modelHeader + 6).map((line) => line.trim().split(/\s+/))).toEqual([
       ['last', '990', '900'], ['?', '700', '?'], ['abcdefghijklmnopqrstuvwx', '190', '800'],
       ['older', '?', '400'], ['?', '?', '300'],
     ]);
@@ -138,8 +389,8 @@ describe('the usage panel', () => {
     const models = [...d7.models.slice(1).reverse(), ...d7.models.slice(0, 1)];
     const lines = linesOf(withD7({ models }), 40);
     const shown = lines.filter((line) => line.startsWith('model-')).map((line) => line.split(/\s+/)[0]);
-    expect(shown).toEqual(['model-1', 'model-2', 'model-3', 'model-4', 'model-5', 'model-6', 'model-7']);
-    expect(lines).toContain('12 more models');
+    expect(shown).toEqual(['model-1', 'model-2', 'model-3', 'model-4', 'model-5']);
+    expect(lines).toContain('14 more models');
     expect(lines).toContain('Codex cache 7d: 50%');
   });
 
@@ -157,17 +408,19 @@ describe('the usage panel', () => {
     };
     const lines = linesOf(answerOf({ rolling }));
     expect(lines.find((line) => line.startsWith('recent'))).toMatch(/^recent\s+100\s+\?$/);
-    // Ten rows fit. The 30d window has sixteen listed models and one other model.
-    expect(lines).toContain('7 more models');
+    // Nine rows fit. The 30d window has sixteen listed models and one other model.
+    expect(lines).toContain('8 more models');
   });
 
-  it('drops cache only after it drops all model rows and keeps limits and highlights', () => {
+  it('keeps limits and highlights when no model or cache rows fit', () => {
     const limits = Object.keys(names.providerLabels).map((id) => ({ ...data.limits[0], id }));
     const lines = linesOf(answerOf({ limits }), 40, stale);
     expect(lines).toHaveLength(20);
     expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(7);
     expect(lines.filter((line) => line.startsWith('  7d ['))).toHaveLength(7);
-    expect(lines.slice(-4)).toEqual(['7d in 24k  |  7d out 6k', '30d in 48k  |  30d out 12k', 'Total  30k  60k', '19 more models']);
+    expect(lines.slice(-4)).toEqual([
+      '7d in 24k  |  7d out 6k', '?             ?', '30d in 48k  |  30d out 12k', '?              ?',
+    ]);
   });
 
   it('fits full highlights, reset values and percentages at the numeric bounds', () => {
