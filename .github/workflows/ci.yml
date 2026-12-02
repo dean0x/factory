@@ -55,6 +55,18 @@ jobs:
       - name: Run the unit tests
         run: npm run test:unit
 
+      # The board mod tests import 'claude-code/testing', so only the Claude Code mod test host runs them, not vitest.
+      - name: Install Claude Code for the mod checks
+        env:
+          CLAUDE_CODE_VERSION: 2.1.331
+        run: npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: Check the board mod
+        env:
+          DISABLE_AUTOUPDATER: 1
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: 1
+        run: npm run test:mod
+
       - name: Build
         run: npm run build
 

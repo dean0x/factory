@@ -69,11 +69,11 @@ The mod ships through this repo's marketplace. The npm package does not contain 
 From the repo root, run:
 
 ```sh
-claude plugin validate plugins/factory-board
-claude plugin validate .
-claude plugin test plugins/factory-board
+npm run test:mod
 npx vitest run test/unit/board-contract.test.ts
 ```
+
+`npm run test:mod` runs `claude plugin validate plugins/factory-board`, `claude plugin validate .` and `claude plugin test plugins/factory-board`. CI runs it on Linux and macOS.
 
 The contract test compares `test/board.txt` with `factory board --width 100` for one shared fixture home.
 It also checks `test/board.json` and `test/board.ts`. The mod test host imports code modules, so it uses the generated text export.
