@@ -21,7 +21,7 @@ const atWidth = (modelWidth: number, count: number) => {
     ...['1k', '950', '900', '850', '800', '750', '700', '650', '600', '550'].slice(0, count)
       .map((total, i) => row(`model-${i + 1}`, total, total)),
     row('Total', '30k', '60k'),
-    `${20 - count} more models`,
+    `${19 - count} more models`,
     'Claude cache 7d: 75%',
     'Codex cache 7d: 50%',
   ];
@@ -131,8 +131,19 @@ describe('the usage panel', () => {
     const lines = linesOf(withD7({ models }), 40);
     const shown = lines.filter((line) => line.startsWith('model-')).map((line) => line.split(/\s+/)[0]);
     expect(shown).toEqual(['model-7', 'model-6', 'model-5', 'model-4', 'model-3', 'model-2', 'model-1']);
-    expect(lines).toContain('13 more models');
+    expect(lines).toContain('12 more models');
     expect(lines).toContain('Codex cache 7d: 50%');
+  });
+
+  it('does not count a shown 7d model again in the 30d remainder', () => {
+    const rolling = {
+      d7: { ...d7, models: [{ model: 'recent', in: 100, out: 0 }], models_other: { count: 0 } },
+      d30: { ...d30, models: d7.models, models_other: { count: 1 } },
+    };
+    const lines = linesOf(answerOf({ rolling }));
+    expect(lines.find((line) => line.startsWith('recent'))).toMatch(/^recent\s+100\s+\?$/);
+    // Ten rows fit. The 30d window has sixteen listed models and one other model.
+    expect(lines).toContain('7 more models');
   });
 
   it('drops cache only after it drops all model rows and keeps limits and highlights', () => {
@@ -141,7 +152,7 @@ describe('the usage panel', () => {
     expect(lines).toHaveLength(20);
     expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(7);
     expect(lines.filter((line) => line.startsWith('  7d ['))).toHaveLength(7);
-    expect(lines.slice(-4)).toEqual(['7d in 24k  |  7d out 6k', '30d in 48k  |  30d out 12k', 'Total  30k  60k', '20 more models']);
+    expect(lines.slice(-4)).toEqual(['7d in 24k  |  7d out 6k', '30d in 48k  |  30d out 12k', 'Total  30k  60k', '19 more models']);
   });
 
   it('fits full highlights, reset values and percentages at the numeric bounds', () => {

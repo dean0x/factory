@@ -186,10 +186,13 @@ const modelSelection = (rows: readonly JoinedModel[], keep: number): readonly Jo
   return rows.filter((row) => selected.has(row));
 };
 
+// Both windows end on the same day. Models from the shorter window also count in the longer one.
+const outsideJoin = (window: WindowFacts | null, joined: number): number =>
+  window === null ? 0 : Math.max(0, window.modelsOther - (joined - window.models.length));
+
 const modelLines = ({ d7, d30 }: UsageFacts, width: number, budget: number): readonly OutLine[] => {
   const rows = joinedModels(d7, d30);
-  // The two counts can describe the same models. The larger count avoids adding both counts.
-  const unlisted = BigInt(Math.max(d7?.modelsOther ?? 0, d30?.modelsOther ?? 0));
+  const unlisted = BigInt(Math.max(outsideJoin(d7, rows.length), outsideJoin(d30, rows.length)));
   const allFit = unlisted === 0n && rows.length + 2 <= budget;
   const shown = modelSelection(rows, allFit ? rows.length : Math.max(0, budget - 3));
   const counts = (seven: number | null, thirty: number | null) => [tokensOf(seven, d7), tokensOf(thirty, d30)] as const;

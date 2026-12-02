@@ -44,6 +44,6 @@ model-8   650  650
 model-9   600  600
 model-10  550  550
 Total     30k  60k
-10 more models
+9 more models
 Claude cache 7d: 75%
 Codex cache 7d: 50%

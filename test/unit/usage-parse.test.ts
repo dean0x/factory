@@ -212,6 +212,13 @@ describe('the tokenmeter call', () => {
     expect(deps.calls).toEqual([]);
   });
 
+  it('does not start the program when the file check rejects', async () => {
+    const deps = depsWithTool();
+    vi.spyOn(deps.fs, 'statInfo').mockRejectedValue(new Error(tool));
+    expect(await read(deps, tool)).toEqual(notInstalled);
+    expect(deps.calls).toEqual([]);
+  });
+
   it('uses fixed text when the runner rejects the call', async () => {
     const deps = createFakeDeps({ run: () => ok(tokenmeterRun()) });
     vi.spyOn(deps, 'run').mockRejectedValue(new Error('unused child error'));
