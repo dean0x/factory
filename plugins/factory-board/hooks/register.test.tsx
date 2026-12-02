@@ -412,28 +412,86 @@ for (const surface of ['terminal', 'desktop'] as const) {
   });
 }
 
-test('a desktop widget marks a failed refresh and clears it after success', async ($, on) => {
+const METER_PATH = '/Users/example/bin/tokenmeter app';
+const DATA_PATH = '/Users/example/usage data';
+
+for (const [name, options, args] of [
+  ['both usage options', { tokenmeter: METER_PATH, usageDataDir: DATA_PATH }, ['--tokenmeter', METER_PATH, '--usage-data-dir', DATA_PATH]],
+  ['the explicit bare program name', { tokenmeter: 'tokenmeter' }, ['--tokenmeter', 'tokenmeter']],
+  ['only the data folder', { usageDataDir: DATA_PATH }, ['--usage-data-dir', DATA_PATH]],
+] as const) {
+  test(`board passes ${name} as separate argv values`, { options }, async ($, on) => {
+    const host = setup(on);
+    const calls: unknown[] = [];
+    on('process.run', (_, e) => { calls.push(e.argv); return { value: success() }; });
+    await start($, 'desktop');
+    await $.command.run(OPEN);
+    await host.clock.advance(10000);
+    expect(calls).toEqual([['factory', 'board', '--width', '100', ...args]]);
+  });
+}
+
+for (const [key, name, value, hint] of [
+  ['tokenmeter', 'a relative path', './tokenmeter', 'Set the tokenmeter option to tokenmeter or an absolute program path.'],
+  ['tokenmeter', 'another bare name', 'meter', 'Set the tokenmeter option to tokenmeter or an absolute program path.'],
+  ['tokenmeter', 'a path with a null character', `${METER_PATH}\0`, 'Set the tokenmeter option to tokenmeter or an absolute program path.'],
+  ['usageDataDir', 'a relative folder', './usage-data', 'Set the usageDataDir option to an absolute folder path.'],
+  ['usageDataDir', 'a folder with a null character', `${DATA_PATH}\0`, 'Set the usageDataDir option to an absolute folder path.'],
+] as const) {
+  test(`board refuses ${name} in ${key} without a run`, {
+    options: { tokenmeter: METER_PATH, usageDataDir: DATA_PATH, [key]: value },
+  }, async ($, on) => {
+    const host = setup(on);
+    let runs = 0;
+    on('process.run', () => { runs += 1; return { value: success() }; });
+    await start($, 'desktop');
+    await $.command.run(OPEN);
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' });
+    await host.clock.advance(10000);
+    expect(runs).toBe(0);
+    expect((await ui.findAll({ type: 'Text' })).map(row => row.text).slice(1)).toEqual([hint]);
+    await ui.unmount();
+  });
+}
+
+const WIDGET = { ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } } as const;
+const WIDGET_HEADER = expect.stringMatching(/^context 23% · 5h 42% · 7d 17% · updated \d{2}:\d{2}:\d{2}$/);
+const USAGE_ROWS = ['Usage', ...(boardTextFixture.trimEnd().split('\nUsage\n')[1] ?? '').split('\n')];
+
+test('a desktop widget keeps the last good Usage lines on a failed refresh', async ($, on) => {
   const host = setup(on);
   let runs = 0;
-  on('process.run', () => ({ value: ++runs === 2 ? { ...success(), exitCode: 1, stderr: 'Read failed' } : success() }));
+  on('process.run', () => ({ value: ++runs === 2
+    ? { ...success('Requests\nNo open requests.\n\nUsage\nUnusable text\n'), exitCode: 1, stderr: 'Read failed' }
+    : success() }));
   await start($, 'desktop');
   await $.command.run(OPEN);
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } });
+  const ui = await $.ui.mount(WIDGET);
   await host.clock.advance(20000);
-  const rows = (await ui.findAll({ type: 'Text' })).map(row => row.text);
-  expect(rows.slice(1)).toEqual(['Read failed', expect.stringMatching(/^Last good ·/), 'requests 1']);
+  expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([
+    WIDGET_HEADER, 'Read failed', expect.stringMatching(/^Last good ·/), ...USAGE_ROWS, 'requests 1',
+  ]);
   await host.clock.advance(10000);
-  expect((await ui.findAll({ type: 'Text' })).map(row => row.text).slice(1)).toEqual(['requests 1']);
+  expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([WIDGET_HEADER, ...USAGE_ROWS, 'requests 1']);
   await ui.unmount();
 });
 
-test('a desktop widget shows only usage and the request count', async ($, on) => {
-  const host = setup(on);
-  on('process.run', () => ({ value: success() }));
-  await start($, 'desktop');
-  await $.command.run(OPEN);
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } });
-  await host.clock.advance(10000);
-  expect((await ui.findAll({ type: 'Text' })).map(row => row.text).slice(1)).toEqual(['requests 1']);
-  await ui.unmount();
-});
+for (const [name, stdout, expected] of [
+  ['shows Usage and the request count', boardTextFixture, [...USAGE_ROWS, 'requests 1']],
+  ['takes the last Usage heading up to the next empty line',
+    'Requests\n1 open request.\n\nUsage\nEarlier line\n\nUsage\nCurrent line\n\nOther\nOther line\n',
+    ['Usage', 'Current line', 'requests 1']],
+  ['shows only the request count without an exact Usage heading',
+    'Requests\nNo open requests.\n\nUsage notes\nOther line\n', ['requests 0']],
+] as const) {
+  test(`a desktop widget ${name}`, async ($, on) => {
+    const host = setup(on);
+    on('process.run', () => ({ value: success(stdout) }));
+    await start($, 'desktop');
+    await $.command.run(OPEN);
+    const ui = await $.ui.mount(WIDGET);
+    await host.clock.advance(10000);
+    expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([WIDGET_HEADER, ...expected]);
+    await ui.unmount();
+  });
+}

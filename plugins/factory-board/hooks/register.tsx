@@ -16,6 +16,8 @@ const running = atom({ plugin: 'factory-board', key: 'running' } as const, false
 type BoardRead = { readonly ok: true; readonly lines: BoardLines } | { readonly ok: false; readonly error: string };
 const held = (value: unknown, min: number, max: number, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? Math.max(min, Math.min(max, Math.floor(value))) : fallback;
+const absolutePath = (value: unknown): value is string =>
+  typeof value === 'string' && value.startsWith('/') && !value.includes('\0');
 
 // Process text is data, not terminal markup. Remove escape sequences and controls.
 const plain = (text: string): string => text
@@ -60,10 +62,18 @@ const requestCount = (rows: BoardLines): string => {
   return /^(\d+) open requests?\.$/.exec(summary)?.[1] ?? (/^No open requests\.$/.test(summary) ? '0' : '?');
 };
 
+const usageRows = (rows: BoardLines): BoardLines => {
+  const heading = rows.lastIndexOf('Usage');
+  if (heading < 0) return [];
+  const end = rows.indexOf('', heading + 1);
+  return rows.slice(heading, end < 0 ? rows.length : end);
+};
+
 export const register: Register = (on, options) => {
   const interval = held(options.refreshSeconds, 5, 300, 10) * 1000;
   const command = typeof options.command === 'string' && options.command.trim() !== '' ? options.command : 'factory';
   const home = typeof options.home === 'string' ? options.home : '';
+  const { tokenmeter = '', usageDataDir = '' } = options;
   let timer: Timer | undefined;
   let busy = false;
   let session = 0;
@@ -91,10 +101,20 @@ export const register: Register = (on, options) => {
           await update($, fault, () => 'Factory command not found. Set the command option.');
           return;
         }
+        if (tokenmeter !== '' && tokenmeter !== 'tokenmeter' && !absolutePath(tokenmeter)) {
+          await update($, fault, () => 'Set the tokenmeter option to tokenmeter or an absolute program path.');
+          return;
+        }
+        if (usageDataDir !== '' && !absolutePath(usageDataDir)) {
+          await update($, fault, () => 'Set the usageDataDir option to an absolute folder path.');
+          return;
+        }
         let result: BoardRead;
         try {
           const output: unknown = await $.process.run([
             command, 'board', '--width', String(width), ...(home === '' ? [] : ['--home', home]),
+            ...(tokenmeter === '' ? [] : ['--tokenmeter', tokenmeter]),
+            ...(usageDataDir === '' ? [] : ['--usage-data-dir', usageDataDir]),
           ], { timeoutMs: Math.min(interval, 30000) });
           result = parseOutput(output, width);
         } catch (error: unknown) {
@@ -135,7 +155,8 @@ export const register: Register = (on, options) => {
       <Text>{header}</Text>
       {error !== null && <Text>{error}</Text>}
       {error !== null && at !== null && <Text>Last good · {timeOf(at)}</Text>}
-      {e.props.placement === 'widget' ? <Text>requests {requestCount(rows)}</Text> : rows.map(row => <Text>{row}</Text>)}
+      {(e.props.placement === 'widget' ? usageRows(rows) : rows).map(row => <Text>{row}</Text>)}
+      {e.props.placement === 'widget' && <Text>requests {requestCount(rows)}</Text>}
     </Box>;
   });
 };
