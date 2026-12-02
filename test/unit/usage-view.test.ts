@@ -268,10 +268,9 @@ describe('highlight history', () => {
     if (above === undefined) throw new Error('fixture case current_above_high is missing');
     const history = usageHistoryOf(historyAnswer(above), 'd7').in;
     if (history === null || !('low' in history)) throw new Error('7d in history is missing');
-    const want = Math.round((history.avg - history.low) / (history.high - history.low) * 9);
-    expect(history.markAt(10)).toBe(want);
-    expect(want).toBeGreaterThan(0);
-    expect(want).toBeLessThan(9);
+    // The current total (1e12) is above the high end, so a mark of the current total is cell 9.
+    expect(history).toMatchObject({ low: 7324576, high: 11436545, avg: 9445716 });
+    expect(history.markAt(10)).toBe(5);
   });
 });
 
