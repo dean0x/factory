@@ -69,37 +69,73 @@ describe('highlight history', () => {
     expect(lines).toContainEqual(expect.stringContaining('needs full 30d'));
     expect(lines.join('\n')).toMatch(/9\.7M ░+┃ 11\.2M/);
     expect(lines.join('\n')).toMatch(/93\.1k ░+┃░+ 103\.9k/);
-    expect(lines.every((line) => line.length <= width)).toBe(true);
   });
 
-  it.each([40, 100, 120])('keeps a full model table and long history within the line cap at width %s', (width) => {
-    const lines = linesOf(historyAnswer(longSample), width);
-    expect(lines.length).toBeLessThanOrEqual(20);
-    expect(lines).toContainEqual(expect.stringContaining('more models'));
-    if (width === 40) {
-      expect(lines).toEqual([
-        'counted 12:00 UTC',
-        'Claude 5h 25% 1h',
-        '  7d [####......] 42% 1h',
-        'Codex 5h 25% 1h',
-        '  7d [########..] 81% 1h',
-        'no limit data: Cursor, Kimi',
-        '7d in 11.6M',
-        'avg 9.4M · 12×7d',
-        '7.3M ░░░░░░░░░┃ 11.4M',
-        '7d out 101.7k',
-        'avg 101.1k · 12×7d',
-        '93.1k ░░░░░┃░░░░ 109.8k',
-        '30d in 47M',
-        'avg 42.1M · 6×30d',
-        '36.3M ░░░░░░┃░░░ 52.6M',
-        '30d out 424.1k',
-        'avg 440.8k · 6×30d',
-        '434k ┃░░░░░░░░░ 445.7k',
-        'Total  11.7M  47.4M',
-        '19 more models',
-      ]);
-    }
+  it('shows all long history and only the model totals and remainder at width 40', () => {
+    expect(linesOf(historyAnswer(longSample), 40)).toEqual([
+      'counted 12:00 UTC',
+      'Claude 5h 25% 1h',
+      '  7d [####......] 42% 1h',
+      'Codex 5h 25% 1h',
+      '  7d [########..] 81% 1h',
+      'no limit data: Cursor, Kimi',
+      '7d in 11.6M',
+      'avg 9.4M · 12×7d',
+      '7.3M ░░░░░░░░░┃ 11.4M',
+      '7d out 101.7k',
+      'avg 101.1k · 12×7d',
+      '93.1k ░░░░░┃░░░░ 109.8k',
+      '30d in 47M',
+      'avg 42.1M · 6×30d',
+      '36.3M ░░░░░░┃░░░ 52.6M',
+      '30d out 424.1k',
+      'avg 440.8k · 6×30d',
+      '434k ┃░░░░░░░░░ 445.7k',
+      'Total  11.7M  47.4M',
+      '19 more models',
+    ]);
+  });
+
+  it('shows the complete long history and eight model rows at width 100', () => {
+    const lines = linesOf(historyAnswer(longSample), 100);
+    expect(lines).toHaveLength(20);
+    expect(lines.filter((line) => line.startsWith('model-'))).toHaveLength(8);
+    expect(lines.join('\n')).toMatchInlineSnapshot(`
+      "counted 12:00 UTC
+      Claude 5h 25% 1h | 7d [####......] 42% 1h
+      Codex 5h 25% 1h | 7d [########..] 81% 1h
+      no limit data: Cursor, Kimi
+      7d in 11.6M            |  7d out 101.7k          |  30d in 47M             |  30d out 424.1k
+      avg 9.4M · 12×7d          avg 101.1k · 12×7d        avg 42.1M · 6×30d         avg 440.8k · 6×30d
+      7.3M ░░░░░░░░░┃ 11.4M     93.1k ░░░░┃░░░ 109.8k     36.3M ░░░░░┃░░░ 52.6M     434k ┃░░░░░░░░ 445.7k
+      Model    7d     30d
+      model-1  1k     1k
+      model-2  950    950
+      model-3  900    900
+      model-4  850    850
+      model-5  800    800
+      model-6  750    750
+      model-7  700    700
+      model-8  650    650
+      Total    11.7M  47.4M
+      11 more models
+      Claude cache 7d: 75%
+      Codex cache 7d: 50%"
+    `);
+  });
+
+  it('shows the complete long history and eight model rows at width 120', () => {
+    const lines = linesOf(historyAnswer(longSample), 120);
+    expect(lines).toHaveLength(20);
+    expect(lines.filter((line) => line.startsWith('model-'))).toHaveLength(8);
+    expect(lines.slice(4, 7)).toMatchInlineSnapshot(`
+      [
+        "7d in 11.6M            |  7d out 101.7k            |  30d in 47M              |  30d out 424.1k",
+        "avg 9.4M · 12×7d          avg 101.1k · 12×7d          avg 42.1M · 6×30d          avg 440.8k · 6×30d",
+        "7.3M ░░░░░░░░░┃ 11.4M     93.1k ░░░░░┃░░░░ 109.8k     36.3M ░░░░░░┃░░░ 52.6M     434k ┃░░░░░░░░░ 445.7k",
+      ]
+    `);
+    expect(lines).toContain('11 more models');
   });
 
   it('gives each bar as many cells as fit at width 40', () => {
@@ -138,8 +174,36 @@ describe('highlight history', () => {
     ]);
   });
 
+  it('fits the largest meter totals and all four ranges at width 100', () => {
+    const total = { in: names.maxTokens, out: names.maxTokens };
+    const rolling = { d7: { ...d7, total }, d30: { ...d30, total } };
+    const lines = linesOf(answerOf({ rolling, periods: { days: largeDays } }), 100);
+    expect(lines.find((line) => line.startsWith('7d in '))).toMatch(/^7d in 1000000B +\| +7d out 1000000B +\| +30d in 1000000B +\| +30d out 1000000B$/);
+    expect(lines.filter((line) => line.includes('░'))).toEqual([
+      '7000000B ░┃░ 7000000B     7000000B ░┃░ 7000000B     30000000B ┃ 30000000B     30000000B ┃ 30000000B',
+    ]);
+  });
+
+  it('uses two groups if the four boxes exceed width 100', () => {
+    const read = answerOf({ periods: { days: largeDays } });
+    expect(read.state).toBe('ok');
+    if (read.state !== 'ok') return;
+    expect(read.periods).not.toBeNull();
+    if (read.periods === null) return;
+    // Use longer labels than the meter permits to exercise the fallback.
+    const total = { in: 10 * names.maxTokens, out: 10 * names.maxTokens };
+    const days = read.periods.days.map((row) => ({ ...row, subs: { total } }));
+    const lines = linesOf({ ...read, periods: { days } }, 100);
+    expect(lines.filter((line) => line.includes('░'))).toEqual([
+      '70000000B ░░░░┃░░░░░ 70000000B     70000000B ░░░░┃░░░░░ 70000000B',
+      '300000000B ░░░░┃░░░░░ 300000000B     300000000B ░░░░┃░░░░░ 300000000B',
+    ]);
+  });
+
   it.each([
     { providers: 4, summaries: 4, bars: 2 },
+    { providers: 5, summaries: 4, bars: 0 },
+    { providers: 6, summaries: 2, bars: 0 },
     { providers: 7, summaries: 0, bars: 0 },
   ])('keeps all current values within the cap with $providers limits', ({ providers, summaries, bars }) => {
     const limits = Object.keys(names.providerLabels).slice(0, providers).map((id) => ({ ...data.limits[0], id }));
@@ -152,6 +216,37 @@ describe('highlight history', () => {
     ]);
     expect(lines.filter((line) => line.startsWith('avg '))).toHaveLength(summaries);
     expect(lines.filter((line) => line.includes('░'))).toHaveLength(bars);
+  });
+
+  it('keeps every current total within the cap with stale data, count progress and seven limits', () => {
+    const collect = { ...data.collect, state: 'counting', progress_pct: 50 };
+    const limits = Object.keys(names.providerLabels).map((id) => ({ ...data.limits[0], id }));
+    const lines = linesOf(historyAnswer(longSample, { collect, limits }), 40, stale);
+    expect(lines).toHaveLength(20);
+    expect(lines.slice(0, 3)).toEqual(['counted 12:00 UTC', 'data 16 min old', 'counting, 50% done']);
+    expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(7);
+    expect(lines.slice(-3)).toEqual(['7d in ?  |  7d out ?', '?           ?', '30d in ?  |  30d out ?']);
+  });
+
+  it('shows unknown history for both windows when rolling is null', () => {
+    const rolling_error = 'store_corrupt';
+    expect(usageHistoryOf(historyAnswer(longSample, { rolling_error }), 'd30').in).toMatchObject({ n: 6 });
+    const read = historyAnswer(longSample, { rolling: null, rolling_error });
+    expect(usageHistoryOf(read, 'd7')).toEqual({ in: null, out: null });
+    expect(usageHistoryOf(read, 'd30')).toEqual({ in: null, out: null });
+    expect(linesOf(read)[5]?.trim().split(/\s+/)).toEqual(['?', '?', '?', '?']);
+  });
+
+  it.each([
+    ['absent', undefined], ['invalid', '2026-11-31'],
+  ])('shows unknown 7d history but keeps 30d history when only the 7d end is %s', (_name, end) => {
+    const { rolling } = longSample.data;
+    const read = historyAnswer(longSample, { rolling: {
+      d7: { ...d7, ...rolling.d7, end }, d30: { ...d30, ...rolling.d30 },
+    } });
+    expect(usageHistoryOf(read, 'd7')).toEqual({ in: null, out: null });
+    expect(usageHistoryOf(read, 'd30').in).toMatchObject({ n: 6 });
+    expect(linesOf(read)[5]?.trim().split(/\s+/)).toEqual(['?', '?', 'avg', '42.1M', '·', '6×30d', 'avg', '440.8k', '·', '6×30d']);
   });
 
   it('shows unknown history while the meter counts', () => {

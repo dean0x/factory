@@ -164,8 +164,14 @@ const barLabelWidth = ({ low, high }: NonNullable<HighlightBox['range']>): numbe
 const minBoxWidth = ({ title, summary, range }: HighlightBox): number =>
   Math.max(title.length, summary.length, range === null ? 0 : barLabelWidth(range) + 1);
 
-const highlightGroup = (boxes: readonly [HighlightBox, ...HighlightBox[]], width: number) => {
-  const boxWidth = Math.floor((width - (boxes.length - 1) * highlightGap.length) / boxes.length);
+type HighlightGroup = readonly [HighlightBox, ...HighlightBox[]];
+const boxWidthOf = (boxes: HighlightGroup, width: number): number =>
+  Math.floor((width - (boxes.length - 1) * highlightGap.length) / boxes.length);
+const groupFits = (boxes: HighlightGroup, width: number): boolean =>
+  boxes.every((box) => minBoxWidth(box) <= boxWidthOf(boxes, width));
+
+const highlightGroup = (boxes: HighlightGroup, width: number) => {
+  const boxWidth = boxWidthOf(boxes, width);
   const columns = boxes.map(({ title, summary, range }) => {
     if (range === null) return [title, summary, ''] as const;
     const cells = Math.min(barChars, Math.max(1, boxWidth - barLabelWidth(range)));
@@ -185,13 +191,14 @@ const highlights = (read: UsageRead, { d7, d30 }: UsageFacts, width: number, bud
   const thirty = usageHistoryOf(read, 'd30');
   const boxes7 = [highlightBox('7d', 'in', d7, seven.in), highlightBox('7d', 'out', d7, seven.out)] as const;
   const boxes30 = [highlightBox('30d', 'in', d30, thirty.in), highlightBox('30d', 'out', d30, thirty.out)] as const;
-  const groups = width >= names.oneLineWidth
-    ? [highlightGroup([...boxes7, ...boxes30], width)]
-    : [boxes7, boxes30].flatMap((boxes) => boxes.every((box) => 2 * minBoxWidth(box) + highlightGap.length <= width)
-      ? [highlightGroup(boxes, width)] : boxes.map((box) => highlightGroup([box], width)));
-  const summarySlots = budget - groups.length;
-  let barSlots = summarySlots - groups.length;
-  return groups.slice(0, budget).flatMap(([title, summary, bar], i) => {
+  const boxes = [...boxes7, ...boxes30] as const;
+  const groups = width >= names.oneLineWidth && groupFits(boxes, width)
+    ? [highlightGroup(boxes, width)]
+    : [boxes7, boxes30].flatMap((pair) => groupFits(pair, width)
+      ? [highlightGroup(pair, width)] : pair.map((box) => highlightGroup([box], width)));
+  const summarySlots = Math.max(0, budget - groups.length);
+  let barSlots = Math.max(0, summarySlots - groups.length);
+  return groups.flatMap(([title, summary, bar], i) => {
     const rows = [title];
     if (i < summarySlots) rows.push(summary);
     if (bar !== '' && barSlots > 0) {
@@ -268,8 +275,8 @@ const renderUsage = (read: UsageRead, view: UsageView, width: number, now: numbe
   const header = [...collectLines(facts.collect, width, now), ...limitLines(facts, width, now)];
   const fixed = [...header, ...highlights(read, facts, width, names.lineCap - header.length)];
   const cache = cacheLines(facts.cache);
-  const budget = names.lineCap - fixed.length;
-  const models = modelLines(facts, width, budget - cache.length).slice(0, budget);
+  const budget = Math.max(0, names.lineCap - fixed.length);
+  const models = modelLines(facts, width, Math.max(0, budget - cache.length)).slice(0, budget);
   const shown = [...fixed.map(textLine), ...models, ...cache.slice(0, Math.max(0, budget - models.length)).map(textLine)];
   return shown.map((line) => ({ ...line, text: displayLine(line.text, width) }));
 };
