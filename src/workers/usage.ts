@@ -5,7 +5,7 @@ import type { Deps, RunOutput } from '../core/deps.js';
 import { GROUP_STOP_SIGNAL, OUTPUT_TOO_LARGE, RUN_NOT_FOUND, TIME_LIMIT_SIGNAL } from '../core/node-deps.js';
 import { absoluteEnv } from '../core/private-file.js';
 import { ok } from '../core/result.js';
-import { env, usageNames as names } from '../names.js';
+import { env, usageNames as names, usageOptionHints } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 
 export interface UsageCall {
@@ -16,8 +16,8 @@ export interface UsageCall {
 const absolutePath = (value: string): boolean => isAbsolute(value) && !value.includes('\0');
 
 export const usageCallOf = (program: string = names.program, dataDir?: string): CliResult<UsageCall> => {
-  if (program !== names.program && !absolutePath(program)) return usageError(names.invalidOption, names.programHint);
-  if (dataDir !== undefined && !absolutePath(dataDir)) return usageError(names.invalidOption, names.dataDirHint);
+  if (program !== names.program && !absolutePath(program)) return usageError(names.invalidOption, usageOptionHints.program);
+  if (dataDir !== undefined && !absolutePath(dataDir)) return usageError(names.invalidOption, usageOptionHints.dataDir);
   return ok({ program, argv: dataDir === undefined ? names.args : [...names.args, names.dataDirFlag, dataDir] });
 };
 

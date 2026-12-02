@@ -332,14 +332,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       const home = given.string(flags.home);
       const meter = given.string(flags.tokenmeter);
       const dataDir = given.string(flags.usageDataDir);
-      const usageFlag = flagText(flags.usage);
+      const usageCommand = `${commandText(commands.status)} ${flagText(flags.usage)}`;
       if (given.bool(flags.usage)) {
-        if (home !== undefined) return usageError(usageNames.invalidOption, `Remove ${flagText(flags.home)} when you use ${usageFlag}.`);
+        if (home !== undefined) return usageError(usageNames.invalidOption, `Run "${usageCommand}" without ${flagText(flags.home)}.`);
         const call = usageCallOf(meter, dataDir);
         return call.ok ? runUsage(deps, call.value) : call;
       }
-      if (meter !== undefined) return usageError(usageNames.invalidOption, `Use ${usageFlag} with ${flagText(flags.tokenmeter)}.`);
-      if (dataDir !== undefined) return usageError(usageNames.invalidOption, `Use ${usageFlag} with ${flagText(flags.usageDataDir)}.`);
+      if (meter !== undefined) return usageError(usageNames.invalidOption, `Run "${usageCommand} ${flagText(flags.tokenmeter)} PROGRAM".`);
+      if (dataDir !== undefined) return usageError(usageNames.invalidOption, `Run "${usageCommand} ${flagText(flags.usageDataDir)} DIR".`);
       return runStatus(deps, { home }, registry, boardWorkItems(registry));
     },
   },

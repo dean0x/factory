@@ -187,12 +187,14 @@ describe('the tokenmeter call', () => {
     expect(deps.calls[0]).toMatchObject({ command: tool, args: ['status', '--data-dir', folder] });
   });
 
+  const programHint = 'For "factory status --usage" or "factory board", set --tokenmeter to tokenmeter or an absolute program path.';
+  const dataDirHint = 'For "factory status --usage" or "factory board", set --usage-data-dir to an absolute folder path.';
   it.each([
-    ['relative/tool', folder, 'Set --tokenmeter to tokenmeter or an absolute program path.'],
-    ['another-tool', folder, 'Set --tokenmeter to tokenmeter or an absolute program path.'],
-    ['tokenmeter --help', folder, 'Set --tokenmeter to tokenmeter or an absolute program path.'],
-    [tool, 'relative/data', 'Set --usage-data-dir to an absolute folder path.'],
-    [tool, `${folder}\0`, 'Set --usage-data-dir to an absolute folder path.'],
+    ['relative/tool', folder, programHint],
+    ['another-tool', folder, programHint],
+    ['tokenmeter --help', folder, programHint],
+    [tool, 'relative/data', dataDirHint],
+    [tool, `${folder}\0`, dataDirHint],
   ])('refuses program %j and data folder %j with invalid syntax', (program, dataDir, hint) => {
     const call = usageCallOf(program, dataDir);
     expect(call).toEqual({ ok: false, error: { kind: 'usage', message: 'Invalid usage option.', hint } });

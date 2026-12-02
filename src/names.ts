@@ -991,8 +991,6 @@ export const usageNames = {
   },
   cannotRunLine: (detail: string): string => `Cannot run tokenmeter (${detail}).`,
   invalidOption: 'Invalid usage option.',
-  programHint: `Set --${flags.tokenmeter} to tokenmeter or an absolute program path.`,
-  dataDirHint: `Set --${flags.usageDataDir} to an absolute folder path.`,
 } as const;
 
 /** The most characters of typed text that a message repeats: a field name, a stage or a key. A longer text is cut. */
@@ -2577,6 +2575,13 @@ export const flagText = (name: string): string => `--${name}`;
 
 /** A command as a person types it, for example `factory upgrade`. */
 export const commandText = (command: string): string => `${program} ${command}`;
+
+export const usageOptionHints = {
+  program: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +
+    `set ${flagText(flags.tokenmeter)} to ${usageNames.program} or an absolute program path.`,
+  dataDir: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +
+    `set ${flagText(flags.usageDataDir)} to an absolute folder path.`,
+} as const;
 
 /**
  * The ids of the core guards. A guard is one family of checks and rule texts. A recipe adds guards of its own, and its files

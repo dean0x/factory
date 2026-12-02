@@ -3,7 +3,7 @@ import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { ok } from '../../src/core/result.js';
-import { files, usageNames } from '../../src/names.js';
+import { files, usageNames, usageOptionHints } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { BOARD_HOME, BOARD_TIME, boardCommand, boardFixture } from '../helpers/board-fixture.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
@@ -148,9 +148,9 @@ describe('board', () => {
   });
 
   it.each([
-    ['a relative program path', ['--tokenmeter', 'tools/tokenmeter', '--usage-data-dir', meterDataDir], usageNames.programHint],
-    ['a different bare program', ['--tokenmeter', 'other-tool', '--usage-data-dir', meterDataDir], usageNames.programHint],
-    ['a relative data folder', ['--tokenmeter', meterProgram, '--usage-data-dir', 'usage/data'], usageNames.dataDirHint],
+    ['a relative program path', ['--tokenmeter', 'tools/tokenmeter', '--usage-data-dir', meterDataDir], usageOptionHints.program],
+    ['a different bare program', ['--tokenmeter', 'other-tool', '--usage-data-dir', meterDataDir], usageOptionHints.program],
+    ['a relative data folder', ['--tokenmeter', meterProgram, '--usage-data-dir', 'usage/data'], usageOptionHints.dataDir],
   ] as const)('refuses %s before any board read or program call', async (_case, args, hint) => {
     const deps = await meterFixture();
     const fs = vi.fn();

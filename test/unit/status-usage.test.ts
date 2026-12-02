@@ -3,7 +3,7 @@ import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
-import { reportKeys, schemaIds, usageNames as names } from '../../src/names.js';
+import { reportKeys, schemaIds, usageNames as names, usageOptionHints } from '../../src/names.js';
 import { createFakeDeps, withFsWatch, type FakeOptions } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -77,12 +77,12 @@ describe('status usage', () => {
   });
 
   it.each([
-    ['--home with --usage', ['--usage', '--home', session], 'Invalid usage option.', 'Remove --home when you use --usage.'],
-    ['a program without --usage', ['--tokenmeter', program], 'Invalid usage option.', 'Use --usage with --tokenmeter.'],
-    ['a data folder without --usage', ['--usage-data-dir', dataDir], 'Invalid usage option.', 'Use --usage with --usage-data-dir.'],
-    ['a different bare program', ['--usage', '--tokenmeter', 'other-tool'], 'Invalid usage option.', names.programHint],
-    ['a relative program', ['--usage', '--tokenmeter', 'tools/tokenmeter'], 'Invalid usage option.', names.programHint],
-    ['a relative data folder', ['--usage', '--usage-data-dir', 'usage/data'], 'Invalid usage option.', names.dataDirHint],
+    ['--home with --usage', ['--usage', '--home', session], 'Invalid usage option.', 'Run "factory status --usage" without --home.'],
+    ['a program without --usage', ['--tokenmeter', program], 'Invalid usage option.', 'Run "factory status --usage --tokenmeter PROGRAM".'],
+    ['a data folder without --usage', ['--usage-data-dir', dataDir], 'Invalid usage option.', 'Run "factory status --usage --usage-data-dir DIR".'],
+    ['a different bare program', ['--usage', '--tokenmeter', 'other-tool'], 'Invalid usage option.', usageOptionHints.program],
+    ['a relative program', ['--usage', '--tokenmeter', 'tools/tokenmeter'], 'Invalid usage option.', usageOptionHints.program],
+    ['a relative data folder', ['--usage', '--usage-data-dir', 'usage/data'], 'Invalid usage option.', usageOptionHints.dataDir],
     ['a flag with no value', ['--usage', '--usage-data-dir'], 'argument missing', 'Run "factory status --help".'],
   ] as const)('refuses %s before any read or call', async (_label, args, message, hint) => {
     const deps = executable();
