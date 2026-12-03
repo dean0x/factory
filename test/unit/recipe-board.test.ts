@@ -47,6 +47,18 @@ describe.each(allRecipes.map((recipe) => [recipe.id, recipe] as const))('the boa
     for (const stage of Object.keys(recipe.board.flowOnly ?? {})) expect(stages).toContain(stage);
   });
 
+  it('lists the owner gate stages in order and lets a move set the next stage', () => {
+    const { ownerGate, stages = [], flowOnly = {} } = recipe.board;
+    if (ownerGate === undefined) return;
+    const back = stages.indexOf(ownerGate.back);
+    const at = stages.indexOf(ownerGate.stage);
+    const next = stages.indexOf(ownerGate.next);
+    expect(back).toBeGreaterThanOrEqual(0);
+    expect(at).toBeGreaterThan(back);
+    expect(next).toBeGreaterThan(at);
+    expect(Object.hasOwn(flowOnly, ownerGate.next)).toBe(false);
+  });
+
   it('gives a queue key that is no other top key of the board', () => {
     const key = queueKeyOf(recipe);
     expect(key).not.toBe('');
