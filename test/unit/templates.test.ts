@@ -251,16 +251,16 @@ it.each([1, 2])('removes the resume and routine instructions from layer %i when 
 // The coordinator and safety hashes follow the merge and release modes.
 it.each([
   [owner, owner,
-    'dee8cfa49bb6fa3d52832233e84db622221c0fbac6a68e812ec7297ce198e00d',
+    '5a5e074c471e07e24a6803b43341b4698e509a0483796cc917df41c74828f161',
     '03ca8b1bcb9385e74a322ed9f3f4c456f60c489b13dc2d2c5c247f4a50b59a41'],
   [delegated, owner,
-    '4582fbbc08117c3fbce3ef53621dac2efc2c21147fcfed54eab4950c4214c89e',
+    'c6fb271bc66094c4fe28eca96a8b5337024758fe78fac226bca67816989ff521',
     'e9ac704b9a1d2d27a1383df7510d755705ca7910d1fab2518a1ed5c7ed53973c'],
   [owner, delegated,
-    '6f9b902f90be754e2197f4bc82f8a446f99050394c0d7039b3e8518c0d54bddd',
+    '9dc68f8a056f56089d49628f0bd584115fe5c7657362ea557680fd1a1b0932b0',
     '43142523d806d9c7634e6a482661f055ae420e4406312fe93924ed4de187c59d'],
   [delegated, delegated,
-    '273362546239a747226c8e2713d89160b73efefebd2a31b287cafce844ecb04e',
+    '09f3df5da999259e73dc171e94069115d0eb5b2671cc7a0fd08cb94596c556f2',
     '951bcfac48d42deb37a270018c26164a233b8fa7eeb7314238336f4db18dad59'],
 ] as const)('keeps the base text and block versions with merge %s and release %s when every guard is on',
   (merge, release, coordinatorHash, safetyHash) => {
@@ -1194,14 +1194,18 @@ describe('the coordinator text: the board commands and the stages', () => {
     ['on', allOn],
     ['off', { [guardIds.boardEdits]: guardValues.off, [guardIds.ownerGo]: guardValues.off }],
   ] as const)('requires the plan review stop with the board and owner guards %s', (_state, guards) => {
-    expect(boardPart(guards)).toContain(
+    const text = boardPart(guards);
+    expect(text).toContain(
       'After you write the plan for an item, move it to `plan-review` and stop. Go on only when the item is at `plan-approved`. Only a relayed owner move sets it.',
+    );
+    expect(text).toContain(
+      `For plan review, never run \`${commandText(commandLines.itemMove)}\` with \`${flagText(flags.since)}\` yourself. Never change your session marker.`,
     );
   });
 
   it('distinguishes the plan gate from proof of approval', () => {
     expect(boardPart()).toContain(
-      'A stage is never proof of an approval. Only the owner approves, at an approval point. Only a relayed owner move sets `plan-approved`.',
+      'A stage is never proof of an approval. Only the owner approves, at an approval point.',
     );
   });
 

@@ -138,7 +138,7 @@ const commitMessages = {
   addItem: 'chore: add an item to the board',
   updateItem: (id: string): string => `chore: change item ${id}`,
   moveItem: (id: string): string => `chore: move item ${id}`,
-  relayMove: (id: string): string => `chore: move item ${id} (${roles.owner} move, relayed; not proven)`,
+  relayMove: (id: string): string => `chore: move item ${id} (reported ${roles.owner} move, relayed; not proven)`,
   rankItem: (id: string): string => `chore: rank item ${id}`,
   noteItem: (id: string, text: string): string => `chore: note item ${id}: ${text}`,
   closeItem: (id: string, reason?: string): string => `chore: close item ${id}${reason === undefined ? '' : `: ${reason}`}`,
@@ -663,7 +663,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (pinned && inFactorySession(deps)) {
         return safetyRefusal(
           `a ${places.session} cannot relay an ${roles.owner} move`,
-          `Run "${commandText(commandLines.itemMove)}" outside a ${places.session}.`,
+          `Stop here for plan review. Tell the ${roles.owner}. The ${roles.owner} runs "${commandText(commandLines.itemMove)}" from a shell outside a ${places.session}.`,
         );
       }
       const checked = checkMove(setup, move, await nodeGuards());

@@ -378,7 +378,7 @@ describe('item move: relay an owner move', () => {
       { id: 'B-2', stage: 'plan-review', [boardKeys.stageAt]: DECOY_STAMP },
       { id: 'B-1', stage: 'plan-approved', [boardKeys.stageAt]: repo.deps.now().toISOString() },
     ] });
-    expect(repo.commits).toEqual([{ message: expect.stringContaining('owner move, relayed; not proven'), staged: [fileNames.board] }]);
+    expect(repo.commits).toEqual([{ message: 'chore: move item B-1 (reported owner move, relayed; not proven)', staged: [fileNames.board] }]);
     expect(repo.deps.files.has(join('/state', program, fileNames.ownerRecords))).toBe(false);
   });
 
@@ -412,8 +412,10 @@ describe('item move: relay an owner move', () => {
     const repo = await boardNode({ board, env: { ...relayEnv, [env.session]: 'sample-session' } });
     const result = await relay(repo);
     expect(result.code, result.err).toBe(4);
-    expect(result.err).toContain('a factory session cannot relay an owner move');
-    expect(result.err).toContain('Run "factory item move" outside a factory session.');
+    expect(result.err).toBe(
+      'error: a factory session cannot relay an owner move\n' +
+      'Stop here for plan review. Tell the owner. The owner runs "factory item move" from a shell outside a factory session.\n',
+    );
     expectUntouched(repo, board);
   });
 
