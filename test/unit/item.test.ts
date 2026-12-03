@@ -419,6 +419,15 @@ describe('item move: relay an owner move', () => {
     expectUntouched(repo, board);
   });
 
+  it('moves an item to plan-review without a pin inside a factory session', async () => {
+    const board = boardForRelay({ stage: 'planning' });
+    const repo = await boardNode({ board, env: { ...relayEnv, [env.session]: 'sample-session' } });
+    const sink = captureSink();
+    const code = await runCli(['item', 'move', 'B-1', '--stage', 'plan-review', '--home', HOME], repo.deps, sink);
+    expect(code, sink.errors.join('')).toBe(0);
+    expect(repo.commits).toEqual([{ message: 'chore: move item B-1', staged: [fileNames.board] }]);
+  });
+
   it.each([
     { name: 'a state', target: ['--state', 'doing'], reason: '--since requires --stage', hint: 'Run "factory item --help".' },
     { name: 'no stage flag', target: [], reason: '--since requires --stage', hint: 'Run "factory item --help".' },
@@ -443,6 +452,8 @@ describe('item: the words and the flags are checked before the node is read (exi
     ['update with no id', { words: ['update'], title: 'x' }, 'the id of an item'],
     ['update with nothing to change', { words: ['update', 'B-1'] }, 'at least one of'],
     ['close with a flag of another subcommand', { words: ['close', 'B-1'], title: 'x' }, '--title is not for'],
+    ['close with a stage time pin', { words: ['close', 'B-1'], since: '2029-12-31T23:59:59.000Z' }, '--since is not for'],
+    ['record with a stage time pin', { words: ['record', 'B-1'], ref: '12', since: '2029-12-31T23:59:59.000Z' }, '--since is not for'],
     ['list with a flag of another subcommand', { words: ['list'], stage: 'ticket' }, '--stage is not for'],
     ['a field with no value separator', { words: ['add'], title: 'New', fields: ['priority'] }, 'NAME=VALUE'],
     ['a field given twice', { words: ['add'], title: 'New', fields: ['priority=P1', 'priority=P2'] }, 'given twice'],
@@ -531,11 +542,11 @@ describe('item: the words and the flags are checked before the node is read (exi
     const repo = await boardNode({ board: START });
     const touched: string[] = [];
     const result = await runItem(withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`)), { ...BASE, ...overrides }, recipes);
+    expect(touched).toEqual([]);
     const error = errorOf(result);
     expect(exitCodeOf[error.kind]).toBe(2);
     expect(error.message).toContain(message);
     expect(error.hint).toContain(commandText(commands.item));
-    expect(touched).toEqual([]);
     expectUntouched(repo, START);
   });
 });
