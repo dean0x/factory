@@ -3722,6 +3722,18 @@ describe.each([
     expectUntouched(repo, board);
   });
 
+  it('refuses an unpinned move to plan-approved if the item has no stage', async () => {
+    const board = boardWith([item('B-1', { [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
+    const repo = await repoWith(board);
+    const result = await withGuardValues(repo).moveItem('B-1', { stage: 'plan-approved' });
+    expect(result).toMatchObject({ ok: false, error: {
+      message: 'an item can move to plan-approved only from plan-review',
+      hint: `First move it to plan-review with "factory item move <id> --stage plan-review". Then wait for the owner's move.`,
+    } });
+    expect(exitOf(result)).toBe(4);
+    expectUntouched(repo, board);
+  });
+
   it('refuses to record a passed check for an item at plan review', async () => {
     const board = boardWith([workItem({ stage: 'plan-review', [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
     const repo = await repoWith(board);
@@ -3756,6 +3768,20 @@ describe('the local connector: stage and record operations outside the owner gat
     const repo = await repoWith(boardWith([item('B-1', { stage: 'plan-review' })]));
     const connector = connectorOf(repo, { recipe: { stages: softwareBoard.stages } });
     expect(valueOf(await connector.moveItem('B-1', { stage: 'plan-approved' })).changed).toBe(true);
+  });
+
+  it('refuses a stage time pin if the recipe has no gate', async () => {
+    const since = '2029-12-31T23:59:59.000Z';
+    const board = boardWith([item('B-1', { stage: 'plan-review', [boardKeys.stageAt]: since })]);
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo, { recipe: { ...softwareBoard, ownerGate: undefined } });
+    const result = await connector.moveItem('B-1', { stage: 'plan-approved', since });
+    expect(result).toMatchObject({ ok: false, error: {
+      message: 'a stage time pin applies only to the owner gate move',
+      hint: 'Remove the stage time pin. Run "factory item move <id> --stage <stage>" with a permitted stage.',
+    } });
+    expect(exitOf(result)).toBe(2);
+    expectUntouched(repo, board);
   });
 
   it('allows a state-only move at the review stage', async () => {
