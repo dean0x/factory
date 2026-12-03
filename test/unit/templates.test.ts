@@ -1195,9 +1195,10 @@ describe('the coordinator text: the board commands and the stages', () => {
     ['off', { [guardIds.boardEdits]: guardValues.off, [guardIds.ownerGo]: guardValues.off }],
   ] as const)('requires the plan review stop with the board and owner guards %s', (_state, guards) => {
     const text = boardPart(guards);
-    expect(text).toContain(
-      'After you write the plan for an item, move it to `plan-review` and stop. Go on only when the item is at `plan-approved`. Only a relayed owner move sets it.',
-    );
+    const stageDescription = 'A stage shows where the work is.';
+    const stopLine = 'After you write the plan for an item, move it to `plan-review` and stop. Go on only when the item is at `plan-approved`. Only a relayed owner move sets it.';
+    expect(text).toContain(stageDescription);
+    expect(text.slice(text.indexOf(stageDescription))).toContain(stopLine);
     expect(text).toContain(
       `For plan review, never run \`${commandText(commandLines.itemMove)}\` with \`${flagText(flags.since)}\` yourself. Never change your session marker.`,
     );
