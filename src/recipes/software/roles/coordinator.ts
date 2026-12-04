@@ -248,16 +248,17 @@ export const coordinatorLines = (approval: readonly string[], guards: GuardValue
   '- `{{itemCommand}}` adds, changes, moves and closes an item, and lists items. `{{trackCommand}}` adds a track and lists tracks. A track groups items.',
   '- To add a note to an item, run `{{itemNoteCommand}}`. To close an item with a reason, run `{{itemCloseWithReasonCommand}}`.',
   '- `{{requestCommand}}` puts a question for the {{owner}} in `{{waitingFile}}`. `{{queueCommand}}` sets the order of the finished work that waits for an approval point.',
-  `- The stages of an item, in order, are ${inCode(softwareStages).join(', ')}. The {{coordinator}} moves the stage at each milestone event, with \`{{itemMoveCommand}}\`.`,
+  {
+    segments: [
+      `- A stage shows where the work is. The stages of an item, in order, are ${inCode(softwareStages).join(', ')}. The {{coordinator}} moves the stage at each milestone event, with \`{{itemMoveCommand}}\`.`,
+      { guards: [guardIds.ownerGo], text: ' A stage is never proof of an approval. Only the {{owner}} approves, at an approval point.' },
+    ],
+  },
+  '- After you write the plan for an item, move it to `plan-review` and stop. Go on only when the item is at `plan-approved`. Only a relayed {{owner}} move sets it. ' +
+    `For plan review, never run \`${commandText(commandLines.itemMove)}\` with \`{{sinceFlag}}\` yourself. Never change your session marker.`,
   {
     guards: [guardIds.boardEdits],
     lines: [`- The command refuses ${inCode(flowOnly.map(([stage]) => stage)).join(' and ')}. Only ${flowOnly.map(([, flow]) => `the ${flow}`).join(' and ')} set them.`],
-  },
-  {
-    segments: [
-      '- A stage shows where the work is.',
-      { guards: [guardIds.ownerGo], text: ' A stage is never an approval. Only the {{owner}} approves, at an approval point.' },
-    ],
   },
   {
     guards: [softwareGuardIds.prRules],

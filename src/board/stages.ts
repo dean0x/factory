@@ -1,10 +1,11 @@
-import { usageError, type CliResult } from '../cli/errors.js';
+import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine } from '../cli/output.js';
 import { ok } from '../core/result.js';
 import { allOn, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
-import { guardIds, maxEchoChars } from '../names.js';
+import { commandLines, commandText, flags, flagText, guardIds, maxEchoChars, roles } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
+import { storedTimeOf } from './stored-time.js';
 
 /**
  * The stages of an item. The recipe gives the list, the first stage of a new item and the stages that only a flow sets. The core
@@ -43,6 +44,58 @@ export const requireSettableStage = (board: RecipeBoard, stage: string, guards: 
   if (!listed.ok) return listed;
   const flow = flowOf(board, stage);
   return flow === undefined || !isGuardOn(guards, guardIds.boardEdits) ? listed : usageError(`the stage ${stage} is set only by the ${flow}`);
+};
+
+const stageMoveCommand = (stage: string): string =>
+  `${commandText(commandLines.itemMove)} <id> ${flagText(flags.stage)} ${stage}`;
+
+const gateRemedy = (back: string): string =>
+  `Move it back to ${back}, or wait for the ${roles.owner}'s move. To move it back, run "${stageMoveCommand(back)}".`;
+
+/** Refuse an operation that must not act on an item at the owner gate. */
+export const checkGateHeld = (board: RecipeBoard, stage: string | null): CliResult<void> => {
+  const gate = board.ownerGate;
+  return gate !== undefined && stage === gate.stage
+    ? safetyRefusal(`the item is held at ${gate.stage}`, gateRemedy(gate.back))
+    : ok(undefined);
+};
+
+/** Check a listed stage move against the owner gate. The caller reads the item and its stage time under the lock. */
+export const checkGateMove = (
+  board: RecipeBoard,
+  from: string | null,
+  to: string,
+  since: string | undefined,
+  storedSince: unknown,
+): CliResult<void> => {
+  const gate = board.ownerGate;
+  const relay = gate !== undefined && from === gate.stage && to === gate.next;
+  if (since !== undefined && !relay) {
+    return usageError(
+      `a stage time pin applies only to the ${roles.owner} gate move`,
+      `Remove the stage time pin. Run "${stageMoveCommand('<stage>')}" with a permitted stage.`,
+    );
+  }
+  if (gate === undefined || from === to) return ok(undefined);
+  if (relay) {
+    const remedy = gateRemedy(gate.back);
+    if (since === undefined) return safetyRefusal(`the move to ${gate.next} needs the stage time pin`, remedy);
+    const stamp = storedTimeOf(storedSince);
+    if (stamp === null) return safetyRefusal('the item has no stored stage time in the required UTC format', remedy);
+    if (since !== stamp) return safetyRefusal('the pin does not match the stored stage time', remedy);
+    return ok(undefined);
+  }
+  if (to !== gate.back) {
+    const held = checkGateHeld(board, from);
+    if (!held.ok) return held;
+  }
+  const enter = `First move it to ${gate.stage} with "${stageMoveCommand(gate.stage)}". Then wait for the ${roles.owner}'s move.`;
+  if (to === gate.next) return safetyRefusal(`an item can move to ${gate.next} only from ${gate.stage}`, enter);
+  const stages = stagesOf(board);
+  if (from === gate.back && stages.indexOf(to) > stages.indexOf(gate.stage)) {
+    return safetyRefusal(`a move from ${gate.back} can not skip ${gate.stage}`, enter);
+  }
+  return ok(undefined);
 };
 
 /**

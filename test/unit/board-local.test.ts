@@ -25,6 +25,7 @@ import {
   checkSameItems,
   checkSettlement,
   closeRequestIn,
+  moveItemIn,
   rankItemIn,
   type Edit,
 } from '../../src/board/edit.js';
@@ -40,6 +41,7 @@ import type { DecisionInput, DecisionWrite } from '../../src/core/owner-record.j
 import { canonicalRequestText, requestHashOf } from '../../src/core/request-hash.js';
 import { ok } from '../../src/core/result.js';
 import { guardSourceOf } from '../../src/guards/effective.js';
+import { guardsFor } from '../../src/guards/registry.js';
 import {
   boardKeys,
   boardTextLimits,
@@ -67,6 +69,7 @@ import {
 } from '../../src/names.js';
 import type { CheckedRecord } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
+import { softwareRecipe } from '../../src/recipes/software/entry.js';
 import { softwareRecordCheck } from '../../src/recipes/software/record.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { describeBoardContract } from '../contract/board-contract.js';
@@ -399,7 +402,7 @@ describe('the read of the board files', () => {
 
 describe('the stages of the recipe', () => {
   it('gives the stage list of the recipe, and an empty list for a recipe with no stages', () => {
-    expect(stagesOf(softwareBoard)).toEqual(['ticket', 'planning', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released']);
+    expect(stagesOf(softwareBoard)).toEqual(['ticket', 'planning', 'plan-review', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released']);
     expect(stagesOf({})).toEqual([]);
   });
 
@@ -414,12 +417,12 @@ describe('the stages of the recipe', () => {
   });
 
   it('puts planning right after ticket, and lets an item skip it', async () => {
-    expect(stagesOf(softwareBoard).slice(0, 3)).toEqual(['ticket', 'planning', 'plan-approved']);
+    expect(stagesOf(softwareBoard).slice(0, 4)).toEqual(['ticket', 'planning', 'plan-review', 'plan-approved']);
     expect(valueOf(requireStage(softwareBoard, 'planning'))).toBe('planning');
     const connector = connectorOf(await repoWith(EMPTY_BOARD));
     const added = valueOf(await connector.addItem({ title: 'Skip planning', fields: { priority: 'P1' } }));
-    const moved = valueOf(await connector.moveItem(added.id, { stage: 'plan-approved' }));
-    expect(moved).toEqual({ id: added.id, from: 'ticket', to: 'plan-approved', changed: true });
+    const moved = valueOf(await connector.moveItem(added.id, { stage: 'building' }));
+    expect(moved).toEqual({ id: added.id, from: 'ticket', to: 'building', changed: true });
   });
 
   it('refuses an unknown stage with exit 2 and lists the stages', () => {
@@ -3683,6 +3686,152 @@ describe('the local connector: close a request with a relayed answer', () => {
   });
 });
 
+describe.each([
+  { mode: 'on', values: {} },
+  { mode: 'off', values: Object.fromEntries(guardsFor(softwareRecipe).map(({ id }) => [id, guardValues.off])) },
+])('the local connector: the owner gate with guards $mode', ({ mode, values }) => {
+  const withGuardValues = (repo: BoardRepo): LocalBoard =>
+    connectorOf({ ...repo, deps: { ...repo.deps, guards: guardSourceOf({ home: HOME, values, state: null }) } });
+
+  it.each([
+    ['plan-review', 'ticket', 'held at plan-review'],
+    ['plan-review', 'building', 'held at plan-review'],
+    ['plan-review', 'review', 'held at plan-review'],
+    ['plan-review', 'fixes', 'held at plan-review'],
+    ['plan-review', 'plan-approved', 'needs the stage time pin'],
+    ['ticket', 'plan-approved', 'only from plan-review'],
+    ['planning', 'plan-approved', 'only from plan-review'],
+    ['planning', 'building', 'can not skip plan-review'],
+    ['planning', 'review', 'can not skip plan-review'],
+    ['planning', 'fixes', 'can not skip plan-review'],
+    ...(mode === 'off' ? [
+      ['plan-review', 'merged', 'held at plan-review'],
+      ['plan-review', 'released', 'held at plan-review'],
+      ['planning', 'merged', 'can not skip plan-review'],
+      ['planning', 'released', 'can not skip plan-review'],
+    ] : []),
+  ])('refuses a stage move from %s to %s without a commit', async (from, to, reason) => {
+    const board = boardWith([item('B-1', { stage: from, [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
+    const repo = await repoWith(board);
+    const result = await withGuardValues(repo).moveItem('B-1', { stage: to });
+    expect(result).toMatchObject({ ok: false, error: {
+      kind: 'safety',
+      message: expect.stringContaining(reason),
+      hint: expect.stringContaining(from === 'plan-review' ? "Move it back to planning, or wait for the owner's move." : 'move it to plan-review'),
+    } });
+    expectUntouched(repo, board);
+  });
+
+  it('refuses an unpinned move to plan-approved if the item has no stage', async () => {
+    const board = boardWith([item('B-1', { [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
+    const repo = await repoWith(board);
+    const result = await withGuardValues(repo).moveItem('B-1', { stage: 'plan-approved' });
+    expect(result).toMatchObject({ ok: false, error: {
+      message: 'an item can move to plan-approved only from plan-review',
+      hint: `First move it to plan-review with "factory item move <id> --stage plan-review". Then wait for the owner's move.`,
+    } });
+    expect(exitOf(result)).toBe(4);
+    expectUntouched(repo, board);
+  });
+
+  it('refuses to record a passed check for an item at plan review', async () => {
+    const board = boardWith([workItem({ stage: 'plan-review', [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
+    const repo = await repoWith(board);
+    const result = await withGuardValues(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK);
+    expect(result).toMatchObject({ ok: false, error: {
+      kind: 'safety',
+      message: expect.stringContaining('held at plan-review'),
+      hint: `Move it back to planning, or wait for the owner's move. To move it back, run "factory item move <id> --stage planning".`,
+    } });
+    expectUntouched(repo, board);
+  });
+});
+
+describe('the local connector: stage and record operations outside the owner gate', () => {
+  it.each([
+    ['planning', 'plan-review'],
+    ['plan-review', 'planning'],
+    ['planning', 'ticket'],
+    ['ticket', 'building'],
+    ['plan-approved', 'building'],
+    ['building', 'review'],
+  ])('moves an item from %s to %s in one commit and sets its stage time', async (from, to) => {
+    const repo = await repoWith(boardWith([item('B-1', { stage: from })]));
+    const at = repo.deps.now().toISOString();
+    const moved = valueOf(await connectorOf(repo).moveItem('B-1', { stage: to }));
+    expect(moved).toEqual({ id: 'B-1', from, to, changed: true });
+    expect(itemAfter(repo, 'B-1')).toMatchObject({ stage: to, [boardKeys.stageAt]: at });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('moves from review to approval without a pin if the recipe has no gate', async () => {
+    const repo = await repoWith(boardWith([item('B-1', { stage: 'plan-review' })]));
+    const connector = connectorOf(repo, { recipe: { stages: softwareBoard.stages } });
+    expect(valueOf(await connector.moveItem('B-1', { stage: 'plan-approved' })).changed).toBe(true);
+  });
+
+  it('refuses a stage time pin if the recipe has no gate', async () => {
+    const since = '2029-12-31T23:59:59.000Z';
+    const board = boardWith([item('B-1', { stage: 'plan-review', [boardKeys.stageAt]: since })]);
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo, { recipe: { ...softwareBoard, ownerGate: undefined } });
+    const result = await connector.moveItem('B-1', { stage: 'plan-approved', since });
+    expect(result).toMatchObject({ ok: false, error: {
+      message: 'a stage time pin applies only to the owner gate move',
+      hint: 'Remove the stage time pin. Run "factory item move <id> --stage <stage>" with a permitted stage.',
+    } });
+    expect(exitOf(result)).toBe(2);
+    expectUntouched(repo, board);
+  });
+
+  it('allows a state-only move at the review stage', async () => {
+    const repo = await repoWith(boardWith([item('B-1', { stage: 'plan-review' })]));
+    valueOf(await connectorOf(repo).moveItem('B-1', { state: 'doing' }));
+    expect(itemAfter(repo, 'B-1')).toMatchObject({ stage: 'plan-review', status: 'doing' });
+  });
+
+  it('records a passed check from planning', async () => {
+    const repo = await repoWith(boardWith([workItem({ stage: 'planning' })]));
+    const result = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    expect(result.item.stage).toBe('merged');
+  });
+});
+
+describe('a checked move with a stage time pin', () => {
+  const SINCE = '2029-12-31T23:59:59.000Z';
+  const AT = '2030-01-01T00:00:00.000Z';
+  const pinnedMove = (to: string, storedSince: unknown, since: string = SINCE) => {
+    const text = boardWith([item('B-1', { stage: 'plan-review', [boardKeys.stageAt]: storedSince })]);
+    const doc = valueOf(parseBoard(text, QUEUE));
+    const move = { key: boardKeys.stage, value: to, board: softwareBoard, since };
+    return moveItemIn(doc, 'B-1', move, AT);
+  };
+
+  it('moves to the next stage when the pin is the exact stored stage time', () => {
+    const result = valueOf(pinnedMove('plan-approved', SINCE));
+    expect(result.top).toMatchObject({ items: [{ stage: 'plan-approved', [boardKeys.stageAt]: AT }] });
+  });
+
+  it.each([
+    { stored: SINCE, pin: '2029-12-31T23:59:59Z', reason: 'does not match' },
+    { stored: undefined, pin: SINCE, reason: 'has no stored stage time' },
+  ])('refuses a move to the next stage: $reason', ({ stored, pin, reason }) => {
+    expect(pinnedMove('plan-approved', stored, pin)).toMatchObject({ ok: false, error: {
+      kind: 'safety',
+      message: expect.stringContaining(reason),
+      hint: `Move it back to planning, or wait for the owner's move. To move it back, run "factory item move <id> --stage planning".`,
+    } });
+  });
+
+  it('returns a usage error for a pin on the move back to planning', () => {
+    expect(pinnedMove('planning', SINCE)).toMatchObject({ ok: false, error: {
+      kind: 'usage',
+      message: expect.stringContaining('only to the owner gate move'),
+      hint: 'Remove the stage time pin. Run "factory item move <id> --stage <stage>" with a permitted stage.',
+    } });
+  });
+});
+
 describe('the local connector: the time of the last stage change', () => {
   const STAGE_AT = '2029-12-31T23:59:59.999Z';
   const stageAtOf = (repo: BoardRepo, id: string): unknown => itemAfter(repo, id)[boardKeys.stageAt];
@@ -3719,11 +3868,11 @@ describe('the local connector: the time of the last stage change', () => {
     expect(Object.keys(itemAfter(repo, 'B-1'))).toEqual(['id', 'title', 'status', 'stage', boardKeys.stageAt]);
   });
 
-  it('keeps the stored time, and makes no commit, when a move sets the stage that the item has', async () => {
-    const board = boardWith([item('B-1', { stage: 'building', [boardKeys.stageAt]: STAGE_AT })]);
+  it.each(['building', 'plan-review', 'plan-approved'])('keeps the stored time and makes no commit for a repeat move to %s', async (stage) => {
+    const board = boardWith([item('B-1', { stage, [boardKeys.stageAt]: STAGE_AT })]);
     const repo = await repoWith(board);
     repo.deps.advance(5_000);
-    const moved = valueOf(await connectorOf(repo).moveItem('B-1', { stage: 'building' }));
+    const moved = valueOf(await connectorOf(repo).moveItem('B-1', { stage }));
     expect(moved.changed).toBe(false);
     expectUntouched(repo, board);
   });

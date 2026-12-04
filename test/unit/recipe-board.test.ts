@@ -12,6 +12,7 @@ describe('the board data of the software recipe', () => {
     expect(softwareRecipe.board.stages).toEqual([
       'ticket',
       'planning',
+      'plan-review',
       'plan-approved',
       'building',
       'review',
@@ -19,6 +20,14 @@ describe('the board data of the software recipe', () => {
       'merged',
       'released',
     ]);
+  });
+
+  it('names the owner gate and its two destinations', () => {
+    expect(softwareRecipe.board).toHaveProperty('ownerGate', {
+      stage: 'plan-review',
+      next: 'plan-approved',
+      back: 'planning',
+    });
   });
 
   it('marks merged and released as flow-only, and names the flow of each', () => {
@@ -36,6 +45,18 @@ describe.each(allRecipes.map((recipe) => [recipe.id, recipe] as const))('the boa
   it('names listed stages only in its flow-only map', () => {
     const stages = recipe.board.stages ?? [];
     for (const stage of Object.keys(recipe.board.flowOnly ?? {})) expect(stages).toContain(stage);
+  });
+
+  it('lists the owner gate stages in order and lets a move set the next stage', () => {
+    const { ownerGate, stages = [], flowOnly = {} } = recipe.board;
+    if (ownerGate === undefined) return;
+    const back = stages.indexOf(ownerGate.back);
+    const at = stages.indexOf(ownerGate.stage);
+    const next = stages.indexOf(ownerGate.next);
+    expect(back).toBeGreaterThanOrEqual(0);
+    expect(at).toBeGreaterThan(back);
+    expect(next).toBeGreaterThan(at);
+    expect(Object.hasOwn(flowOnly, ownerGate.next)).toBe(false);
   });
 
   it('gives a queue key that is no other top key of the board', () => {

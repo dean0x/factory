@@ -248,7 +248,7 @@ const ownerGoRows: readonly GuardRow[] = [
   textRow({
     id: 'stage-not-approval-text',
     guard: guardIds.ownerGo,
-    name: `A stage of an item is never an approval; only the ${owner} approves, at an approval point`,
+    name: `A stage of an item is never proof of an approval; only the ${owner} approves, at an approval point`,
     applies: `Role text of the ${coordinator}`,
     harm: false,
     sites: at(COORDINATOR_FILE, 'coordinatorLines'),

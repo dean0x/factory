@@ -3,6 +3,7 @@ import { failure, safetyRefusal, usageError, type CliError, type CliResult } fro
 import { displayLine } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
+import { inFactorySession } from '../core/factory-session.js';
 import { decisionIdsOf, decisionPlaceOf, readDecisionProof, readDecisionStore, readScopedDecisions, type DecisionPlace, type DecisionWrite } from '../core/owner-record.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
 import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
@@ -80,6 +81,7 @@ import {
   checkWorkerField,
   closeItemIn,
   closeRequestIn,
+  hasMovePin,
   linkDocIn,
   linkRequestDocIn,
   logDecisionIn,
@@ -119,7 +121,7 @@ import { requestsOf, type RequestLinkRules } from './requests.js';
 export interface LocalBoardOptions {
   /** The key of the queue in `board.json`: `queueKeyOf` of the recipe. */
   readonly queueKey: string;
-  /** The stage data of the recipe. */
+  /** The board rules of the recipe. */
   readonly recipe: RecipeBoard;
   /** The `board` block of the config, or undefined when the setup has none. */
   readonly config: BoardConfig | undefined;
@@ -136,6 +138,7 @@ const commitMessages = {
   addItem: 'chore: add an item to the board',
   updateItem: (id: string): string => `chore: change item ${id}`,
   moveItem: (id: string): string => `chore: move item ${id}`,
+  relayMove: (id: string): string => `chore: move item ${id} (reported ${roles.owner} move, relayed; not proven)`,
   rankItem: (id: string): string => `chore: rank item ${id}`,
   noteItem: (id: string, text: string): string => `chore: note item ${id}: ${text}`,
   closeItem: (id: string, reason?: string): string => `chore: close item ${id}${reason === undefined ? '' : `: ${reason}`}`,
@@ -656,10 +659,17 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
+      const pinned = hasMovePin(move);
+      if (pinned && inFactorySession(deps)) {
+        return safetyRefusal(
+          `a ${places.session} cannot relay an ${roles.owner} move`,
+          `Stop here for plan review. Tell the ${roles.owner}. The ${roles.owner} runs "${commandText(commandLines.itemMove)}" from a shell outside a ${places.session}.`,
+        );
+      }
       const checked = checkMove(setup, move, await nodeGuards());
       if (!checked.ok) return checked;
       return boardWrite<ItemMoved, ItemMoved>({
-        message: commitMessages.moveItem(id),
+        message: pinned ? commitMessages.relayMove(id) : commitMessages.moveItem(id),
         edit: (doc) => moveItemIn(doc, id, checked.value, deps.now().toISOString()),
         resultOf: (_doc, moved) => ok(moved),
       });

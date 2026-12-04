@@ -69,7 +69,7 @@ import { declaredFields, itemTarget, resolveFields, rowTarget, type FieldInput }
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { approvalLinkRemedy, linkOfFields, optionKeysOf, requestTitleOf, type RequestLinkRules } from './requests.js';
-import { firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
+import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
 import { holdsBreak, lineIssue, visibleLineIssue } from './text.js';
 import { trackIdIssue, trackNameIssue } from './tracks.js';
 
@@ -222,15 +222,18 @@ export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemC
  * A move to a state of the setup, or to a stage that a command may set (a stage that only a flow sets is a usage error while the guard
  * of board edits is on in `guards`). The key is the key of the item that the move sets: its status, or its stage.
  */
-export interface CheckedMove {
-  readonly key: typeof boardKeys.status | typeof boardKeys.stage;
-  readonly value: string;
-}
+export type CheckedMove =
+  | { readonly key: typeof boardKeys.status; readonly value: string }
+  | { readonly key: typeof boardKeys.stage; readonly value: string; readonly board: RecipeBoard; readonly since?: string | undefined };
+
+const isStageMove = (move: ItemMove) => 'stage' in move;
+
+export const hasMovePin = (move: ItemMove): boolean => isStageMove(move) && move.since !== undefined;
 
 export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues = allOn): CliResult<CheckedMove> => {
-  if ('stage' in move) {
+  if (isStageMove(move)) {
     const stage = requireSettableStage(setup.recipe, move.stage, guards);
-    return stage.ok ? ok({ key: boardKeys.stage, value: stage.value }) : stage;
+    return stage.ok ? ok({ key: boardKeys.stage, value: stage.value, board: setup.recipe, since: move.since }) : stage;
   }
   const states = setup.config?.states ?? [];
   if (states.length === 0) return usageError(NO_STATES);
@@ -608,12 +611,17 @@ export const changeItemIn = (
 export const moveItemIn = (doc: BoardDoc, id: string, move: CheckedMove, at: string): CliResult<Edit<ItemMoved>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const from = move.key === boardKeys.status ? found.value.status : found.value.stage;
+  const { status, stage, record } = found.value;
+  if (move.key === boardKeys.stage) {
+    const gate = checkGateMove(move.board, stage, move.value, move.since, record[boardKeys.stageAt]);
+    if (!gate.ok) return gate;
+  }
+  const from = move.key === boardKeys.status ? status : stage;
   const moved: ItemMoved = { id, from, to: move.value, changed: from !== move.value };
   if (!moved.changed) return ok({ top: null, value: moved });
   const entries: (readonly [string, unknown])[] = [[move.key, move.value]];
   if (move.key === boardKeys.stage) entries.push([boardKeys.stageAt, at]);
-  return ok({ top: withItem(doc, id, withKeys(found.value.record, entries).record), value: moved });
+  return ok({ top: withItem(doc, id, withKeys(record, entries).record), value: moved });
 };
 
 /**
@@ -811,7 +819,9 @@ export const recordCheckedIn = (
   if (!target.ok) return target;
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const { record } = found.value;
+  const { record, stage } = found.value;
+  const gate = checkGateHeld(setup.recipe, stage);
+  if (!gate.ok) return gate;
   const workerField = setup.config?.worker_field;
   const holds = workerField !== undefined && Object.hasOwn(record, workerField) ? record[workerField] : null;
   if (holds !== workerName) {

@@ -129,7 +129,7 @@ describe('the words track and stage', () => {
     const text = textOf('stage');
     expect(text).toContain('A stage is where a work item is on the board.');
     expect(text).toContain('It is not a step of the work cycle.');
-    expect(text).toContain('It is never an approval.');
+    expect(text).toContain('It does not prove approval.');
   });
 
   it.each(['track', 'stage'])('holds the same text in the program and in the first part of docs/glossary.md for "%s"', (term) => {

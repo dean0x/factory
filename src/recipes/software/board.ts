@@ -2,7 +2,7 @@ import type { RecipeBoard } from '../entry.js';
 import { softwareQueueKey } from './words.js';
 
 /** The stages of an item on the software board, in order. A new item gets the first one. */
-export const softwareStages = ['ticket', 'planning', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released'] as const;
+export const softwareStages = ['ticket', 'planning', 'plan-review', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released'] as const;
 
 type SoftwareStage = (typeof softwareStages)[number];
 
@@ -23,4 +23,5 @@ export const softwareBoard: RecipeBoard = {
   queueKey: softwareQueueKey,
   stages: softwareStages,
   flowOnly: softwareFlowOnly,
+  ownerGate: { stage: 'plan-review', next: 'plan-approved', back: 'planning' } satisfies Record<string, SoftwareStage>,
 };

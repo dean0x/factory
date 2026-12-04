@@ -251,16 +251,16 @@ it.each([1, 2])('removes the resume and routine instructions from layer %i when 
 // The coordinator and safety hashes follow the merge and release modes.
 it.each([
   [owner, owner,
-    'fb8700e66266f9a853f83599c4661eebf8c0d88813308993faae573c6d684916',
+    '5a5e074c471e07e24a6803b43341b4698e509a0483796cc917df41c74828f161',
     '03ca8b1bcb9385e74a322ed9f3f4c456f60c489b13dc2d2c5c247f4a50b59a41'],
   [delegated, owner,
-    '1c0c1b48ecd18db732bab3871fa05f54dbb2d005c7fc8c942ff2bd5c771adb68',
+    'c6fb271bc66094c4fe28eca96a8b5337024758fe78fac226bca67816989ff521',
     'e9ac704b9a1d2d27a1383df7510d755705ca7910d1fab2518a1ed5c7ed53973c'],
   [owner, delegated,
-    'bd3326144d15530e09ddeb34e30465ce8177e30323c6ce8fdc7092a47e8a05ae',
+    '9dc68f8a056f56089d49628f0bd584115fe5c7657362ea557680fd1a1b0932b0',
     '43142523d806d9c7634e6a482661f055ae420e4406312fe93924ed4de187c59d'],
   [delegated, delegated,
-    '01af22913cad01dd61ac7ee88479e8ebb8f84f8e9e9c75815c170d15952c6680',
+    '09f3df5da999259e73dc171e94069115d0eb5b2671cc7a0fd08cb94596c556f2',
     '951bcfac48d42deb37a270018c26164a233b8fa7eeb7314238336f4db18dad59'],
 ] as const)('keeps the base text and block versions with merge %s and release %s when every guard is on',
   (merge, release, coordinatorHash, safetyHash) => {
@@ -1159,9 +1159,11 @@ describe('the coordinator text: the board', () => {
 });
 
 describe('the coordinator text: the board commands and the stages', () => {
-  const coordinator = (): string => layer1Blocks.find((template) => template.name === 'coordinator')?.body ?? '';
   /** The part of the coordinator text under the heading `## Board`. */
-  const boardPart = (): string => coordinator().split('\n## ').find((part) => part.startsWith('Board\n')) ?? '';
+  const boardPart = (guards: GuardValues = allOn): string => {
+    const coordinator = blockTemplatesFor(blockInput(1, { guards })).find((block) => block.name === 'coordinator')?.body ?? '';
+    return coordinator.split('\n## ').find((part) => part.startsWith('Board\n')) ?? '';
+  };
   const stateFile = (file: string): string => `../${dirs.state}/${file}`;
   const itemMove = `${commandText(commandLines.itemMove)} <id> ${flagText(flags.stage)} <stage>`;
 
@@ -1188,8 +1190,24 @@ describe('the coordinator text: the board commands and the stages', () => {
     expect(boardPart()).toContain(`The coordinator moves the stage at each milestone event, with \`${itemMove}\`.`);
   });
 
-  it('says that a stage is never an approval, and that only the owner approves', () => {
-    expect(boardPart()).toContain('A stage is never an approval. Only the owner approves, at an approval point.');
+  it.each([
+    ['on', allOn],
+    ['off', { [guardIds.boardEdits]: guardValues.off, [guardIds.ownerGo]: guardValues.off }],
+  ] as const)('requires the plan review stop with the board and owner guards %s', (_state, guards) => {
+    const text = boardPart(guards);
+    const stageDescription = 'A stage shows where the work is.';
+    const stopLine = 'After you write the plan for an item, move it to `plan-review` and stop. Go on only when the item is at `plan-approved`. Only a relayed owner move sets it.';
+    expect(text).toContain(stageDescription);
+    expect(text.slice(text.indexOf(stageDescription))).toContain(stopLine);
+    expect(text).toContain(
+      `For plan review, never run \`${commandText(commandLines.itemMove)}\` with \`${flagText(flags.since)}\` yourself. Never change your session marker.`,
+    );
+  });
+
+  it('distinguishes the plan gate from proof of approval', () => {
+    expect(boardPart()).toContain(
+      'A stage is never proof of an approval. Only the owner approves, at an approval point.',
+    );
   });
 
   it('lists the stages of the recipe in order, and names the two flows that set the last two stages', () => {

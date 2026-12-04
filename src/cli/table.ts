@@ -647,6 +647,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemMove)} ID ${flagText(flags.state)} STATE|${flagText(flags.stage)} STAGE [${flagText(flags.home)} DIR]`,
+      ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
+        `${commandText(commandLines.itemMove)} ID ${flagText(flags.stage)} ${board.ownerGate.next} ${flagText(flags.since)} STAMP [${flagText(flags.home)} DIR]`,
+      ]),
       `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRecord)} ID ${flagText(flags.ref)} REF [${flagText(flags.project)} PROJECT] [${flagText(flags.home)} DIR]`,
@@ -719,6 +722,13 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `With ${itemCommands.move}: set the stage of the item. The ${roles.recipe} lists the stages. The item keeps its state. ` +
           'A stage that only a flow sets is refused.',
       },
+      [flags.since]: {
+        type: 'string',
+        placeholder: 'STAMP',
+        description:
+          `With ${itemCommands.move}: the exact stored stage time for the ${roles.owner} gate move. ` +
+          `Run outside a ${places.session}. This relays an ${roles.owner} move and does not prove it.`,
+      },
       [flags.after]: {
         type: 'string',
         placeholder: 'ID',
@@ -756,6 +766,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           fields: given.strings(flags.field),
           state: given.string(flags.state),
           stage: given.string(flags.stage),
+          since: given.string(flags.since),
           all: given.bool(flags.all),
           follow: given.bool(flags.follow),
           ref: given.string(flags.ref),

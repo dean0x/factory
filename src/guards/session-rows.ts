@@ -431,7 +431,7 @@ const ownerGoRows: readonly GuardRow[] = [
   fixedTextRow({
     id: 'stage-not-approval-glossary-text',
     guard: guardIds.ownerGo,
-    name: 'The glossary says that a stage of an item is never an approval',
+    name: 'The glossary says that a stage does not prove approval',
     applies: 'The word list of the help',
     harm: false,
     sites: at('src/glossary.ts', 'SENTENCES'),
