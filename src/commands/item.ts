@@ -11,15 +11,16 @@ import type {
   ItemRanked,
 } from '../board/contract.js';
 import { checkItemId, checkNoteText, docPathIssue } from '../board/edit.js';
-import { declaredFields, itemTarget } from '../board/fields.js';
+import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
+import { displayOf } from '../board/item-display.js';
 import { boardView, trackView } from '../board/list-view.js';
 import { requireLocalKind } from '../board/local.js';
 import { recordWork, type RecordedWork, type RecordWorkInput } from '../board/record-flow.js';
 import { stageShown } from '../board/stages.js';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
-import type { FactoryConfig } from '../config/schema.js';
+import type { BoardField, FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { guardValuesFor } from '../guards/effective.js';
@@ -88,7 +89,7 @@ type Action =
   | { readonly kind: typeof itemCommands.update; readonly id: string; readonly patch: ItemPatch }
   | { readonly kind: typeof itemCommands.move; readonly id: string; readonly move: ItemMove }
   | { readonly kind: typeof itemCommands.close; readonly id: string; readonly reason: string | undefined }
-  | { readonly kind: typeof itemCommands.list; readonly query: ItemQuery; readonly follow: boolean }
+  | { readonly kind: typeof itemCommands.list; readonly query: ItemQuery; readonly follow: boolean; readonly json: boolean }
   | ({ readonly kind: typeof itemCommands.record } & RecordWorkInput)
   | { readonly kind: typeof itemCommands.unassign; readonly id: string }
   | { readonly kind: typeof itemCommands.doc; readonly id: string; readonly path: string }
@@ -237,13 +238,13 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
     }
     case itemCommands.list: {
       if (args.length > 0) return needsUsage(`${subcommand} takes no argument`);
-      if (options.json) {
+      if (options.json && options.follow) {
         return usageError(
-          `${commandText(commandLines.itemList)} has no ${flagText(flags.json)} output`,
-          `Run "${commandText(commandLines.itemList)}" for the text output.`,
+          `${commandText(commandLines.itemList)} ${flagText(flags.follow)} has no ${flagText(flags.json)} output`,
+          `Run "${commandText(commandLines.itemList)} ${flagText(flags.json)}" for one document, or use ${flagText(flags.follow)} alone for the text view.`,
         );
       }
-      return ok({ kind: subcommand, query: { all: options.all, ...withTrack(options) }, follow: options.follow });
+      return ok({ kind: subcommand, query: { all: options.all, ...withTrack(options) }, follow: options.follow, json: options.json });
     }
     case itemCommands.record: {
       const id = idArgument(subcommand, args);
@@ -321,6 +322,14 @@ const itemJson = (action: Subcommand, item: BoardItem, guards: GuardValues): Jso
   },
 });
 
+const listRowOf = (item: BoardItem, declared: readonly BoardField[]) => ({
+  id: item.id,
+  ...displayOf(item),
+  epic: epicOf(item),
+  track: item.track,
+  fields: storedFieldsOf(item, declared),
+});
+
 const itemAnswer = (verb: string, action: Subcommand, item: BoardItem, guards: GuardValues): CommandOutput =>
   answer(`${verb} ${displayLine(item.id)}: ${titleText(item)}`, itemJson(action, item, guards));
 
@@ -355,17 +364,25 @@ const rankAnswer = (ranked: ItemRanked): CommandOutput => {
 };
 
 /** The list: the whole board by track, or the items of one track. It reads the local files and takes no lock. */
-const listAnswer = async (connector: BoardConnector, config: FactoryConfig, query: ItemQuery): Promise<CliResult<CommandOutput>> => {
+const listAnswer = async (connector: BoardConnector, config: FactoryConfig, query: ItemQuery, json: boolean): Promise<CliResult<CommandOutput>> => {
   const items = await connector.listItems(query);
   if (!items.ok) return items;
   const tracks = await connector.listTracks();
   if (!tracks.ok) return tracks;
-  const view = { items: items.value, tracks: tracks.value, board: config.entry.board, fields: declaredFields(config.core.board, itemTarget), all: query.all };
-  const json: JsonDoc = { schema: schemaIds.itemList };
-  if (query.track === undefined) return ok({ lines: boardView(view), json, warnings: [], failed: false });
-  const track = tracks.value.find((candidate) => candidate.id === query.track);
-  if (track === undefined) return failure(`${files.board}: the track ${shown(query.track)} is not on the board`);
-  return ok({ lines: trackView({ ...view, track }), json, warnings: [], failed: false });
+  const track = query.track === undefined ? undefined : tracks.value.find((candidate) => candidate.id === query.track);
+  // The track can disappear between the two reads.
+  if (query.track !== undefined && track === undefined) return failure(`${files.board}: the track ${shown(query.track)} is not on the board`);
+  const declared = declaredFields(config.core.board, itemTarget);
+  if (json) {
+    // Include all matching items of the 1 MiB board file. Read at most 20 fields per row.
+    const rows = items.value.map((item) => listRowOf(item, declared));
+    return ok({
+      lines: [], json: { schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows }, warnings: [], failed: false,
+    });
+  }
+  const view = { items: items.value, tracks: tracks.value, board: config.entry.board, fields: declared, all: query.all };
+  const lines = track === undefined ? boardView(view) : trackView({ ...view, track });
+  return ok({ lines, json: { schema: schemaIds.itemList }, warnings: [], failed: false });
 };
 
 /** The output of a follow that has ended: the frames went to stdout as they were drawn, so nothing is left to print. */
@@ -466,8 +483,8 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
       return closed.ok ? ok(itemAnswer('Closed', action.kind, closed.value, await guards())) : closed;
     }
     case itemCommands.list: {
-      if (!action.follow) return listAnswer(connector, config, action.query);
-      const ended = await followBoard(deps, { layout: layoutOf(board.home), draw: () => listAnswer(connector, config, action.query) });
+      if (!action.follow) return listAnswer(connector, config, action.query, action.json);
+      const ended = await followBoard(deps, { layout: layoutOf(board.home), draw: () => listAnswer(connector, config, action.query, false) });
       return ended.ok ? ok(followed()) : ended;
     }
     case itemCommands.record:
@@ -502,8 +519,8 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
  * recipe, or take a worker off an item. A close with a reason adds the reason as a note. `rank` moves an open item to a new place in
  * the board order: the order of the items in the board file, one list for each board. The command checks its words and flags first
  * (exit 2). Then it finds the node and uses the connector. A write makes one state commit, and a rank with no change makes none. For
- * a hosted tracker kind, the board edit guard can refuse the write. `list` reads the local files with no lock and has no JSON
- * output. With the follow flag, `list` draws the list again at each change of the board until its reader goes (`followBoard`).
+ * a hosted tracker kind, the board edit guard can refuse the write. `list` reads the local files with no lock. It prints text or
+ * one JSON document. With the follow flag, it draws the text again at each board change until its reader goes (`followBoard`).
  */
 export const runItem = async (deps: Deps, options: ItemOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const action = parseAction(options);
