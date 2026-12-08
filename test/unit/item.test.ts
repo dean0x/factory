@@ -1003,14 +1003,21 @@ describe('item list: the JSON', () => {
     for (const row of rows) expect(Object.keys(row)).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields']);
   });
 
-  it('keeps an unlisted track and gives empty fields when the setup has no board block', async () => {
+  it('keeps every item and gives empty fields when the setup has no board block', async () => {
     const repo = await boardNode({
-      board: boardText([itemRecord('B-1', { track: 'missing', priority: 'P1', [boardKeys.stageAt]: 'not a time' }), itemRecord('B-2')], TRACKS),
+      board: boardText([
+        itemRecord('B-1', { track: 'missing', priority: 'P1', [boardKeys.stageAt]: 'not a time' }),
+        itemRecord('B-2'),
+        itemRecord('B-3', { status: 'done' }),
+      ], TRACKS),
       config: sampleConfig(),
     });
-    expect((await listJson(repo))['items']).toEqual([
+    const json = await listJson(repo);
+    expect(json['all']).toBe(false);
+    expect(json['items']).toEqual([
       { id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'missing', fields: {} },
       { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {} },
+      { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'done', epic: null, track: null, fields: {} },
     ]);
   });
 
@@ -1029,7 +1036,7 @@ describe('item list: the JSON', () => {
       itemRecord('B-6', { track: 'docs', status: 'done' }),
     ], TRACKS);
     const json = await listJson(await boardNode({ board }), { all, track });
-    expect(json).toMatchObject({ all, track: track ?? null, items: ids.map((id) => ({ id })) });
+    expect(json).toMatchObject({ all, track: track ?? null, items: ids.map((id) => (id === 'B-3' ? { id, status: 'done' } : { id })) });
   });
 
   it('keeps all 501 rows in board order', async () => {
