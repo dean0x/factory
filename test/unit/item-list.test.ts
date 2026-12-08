@@ -285,9 +285,25 @@ describe('item list: faults of the board file', () => {
     expect(result).toMatchObject({ ok: true, value: { json: { schema: 'factory.item-list/v1', all: false, track: 'core', items: [] } } });
   });
 
+  it('gives JSON without --track even if a second board read would fail', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { track: 'core' })], CORE) });
+    let reads = 0;
+    const deps = withFsWatch(repo.deps, (method, path) => {
+      if (method === 'readTextLimited' && path === BOARD_PATH && ++reads === 2) {
+        repo.deps.seed(BOARD_PATH, 'not json');
+      }
+    });
+    const result = await runItem(deps, { ...BASE, json: true }, recipes);
+    expect(result).toMatchObject({
+      ok: true,
+      value: { json: { schema: 'factory.item-list/v1', all: false, track: null, items: [{ id: 'B-1', track: 'core' }] } },
+    });
+  });
+
   it('refuses JSON output if the selected track disappears between reads', async () => {
     const board = boardText([itemRecord('B-1', { track: 'core' })], CORE);
     const repo = await boardNode({ board });
+    // listItems reads the board first. listTracks reads it again.
     let reads = 0;
     const deps = withFsWatch(repo.deps, (method, path) => {
       if (method === 'readTextLimited' && path === BOARD_PATH && ++reads === 2) {

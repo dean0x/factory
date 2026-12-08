@@ -367,7 +367,7 @@ const rankAnswer = (ranked: ItemRanked): CommandOutput => {
 const listAnswer = async (connector: BoardConnector, config: FactoryConfig, query: ItemQuery, json: boolean): Promise<CliResult<CommandOutput>> => {
   const items = await connector.listItems(query);
   if (!items.ok) return items;
-  const tracks = await connector.listTracks();
+  const tracks = json && query.track === undefined ? ok([]) : await connector.listTracks();
   if (!tracks.ok) return tracks;
   const track = query.track === undefined ? undefined : tracks.value.find((candidate) => candidate.id === query.track);
   // The track can disappear between the two reads.
