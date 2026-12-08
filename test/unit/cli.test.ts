@@ -1050,10 +1050,59 @@ describe('the item and track commands in the command line', () => {
     }
   });
 
-  it('exits 2 for item list with the JSON flag, because item list has no JSON output', async () => {
-    const result = await run(['item', 'list', '--json']);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('has no --json output');
+  describe('item list --json', () => {
+    const BOARD = boardText([itemRecord('B-1', { track: 'core' })], [{ id: 'core', name: 'Core', roadmap: true }]);
+    const runListJson = async (board = BOARD, args: readonly string[] = []) => {
+      const repo = await boardNode({ board });
+      const sink = captureSink();
+      const code = await runCli(['item', 'list', '--home', BOARD_HOME, '--json', ...args], repo.deps, sink);
+      return { code, out: sink.out.join(''), err: sink.errors.join('') };
+    };
+
+    it('prints one JSON document to stdout and exits 0', async () => {
+      const result = await runListJson();
+      expect(result.code, result.err).toBe(0);
+      expect(result.err).toBe('');
+      expect(JSON.parse(result.out)).toMatchObject({ schema: 'factory.item-list/v1', items: [{ id: 'B-1', track: 'core' }] });
+    });
+
+    it('exits 2 with a JSON error and the remedy for --follow', async () => {
+      const result = await runListJson(BOARD, ['--follow']);
+      expect(result.code).toBe(2);
+      expect(JSON.parse(result.out)).toEqual({ schema: 'factory.error/v1', error: {
+        kind: 'usage', message: 'factory item list --follow has no --json output',
+        hint: 'Run "factory item list --json" for one document, or use --follow alone for the text view.',
+      } });
+    });
+
+    it.each([
+      { name: 'an unknown track', args: ['--track', 'nope'], board: BOARD, code: 2, kind: 'usage', message: 'unknown track "nope"; the tracks are: core' },
+      { name: 'a damaged board', args: [], board: 'not json', code: 1, kind: 'failure', message: 'board.json:' },
+    ])('exits $code with a JSON error and no items for $name', async ({ args, board, code, kind, message }) => {
+      const result = await runListJson(board, args);
+      expect(result.code).toBe(code);
+      const doc: unknown = JSON.parse(result.out);
+      expect(doc).toMatchObject({ schema: 'factory.error/v1', error: { kind, message: expect.stringContaining(message) } });
+      expect(doc).not.toHaveProperty('items');
+    });
+
+    it('writes a flag parse error to stderr only', async () => {
+      const result = await runListJson(BOARD, ['--bogus']);
+      expect(result.code).toBe(2);
+      expect(result.out).toBe('');
+      expect(result.err).toContain('--bogus');
+      expect(result.err).toContain('factory item --help');
+    });
+
+    it('removes hidden characters from JSON values and escapes a line break', async () => {
+      const hidden = String.fromCodePoint(0x1b, 0x85, 0x202e, 0x2028, 0x200b, 0xd800);
+      const board = boardText([itemRecord('B-1', { title: `A${hidden}B\nC`, priority: `D${hidden}E\nF` })]);
+      const result = await runListJson(board);
+      expect(result.code, result.err).toBe(0);
+      expect(JSON.parse(result.out)).toMatchObject({ items: [{ title: 'AB\nC', fields: { priority: 'DE\nF' } }] });
+      expect(result.out).toContain('"AB\\nC"');
+      expect(result.out).toContain('"DE\\nF"');
+    });
   });
 
   it('runs item add, item move, item list and track add from the command line, with the flags in any place', async () => {

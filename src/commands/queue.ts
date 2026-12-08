@@ -1,4 +1,4 @@
-import { declaredFields, rowTarget } from '../board/fields.js';
+import { declaredFields, rowTarget, storedFieldsOf } from '../board/fields.js';
 import type { LocalBoard, QueueRow, QueueRowInput, QueueRowSet } from '../board/contract.js';
 import { queueView } from '../board/list-view.js';
 import type { BoardField } from '../config/schema.js';
@@ -118,22 +118,13 @@ const setAnswer = (set: QueueRowSet): CommandOutput =>
     row: { name: set.name, position: set.position, items: set.items, releaseGroup: set.releaseGroup, created: set.created, changed: set.changed },
   });
 
-/** The owner fields that a row holds, by name. A field that the row lacks is left out. */
-const fieldsOf = (row: QueueRow, declared: readonly BoardField[]): Record<string, string | boolean> =>
-  Object.fromEntries(
-    declared.flatMap((field): [string, string | boolean][] => {
-      const value = row.record[field.name];
-      return typeof value === 'string' || typeof value === 'boolean' ? [[field.name, value]] : [];
-    }),
-  );
-
 export const queueRowsJsonOf = (rows: readonly QueueRow[], declared: readonly BoardField[]) => rows.map((row) => ({
   position: row.position,
   name: row.name,
   items: row.items,
   note: row.note,
   releaseGroup: row.releaseGroup,
-  fields: fieldsOf(row, declared),
+  fields: storedFieldsOf(row, declared),
 }));
 
 const showAnswer = (rows: readonly QueueRow[], declared: readonly BoardField[]): CommandOutput => ({

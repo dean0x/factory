@@ -30,6 +30,18 @@ const FLAG_OFF = 'false';
 export const declaredFields = (board: BoardConfig | undefined, target: Target): readonly BoardField[] =>
   (board?.fields ?? []).filter((field) => field.target === target);
 
+/** Only declared names become JSON keys. Stored data supplies values, not keys. */
+export const storedFieldsOf = (
+  holder: { readonly record: Readonly<Record<string, unknown>> },
+  declared: readonly BoardField[],
+): FieldValues =>
+  Object.fromEntries(
+    declared.flatMap((field): [string, FieldValue][] => {
+      const value = holder.record[field.name];
+      return typeof value === 'string' || typeof value === 'boolean' ? [[field.name, value]] : [];
+    }),
+  );
+
 /** Typed text for a message: cleaned, cut and quoted. */
 const shown = (text: string): string => JSON.stringify(displayLine(text, maxEchoChars));
 

@@ -444,7 +444,7 @@ describe('item move: relay an owner move', () => {
 });
 
 describe('item: the words and the flags are checked before the node is read (exit 2)', () => {
-  const BAD: readonly (readonly [string, Partial<ItemOptions>, string])[] = [
+  const BAD: readonly (readonly [string, Partial<ItemOptions>, string, string?])[] = [
     ['no subcommand', { words: [] }, 'needs a subcommand'],
     ['an unknown subcommand', { words: ['remove', 'B-1'] }, 'add, update, move, close, list, record, unassign, doc, note, rank'],
     ['add with no title', { words: ['add'] }, '--title'],
@@ -457,8 +457,12 @@ describe('item: the words and the flags are checked before the node is read (exi
     ['list with a flag of another subcommand', { words: ['list'], stage: 'ticket' }, '--stage is not for'],
     ['a field with no value separator', { words: ['add'], title: 'New', fields: ['priority'] }, 'NAME=VALUE'],
     ['a field given twice', { words: ['add'], title: 'New', fields: ['priority=P1', 'priority=P2'] }, 'given twice'],
-    ['list with the JSON flag', { words: ['list'], json: true }, 'has no --json output'],
-    ['list that follows, with the JSON flag', { words: ['list'], follow: true, json: true }, 'has no --json output'],
+    [
+      'list that follows, with the JSON flag',
+      { words: ['list'], json: true, follow: true },
+      'factory item list --follow has no --json output',
+      'Run "factory item list --json" for one document, or use --follow alone for the text view.',
+    ],
     ['add with the flag to follow', { words: ['add'], title: 'New', follow: true }, '--follow is not for'],
     ['move with the flag to follow', { words: ['move', 'B-1'], stage: 'building', follow: true }, '--follow is not for'],
     ['close with the flag to follow', { words: ['close', 'B-1'], follow: true }, '--follow is not for'],
@@ -538,7 +542,9 @@ describe('item: the words and the flags are checked before the node is read (exi
     ]),
   ];
 
-  it.each([...BAD, ...WRONG_FLAGS])('%s exits 2 and touches no file', async (_name, overrides, message) => {
+  const refusals = [...BAD, ...WRONG_FLAGS].map(([name, overrides, message, hint]) => ({ name, overrides, message, hint }));
+
+  it.each(refusals)('$name exits 2 and touches no file', async ({ overrides, message, hint }) => {
     const repo = await boardNode({ board: START });
     const touched: string[] = [];
     const result = await runItem(withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`)), { ...BASE, ...overrides }, recipes);
@@ -546,7 +552,7 @@ describe('item: the words and the flags are checked before the node is read (exi
     const error = errorOf(result);
     expect(exitCodeOf[error.kind]).toBe(2);
     expect(error.message).toContain(message);
-    expect(error.hint).toContain(commandText(commands.item));
+    expect(error.hint).toContain(hint ?? commandText(commands.item));
     expectUntouched(repo, START);
   });
 });
@@ -960,6 +966,85 @@ describe('item: the keys of the item in the JSON', () => {
     ['a list of docs that is not a list', { docs: 'docs/a.md' }, { docs: [] }],
   ])('reads %s as no value', async (_name, extra, expected) => {
     expect(await jsonItemOf(extra)).toMatchObject(expected);
+  });
+});
+
+describe('item list: the JSON', () => {
+  const listJson = async (repo: BoardRepo, query: Partial<ItemOptions> = {}) =>
+    valueOf(await run(repo, { words: ['list'], json: true, ...query })).json;
+
+  it('gives an empty list document for an empty board', async () => {
+    expect(await listJson(await boardNode())).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [] });
+  });
+
+  it('gives only the list keys and the declared item fields, in order', async () => {
+    const stageAt = '2026-10-10T12:00:00.123Z';
+    const board = boardText([
+      itemRecord('B-1', {
+        stage: 'ticket', [boardKeys.stageAt]: stageAt, epic: 'Launch', track: 'core', priority: 'P1', lane: false, type: 7,
+        release: true, retired: 'old field', text: 'Item details', stages: ['ticket'],
+      }),
+      itemRecord('B-2', { type: 'bug' }),
+      itemRecord('B-3', { extra: 'not declared', docs: ['docs/plan.md'], notes: [{ text: 'A note', at: stageAt }] }),
+    ], TRACKS);
+    const repo = await boardNode({ board });
+    const json = await listJson(repo);
+    expect(Object.keys(json)).toEqual(['schema', 'all', 'track', 'items']);
+    expect(json).toEqual({
+      schema: 'factory.item-list/v1', all: false, track: null,
+      items: [
+        { id: 'B-1', title: 'Item B-1', stage: 'ticket', stageAt, status: 'open', epic: 'Launch', track: 'core', fields: { priority: 'P1', lane: false } },
+        { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: { type: 'bug' } },
+        { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {} },
+      ],
+    });
+    const rows = json['items'];
+    if (!Array.isArray(rows)) throw new Error('expected an array of items');
+    for (const row of rows) expect(Object.keys(row)).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields']);
+  });
+
+  it('keeps every item and gives empty fields when the setup has no board block', async () => {
+    const repo = await boardNode({
+      board: boardText([
+        itemRecord('B-1', { track: 'missing', priority: 'P1', [boardKeys.stageAt]: 'not a time' }),
+        itemRecord('B-2'),
+        itemRecord('B-3', { status: 'done' }),
+      ], TRACKS),
+      config: sampleConfig(),
+    });
+    const json = await listJson(repo);
+    expect(json['all']).toBe(false);
+    expect(json['items']).toEqual([
+      { id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'missing', fields: {} },
+      { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {} },
+      { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'done', epic: null, track: null, fields: {} },
+    ]);
+  });
+
+  it.each([
+    { all: false, track: undefined, ids: ['B-5', 'B-4', 'B-2', 'B-1'] },
+    { all: true, track: undefined, ids: ['B-5', 'B-4', 'B-3', 'B-2', 'B-1', 'B-6'] },
+    { all: false, track: 'core', ids: ['B-4', 'B-2'] },
+    { all: true, track: 'core', ids: ['B-4', 'B-3', 'B-2'] },
+  ])('keeps board order with all=$all and track=$track', async ({ all, track, ids }) => {
+    const board = boardText([
+      itemRecord('B-5', { track: 'docs' }),
+      itemRecord('B-4', { track: 'core' }),
+      itemRecord('B-3', { track: 'core', status: 'done' }),
+      itemRecord('B-2', { track: 'core' }),
+      itemRecord('B-1', { track: 'docs' }),
+      itemRecord('B-6', { track: 'docs', status: 'done' }),
+    ], TRACKS);
+    const json = await listJson(await boardNode({ board }), { all, track });
+    expect(json).toMatchObject({ all, track: track ?? null, items: ids.map((id) => (id === 'B-3' ? { id, status: 'done' } : { id })) });
+  });
+
+  it('keeps all 501 rows in board order', async () => {
+    const count = 501;
+    const ids = Array.from({ length: count }, (_, at) => `B-${count - at}`);
+    const board = boardText(ids.map((id) => itemRecord(id, { track: 'core' })), TRACKS);
+    const json = await listJson(await boardNode({ board }), { track: 'core' });
+    expect(json['items']).toMatchObject(ids.map((id) => ({ id })));
   });
 });
 

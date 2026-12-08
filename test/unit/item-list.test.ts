@@ -8,7 +8,7 @@ import { files as fileNames, followPollMs, stateLock } from '../../src/names.js'
 import { recipes } from '../../src/recipes/index.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { BOARD_PATH, LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
-import type { FakeDeps } from '../helpers/fake-deps.js';
+import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 
@@ -272,9 +272,47 @@ describe('item list: faults of the board file', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('has no JSON output: the flag is a usage error', async () => {
-    const error = errorOf(await list(await boardNode({ board: boardText() }), { json: true }));
+  it('refuses the JSON flag with follow', async () => {
+    const error = errorOf(await list(await boardNode({ board: boardText() }), { json: true, follow: true }));
     expect(exitCodeOf[error.kind]).toBe(2);
+    expect(error.message).toBe('factory item list --follow has no --json output');
+    expect(error.hint).toBe('Run "factory item list --json" for one document, or use --follow alone for the text view.');
+  });
+
+  it('gives an empty JSON array for a track with no items', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { track: 'docs' })], CORE) });
+    const result = await list(repo, { json: true, track: 'core' });
+    expect(result).toMatchObject({ ok: true, value: { json: { schema: 'factory.item-list/v1', all: false, track: 'core', items: [] } } });
+  });
+
+  it('gives JSON without --track even if a second board read would fail', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { track: 'core' })], CORE) });
+    let reads = 0;
+    const deps = withFsWatch(repo.deps, (method, path) => {
+      if (method === 'readTextLimited' && path === BOARD_PATH && ++reads === 2) {
+        repo.deps.seed(BOARD_PATH, 'not json');
+      }
+    });
+    const result = await runItem(deps, { ...BASE, json: true }, recipes);
+    expect(result).toMatchObject({
+      ok: true,
+      value: { json: { schema: 'factory.item-list/v1', all: false, track: null, items: [{ id: 'B-1', track: 'core' }] } },
+    });
+  });
+
+  it('refuses JSON output if the selected track disappears between reads', async () => {
+    const board = boardText([itemRecord('B-1', { track: 'core' })], CORE);
+    const repo = await boardNode({ board });
+    // listItems reads the board first. listTracks reads it again.
+    let reads = 0;
+    const deps = withFsWatch(repo.deps, (method, path) => {
+      if (method === 'readTextLimited' && path === BOARD_PATH && ++reads === 2) {
+        repo.deps.seed(BOARD_PATH, boardText([itemRecord('B-1', { track: 'core' })], [track('docs', 'Docs')]));
+      }
+    });
+    const error = errorOf(await runItem(deps, { ...BASE, json: true, track: 'core' }, recipes));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe('board.json: the track "core" is not on the board');
   });
 });
 
