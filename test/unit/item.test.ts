@@ -970,28 +970,37 @@ describe('item: the keys of the item in the JSON', () => {
 });
 
 describe('item list: the JSON', () => {
-  const listJson = async (repo: BoardRepo, query: Partial<ItemOptions> = {}) => {
-    const result = await run(repo, { words: ['list'], json: true, ...query });
-    expect(result.ok, result.ok ? undefined : result.error.message).toBe(true);
-    return valueOf(result).json;
-  };
+  const listJson = async (repo: BoardRepo, query: Partial<ItemOptions> = {}) =>
+    valueOf(await run(repo, { words: ['list'], json: true, ...query })).json;
+
+  it('gives an empty list document for an empty board', async () => {
+    expect(await listJson(await boardNode())).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [] });
+  });
 
   it('gives only the list keys and the declared item fields, in order', async () => {
     const stageAt = '2026-10-10T12:00:00.123Z';
-    const record = itemRecord('B-1', {
-      stage: 'ticket', [boardKeys.stageAt]: stageAt, epic: 'Launch', track: 'core', priority: 'P1', lane: false, type: 7,
-      release: true, extra: 'not declared', stages: ['ticket'], docs: ['docs/plan.md'],
-    });
-    const repo = await boardNode({ board: boardText([record], TRACKS) });
+    const board = boardText([
+      itemRecord('B-1', {
+        stage: 'ticket', [boardKeys.stageAt]: stageAt, epic: 'Launch', track: 'core', priority: 'P1', lane: false, type: 7,
+        release: true, retired: 'old field', text: 'Item details', stages: ['ticket'],
+      }),
+      itemRecord('B-2', { type: 'bug' }),
+      itemRecord('B-3', { extra: 'not declared', docs: ['docs/plan.md'], notes: [{ text: 'A note', at: stageAt }] }),
+    ], TRACKS);
+    const repo = await boardNode({ board });
     const json = await listJson(repo);
     expect(Object.keys(json)).toEqual(['schema', 'all', 'track', 'items']);
     expect(json).toEqual({
       schema: 'factory.item-list/v1', all: false, track: null,
-      items: [{ id: 'B-1', title: 'Item B-1', stage: 'ticket', stageAt, status: 'open', epic: 'Launch', track: 'core', fields: { priority: 'P1', lane: false } }],
+      items: [
+        { id: 'B-1', title: 'Item B-1', stage: 'ticket', stageAt, status: 'open', epic: 'Launch', track: 'core', fields: { priority: 'P1', lane: false } },
+        { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: { type: 'bug' } },
+        { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {} },
+      ],
     });
     const rows = json['items'];
     if (!Array.isArray(rows)) throw new Error('expected an array of items');
-    expect(rows.map((row: Record<string, unknown>) => Object.keys(row))).toEqual([['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields']]);
+    for (const row of rows) expect(Object.keys(row)).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields']);
   });
 
   it('keeps an unlisted track and gives empty fields when the setup has no board block', async () => {
@@ -1023,10 +1032,12 @@ describe('item list: the JSON', () => {
     expect(json).toMatchObject({ all, track: track ?? null, items: ids.map((id) => ({ id })) });
   });
 
-  it('does not cap the number of rows', async () => {
-    const items = Array.from({ length: 501 }, (_, at) => itemRecord(`B-${at + 1}`, { track: 'core' }));
-    const repo = await boardNode({ board: boardText(items, TRACKS) });
-    expect((await listJson(repo, { track: 'core' }))['items']).toHaveLength(items.length);
+  it('keeps all 501 rows in board order', async () => {
+    const count = 501;
+    const ids = Array.from({ length: count }, (_, at) => `B-${count - at}`);
+    const board = boardText(ids.map((id) => itemRecord(id, { track: 'core' })), TRACKS);
+    const json = await listJson(await boardNode({ board }), { track: 'core' });
+    expect(json['items']).toMatchObject(ids.map((id) => ({ id })));
   });
 });
 
