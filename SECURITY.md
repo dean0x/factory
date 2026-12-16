@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release gets security fixes. Upgrade to the latest release before you report a problem.
+This project has no versioned release yet. Only the latest code on the `main` branch gets security fixes.
 
 ## Report a vulnerability
 
