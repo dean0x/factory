@@ -80,6 +80,7 @@ describe('the release notes script', () => {
 });
 
 interface Step {
+  readonly name?: string;
   readonly run?: string;
   readonly with?: Record<string, unknown>;
 }
@@ -127,6 +128,16 @@ describe('the release workflow', () => {
     expect(publishers[0]?.name).toBe('publish');
     expect(publishers[0]?.run).toContain('--provenance');
     expect(publishers[0]?.run).toContain('--ignore-scripts');
+  });
+
+  it('builds and checks the program in the publish job before the publish, which runs no build of its own', () => {
+    const names = (workflow.jobs.publish?.steps ?? []).map((step) => step.name);
+    const build = names.indexOf('Build');
+    const check = names.indexOf('Verify the build');
+    const publish = names.indexOf('Publish');
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(check).toBeGreaterThan(build);
+    expect(publish).toBeGreaterThan(check);
   });
 
   it('installs the dependencies with no install scripts in every job', () => {

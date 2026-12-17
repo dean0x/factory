@@ -109,7 +109,7 @@ jobs:
           ACTUAL="$(node dist/factory.js version)"
           EXPECTED="$(printf '%s\ncommit %s' "${VERSION}" "${GITHUB_SHA}")"
           if [ "${ACTUAL}" != "${EXPECTED}" ]; then
-            echo "::error::factory version prints '${ACTUAL}', expected '${EXPECTED}'"
+            echo "::error::factory version prints '$(printf '%s' "${ACTUAL}" | tr '\n' ' ')', expected '$(printf '%s' "${EXPECTED}" | tr '\n' ' ')'"
             exit 1
           fi
 
@@ -163,7 +163,7 @@ jobs:
           ACTUAL="$(node dist/factory.js version)"
           EXPECTED="$(printf '%s\ncommit %s' "${VERSION}" "${GITHUB_SHA}")"
           if [ "${ACTUAL}" != "${EXPECTED}" ]; then
-            echo "::error::factory version prints '${ACTUAL}', expected '${EXPECTED}'"
+            echo "::error::factory version prints '$(printf '%s' "${ACTUAL}" | tr '\n' ' ')', expected '$(printf '%s' "${EXPECTED}" | tr '\n' ' ')'"
             exit 1
           fi
 

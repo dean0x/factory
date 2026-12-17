@@ -48,7 +48,7 @@ Never use `sudo` for a command in this guide. Use a Node install that your user 
 
 Choose one path to GitHub.
 
-The factory repo is public, so the install of factory needs no login. A path gives you access to your project repos, which can be private.
+The install of factory from the npm registry needs no login. A path gives you access to your project repos, which can be private.
 
 **Path A: an SSH key.** Place: a terminal window. Read this rule first. Run the command below before any other command that uses an SSH URL.
 
