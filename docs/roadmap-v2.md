@@ -554,7 +554,7 @@ There is one checkbox for each of the eight points of Dean's request, in the sam
 - Before the milestone that builds each of the other watch commands (FAC-M11 for `factory watch` with `local` and `artifact`, FAC-M3 for `factory watch` with `github`): the bound of each command. The design gives no value for the number of reads per run of `factory watch` for each connector. It also gives no result when the bound ends. Each value is a named number in `src/names.ts`.
 - The usage view reads all token and limit data from tokenmeter. Factory collects nothing for the usage view. The worker agent setting for an agent other than `claude` stays a separate decision.
 - Before FAC-M10: the old local paths in the git history. The owner decides; the history is not rewritten.
-- Before FAC-M10: the first publish and the public visibility of the repo. The owner writes a decision id in `docs/release-approval.md`.
+- The first publish (0.2.0): the owner sets the npm trusted publisher, then the release tag publishes. The repo is public.
 - Open: the choice between tracks and epics. An item has a track and an epic, and both stay for now (design §10).
 
 ## Risks

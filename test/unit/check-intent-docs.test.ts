@@ -1230,13 +1230,13 @@ describe('docs of the board of each track', () => {
   it('keeps the count of the doctor checks the same in the README and in the CHANGELOG as in the program', () => {
     const count = Object.keys(checkIds).length;
     expect(readme).toContain(`\`factory doctor\` runs ${count} checks.`);
-    expect(part(changelog, '## 0.2.0 (not released)', '\n## 0.1.0 (not released)')).toContain(`\`factory doctor\` runs ${count} checks.`);
+    expect(part(changelog, '## [0.2.0] - ', '\n## 0.1.0 (not released)')).toContain(`\`factory doctor\` runs ${count} checks.`);
     expect(readme).toContain(`- \`${checkIds.boardSize}\`:`);
     expect(readme).toContain('- `idle-compaction`:');
   });
 
   it('changes the CHANGELOG only in the section of 0.2.0 for the local board', () => {
-    const current = part(changelog, '## 0.2.0 (not released)', '\n## 0.1.0 (not released)');
+    const current = part(changelog, '## [0.2.0] - ', '\n## 0.1.0 (not released)');
     expect(current).toContain('\nThe local board\n');
     expect(current).toContain('`boardQueueKey`');
     expect(current).toContain('`examples`');

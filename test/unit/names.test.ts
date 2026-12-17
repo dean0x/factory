@@ -476,9 +476,14 @@ describe('words of the old names', () => {
     expect(oldWordsIn(text)).toEqual([]);
   });
 
-  it('keeps the package private, so that npm publish refuses it, and builds the program on a git install', () => {
-    const manifest: unknown = JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8'));
-    expect(manifest).toMatchObject({ private: true, scripts: { prepare: 'npm run build' } });
+  it('makes the package public, names its repo for npm provenance, and builds the program on a git install', () => {
+    const manifest = JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8')) as Record<string, unknown>;
+    expect(manifest).not.toHaveProperty('private');
+    expect(manifest).toMatchObject({
+      publishConfig: { access: 'public' },
+      repository: { type: 'git', url: 'git+https://github.com/dean0x/factory.git' },
+      scripts: { prepare: 'npm run build' },
+    });
   });
 
   it('puts the quick-start guide in the files of the package, so that the link of the README resolves after an install', () => {
@@ -978,32 +983,21 @@ describe('the name of the worker window in the docs that a user reads', () => {
   });
 });
 
-describe('the install command builds the commit of the hand-over, not the tag name', () => {
-  /**
-   * A tag can move. So the clone that builds the package goes to the full commit SHA of the hand-over, which step 1 of the
-   * guide proved is the commit of the tag. The tag stays the name of the hand-over and the target of that check.
-   * npm 10 can not make a package file from a GitHub URL, so no install command gives npm a git URL.
-   */
-  const INSTALL_DOCS = ['README.md', 'docs/quick-start.md', 'CHANGELOG.md'];
-  const SHA_DOCS = ['README.md', 'docs/quick-start.md'];
+describe('the install command takes the package from the npm registry', () => {
+  /** The README and the guide install the published package. No install command builds from a clone or gives npm a git URL. */
+  const INSTALL_DOCS = ['README.md', 'docs/quick-start.md'];
   const textOf = (name: string): string => readFileSync(join(__dirname, '..', '..', name), 'utf8');
 
-  it.each(INSTALL_DOCS)('checks out <sha>, never a tag name, and gives npm no git URL in %s', (name) => {
+  it.each(INSTALL_DOCS)('installs @dean0x/factory from the registry, with no clone build and no git URL, in %s', (name) => {
     const text = textOf(name);
-    expect(text).toContain('git checkout --detach <sha>');
-    expect(text.match(/git checkout(?! --detach <sha>)[^\n`]*/g) ?? []).toEqual([]);
+    expect(text).toContain('npm install --global @dean0x/factory\n');
+    expect(text).not.toContain('git checkout --detach');
+    expect(text).not.toContain('npm install --global ./');
     expect(text.match(/git\+(?:ssh|https|file):\/\/[^\s"'`]+/g) ?? []).toEqual([]);
   });
 
-  it.each(SHA_DOCS)('says once what <sha> is in %s', (name) => {
-    const definitions = textOf(name).match(/`<sha>` is the full 40-character commit SHA/g) ?? [];
-    expect(definitions).toHaveLength(1);
-  });
-
-  it('keeps the check of the tag with git ls-remote in the guide, for both paths', () => {
-    const guide = textOf('docs/quick-start.md');
-    expect(guide).toContain("git ls-remote https://github.com/dean0x/factory.git 'refs/tags/v0.2.0-ea.N^{}'");
-    expect(guide).toContain('`git@github.com:dean0x/factory.git` in place of `https://github.com/dean0x/factory.git`');
+  it('names no early-access tag in the install steps of the guide', () => {
+    expect(textOf('docs/quick-start.md')).not.toMatch(/ea\.N|not on the npm registry/);
   });
 });
 

@@ -1,6 +1,6 @@
-# Quick start for early access
+# Quick start
 
-This guide takes you from the choice of a build to your first worker. It covers the early-access builds of factory 0.2.0.
+This guide takes you from the install of factory to your first worker.
 
 Each step names its place:
 
@@ -8,19 +8,17 @@ Each step names its place:
 - **The factory folder.** Make it the current folder, then run the command.
 - **Ask the coordinator.** Type the request in the pane of the coordinator.
 
-In the examples, `~/work/web` is your own project repo. `~/work/web-factory` is your own factory folder. `v0.2.0-ea.N` is the tag of the build that you install, and N is a number. `<sha>` is the full 40-character commit SHA of that tag.
+In the examples, `~/work/web` is your own project repo. `~/work/web-factory` is your own factory folder.
 
-## 1. What early access is
+## 1. Versions
 
-Factory is in early access. It is not on the npm registry. Do not install it from the registry.
+Factory is on the npm registry as `@dean0x/factory`. The code is in the public GitHub repo `dean0x/factory`.
 
-The code is in the public GitHub repo `dean0x/factory`. The owner marks each build with an annotated tag. A tag has the form `v0.2.0-ea.N`.
+Each version has a tag `vX.Y.Z` in the repo and a GitHub Release with its notes. The release workflow of the repo publishes the version to npm with provenance. The npm page of the package shows the commit and the workflow run that built each version.
 
-The owner pushes a tag only after the build passes its checks. A tag has no GitHub Release, and nobody publishes the package. The owner never moves, deletes or reuses a tag. A fix gets the next number.
+`factory version` prints the version on line 1. Line 2 names the full commit SHA of the build.
 
-Each build prints `0.2.0` on line 1 of `factory version`. Line 2 names the full commit SHA of the build, so the commit tells the builds apart.
-
-Use the newest tag. The tags are on the repo page on GitHub. Write down the tag name and the full commit SHA that the tag points to. Keep both. You need them to install, to update and to report a problem.
+Factory is before 1.0. The commands and the config files can change in a minor version. `factory upgrade` migrates the config and the state (part 11).
 
 ## 2. What you need
 
@@ -71,7 +69,7 @@ gh auth login
 gh auth setup-git
 ```
 
-`gh auth login` asks you to log in. Keep the default place where gh stores the token. `gh auth setup-git` makes git use gh for the credentials of github.com. Then use the `https` URL in part 4.
+`gh auth login` asks you to log in. Keep the default place where gh stores the token. `gh auth setup-git` makes git use gh for the credentials of github.com. Then use the `https` URL of each project repo.
 
 Never put a token in a URL. Never write a token in a command or in a file.
 
@@ -81,86 +79,37 @@ Place: a terminal window. Do these checks after you finish your path. Each check
 
 | You need | Check | The check shows |
 | --- | --- | --- |
-| Path A: access to the factory repo | `git ls-remote git@github.com:dean0x/factory.git HEAD` | one line |
-| Path B: access to the factory repo | `git ls-remote https://github.com/dean0x/factory.git HEAD` | one line |
 | Read access to each project repo | `git ls-remote <url> HEAD` | one line |
 
 In the last row, replace `<url>` with the URL of your project repo.
 
 ## 4. Install
 
-Use the tag and the full commit SHA of your build. In each command, replace `N` and `<sha>` with your values.
-
-**Step 1. Check the tag.** Place: a terminal window, in any folder.
-
-```sh
-git ls-remote https://github.com/dean0x/factory.git 'refs/tags/v0.2.0-ea.N^{}'
-```
-
-The command must print one line. The `^{}` makes git show the commit that the tag points to. The SHA at the start of the line must equal `<sha>`. Compare all 40 characters.
-
-If the command prints no line, or prints a different SHA, stop. Do not install. Report the problem (part 13).
-
-Step 3 builds from `<sha>`, not from the tag name. A tag can move, but a commit SHA does not change. So the build is the commit that you checked.
-
-You take the tag and its SHA from the repo page. So the check proves only that the tag did not move between your read and your install.
-
-On Path A, you can use `git@github.com:dean0x/factory.git` in place of `https://github.com/dean0x/factory.git`.
-
-**Step 2. Remove an earlier link.** Do this step only if you used `npm link` for factory before. Place: a terminal window, in any folder.
+**Step 1. Remove an earlier install.** Do this step only if you installed factory before from a package file, a tag build or `npm link`. Place: a terminal window, in any folder.
 
 ```sh
 npm rm -g @dean0x/factory
 ```
 
-This step is a clean-up. It removes the link and keeps the clone that the link pointed to.
+This step is a clean-up. It removes the old command and keeps your factory folders.
 
-**Step 3. Build and install.** Place: a terminal window. First make a new empty folder and go into it:
-
-```sh
-cd "$(mktemp -d)"
-```
-
-Then run these commands in that folder:
+**Step 2. Install.** Place: a terminal window, in any folder.
 
 ```sh
-git clone https://github.com/dean0x/factory.git
-cd factory
-git checkout --detach <sha>
-npm ci
-npm pack
-npm install --global ./dean0x-factory-0.2.0.tgz
+npm install --global @dean0x/factory
 ```
 
-On Path A, you can use `git@github.com:dean0x/factory.git` in the first command.
+The package has no runtime dependencies and no install scripts.
 
-The first three commands clone the repo and go to the commit `<sha>`. `npm ci` installs the build tools and builds the program from source. `npm pack` builds it again and makes a package file. The last command installs that file. The steps work with npm 10 and npm 11.
-
-The build takes some seconds, and a minute or more on a slow network. If a command fails, stop. Do not run the next command. Never install from a branch.
-
-**Step 4. Check the result.** Place: the terminal window of Step 3.
-
-First, look at the list under `Tarball Contents` that `npm pack` printed in that window. It must hold `dist/factory.js`. Second, run this command:
+**Step 3. Check the result.** Place: the terminal window of Step 2.
 
 ```sh
 factory version
 ```
 
-It must print `0.2.0` on line 1 and `commit <sha>` on line 2, with all 40 characters of your `<sha>`. If a check fails, stop and report the problem (part 13). An install can succeed and still leave no `factory` command, when the build did not run.
+It must print the version on line 1 and `commit <sha>` on line 2, with a full 40-character commit SHA. If the check fails, stop and report the problem (part 13).
 
 If your shell does not find `factory`, check that the folder `bin` inside the output of `npm prefix --global` is in your PATH.
-
-### Scripts that the install runs
-
-The commands `npm ci` and `npm pack` run the build script `prepare` of factory. `npm ci` also runs the install scripts of the build tools. npm takes the build tools from the npm registry. These scripts run with the rights of your user.
-
-To read the code before these scripts run, stop after `git checkout --detach <sha>`. Read the code in the clone. Then run `npm ci` and the next commands.
-
-If you set `ignore-scripts=true`, npm does not run the build. Then the package file has no `dist/factory.js`, and the check of Step 4 fails.
-
-### The installed commit
-
-Line 2 of `factory version` shows the commit of the build. See part 12. Keep the tag and the full commit SHA of your build.
 
 ## 5. Make your factory
 
@@ -292,22 +241,22 @@ The flag `--yes` works only in a terminal window outside the factory session.
 
 **Step 1. Push the work.** Place: the pane of each worker, or ask the coordinator. The reboot in Step 5 stops every worker. Ask each worker to push its work. A dry run of `factory dismiss ID` prints a line that starts with `STUCK:` when the work is not pushed.
 
-**Step 2. Find the new tag.** Take the newest tag and its full commit SHA from the repo page. To list the tags, run this command in a terminal window:
+**Step 2. Find the new version.** Place: a terminal window, in any folder.
 
 ```sh
-git ls-remote --tags https://github.com/dean0x/factory.git
+npm view @dean0x/factory version
 ```
 
-On Path A, you can use `git@github.com:dean0x/factory.git` in place of `https://github.com/dean0x/factory.git`.
+The command prints the newest version. The GitHub Release of each version on the repo page has its notes.
 
-To compare two tags, use the compare view on GitHub. Or use a clone of the factory repo, and run these commands in it:
+**Step 3. Install the new version.** Place: a terminal window, in any folder.
 
 ```sh
-git fetch --tags
-git log <old-tag>..<new-tag>
+npm install --global @dean0x/factory@latest
+factory version
 ```
 
-**Step 3. Install the new build.** Do Step 1 to Step 4 of part 4 again, with the new tag and the new `<sha>`. Start with the `git ls-remote` check. Use a new empty folder. If you used `npm link` before, run `npm rm -g @dean0x/factory` first.
+Line 1 of `factory version` must print the new version.
 
 Claude Code runs `factory hook` from the settings of each session. After the install, the live sessions use the new program for the hook at once.
 
@@ -334,14 +283,12 @@ The command stops every worker and starts each one again with its session id. Ou
 - **Work items.** `factory status` shows the id of the open item of a worker only when the factory has a `board` block that names a worker field. Without that block, it shows `unknown` as the work item of each worker, and `no` as its idle state. Then `factory dismiss --idle` lists nothing.
 - **Authority of the owner.** A message between sessions carries no authority of the owner. To give a worker the authority of the owner, type in its pane. Start the text with the owner prefix. The prefix is in `factory.local.yaml`.
 - **devflow.** Factory has no devflow setup yet. If you want devflow, install it as a normal Claude Code plugin.
-- **The installed commit.** No `npm ls` form shows the commit of an install from a package file. The command `npm ls --global @dean0x/factory` shows the version only. Line 2 of `factory version` shows the commit of the build. Give the tag and that line in a problem report. The command `git ls-remote` shows the commit that a tag has now. It does not show the commit that you installed.
-- **The npm version.** The install commands of this guide were tested with npm 10.9.8 and npm 11.6.0.
+- **The installed commit.** The command `npm ls --global @dean0x/factory` shows the version only. Line 2 of `factory version` shows the commit of the build. Give both lines in a problem report.
 
 ## 13. Report a problem
 
 Open an issue in the repo `dean0x/factory` on GitHub. Give:
 
-- The tag and the full commit SHA of your build.
 - The command that you ran, and the text that it printed.
 - The output of `factory version` and `factory doctor`. Place: a terminal window, in the factory folder.
 - The output of `node --version`, `npm --version`, `claude --version` and `tmux -V`.
