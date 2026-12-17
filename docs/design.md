@@ -318,7 +318,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` "not ready" (a check 
 ### 4.3 Factory folder layout
 
 > **Receiving a factory.** You get the config repo of a factory from another person, or from another machine of yours.
-> You need the `factory` program first. Until FAC-M10, you install it from an early-access tag of the repo. See `docs/quick-start.md`.
+> You need the `factory` program first. Install it with `npm install --global @dean0x/factory`. See `docs/quick-start.md`.
 > 1. Clone the config repo into a new folder: `git clone <url> <folder>`.
 > 2. In a terminal window, run `factory init` in that folder. `init` clones each project and registers the factory on this machine.
 > 3. Answer the prompts of `init`, in this order:
@@ -880,9 +880,9 @@ children: []                 # nodes this node manages, each { id, address } (§
     - A stop of the wait exits with 128 plus the signal number, as a shell reports a signal.
     - The config key `heavy_test` stays in the schema, and no command reads it. The schema is strict, so a removed key would fail each config file that holds it.
     - There is no `lock status` command.
-- **Install:** `npm i -g @dean0x/factory`, or `npx @dean0x/factory init`, plus a Homebrew formula in `dean0x/homebrew-tap`. An `install.sh` for curl, with a SHA256 check (mars has none). None of these exists yet. FAC-M10 builds them.
-- **Release:** one `v*` tag runs the tests, checks that the version is the same in every place, makes the GitHub Release, publishes to npm and updates the tap (from mars `release.yml`). The version lives in one file only. An early-access tag (`v*-ea.*`) is no release. The release trigger skips it (for example `tags: ['v*', '!v*-ea.*']`).
-- **The publish is gated.** The publish job runs in a protected environment (`npm-publish`) whose required reviewer is the owner. The job starts with a gate script. The script fails unless `docs/release-approval.md` holds a line `Decision: D-<n>` and the tag version equals the version in `package.json`. So a tag alone never publishes. The package stays off the npm registry until the owner writes a decision id in `docs/release-approval.md`. FAC-M10 tests the workflow with a script and checks the environment with a read-only `gh api` call.
+- **Install:** `npm i -g @dean0x/factory` (from 0.2.0), or `npx @dean0x/factory init`. FAC-M10 adds a Homebrew formula in `dean0x/homebrew-tap` and an `install.sh` for curl, with a SHA256 check (mars has none).
+- **Release:** one `vX.Y.Z` tag on a commit of `main` starts `.github/workflows/release.yml`. The workflow runs the tests, checks that the tag, `package.json`, `package-lock.json` and the CHANGELOG section have the same version, publishes to npm and makes the GitHub Release from the CHANGELOG section. FAC-M10 adds the tap update. An early-access tag (`v*-ea.*`) is no release. The release trigger skips it (`tags: ['v*.*.*', '!v*-ea.*']`).
+- **The publish is gated.** A release tag is pushed only with the go of the owner. The publish job runs in the environment `npm-publish`, and the owner can add a required reviewer to it. The job uses npm trusted publishing: npm accepts the publish only from this workflow and this environment, with no npm token in the repo. The publish has npm provenance.
 
 ### 4.8 What factory takes from mars and from firstmate
 
@@ -1968,7 +1968,7 @@ These are the decisions of the current design. They are final until Dean changes
 - The name is `factory`, and the npm package is `@dean0x/factory`. The npm name `factory` is taken. A company named Factory sells an AI coding agent, so people can confuse the two.
 - The licence is MIT, like mars and devflow.
 - The code is in the public repo `dean0x/factory`.
-- Before FAC-M10, the only tags are annotated early-access tags (`git tag -a`) `v0.2.0-ea.N`. Each tag is pushed after the owner's go. The hand-over gives the full commit SHA that the tag points to. The install checks that the tag points to this SHA, and then builds from the SHA, not from the tag name. A pushed tag is never moved, deleted or used again (a fix gets the next N). There is no GitHub Release and no npm publish. The release workflow skips these tags (§4.7).
+- Before 0.2.0, the only tags were annotated early-access tags (`git tag -a`) `v0.2.0-ea.N`. Each tag was pushed after the owner's go. The hand-over gives the full commit SHA that the tag points to. The install checks that the tag points to this SHA, and then builds from the SHA, not from the tag name. A pushed tag is never moved, deleted or used again (a fix gets the next N). These tags have no GitHub Release and no npm publish. The release workflow skips them (§4.7).
 - The state folder is `.factory/`, and the config is `factory.yaml`. The state folder is never `.devflow/`, because devflow writes there.
 - factory ports the Python scripts and the viewer into its own code. So a new machine needs fewer tools, and there is one test suite. The board tool removes most of the render scripts.
 - The factory core has only a generic `proxies` entry. The Subswitch preset is in the devflow setup, so the default setup names no devflow tool (§4.6).

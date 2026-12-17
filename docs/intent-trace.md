@@ -44,7 +44,7 @@ How to read the table:
 | Communication as its own module | §4.12, §5.3 | FAC-M4: static test (only `src/comms/` holds a tmux input verb); FAC-M5 `report`, FAC-M8 `deliver` | covered |
 | Same machine only; no remote host | §5.3, §4.4 | FAC-M2: the config refuses `ssh://`, `https://` and relative addresses (tests) | covered |
 | TypeScript on Node 22+, `factory`, `@dean0x/factory`, MIT, `.factory/`, `factory.yaml` | §4.7, §9 | FAC-M1 is done (PR #1) | covered |
-| Private repo until a team member installs it; an npm publish waits for Dean's go | §4.7 | FAC-M10: `scripts/check-release-workflow.sh`, `scripts/release-gate.sh` tests, `scripts/check-environment.sh`, `scripts/check-private.sh`. Note: early access is not this trigger. The repo is public. An early-access install comes from a public tag, with no npm publish | covered |
+| Private repo until a team member installs it; an npm publish waits for Dean's go | §4.7 | The repo is public. A publish starts only from a release tag, and a release tag is pushed only with the go of the owner. `.github/workflows/release.yml` publishes in the environment `npm-publish` with npm trusted publishing. The early-access tags have no npm publish | covered |
 | Subswitch as a proxy option for each node and each worker, with a health check and no stray variable | §4.6, §2.2 | FAC-M6: stub server tests (live, dead, per-worker override). FAC-M7: `scripts/subswitch-run.sh` | covered |
 | Fix the six conflicts of design §1.3 | §1.3 | Conflicts 1, 2, 3, 5 and 6 have their own rows above: the merge rule, the ways to stop a session, the window of the workers, the reads under `~/.claude`, and the coordinator instructions that a worker loads. Conflict 4 (context in percent): FAC-M4 `worker list` marks `PREPARE` and `MAX` | covered |
 | The last-seen hook comes with the worker control milestone | §4.6 | FAC-M4: hook test and static test | covered |
@@ -112,7 +112,7 @@ How to read the table:
 | The core works without the `software` recipe | §4.9 | FAC-M6: dependency test and the test recipe `document` | covered |
 | The inbox is the only way; the comms module has a section | §4.12, §5.3 | FAC-M4: static test (only `src/comms/` types into a pane) | covered |
 | "Safe" has a rule, and the busy case is tested | §4.11 | FAC-M4: `scripts/check-session-stop.sh` (rule and 12 rows) | covered |
-| Nothing publishes without a protected environment and a decision | §4.7 | FAC-M10: the four release scripts and the install tests | covered |
+| Nothing publishes without a protected environment and a decision | §4.7 | `.github/workflows/release.yml`: the job `publish` runs in the environment `npm-publish`, and npm trusted publishing accepts only that workflow. The release tag is the decision. The owner can add a required reviewer to the environment | covered |
 | Subswitch has real preset values and a criterion | §4.6, §2.2 | FAC-M6: stub server tests. FAC-M7: `scripts/subswitch-run.sh` | covered |
 | The growth of the pyramid is tested | §5.2 | FAC-M8: growth test and layer-3 rollup | covered |
 | Each command has a milestone; the Linux parts are tested | §4.2, §4.7 | FAC-M2: the docs check compares the §4.2 commands with the command map. FAC-M4: `machine` fixtures. Heavy-test lock: `lock run` tests. FAC-M5: the report core | covered |

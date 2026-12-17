@@ -1,6 +1,21 @@
 # Changelog
 
-## 0.2.0 (not released)
+## [0.2.0] - 2026-12-17
+
+This is the first version on the npm registry. Install it with `npm install --global @dean0x/factory`. It holds all the changes of the early-access builds `v0.2.0-ea.1` to `v0.2.0-ea.8`.
+
+Summary
+
+- `factory init` makes a factory folder for your projects. The folder is a git repo with a shared config file, a private config file, your setup text and a clone of each project. `factory init` also registers a factory that you received from another person.
+- `factory start` starts the coordinator in tmux. The coordinator is a Claude Code session that gives work to workers. Each worker is a Claude Code session in its own work copy of a project, on its own branch.
+- The worker commands make, list, watch, stop, resume and dismiss workers. `factory shutdown`, `restart` and `reboot` stop the sessions and start them again with their session ids.
+- The local board keeps the work items, the tracks and the queue in `.factory/board.json`. Use `factory item`, `factory track` and `factory queue`. `factory board` shows the requests, the workers, the open items, the queue and the machine facts in one view.
+- The owner answers the requests of the coordinator with `factory decide`. A message between sessions never carries the authority of the owner.
+- A new factory starts open. `factory guard list` shows the guards, and `factory guard set` turns on the guards that you want.
+- `factory status` shows the state of each worker. `factory status --usage` shows the subscription limits and the token totals. `factory doctor` runs the checks of the setup. `factory upgrade` migrates the config and the state of an earlier build.
+- The optional `factory-board` Claude Code mod shows the board in a pane.
+
+Changes in detail
 
 - Compare each 7-day and 30-day usage highlight with earlier full windows. A bar spans the lowest and highest earlier totals and marks their average.
 - Add `factory status --usage` for subscription limits, token totals for the last 7 and 30 days, tokens by model and 7-day cache hit rates. `factory board` and the optional board mod show the same panel. Factory reads `tokenmeter status` and never runs `tokenmeter collect`.

@@ -1,0 +1,231 @@
+name: Release
+
+# A release PR sets the version in package.json and package-lock.json, and adds the section
+# "## [X.Y.Z] - <date>" to CHANGELOG.md. After it merges, a `vX.Y.Z` tag push on the merged commit
+# starts this workflow. An early-access tag (`v*-ea.*`) is no release, so the trigger skips it.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "!v*-ea.*"
+
+# Each job sets only the permissions it needs.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify the release commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The full history, so the main check below can see origin/main.
+          fetch-depth: 0
+
+      # No registry-url and no npm cache in this workflow.
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          # No npm cache, also when package.json names a package manager.
+          package-manager-cache: false
+
+      - name: Install tmux
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes tmux
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Verify the tag format
+        run: |
+          if ! printf '%s\n' "${GITHUB_REF_NAME}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
+            echo "::error::Tag ${GITHUB_REF_NAME} is not vX.Y.Z or vX.Y.Z-pre.N"
+            exit 1
+          fi
+
+      - name: Verify the tag is on main
+        run: |
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "::error::Tag ${GITHUB_REF_NAME} points to a commit that is not on main"
+            exit 1
+          fi
+
+      - name: Verify tag matches package.json version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "${TAG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${PKG_VERSION}"
+            exit 1
+          fi
+
+      - name: Verify package-lock.json version matches package.json
+        run: |
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          LOCK_VERSION="$(node -p "require('./package-lock.json').version")"
+          LOCK_PKG_VERSION="$(node -p "require('./package-lock.json').packages[''].version")"
+          if [ "${LOCK_VERSION}" != "${PKG_VERSION}" ] || [ "${LOCK_PKG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::package-lock.json (${LOCK_VERSION}, ${LOCK_PKG_VERSION}) does not match package.json ${PKG_VERSION}. Run: npm install --package-lock-only"
+            exit 1
+          fi
+
+      # The github-release job runs this same extraction after the publish. It fails here first.
+      # GitHub refuses a release text over 125,000 characters.
+      - name: Verify the release notes
+        run: |
+          sh scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > "${RUNNER_TEMP}/release-notes.md"
+          SIZE="$(wc -c < "${RUNNER_TEMP}/release-notes.md")"
+          if [ "${SIZE}" -gt 125000 ]; then
+            echo "::error::The release notes have ${SIZE} bytes. GitHub takes at most 125000 characters."
+            exit 1
+          fi
+
+      - name: Check the types
+        run: npm run typecheck
+
+      - name: Run the unit tests
+        run: npm run test:unit
+
+      - name: Build
+        run: npm run build
+
+      - name: Run the integration tests
+        run: npm run test:integration
+
+      - name: Verify CLI version output
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ACTUAL="$(node dist/factory.js version)"
+          EXPECTED="$(printf '%s\ncommit %s' "${VERSION}" "${GITHUB_SHA}")"
+          if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+            echo "::error::factory version prints '$(printf '%s' "${ACTUAL}" | tr '\n' ' ')', expected '$(printf '%s' "${EXPECTED}" | tr '\n' ' ')'"
+            exit 1
+          fi
+
+  publish:
+    name: Publish to npm
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The owner can add a required reviewer to this environment in the repo settings.
+    # The trusted publisher on npm names this environment.
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No registry-url: setup-node then writes no npm token line to .npmrc.
+      # No npm cache: this job can sign in to npm, so it restores no cached files.
+      - name: Set up Node 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          # No npm cache, also when package.json names a package manager.
+          package-manager-cache: false
+
+      # This job can sign in to npm, so no dependency runs an install script here.
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Verify tag matches package.json version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "${TAG_VERSION}" != "${PKG_VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${PKG_VERSION}"
+            exit 1
+          fi
+
+      # The build writes the commit into the program. The check proves a clean build of the tag commit,
+      # and the publish below sends this file with no second build.
+      - name: Build
+        run: npm run build
+
+      - name: Verify the build
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          ACTUAL="$(node dist/factory.js version)"
+          EXPECTED="$(printf '%s\ncommit %s' "${VERSION}" "${GITHUB_SHA}")"
+          if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+            echo "::error::factory version prints '$(printf '%s' "${ACTUAL}" | tr '\n' ' ')', expected '$(printf '%s' "${EXPECTED}" | tr '\n' ' ')'"
+            exit 1
+          fi
+
+      # A release version publishes to `latest`. A pre-release version publishes
+      # to its first pre-release word: 1.0.0-beta.1 goes to `beta`.
+      - name: Select the npm dist-tag
+        id: dist-tag
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          case "${VERSION}" in
+            *-*)
+              PRE="${VERSION#*-}"
+              PRE="${PRE%%.*}"
+              # npm refuses a dist-tag that is a version range, such as `1`.
+              # A pre-release never moves `latest`.
+              if ! printf '%s\n' "${PRE}" | grep -qE '^[A-Za-z][0-9A-Za-z]*$' || [ "${PRE}" = latest ]; then
+                PRE=next
+              fi
+              echo "tag=${PRE}" >> "${GITHUB_OUTPUT}"
+              ;;
+            *)
+              echo "tag=latest" >> "${GITHUB_OUTPUT}"
+              ;;
+          esac
+
+      # npm trusted publishing: npm signs in with the workflow identity (OIDC).
+      # The job has no npm token, so the publish can not fall back to one.
+      # Trusted publishing needs npm 11.5.1 or newer, and Node 22 has npm 10,
+      # so this step runs a pinned npm 11 through npx.
+      # --ignore-scripts: the publish sends the build that the step above checked.
+      - name: Publish
+        env:
+          NPM_DIST_TAG: ${{ steps.dist-tag.outputs.tag }}
+        run: npx -y npm@11.19.1 publish --provenance --access public --ignore-scripts --tag "${NPM_DIST_TAG}"
+
+  github-release:
+    name: Create the GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Extract the release notes
+        run: sh scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          PRERELEASE_FLAG=""
+          case "${GITHUB_REF_NAME}" in
+            *-*) PRERELEASE_FLAG="--prerelease" ;;
+          esac
+          gh release create "${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file "${RUNNER_TEMP}/release-notes.md" \
+            ${PRERELEASE_FLAG}

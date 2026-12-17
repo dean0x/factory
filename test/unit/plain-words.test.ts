@@ -401,6 +401,9 @@ describe('the CHANGELOG part of one version', () => {
   it('reads the last part to the end of the file, and finds nothing for a version that the file does not hold', () => {
     expect(changelogPartOf(text, '0.1.0').split('\n').filter((line) => line !== '')).toEqual(['## 0.1.0', 'A brief.']);
     expect(changelogPartOf(text, '0.9.0')).toBe('');
+    expect(changelogPartOf(['## [0.3.0] - 2030-01-02', 'New cell.', '## [0.2.0]', 'A lane.'].join('\n'), '0.3.0')).toBe(
+      ['## [0.3.0] - 2030-01-02', 'New cell.', '', ''].join('\n'),
+    );
     expect(changelogPartOf(text, '0.2')).toBe('');
   });
 
@@ -421,7 +424,7 @@ describe('the README and the CHANGELOG part', () => {
 
   it('finds the part of the version in the CHANGELOG', () => {
     const part = changelogPartOf(readTop('CHANGELOG.md'), SCANNED_CHANGELOG_VERSION);
-    expect(part).toContain(`## ${SCANNED_CHANGELOG_VERSION} (not released)`);
+    expect(part).toContain(`## [${SCANNED_CHANGELOG_VERSION}] - `);
     expect(part.split('\n').filter((line) => line !== '').length).toBeGreaterThan(10);
   });
 
@@ -429,7 +432,7 @@ describe('the README and the CHANGELOG part', () => {
     expect(describeHits(scanDoc('README.md', readTop('README.md')))).toEqual([]);
   });
 
-  it('holds no old word and no scanned jargon word in the part of the CHANGELOG that is not released, outside code spans', () => {
+  it('holds no old word and no scanned jargon word in the CHANGELOG part of the scanned version, outside code spans', () => {
     const part = changelogPartOf(readTop('CHANGELOG.md'), SCANNED_CHANGELOG_VERSION);
     expect(describeHits(scanDoc('CHANGELOG.md', part))).toEqual([]);
   });

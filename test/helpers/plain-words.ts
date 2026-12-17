@@ -316,12 +316,13 @@ export const SCANNED_TOP_FILES = ['README.md', 'CHANGELOG.md'] as const;
 export const SCANNED_CHANGELOG_VERSION = '0.2.0';
 
 /**
- * The part of a CHANGELOG that belongs to one version: the heading `## <version> ...` and the lines up to the next `## `
+ * The part of a CHANGELOG that belongs to one version: the heading `## <version> ...` or `## [<version>] ...` and the lines up to the next `## `
  * heading. Every other line is blank, so a hit of the scan keeps its line number in the whole file.
  */
 export const changelogPartOf = (text: string, version: string): string => {
   const lines = text.split('\n');
-  const start = lines.findIndex((line) => line === `## ${version}` || line.startsWith(`## ${version} `));
+  const headings = [`## ${version}`, `## [${version}]`];
+  const start = lines.findIndex((line) => headings.some((heading) => line === heading || line.startsWith(`${heading} `)));
   if (start < 0) return '';
   const next = lines.findIndex((line, index) => index > start && line.startsWith('## '));
   const end = next < 0 ? lines.length : next;

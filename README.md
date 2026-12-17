@@ -6,18 +6,16 @@ A node is a folder with a config file, a layer and an owner. A node on layer 1 o
 
 ## Install
 
-factory is in early access. It is not on the npm registry. Install it from a tag `v0.2.0-ea.N` of this repo. Use the newest tag on the repo page. `<sha>` is the full 40-character commit SHA of the tag. First check with `git ls-remote` that the tag points to `<sha>`, as the guide [docs/quick-start.md](docs/quick-start.md) says. Then run these commands in a new empty folder:
+Install factory from the npm registry:
 
 ```sh
-git clone https://github.com/dean0x/factory.git
-cd factory
-git checkout --detach <sha>
-npm ci
-npm pack
-npm install --global ./dean0x-factory-0.2.0.tgz
+npm install --global @dean0x/factory
+factory version
 ```
 
-The commands build the program from source at the commit `<sha>`, not at the tag name, and make a package file. The last command installs that file. The steps work with npm 10 and npm 11. The guide has the checks, the update steps and the known limits.
+`factory version` prints the version on line 1 and the commit of the build on line 2. Do not use `sudo`. Use a Node install that your user owns. The guide [docs/quick-start.md](docs/quick-start.md) has the checks, the update steps and the known limits.
+
+The release workflow of this repo publishes each version with npm provenance. The npm page of the package shows the commit and the workflow run that built each version.
 
 You need:
 
@@ -1486,7 +1484,7 @@ The install check pushes the commit of this checkout into a throw-away bare repo
 
 ## Status and project notes
 
-factory is in early access. The commands and the config files can change before 1.0.
+factory is before 1.0. The commands and the config files can change in a minor version. `factory upgrade` migrates the config and the state.
 
 The folder `docs/` holds the design, the roadmap, the plans and the review summaries of the project. They describe the setup of the author as the first user. You do not need them to use factory.
 

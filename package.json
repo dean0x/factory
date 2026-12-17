@@ -3,7 +3,14 @@
   "version": "0.2.0",
   "description": "Set up and run a node of Claude Code sessions. A new factory starts open. The owner turns on the guards they want.",
   "license": "MIT",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dean0x/factory.git"
+  },
+  "homepage": "https://github.com/dean0x/factory#readme",
+  "bugs": {
+    "url": "https://github.com/dean0x/factory/issues"
+  },
   "type": "module",
   "bin": {
     "factory": "dist/factory.js"
