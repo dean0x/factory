@@ -205,7 +205,7 @@ const DEFAULT_LIMITS = {
   [keys.limits.memoryFreeMinPct]: 20,
   [keys.limits.diskFreeMinGb]: 20,
   [keys.limits.loadMax]: values.loadCpuCount,
-  [keys.limits.contextPreparePct]: 30,
+  [keys.limits.contextPreparePct]: 25,
   [keys.limits.contextMaxPct]: 40,
 };
 

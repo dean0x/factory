@@ -128,6 +128,8 @@ describe('factory init (built binary)', () => {
     const config = await box.read(join(box.node, 'factory.yaml'));
     expect(config).toContain('repo: "acme/web"');
     expect(config).toContain('path: "web"');
+    expect(config).toContain('context_prepare_pct: 25');
+    expect(config).toContain('context_max_pct: 40');
     expect(config).toContain('idle_compaction: false');
     expect(JSON.parse(await box.read(join(box.node, 'coordinator', '.claude', 'settings.local.json')))).toMatchObject({ idleCompaction: false });
     expect(existsSync(join(box.node, 'web', '.git'))).toBe(true);
@@ -651,12 +653,14 @@ describe('factory init: the home rules (built binary)', () => {
     const claude = await box.read(join(box.node, 'coordinator', 'CLAUDE.md'));
     const begin = (name: string): number => claude.indexOf(`<!-- factory:begin ${name} v`);
     expect(begin('work-rules')).toBeGreaterThan(begin('safety'));
-    expect(begin('setup')).toBeGreaterThan(begin('work-rules'));
+    expect(begin('context')).toBeGreaterThan(begin('work-rules'));
+    expect(begin('setup')).toBeGreaterThan(begin('context'));
     const worker = await box.read(join(box.node, '.factory', 'roles', 'worker.md'));
     expect(worker).not.toContain('factory:begin work-rules');
+    expect(worker).toContain('factory:begin worker-context v1');
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('6 managed blocks are intact');
+    expect(doctor.stdout).toContain('8 managed blocks are intact');
   });
 
   it('makes a node on layer 2 with the manager block and a worker file, and doctor accepts it', async () => {
@@ -670,7 +674,7 @@ describe('factory init: the home rules (built binary)', () => {
     expect(worker).toContain('The manager is the single contact of the owner.');
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('5 managed blocks are intact');
+    expect(doctor.stdout).toContain('7 managed blocks are intact');
   });
 
   it('makes a node on layer 3 with the safety block in CLAUDE.md and a worker file, warns and names the layer, and doctor warns the same', async () => {
@@ -687,7 +691,7 @@ describe('factory init: the home rules (built binary)', () => {
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
     expect(doctor.stdout).toContain('layer 3 has no role template');
-    expect(doctor.stdout).toContain('4 managed blocks are intact');
+    expect(doctor.stdout).toContain('6 managed blocks are intact');
   });
 
   it.each(['0', '17', 'x'])('exits 2 for the layer "%s"', async (layer) => {
@@ -850,7 +854,8 @@ describe('factory init: a received factory (built binary)', () => {
     const received = await receivedFactory();
     expect((await box.run(['init', '--yes'], { cwd: received, env: second() })).code).toBe(0);
     const coordinator = await box.read(join(received, 'coordinator', 'CLAUDE.md'));
-    expect(coordinator).toContain('40');
+    expect(coordinator).toContain('At the 25% trigger');
+    expect(coordinator).toContain('At the 40% cap');
     expect(existsSync(store('setup-acceptances.json'))).toBe(false);
   });
 
@@ -865,8 +870,11 @@ describe('factory init: a received factory (built binary)', () => {
     expect(await box.read(join(received, 'factory.yaml'))).toContain('model: opus');
     expect((await box.run(['init', '--yes'], { cwd: received, env: second() })).code).toBe(0);
     const coordinator = await box.read(join(received, 'coordinator', 'CLAUDE.md'));
-    expect(coordinator).toContain('at 33 percent');
-    expect(coordinator).toContain('past 55 percent');
+    expect(coordinator).toContain('At the 33% trigger');
+    expect(coordinator).toContain('At the 55% cap');
+    const worker = await box.read(join(received, '.factory', 'roles', 'worker.md'));
+    expect(worker).toContain('At the 33% trigger');
+    expect(worker).toContain('At the 55% cap');
     const dry = await box.run(['start', '--dry-run', '--home', received], { env: second() });
     expect(dry.code).toBe(0);
     expect(dry.stdout).toContain('--model opus');

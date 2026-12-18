@@ -27,7 +27,7 @@ export const initSetupTexts: SetupTexts = {
   worker: fileTemplates.setupWorker,
 };
 
-/** The input of the blocks of a node on this layer, with the defaults of a new node. `overrides` change single parts. */
+/** The input of the blocks of a node on this layer, with sample values. `overrides` change single parts. */
 export const blockInput = (layer: number, overrides: Partial<Omit<BlockInput, 'layer'>> = {}): BlockInput => ({
   recipe: softwareRecipe,
   layer,
@@ -42,7 +42,11 @@ export const blockInput = (layer: number, overrides: Partial<Omit<BlockInput, 'l
 
 /** The managed blocks of a node that `init` made on this layer: the default prefix, the default limits and the setup texts. */
 export const freshBlocks = (layer: number): readonly BlockTemplate[] =>
-  blockTemplatesFor(blockInput(layer, { ownerPrefix: initOwnerPrefix, setup: initSetupTexts }));
+  blockTemplatesFor(blockInput(layer, {
+    ownerPrefix: initOwnerPrefix,
+    limits: { contextPreparePct: 25, contextMaxPct: 40 },
+    setup: initSetupTexts,
+  }));
 
 /**
  * The text of `coordinator/CLAUDE.md` as the package renders it for this config and these modes: the role block and the
@@ -69,10 +73,10 @@ const fileTextOf = (target: BlockTarget, config: FactoryConfig, texts: SetupText
   return `${blocks.join('\n\n')}\n`;
 };
 
-/** The managed blocks of a node on layer 1 that `init` made: coordinator, safety, worker, setup and setup-worker. */
+/** The managed blocks of a node on layer 1 that `init` made. */
 export const layer1Blocks: readonly BlockTemplate[] = freshBlocks(1);
 
-/** The managed blocks of a node on layer 2 that `init` made: manager, safety, worker, setup and setup-worker. */
+/** The managed blocks of a node on layer 2 that `init` made. */
 export const layer2Blocks: readonly BlockTemplate[] = freshBlocks(2);
 
 const plainLayer1: readonly BlockTemplate[] = blockTemplatesFor(blockInput(1));

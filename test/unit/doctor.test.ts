@@ -462,7 +462,7 @@ describe('doctor: blocks', () => {
     expect(checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks))).toMatchObject({
       id: 'blocks',
       level: 'ok',
-      text: '6 managed blocks are intact',
+      text: '8 managed blocks are intact',
     });
   });
 
@@ -665,9 +665,9 @@ describe('doctor: the blocks of a layer', () => {
 
   const nodeBlocks = async (deps: FakeDeps) => checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
 
-  it('checks the coordinator, safety, work rules, worker and setup blocks of a node on layer 1', async () => {
+  it('checks the core and setup blocks of a node on layer 1', async () => {
     const deps = await initialized();
-    expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'ok', text: '6 managed blocks are intact' });
+    expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'ok', text: '8 managed blocks are intact' });
   });
 
   it('warns that the role block does not match when the layer was changed by hand', async () => {
@@ -693,12 +693,12 @@ describe('doctor: the blocks of a layer', () => {
     return `${blocks.join('\n\n')}\n`;
   };
 
-  it('is ok for the blocks of layer 2: manager, safety, worker, setup and setup-worker', async () => {
+  it('is ok for the core and setup blocks of layer 2', async () => {
     const deps = await initialized();
     setLayer(deps, 2);
     deps.files.set(CLAUDE_MD, fileOf('claudeFile'));
     deps.files.set(WORKER_FILE, fileOf('workerFile'));
-    expect(await nodeBlocks(deps)).toMatchObject({ level: 'ok', text: '5 managed blocks are intact' });
+    expect(await nodeBlocks(deps)).toMatchObject({ level: 'ok', text: '7 managed blocks are intact' });
   });
 
   it('warns that a node on layer 2 from before has no worker file, and names the commands that add it', async () => {
@@ -735,7 +735,7 @@ describe('doctor: the blocks of a layer', () => {
     it('checks the blocks against the owner text when no record backs the value', async () => {
       const deps = await initialized();
       delegateInLocalFile(deps);
-      expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'ok', text: '6 managed blocks are intact' });
+      expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'ok', text: '8 managed blocks are intact' });
     });
 
     it('checks the blocks against the owner text when a record file lies inside the folder only', async () => {
