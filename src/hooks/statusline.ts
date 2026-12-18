@@ -14,7 +14,7 @@ import { hasFactoryHome, sessionIdentityOf, type SessionIdentity } from './hook.
  * The status line wrapper (design 4.6): Claude Code runs `<program> hook statusline` and passes the status line input as
  * JSON on stdin. The wrapper records the context percent in the last-seen line of the session, then shows the status line:
  * the output of the command in `session.statusline` or the short line `context N%`. A checked config supplies the node id
- * and layer at the start of the first line. The wrapper reads only the session id and context window fields from stdin.
+ * and layer at the start of the first line. The wrapper reads only the session id, model id and context window fields from stdin.
  * The schema drops the transcript path without opening the file. The caller turns every result into exit 0.
  */
 
@@ -32,12 +32,14 @@ const usageSchema = z.object({
 
 const windowSchema = z.object({
   [keys.usedPercentage]: count,
-  [keys.windowSize]: count,
   [keys.currentUsage]: usageSchema.optional().catch(undefined),
 });
 
+const modelSchema = z.object({ [keys.modelId]: z.string().optional().catch(undefined) });
+
 const inputSchema = z.object({
   [sessionKey]: z.string().optional().catch(undefined),
+  [keys.model]: modelSchema.optional().catch(undefined),
   [keys.contextWindow]: windowSchema.optional().catch(undefined),
 });
 
@@ -56,24 +58,29 @@ const parseInput = (text: string): CliResult<StatuslineInput> => {
   return parsed.success ? ok(parsed.data) : failure(`the input is not valid: ${describeIssues(parsed.error)}`);
 };
 
+const STANDARD_WINDOW = 200_000;
+const LARGE_WINDOW = 1_000_000;
+
 /**
- * The context percent of the input, rounded to a whole number. It is `used_percentage` when that is a number. Else it is the
- * input tokens of the current usage (new, cache creation and cache read) divided by the size of the window, when the three
- * counts and a size above 0 are all numbers. No number gives no percent (null). A percent outside 0-100 is a failure.
+ * The context percent is the share of the model window, rounded to a whole number. If no counts are available,
+ * use the supplied percent. If only some counts are available, report no percent.
  */
 const percentOf = (input: StatuslineInput): CliResult<number | null> => {
   const window = input[keys.contextWindow];
   if (window === undefined) return ok(null);
-  const given = window[keys.usedPercentage];
-  if (given !== undefined) return parsePercent(Math.round(given));
   const usage = window[keys.currentUsage];
-  const size = window[keys.windowSize];
-  if (usage === undefined || size === undefined || size <= 0) return ok(null);
-  const fresh = usage[keys.inputTokens];
-  const created = usage[keys.cacheCreationTokens];
-  const read = usage[keys.cacheReadTokens];
+  const fresh = usage?.[keys.inputTokens];
+  const created = usage?.[keys.cacheCreationTokens];
+  const read = usage?.[keys.cacheReadTokens];
+  if (fresh === undefined && created === undefined && read === undefined) {
+    const given = window[keys.usedPercentage];
+    return given === undefined ? ok(null) : parsePercent(Math.round(given));
+  }
   if (fresh === undefined || created === undefined || read === undefined) return ok(null);
-  return parsePercent(Math.round(((fresh + created + read) / size) * 100));
+  const total = fresh + created + read;
+  const modelId = input[keys.model]?.[keys.modelId];
+  const size = total > STANDARD_WINDOW || modelId?.includes('[1m]') ? LARGE_WINDOW : STANDARD_WINDOW;
+  return parsePercent(Math.round((total / size) * 100));
 };
 
 /** The identity of the session, or null outside a factory session. The error is the reason that the guards refuse the session. */

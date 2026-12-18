@@ -1430,9 +1430,10 @@ export const hookNames = {
   stopSignals: ['SIGTERM', 'SIGHUP', 'SIGINT'],
   /** The only keys that the status line wrapper reads from the input of Claude Code, besides the session id. Every other key is dropped unread. */
   statuslineKeys: {
+    model: 'model',
+    modelId: 'id',
     contextWindow: 'context_window',
     usedPercentage: 'used_percentage',
-    windowSize: 'context_window_size',
     currentUsage: 'current_usage',
     inputTokens: 'input_tokens',
     cacheCreationTokens: 'cache_creation_input_tokens',
@@ -2451,7 +2452,9 @@ export const blockNames = {
   coordinator: 'coordinator',
   manager: 'manager',
   safety: 'safety',
+  context: 'context',
   worker: 'worker',
+  workerContext: 'worker-context',
   /** The text of `setup/coordinator.md`, in the coordinator `CLAUDE.md`. */
   setup: 'setup',
   /** The text of `setup/roles/worker.md`, in the worker file. */
@@ -3034,6 +3037,7 @@ export const templateValues: Readonly<Record<string, string>> = {
   maxLessonBytes: String(lessonLimits.maxBytes),
   workerNewCommand: `${workerCommandText(workerCommands.new)} <id> ${flagText(flags.project)} P ${flagText(flags.assignment)} FILE`,
   workerWatchCommand: workerCommandText(workerCommands.watch),
+  workerListCommand: commandText(commandLines.workerList),
   dismissCommand: commandText(commands.dismiss),
   lastCheckWord: watchWords.lastCheck,
   replacedWord: watchWords.replaced,
