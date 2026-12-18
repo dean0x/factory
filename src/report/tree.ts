@@ -4,7 +4,9 @@ import type { NodeReport, ReportCounts, ReportRequest } from '../comms/report-sc
 import type { Transport } from '../comms/transport.js';
 import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
-import { childReasons, reportKeys, reportLimits, reportWords, treeLimits, treeWords } from '../names.js';
+import { comparable } from '../core/paths.js';
+import { err, ok, type Result } from '../core/result.js';
+import { childReasons, reportKeys, reportLimits, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
 
 /**
  * The walk over the report files of the child nodes. It starts at the `children` of the own config and goes down through the child
@@ -68,28 +70,57 @@ export interface TreeRow {
   readonly report: TreeReport;
 }
 
-/** The rows in the order of the walk, at most `treeLimits.maxLines`, and the count of the rows that the line cap left out. */
-export interface TreeWalk {
-  readonly rows: readonly TreeRow[];
+/** The rows in order, at most `treeLimits.maxLines`, and the count of rows that the line cap left out. */
+export interface TreeWalkResult<Row> {
+  readonly rows: readonly Row[];
   readonly omitted: number;
 }
 
-interface Pending {
-  readonly entry: TreeEntry;
+export type TreeWalk = TreeWalkResult<TreeRow>;
+
+export interface TreeVisit<Entry> {
+  readonly entry: Entry;
   readonly depth: number;
+}
+
+type Emit<Row> = (row: Row) => void;
+
+type TreeBlockReason = typeof childReasons.cycle | typeof childReasons.duplicateId | typeof childReasons.depthCap
+  | typeof childReasons.nodeCap | typeof treeReasons.stepCap;
+
+export type ActionTreeBlock =
+  | { readonly reason: typeof treeReasons.cycle | typeof treeReasons.duplicateId; readonly exitCode: 4 }
+  | { readonly reason: typeof treeReasons.depthCap | typeof treeReasons.nodeCap | typeof treeReasons.stepCap; readonly exitCode: 1 };
+
+/** The command checks each target before it gives the walk that target's real home. */
+export interface ActionTreeRequest<Entry extends { readonly id: string }, Target extends { readonly home: string }, Row> {
+  readonly root: Entry;
+  readonly targetOf: (node: TreeVisit<Entry>) => Promise<Result<Target, Row>>;
+  /** Return children from the checked config, or null if the id was not confirmed and the walk cannot go below it. */
+  readonly visit: (node: TreeVisit<Entry>, target: Target, emit: Emit<Row>) => Promise<readonly Entry[] | null>;
+  readonly blockedRow: (node: TreeVisit<Entry>, block: ActionTreeBlock) => Row;
+  /** Observe all rows, also those the line cap leaves out. Use this for the total verdict. */
+  readonly onRow?: Emit<Row>;
+}
+
+type VisitOutcome<Entry, Row> =
+  | { readonly kind: 'skip' | 'stop' }
+  | { readonly kind: 'visited'; readonly children: readonly Entry[]; readonly depthCap?: () => Row };
+
+interface Traversal<Entry extends { readonly id: string }, Target, Row> {
+  readonly entries: readonly Entry[];
+  readonly seenRoot?: { readonly id: string; readonly key: string };
+  readonly keyOf: (node: TreeVisit<Entry>) => Promise<Result<{ readonly key: string; readonly target: Target }, Row>>;
+  readonly visit: (node: TreeVisit<Entry>, target: Target, emit: Emit<Row>) => Promise<VisitOutcome<Entry, Row>>;
+  readonly blockedRow: (node: TreeVisit<Entry>, reason: TreeBlockReason) => Row | undefined;
+  readonly onRow?: Emit<Row>;
+}
+
+interface ReportEntry extends TreeEntry {
   readonly reportedBy: string | null;
 }
 
-/** What the walk knows while it runs. The sets and the counters are of this run only. */
-interface Run {
-  readonly rows: TreeRow[];
-  omitted: number;
-  readonly paths: Set<string>;
-  readonly ids: Set<string>;
-  readonly stack: Pending[];
-  reads: number;
-  bytes: number;
-}
+type Pending = TreeVisit<ReportEntry>;
 
 const reportOf = (pending: Pending, parts: Partial<TreeReport> = {}): TreeReport => ({
   source: null,
@@ -98,7 +129,7 @@ const reportOf = (pending: Pending, parts: Partial<TreeReport> = {}): TreeReport
   layer: null,
   counts: null,
   age: null,
-  reportedBy: pending.reportedBy,
+  reportedBy: pending.entry.reportedBy,
   ...parts,
 });
 
@@ -108,11 +139,6 @@ const rowOf = (pending: Pending, state: TreeState, reason: string | null, parts:
   reason,
   report: reportOf(pending, parts),
 });
-
-const emit = (run: Run, row: TreeRow): void => {
-  if (run.rows.length < treeLimits.maxLines) run.rows.push(row);
-  else run.omitted += 1;
-};
 
 /** The real path of a folder. A folder that cannot be resolved keeps its own path: the read of its report then gives the answer. */
 const realPathOf = async (deps: Deps, path: string): Promise<string> => {
@@ -139,118 +165,162 @@ const countsOf = (report: NodeReport, requests: number): ReportCounts => ({
   [countKeys.children]: report.children.length,
 });
 
-/** Put the entries of a list on the stack so that the first one comes off first. */
-const push = (run: Run, entries: readonly TreeEntry[], depth: number, reportedBy: string | null): void => {
-  for (let at = entries.length - 1; at >= 0; at -= 1) {
-    const entry = entries[at];
-    if (entry !== undefined) run.stack.push({ entry, depth, reportedBy });
-  }
+interface PendingList<Entry> {
+  readonly entries: readonly Entry[];
+  readonly depth: number;
+  next: number;
+}
+
+/** Each stack frame holds a child list in its given order. The stack has at most one frame per depth. */
+const takeNext = <Entry>(stack: PendingList<Entry>[]): TreeVisit<Entry> | undefined => {
+  const frame = stack.at(-1);
+  if (frame === undefined) return undefined;
+  const entry = frame.entries[frame.next];
+  frame.next += 1;
+  if (frame.next === frame.entries.length) stack.pop();
+  return entry === undefined ? undefined : { entry, depth: frame.depth };
 };
 
-/**
- * The rows of a node whose report file was read and holds the id of its entry: the row of the node, a warning row for the requests
- * that were dropped, and the depth cap row when the node lists children below the cap. The children of the report go on the stack.
- */
-const takeReport = (run: Run, pending: Pending, read: Extract<ChildReportRead, { state: 'read' }>): void => {
+/** Traverse depth first. Only a confirmed id reserves that id, but each resolved folder is seen once. */
+const traverseTree = async <Entry extends { readonly id: string }, Target, Row>(
+  source: Traversal<Entry, Target, Row>,
+): Promise<TreeWalkResult<Row>> => {
+  const root = source.seenRoot;
+  const paths = new Set(root === undefined ? [] : [root.key]);
+  const ids = new Set(root === undefined ? [] : [root.id]);
+  const stack: PendingList<Entry>[] = [];
+  const rows: Row[] = [];
+  let omitted = 0;
+  let visits = 0;
+  const result = (): TreeWalkResult<Row> => ({ rows, omitted });
+  const emit: Emit<Row> = (row) => {
+    source.onRow?.(row);
+    if (rows.length < treeLimits.maxLines) rows.push(row);
+    else omitted += 1;
+  };
+  const emitBlock = (node: TreeVisit<Entry>, reason: TreeBlockReason): void => {
+    const row = source.blockedRow(node, reason);
+    if (row !== undefined) emit(row);
+  };
+
+  if (source.entries.length > 0) stack.push({ entries: source.entries, depth: root === undefined ? 0 : 1, next: 0 });
+  // A checked config or report can add at most 200 children per visit.
+  const maxSteps = source.entries.length + treeLimits.maxNodes * reportLimits.maxChildren;
+  for (let step = 0; step < maxSteps; step += 1) {
+    const node = takeNext(stack);
+    if (node === undefined) return result();
+    const keyed = await source.keyOf(node);
+    if (!keyed.ok) {
+      emit(keyed.error);
+      continue;
+    }
+    const { key, target } = keyed.value;
+    if (paths.has(key)) {
+      emitBlock(node, childReasons.cycle);
+      continue;
+    }
+    paths.add(key);
+    if (ids.has(node.entry.id)) {
+      emitBlock(node, childReasons.duplicateId);
+      continue;
+    }
+    if (visits >= treeLimits.maxNodes) {
+      emitBlock(node, childReasons.nodeCap);
+      return result();
+    }
+
+    visits += 1;
+    const outcome = await source.visit(node, target, emit);
+    if (outcome.kind === 'stop') return result();
+    if (outcome.kind !== 'visited') continue;
+    ids.add(node.entry.id);
+    if (outcome.children.length === 0) continue;
+    if (node.depth >= treeLimits.maxDepth) {
+      if (outcome.depthCap === undefined) emitBlock(node, childReasons.depthCap);
+      else emit(outcome.depthCap());
+      continue;
+    }
+    stack.push({ entries: outcome.children, depth: node.depth + 1, next: 0 });
+  }
+  const next = takeNext(stack);
+  if (next !== undefined) emitBlock(next, treeReasons.stepCap);
+  return result();
+};
+
+/** The action walk uses only paths from the target check. It never resolves a path or falls back to a raw path. */
+export const walkActionTree = <Entry extends { readonly id: string }, Target extends { readonly home: string }, Row>(
+  deps: Deps,
+  request: ActionTreeRequest<Entry, Target, Row>,
+): Promise<TreeWalkResult<Row>> =>
+  traverseTree<Entry, Target, Row>({
+    entries: [request.root],
+    keyOf: async (node) => {
+      const checked = await request.targetOf(node);
+      return checked.ok ? ok({ key: comparable(deps, checked.value.home), target: checked.value }) : checked;
+    },
+    visit: async (node, target, emit) => {
+      const children = await request.visit(node, target, emit);
+      return children === null ? { kind: 'skip' } : { kind: 'visited', children };
+    },
+    blockedRow: (node, reason) => {
+      if (reason === treeReasons.cycle || reason === treeReasons.duplicateId) return request.blockedRow(node, { reason, exitCode: 4 });
+      return request.blockedRow(node, { reason, exitCode: 1 });
+    },
+    ...(request.onRow === undefined ? {} : { onRow: request.onRow }),
+  });
+
+/** The rows and children of a report whose id matches its entry. */
+const takeReport = (pending: Pending, read: Extract<ChildReportRead, { state: 'read' }>, emit: Emit<TreeRow>): VisitOutcome<ReportEntry, TreeRow> => {
   const { report } = read;
-  run.ids.add(pending.entry.id);
   const passing = report.requests.filter((item) => originPasses(report.id, item)).length;
-  emit(
-    run,
-    rowOf(pending, states.ok, null, {
-      source: read.source,
-      layer: report.layer,
-      counts: countsOf(report, passing),
-      age: read.age,
-    }),
-  );
+  emit(rowOf(pending, states.ok, null, { source: read.source, layer: report.layer, counts: countsOf(report, passing), age: read.age }));
   const dropped = report.requests.length - passing;
   if (dropped > 0) {
-    emit(run, rowOf(pending, treeWords.warning, `${treeWords.requestsDropped}: ${dropped}`, { source: read.source }));
+    emit(rowOf(pending, treeWords.warning, `${treeWords.requestsDropped}: ${dropped}`, { source: read.source }));
   }
-  if (report.children.length === 0) return;
-  if (pending.depth >= treeLimits.maxDepth) {
-    emit(run, rowOf(pending, treeWords.warning, childReasons.depthCap, { source: read.source }));
-    return;
-  }
-  push(run, report.children, pending.depth + 1, report.id);
-};
-
-/**
- * Take the entry that came off the stack. The value is true when a cap stops the whole walk. The order of the checks: the address, the
- * real path (a folder that the walk saw is a cycle), the id (a new folder with an id that the walk saw), the caps of nodes and of
- * bytes, then the read. A file that is larger than the bytes that are left of the walk cap stops the walk with the row of the byte
- * cap. A row that is not `ok` stops the walk below it.
- */
-const visit = async (deps: Deps, request: TreeRequest, run: Run, pending: Pending): Promise<boolean> => {
-  const { entry } = pending;
-  const checked = checkFileAddress(entry.address);
-  if (!checked.ok) {
-    emit(run, rowOf(pending, states.unknown, childReasons.addressInvalid));
-    return false;
-  }
-  const real = await realPathOf(deps, checked.value);
-  if (run.paths.has(real)) {
-    emit(run, rowOf(pending, treeWords.warning, childReasons.cycle));
-    return false;
-  }
-  run.paths.add(real);
-  if (run.ids.has(entry.id)) {
-    emit(run, rowOf(pending, treeWords.warning, childReasons.duplicateId));
-    return false;
-  }
-  if (run.reads >= treeLimits.maxNodes) {
-    emit(run, rowOf(pending, treeWords.warning, childReasons.nodeCap));
-    return true;
-  }
-  const left = treeLimits.maxWalkBytes - run.bytes;
-  if (left <= 0) {
-    emit(run, rowOf(pending, treeWords.warning, childReasons.byteCap));
-    return true;
-  }
-
-  run.reads += 1;
-  const cap = Math.min(left, reportLimits.maxBytes);
-  const read = await request.transport.report(entry.address, cap);
-  run.bytes += read.bytes;
-  if (isOverCallCap(read, cap)) {
-    emit(run, rowOf(pending, treeWords.warning, childReasons.byteCap, { source: read.source, age: read.age }));
-    return true;
-  }
-  if (read.state === 'unknown') {
-    emit(run, rowOf(pending, states.unknown, read.reason, { source: read.source, age: read.age }));
-    return false;
-  }
-  if (read.report.id !== entry.id) {
-    emit(run, rowOf(pending, states.mismatch, childReasons.otherId, { source: read.source, age: read.age }));
-    return false;
-  }
-  takeReport(run, pending, read);
-  return false;
-};
-
-/**
- * Walk the tree under the own node. The rows come in depth-first order, each list in its own order. An explicit stack holds the entries
- * that wait, so there is no recursion. Each report that is read adds at most `reportLimits.maxChildren` entries, and the node cap stops
- * the reads, so the number of steps has a fixed upper bound. The caps are in `treeLimits`: a cap that stops the walk gives one row with
- * its fixed reason, and a row past the line cap is counted in `omitted`. The call never throws: a node that cannot be read is a row.
- */
-export const walkTree = async (deps: Deps, request: TreeRequest): Promise<TreeWalk> => {
-  const run: Run = {
-    rows: [],
-    omitted: 0,
-    paths: new Set([await realPathOf(deps, request.home)]),
-    ids: new Set([request.id]),
-    stack: [],
-    reads: 0,
-    bytes: 0,
+  return {
+    kind: 'visited',
+    children: report.children.map(({ id, address }) => ({ id, address, reportedBy: report.id })),
+    depthCap: () => rowOf(pending, treeWords.warning, childReasons.depthCap, { source: read.source }),
   };
-  push(run, request.children, 1, null);
-  const maxSteps = request.children.length + treeLimits.maxNodes * reportLimits.maxChildren;
-  for (let step = 0; step < maxSteps; step += 1) {
-    const pending = run.stack.pop();
-    if (pending === undefined) break;
-    if (await visit(deps, request, run, pending)) break;
-  }
-  return { rows: run.rows, omitted: run.omitted };
+};
+
+/** Walk the reports under the own node. Only this walk has a byte cap and a raw path fallback. */
+export const walkTree = async (deps: Deps, request: TreeRequest): Promise<TreeWalk> => {
+  let bytes = 0;
+  return traverseTree<ReportEntry, string, TreeRow>({
+    entries: request.children.map(({ id, address }) => ({ id, address, reportedBy: null })),
+    seenRoot: { id: request.id, key: await realPathOf(deps, request.home) },
+    keyOf: async (node) => {
+      const { address } = node.entry;
+      const checked = checkFileAddress(address);
+      if (!checked.ok) return err(rowOf(node, states.unknown, childReasons.addressInvalid));
+      return ok({ key: await realPathOf(deps, checked.value), target: address });
+    },
+    visit: async (node, address, emit) => {
+      const left = treeLimits.maxWalkBytes - bytes;
+      if (left <= 0) {
+        emit(rowOf(node, treeWords.warning, childReasons.byteCap));
+        return { kind: 'stop' };
+      }
+      const cap = Math.min(left, reportLimits.maxBytes);
+      const read = await request.transport.report(address, cap);
+      bytes += read.bytes;
+      const parts = { source: read.source, age: read.age };
+      if (isOverCallCap(read, cap)) {
+        emit(rowOf(node, treeWords.warning, childReasons.byteCap, parts));
+        return { kind: 'stop' };
+      }
+      if (read.state === 'unknown') {
+        emit(rowOf(node, states.unknown, read.reason, parts));
+        return { kind: 'skip' };
+      }
+      if (read.report.id !== node.entry.id) {
+        emit(rowOf(node, states.mismatch, childReasons.otherId, parts));
+        return { kind: 'skip' };
+      }
+      return takeReport(node, read, emit);
+    },
+    blockedRow: (node, reason) => reason === treeReasons.stepCap ? undefined : rowOf(node, treeWords.warning, reason),
+  });
 };
