@@ -803,6 +803,22 @@ const folderTrustRows: readonly GuardRow[] = [
     harm: false,
     sites: at('src/commands/init-home.ts', 'checkHomeOutsideRoots'),
   }),
+  alwaysOnRow({
+    id: 'tree-target-trust',
+    guard: guardIds.folderTrust,
+    name: 'A tree action checks the child address, file kinds, owners and modes before a read. The child and the start folder do not overlap.',
+    applies: `${commands.doctor} and ${commands.upgrade} with ${flagText(flags.tree)}`,
+    harm: true,
+    sites: at('src/comms/tree-target.ts', 'trustTreeTarget'),
+  }),
+  alwaysOnRow({
+    id: 'tree-lister-agreement',
+    guard: guardIds.folderTrust,
+    name: 'A tree child matches the listed id, the layer below the lister and the owner of the start node. A parent link names the lister.',
+    applies: `${commands.doctor} and ${commands.upgrade} with ${flagText(flags.tree)}`,
+    harm: true,
+    sites: at('src/comms/tree-target.ts', 'agreeWithLister'),
+  }),
   codeRow({
     id: 'root-listed',
     guard: guardIds.folderTrust,
@@ -1065,6 +1081,14 @@ export const coreGuardRows: readonly GuardRow[] = [
   ...gitSafetyRows,
   ...hookRuntimeRows,
   ...launchCommandRows,
+  alwaysOnRow({
+    id: 'tree-upgrade-outside-session',
+    guard: guardIds.sessionChecks,
+    name: 'A tree upgrade stops in a factory session before it finds a home, also for a dry run.',
+    applies: `${commands.upgrade} ${flagText(flags.tree)}`,
+    harm: true,
+    sites: at('src/comms/tree-target.ts', 'requireTreeOutsideSession'),
+  }),
   ...sessionGuardRows,
   ...contentGuardRows,
 ];

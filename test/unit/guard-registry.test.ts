@@ -726,6 +726,8 @@ describe('the rows of the registry', () => {
         'origin-received',
         'home-is-new',
         'home-outside-roots',
+        'tree-target-trust',
+        'tree-lister-agreement',
         'root-listed',
         'received-init-checks',
         'received-root-checks',
@@ -793,6 +795,7 @@ describe('the rows of the registry', () => {
         'child-files-unchanged-text',
       ],
       'session-checks': [
+        'tree-upgrade-outside-session',
         'owner-channel',
         'decide-channel',
         'setup-ask-channel',
@@ -1043,8 +1046,19 @@ describe('the rows of the registry', () => {
     ]));
   });
 
+  it.each([
+    ['tree-target-trust', guardIds.folderTrust, 'trustTreeTarget'],
+    ['tree-lister-agreement', guardIds.folderTrust, 'agreeWithLister'],
+    ['tree-upgrade-outside-session', guardIds.sessionChecks, 'requireTreeOutsideSession'],
+  ] as const)('keeps %s on with a site at its gate', (id, guard, symbol) => {
+    expect(software.rows.find((row) => row.id === id)).toMatchObject({
+      guard, kind: guardKinds.code, harm: true, alwaysOn: true,
+      sites: [{ path: 'src/comms/tree-target.ts', symbol }],
+    });
+  });
+
   it('pins the split between core rows and recipe rows', () => {
-    expect(guardRowsFor(publishRecipe)).toHaveLength(242);
+    expect(guardRowsFor(publishRecipe)).toHaveLength(245);
     expect(softwareRecipe.guardRows).toHaveLength(108);
   });
 
@@ -1061,7 +1075,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the rows that are always on: rows of the data form, the safe write, the config parse, the home and a new folder, and their texts', () => {
-    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(182);
+    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(185);
     const pinned = Object.fromEntries(
       software.guards
         .map((guard) => [guard.id, rowsOf(guard).filter((row) => row.alwaysOn).map((row) => row.id)] as const)
@@ -1085,7 +1099,7 @@ describe('the rows of the registry', () => {
       ],
       'folder-trust': [
         'registration-check', 'home-env-conflict', 'unregistered-upgrade', 'origin-received', 'home-is-new', 'home-outside-roots',
-        'received-init-checks', 'init-proposal-confirm', 'existing-registration-ask', 'trust-question-text',
+        'tree-target-trust', 'tree-lister-agreement', 'received-init-checks', 'init-proposal-confirm', 'existing-registration-ask', 'trust-question-text',
       ],
       'git-safety': ['state-git-hooks-off', 'commit-named-paths', 'work-tree-top', 'root-repo-init'],
       'hook-runtime': ['hook-never-fails', 'hook-silent-outside', 'hook-session-identity', 'statusline-command', 'statusline-identity'],
@@ -1105,6 +1119,7 @@ describe('the rows of the registry', () => {
         'assignment-local-config',
       ],
       'session-checks': [
+        'tree-upgrade-outside-session',
         'owner-channel', 'decide-channel', 'setup-ask-channel', 'init-yes-in-session', 'received-init-outside-session',
         'existing-init-outside-session', 'upgrade-registration-consent', 'overwrite-safety-outside-session', 'dismiss-idle-pick-list',
         'coordinator-decision-caller', 'coordinator-target-pane', 'decide-channel-text',
