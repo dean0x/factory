@@ -580,7 +580,8 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     const before = await stat(settingsFileOf());
     const result = await startFactory();
     expect(result.code, result.stderr).toBe(0);
-    expect(result.stderr.trim().split('\n')).toHaveLength(1);
+    expect(result.stderr).toContain(homeTrustWarning(box.node));
+    expect(result.stderr.replace(homeTrustWarning(box.node), '').trim().split('\n')).toHaveLength(1);
     expect(result.stderr).toContain('Run "factory upgrade" in a terminal window, or add --yes.');
     expect(await readFile(settingsFileOf(), 'utf8')).toBe(text);
     expect((await stat(settingsFileOf())).mtimeMs).toBe(before.mtimeMs);
