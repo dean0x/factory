@@ -77,10 +77,20 @@ const textWithEntry = async (
   current: string | null,
   wanted: HomeEntry,
   settle: Settle,
+  existingOnly: boolean,
 ): Promise<Result<string, string>> => {
   const entries = entriesOf(current);
   if (!entries.ok) return err(`${path} cannot be read: ${entries.error}`);
-  const entry = settle(entries.value.find((candidate) => candidate[homeIndex.keys.home] === wanted[homeIndex.keys.home]), wanted);
+  const keyOf = (entry: HomeEntry) => existingOnly ? comparable(deps, entry[homeIndex.keys.home]) : entry[homeIndex.keys.home];
+  const existing = entries.value.find((candidate) => keyOf(candidate) === keyOf(wanted));
+  if (existingOnly && existing?.[homeIndex.keys.id] !== wanted[homeIndex.keys.id]) {
+    return err(`The ${places.list} no longer has the checked entry.`);
+  }
+  const entry = settle(existing, wanted);
+  if (existingOnly) {
+    const next = entries.value.map((candidate) => candidate === existing ? entry : candidate);
+    return ok(`${JSON.stringify({ [homeIndex.keys.schema]: homeIndex.schema, [homeIndex.keys.homes]: next }, null, 2)}\n`);
+  }
   const added = withEntry(entries.value, entry);
   const next = added.length > homeIndex.maxHomes ? withEntry(await withoutGoneHomes(deps, entries.value), entry) : added;
   if (next.length > homeIndex.maxHomes) return err(`the ${places.list} lists the most ${places.folder}s that it can: ${homeIndex.maxHomes}`);
@@ -114,11 +124,12 @@ export const recordHome = async (
   path: string,
   entry: HomeEntry,
   settle: Settle = asWanted,
+  existingOnly = false,
 ): Promise<Result<HomeWrite, string>> => {
   if (entry[homeIndex.keys.projects].length > homeIndex.maxProjects) {
     return err(`a ${places.folder} can list at most ${homeIndex.maxProjects} projects`);
   }
-  const written = await changePrivateFile(deps, path, homeIndex.maxBytes, (current) => textWithEntry(deps, path, current, entry, settle));
+  const written = await changePrivateFile(deps, path, homeIndex.maxBytes, (current) => textWithEntry(deps, path, current, entry, settle, existingOnly));
   if (written.ok) return ok({ warning: null });
   return written.error.writeState === 'saved-lock-left' ? ok({ warning: written.error.message }) : err(written.error.message);
 };
@@ -160,11 +171,14 @@ const settleOrigin =
  * a success, and the warning names the index and the lock file. The caller decides what an error means: `init` undoes its
  * work, and `upgrade` warns.
  */
-export const recordNode = async (deps: Deps, indexPath: string | null, node: IndexedNode): Promise<Result<HomeWrite, string>> => {
+export const recordNode = async (
+  deps: Deps, indexPath: string | null, node: IndexedNode, mode: 'register' | 'update-checked' = 'register',
+): Promise<Result<HomeWrite, string>> => {
   if (indexPath === null) {
     return err(`The ${places.list} was not updated: ${env.stateHome} and ${env.userHome} name no folder.`);
   }
-  const realHome = await realPathOf(deps, node.home);
+  const existingOnly = mode === 'update-checked';
+  const realHome = existingOnly ? ok(node.home) : await realPathOf(deps, node.home);
   if (!realHome.ok) return err(`The ${places.list} ${indexPath} was not updated: ${realHome.error.message}`);
   const recorded = await recordHome(
     deps,
@@ -175,6 +189,7 @@ export const recordNode = async (deps: Deps, indexPath: string | null, node: Ind
       [homeIndex.keys.projects]: node.projects.map((project) => resolve(realHome.value, project)),
     },
     settleOrigin(node),
+    existingOnly,
   );
   if (!recorded.ok) return err(`The ${places.list} ${indexPath} was not updated: ${recorded.error}`);
   return ok({ warning: recorded.value.warning === null ? null : `The ${places.list} ${indexPath}: ${recorded.value.warning}` });

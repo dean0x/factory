@@ -107,7 +107,9 @@ const stoppedBy = (error: CliError, changed: readonly string[]): CliResult<never
  * terminal and no yes, or the yes flag inside a factory session) leaves this file and every file after it, and warns once with the
  * remedy. Any other error stops the step (exit 1, or exit 4 for a safety stop) and names the files changed so far.
  */
-export const applyHookSettings = async (deps: Deps, changes: readonly HookChange[], yes: boolean): Promise<CliResult<HookApplied>> => {
+export const applyHookSettings = async (
+  deps: Deps, changes: readonly HookChange[], yes: boolean, onWrite?: (file: string) => void,
+): Promise<CliResult<HookApplied>> => {
   const changed: string[] = [];
   const lines: OutLine[] = [];
   for (const [index, change] of changes.entries()) {
@@ -130,6 +132,7 @@ export const applyHookSettings = async (deps: Deps, changes: readonly HookChange
     }
     if (outcome.value.kind === 'written') {
       changed.push(outcome.value.file);
+      onWrite?.(outcome.value.file);
       lines.push({ level: 'ok', text: `Changed the hook settings in ${outcome.value.file}.` });
     }
     if (outcome.value.kind === 'declined') {

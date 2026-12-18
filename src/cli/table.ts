@@ -613,10 +613,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     summary: `Migrate the config and the state, and refresh the managed blocks.`,
     usage:
       `${commandText(commands.upgrade)} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}] ` +
-      `[${flagText(flags.overwrite)} NAME]... [${flagText(flags.yes)}]`,
+      `[${flagText(flags.tree)} | ${flagText(flags.overwrite)} NAME...] [${flagText(flags.yes)}]`,
     options: {
       [flags.home]: foundHomeOption,
       [flags.dryRun]: { type: 'boolean', description: 'Show what would change. Change no file.' },
+      [flags.tree]: { type: 'boolean', description: 'Upgrade this node and its registered children. Run outside a factory session. Ask no questions.' },
       [flags.overwrite]: {
         type: 'string',
         multiple: true,
@@ -628,7 +629,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         description:
           `Agree with no question to two changes: the registration of a ${places.folder} that the ${places.list} does not list ` +
           `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1), and the new hook events in the Claude Code settings ` +
-          `of the work copies and of the ${roles.coordinator}. Not allowed inside a ${places.session}.`,
+          `of the work copies and of the ${roles.coordinator}. With ${flagText(flags.tree)}, agree only to the settings changes. ` +
+          `Not allowed inside a ${places.session}.`,
       },
     },
     run: (given, deps) =>
@@ -637,6 +639,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         {
           home: given.string(flags.home),
           dryRun: given.bool(flags.dryRun),
+          tree: given.bool(flags.tree),
           overwrite: given.strings(flags.overwrite),
           yes: given.bool(flags.yes),
         },

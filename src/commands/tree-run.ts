@@ -7,7 +7,7 @@ import { actionTreeStates as states, maxDisplayWidth, reportWords, treeLimits, t
 import { walkActionTree, type TreeVisit } from '../report/tree.js';
 
 type TreeState = (typeof states)[keyof typeof states];
-type Identity = CoreConfig['node'];
+type Identity = { readonly id: CoreConfig['node']['id']; readonly layer: number | null };
 type Reason = (typeof treeReasons)[keyof typeof treeReasons];
 
 export interface TreeFault {
@@ -31,6 +31,7 @@ export interface TreeNodeResult<T> {
   readonly children: readonly LinkConfig[] | null;
   readonly state: TreeState;
   readonly exitCode: number;
+  readonly reason?: Reason;
   readonly result: T;
   readonly counts: string;
   readonly lines: readonly OutLine[];
@@ -85,10 +86,15 @@ export const treeFaultOf = (error: CliError, reason: Reason): TreeFault => ({ re
 
 const unexpected: TreeFault = { reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure };
 
-const rowLine = <T>({ row, counts }: RowOutput<T>): OutLine => {
+const rowLines = <T>({ row, counts }: RowOutput<T>): readonly OutLine[] => {
   const layer = row.layer === null ? '-' : `layer ${row.layer}`;
-  const parts = [row.id ?? '-', layer, row.state, counts, row.reason].filter(Boolean);
-  return { level: 'text', text: `${'  '.repeat(row.depth)}${parts.join('  ')}` };
+  const indent = '  '.repeat(row.depth);
+  const label = `${indent}${[row.id ?? '-', layer, row.state, counts].filter(Boolean).join('  ')}`;
+  if (row.reason === null) return [{ level: 'text', text: label }];
+  const inline = `${label}  ${row.reason}`;
+  return inline.length <= maxDisplayWidth
+    ? [{ level: 'text', text: inline }]
+    : [{ level: 'text', text: label }, { level: 'text', text: row.reason }];
 };
 
 /** Cap all human lines, including machine checks and node details. Count each row or detail line that does not fit. */
@@ -102,7 +108,7 @@ const textOf = <T>(verdict: OutLine, machine: readonly MachineCheck[], rows: rea
   if (machine.length > 0) add({ level: 'heading', text: 'Machine' });
   for (const check of machine) add({ level: check.level, text: `${check.id}  ${check.text}` });
   for (const row of rows) {
-    add(rowLine(row));
+    for (const line of rowLines(row)) add(line);
     for (const line of row.lines) add({ ...line, text: `${'  '.repeat(row.row.depth + 1)}${line.text}` });
   }
   if (omitted > 0) {
@@ -155,14 +161,20 @@ export const runActionTree = async <T>(deps: Deps, action: TreeAction<T>): Promi
           emit(faultRow(node, outcome.error, target.home));
           return null;
         }
-        const { node: identity, state, result, counts, lines, children } = outcome.value;
+        const { node: identity, state, result, counts, lines, children, reason, exitCode } = outcome.value;
+        const layer = identity.layer;
+        if (layer === null && children !== null && children.length > 0) {
+          emit(faultRow(node, unexpected, target.home));
+          return null;
+        }
         emit({
-          row: { ...identity, home: target.home, depth: node.depth, state, exitCode: outcome.value.exitCode, reason: null, result },
+          row: { ...identity, home: target.home, depth: node.depth, state, exitCode, reason: reason ?? null, result },
           counts, lines, subtree: children === null,
         });
-        return children?.map((link) => ({
-          kind: 'child', id: link.id, link, lister: { home: target.home, layer: identity.layer, listedId: link.id },
-        })) ?? null;
+        if (children === null || layer === null) return null;
+        return children.map((link) => ({
+          kind: 'child', id: link.id, link, lister: { home: target.home, layer, listedId: link.id },
+        }));
       } catch {
         emit(faultRow(node, unexpected, target.home));
         return null;

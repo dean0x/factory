@@ -7,12 +7,13 @@ import {
   renamedFromOf,
   type BlockStatus,
 } from '../blocks/status.js';
-import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { printable, type CommandOutput, type OutLine } from '../cli/output.js';
+import { exitCodeFor, exitCodeOf, failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
+import { agreeWithLister, requireTreeOutsideSession, trustTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, withGuards, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
-import { loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
-import type { FactoryConfig } from '../config/schema.js';
+import { configResult, inspectConfig, loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import type { CoreConfig, FactoryConfig } from '../config/schema.js';
 import {
   commitPaths,
   GIT_ENTRY,
@@ -22,12 +23,13 @@ import {
   unstagePaths,
   type RepoPaths,
 } from '../core/git.js';
-import { locateHomeFolder, type NodeIdReader } from '../core/home.js';
+import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
+import { isInUserClaudeFolder } from '../core/paths.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { recordExactRoot } from '../core/guard-records.js';
-import { guardReadOf, type GuardRead } from '../core/guard-source.js';
+import { guardReadOf, guardSourceFor, type GuardRead } from '../core/guard-source.js';
 import { requireConfirmedPrefix } from './launch-checks.js';
 import { isRecord } from '../migrate/inspect.js';
 import { allGuardsOn, allOn } from '../guards/effective.js';
@@ -35,6 +37,7 @@ import { err, ok } from '../core/result.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
+  actionTreeStates,
   blockNames,
   commands,
   commandText,
@@ -53,6 +56,7 @@ import {
   roles,
   rootRepo,
   schemaIds,
+  treeReasons,
 } from '../names.js';
 import { requireNoLostIds } from '../state/board-commit.js';
 import { guardFolderLabel, installGuard } from '../state/guard.js';
@@ -105,14 +109,31 @@ import { applyHookSettings, hookPlanLines, planHookSettings } from '../upgrade/h
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
 import { acceptReason, checkRootSetup, settleSetup } from './setup-check.js';
+import { runActionTree, treeFaultOf, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
 export interface UpgradeOptions {
   readonly home: string | undefined;
   readonly dryRun: boolean;
   readonly overwrite: readonly string[];
-  /** The owner's yes to the registration of a folder that the factory list does not list. */
+  /** Consent to settings changes and, outside a tree run, registration of an old node. */
   readonly yes: boolean;
+  readonly tree?: boolean;
 }
+
+interface UpgradeJson extends JsonDoc {
+  readonly changed: boolean;
+  readonly backup: string | null;
+  readonly hookSettings: readonly string[];
+}
+
+interface UpgradeOutput extends CommandOutput {
+  readonly json: UpgradeJson;
+}
+
+const upgradeHome = (deps: Deps, home: string | undefined, registry: RecipeRegistry, tree: boolean, checkedRealHome = false) => {
+  const readIdentity: NodeIdReader = (readDeps, folder) => readNodeIdentity(readDeps, folder, registry);
+  return locateHomeFolder(deps, home, readIdentity, commands.upgrade, { tree, checkedRealHome, allowUnregisteredSchema1: !tree });
+};
 
 const COMMIT_MESSAGE = 'chore: upgrade the state';
 
@@ -125,6 +146,7 @@ const indexUpgraded = async (
   home: string,
   origin: Origin,
   registry: RecipeRegistry,
+  tree: boolean,
 ): Promise<readonly OutLine[]> => {
   const warn = (texts: readonly string[]): readonly OutLine[] => texts.map((text) => ({ level: 'warn', text }));
   const indexPath = await indexPathOf(deps);
@@ -136,10 +158,10 @@ const indexUpgraded = async (
     id: config.value.core.node.id,
     projects: config.value.recipe.projects.map((project) => project.path),
     origin,
-  });
+  }, tree ? 'update-checked' : 'register');
   return recorded.ok
     ? warn(recorded.value.warning === null ? [] : [recorded.value.warning])
-    : warn([`${recorded.error} Run "${commandText(commands.init)}" in the ${places.folder} ${home} to register it.`]);
+    : warn([tree ? recorded.error : `${recorded.error} Run "${commandText(commands.init)}" in the ${places.folder} ${home} to register it.`]);
 };
 
 /**
@@ -317,7 +339,7 @@ const plannedSetupTexts = async (
   deps: Deps,
   home: string,
   unregistered: boolean,
-  dryRun: boolean,
+  options: UpgradeOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<PlannedSetup>> => {
   const identity = await readNodeIdentity(deps, home, registry);
@@ -328,39 +350,33 @@ const plannedSetupTexts = async (
   return ok({
     texts: check.kind === 'empty' || check.kind === 'unusable' ? NO_SETUP_TEXTS : check.setup.texts,
     accept: async () => {
-      const settled = await settleSetup(deps, { home, node, check, dryRun, reason: acceptReason(commands.upgrade) });
-      return settled.ok ? ok({ warnings: settled.value.warnings }) : settled;
+      const settled = await settleSetup(deps, { home, node, check, dryRun: options.dryRun, reason: acceptReason(commands.upgrade) });
+      if (settled.ok) return ok({ warnings: settled.value.warnings });
+      if (options.tree === true && check.kind === 'changed') return safetyRefusal(treeReasons.setupConsent, treeReasons.setupConsent);
+      if (options.tree === true && check.kind === 'unaccepted') return safetyRefusal(treeReasons.setupFirstConsent, treeReasons.setupFirstConsent);
+      return settled;
     },
   });
 };
 
-export const runUpgrade = async (
+const upgradeAt = async (
   base: Deps,
   options: UpgradeOptions,
   registry: RecipeRegistry,
-  upgrade: UpgradeSpec = specFor(registry),
-): Promise<CliResult<CommandOutput>> => {
-  // The safety rules are a security boundary, so only the owner replaces the block, outside a session, also with yes.
-  if (inFactorySession(base) && options.overwrite.includes(blockNames.safety)) {
-    return safetyRefusal(
-      `a ${places.session} can not replace the ${blockNames.safety} block`,
-      `Run "${overwriteCommand(blockNames.safety)}" in a terminal window outside a ${places.session}.`,
-    );
-  }
-  const readIdentity: NodeIdReader = (readDeps, folder) => readNodeIdentity(readDeps, folder, registry);
-  const located = await locateHomeFolder(base, options.home, readIdentity, commands.upgrade, { allowUnregisteredSchema1: true });
-  if (!located.ok) return located;
-  const home = located.value.home;
-  if (located.value.unregistered) {
+  upgrade: UpgradeSpec,
+  { home, unregistered }: LocatedHome,
+): Promise<CliResult<UpgradeOutput>> => {
+  if (unregistered) {
     const consent = await requireRegistrationConsent(base, home, options, registry);
     if (!consent.ok) return consent;
   }
-  const origin = await originBeforeRun(base, home, located.value.unregistered);
+  const tree = options.tree === true;
+  const origin = await originBeforeRun(base, home, unregistered);
   const layout = layoutOf(home);
   // The link rule comes first, also in a dry run: no read or write below goes through a link.
   const plain = await requireNoRootLinks(base, layout);
   if (!plain.ok) return plain;
-  const setupPlan = await plannedSetupTexts(base, home, located.value.unregistered, options.dryRun, registry);
+  const setupPlan = await plannedSetupTexts(base, home, unregistered, options, registry);
   if (!setupPlan.ok) return setupPlan;
 
   const config = await planFile(base, layout.configFile, upgrade.config);
@@ -440,6 +456,9 @@ export const runUpgrade = async (
   // Check the current hook settings paths before the first write. The apply step checks them again.
   const hooks = await planHookSettings(deps, home, options.yes, blockSet.value.idleCompaction);
   if (!hooks.ok) return hooks;
+  if (tree && !options.dryRun && !options.yes && hooks.value.length > 0) {
+    return safetyRefusal(treeReasons.settingsConsent, treeReasons.settingsConsent);
+  }
   // The guard is read last among the plans: it runs git, and a plan that stops the command runs no git command.
   const guard = await planStateGuard(deps, layout);
   if (!guard.ok) return guard;
@@ -526,7 +545,8 @@ export const runUpgrade = async (
     committed: boolean,
     blockBackups: readonly BlockBackup[] = [],
     hookSettings: readonly string[] = [],
-  ): CliResult<CommandOutput> =>
+    hookFailure?: CliError,
+  ): CliResult<UpgradeOutput> =>
     ok({
       lines: [...lines, ...extra],
       json: {
@@ -541,8 +561,12 @@ export const runUpgrade = async (
         hookSettings,
       },
       warnings: [...warnings, ...extra.filter((line) => line.level === 'warn').map((line) => line.text)],
-      failed: false,
+      failed: hookFailure !== undefined,
+      ...(hookFailure === undefined ? {} : { exitCode: exitCodeFor(hookFailure) }),
     });
+
+  const writtenSettings: string[] = [];
+  const noteSettingsWrite = tree ? (file: string) => { writtenSettings.push(file); } : undefined;
 
   if (!changed) return done([{ level: 'text', text: 'Nothing to upgrade.' }], null, false);
   if (options.dryRun) {
@@ -556,8 +580,9 @@ export const runUpgrade = async (
     if (!writable.ok) return writable;
     const guarded = await writeGuard(deps, layout.stateDir, guard.value);
     if (!guarded.ok) return guarded;
-    const applied = await applyHookSettings(deps, hooks.value, options.yes);
+    const applied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
     if (!applied.ok) {
+      if (tree) return done(guarded.value, null, false, [], writtenSettings, applied.error);
       const stays = guardStays(guarded.value);
       return stays === '' ? applied : err({ ...applied.error, message: `${applied.error.message}${stays}` });
     }
@@ -713,14 +738,15 @@ export const runUpgrade = async (
   const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, guardLines } = applied.value;
 
   const pruned = [...(await pruneBackups(deps, home, backupDir)), ...(await pruneBlockBackups(deps, home))];
-  const indexed = await indexUpgraded(deps, home, origin, registry);
+  const indexed = await indexUpgraded(deps, home, origin, registry, tree);
   const keptLines = savedBlocks.map((saved): OutLine => ({
     level: 'ok',
     text: `Kept the old text of block ${saved.block} in ${saved.path}.`,
   }));
   // The hook settings come last: the state is upgraded and registered by now, and a stop here names what is left to do.
-  const hookApplied = await applyHookSettings(deps, hooks.value, options.yes);
+  const hookApplied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
   if (!hookApplied.ok) {
+    if (tree) return done([...guardLines, ...keptLines, ...indexed], backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
     // The error keeps its kind, so its exit code stays. The facts of the state upgrade would be lost without this text.
     const facts = [
       `The state upgrade is done${stateChanged ? ' and committed' : ''}. The backup is in ${backupPath}.`,
@@ -746,4 +772,138 @@ export const runUpgrade = async (
     savedBlocks,
     hookApplied.value.changed,
   );
+};
+
+const registrationFault = (error: CliError): TreeFault =>
+  treeFaultOf(error, error.message === treeReasons.unregistered ? treeReasons.unregistered : treeReasons.registrationRefused);
+
+const upgradeFault = (error: CliError): TreeFault => {
+  const { message } = error;
+  switch (message) {
+    case treeReasons.settingsConsent:
+    case treeReasons.setupConsent:
+    case treeReasons.setupFirstConsent:
+      return treeFaultOf(error, message);
+    default:
+      return treeFaultOf(error, treeReasons.upgradeFailed);
+  }
+};
+
+/** Run the single-node upgrade only after the registration and agreement checks. */
+const upgradeNode = async (
+  deps: Deps,
+  target: TreeTarget,
+  located: LocatedHome,
+  root: Pick<CoreConfig, 'owner'> | null,
+  options: UpgradeOptions,
+  registry: RecipeRegistry,
+  upgrade: UpgradeSpec,
+) => {
+  const { home, lister } = target;
+  const identity = await readNodeIdentity(deps, home, registry);
+  if (!identity.ok) return err({ reason: treeReasons.configInvalid, exitCode: exitCodeOf.failure });
+  if (lister !== null && identity.value.id !== lister.listedId) {
+    return err({ reason: treeReasons.otherId, exitCode: exitCodeOf.safety });
+  }
+  if (lister !== null && root === null) return err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure });
+  const before = await inspectConfig(deps, home, registry);
+  if (before.kind === 'valid' && lister !== null && root !== null) {
+    const agreement = await agreeWithLister(deps, before.value.core, lister, root);
+    if (!agreement.ok) return agreement;
+  }
+  if (before.kind !== 'valid' && before.kind !== 'older') {
+    const invalid = configResult(before);
+    if (!invalid.ok) return err(treeFaultOf(invalid.error, treeReasons.configInvalid));
+  }
+
+  const guards = guardSourceFor(deps, home, registry, commands.upgrade, { tree: true, checkedRealHome: true });
+  const upgraded = await upgradeAt(withGuards(deps, guards), options, registry, upgrade, located);
+  if (!upgraded.ok) return err(upgradeFault(upgraded.error));
+  const { json, exitCode, lines } = upgraded.value;
+  const details: readonly OutLine[] = [
+    ...(json.backup === null ? [] : [{ level: 'ok' as const, text: `Backup: ${json.backup}` }]),
+    ...json.hookSettings.map((file): OutLine => ({ level: 'text', text: `Claude settings: ${file}` })),
+    ...lines.filter((line) => line.level === 'warn'),
+  ];
+  const action: TreeNodeResult<UpgradeJson> = {
+    node: before.kind === 'valid' ? before.value.core.node : { id: identity.value.id, layer: null },
+    children: null,
+    state: json.changed ? actionTreeStates.changed : actionTreeStates.unchanged,
+    exitCode: 0,
+    result: json,
+    counts: options.dryRun && json.changed ? 'dry run' : '',
+    lines: details,
+  };
+  const stopped = (fault: TreeFault) => ok({
+    action: {
+      ...action, ...fault,
+      state: fault.exitCode === exitCodeOf.safety ? actionTreeStates.refused : actionTreeStates.fail,
+    },
+    core: null,
+  });
+  if (exitCode !== undefined) return stopped({ reason: treeReasons.upgradeFailed, exitCode });
+  if (options.dryRun && before.kind === 'older') return ok({ action, core: null });
+
+  const after = await loadConfig(deps, home, registry);
+  if (!after.ok) return stopped(treeFaultOf(after.error, treeReasons.configInvalid));
+  const { core } = after.value;
+  if (before.kind === 'older' && lister !== null && root !== null) {
+    const agreement = await agreeWithLister(deps, core, lister, root);
+    if (!agreement.ok) return stopped(agreement.error);
+  }
+  return ok({ action: { ...action, node: core.node, children: core.children }, core });
+};
+
+const runTreeUpgrade = async (
+  base: Deps, options: UpgradeOptions, registry: RecipeRegistry, upgrade: UpgradeSpec,
+): Promise<CliResult<CommandOutput>> => {
+  const outside = requireTreeOutsideSession(base);
+  if (!outside.ok) return outside;
+  if (options.overwrite.length > 0) return usageError(treeReasons.overwriteUsage);
+  const deps = withoutTreePrompt(base);
+  const located = await upgradeHome(deps, options.home, registry, true);
+  if (!located.ok) return located;
+  const real = await deps.fs.realpath(located.value.home);
+  if (!real.ok) return safetyRefusal(treeReasons.realpathFailed, 'Choose a node folder that can be read.');
+  const home = real.value;
+  const start = await upgradeHome(deps, home, registry, true, true);
+  if (!start.ok) return start;
+  const identity = await readNodeIdentity(deps, home, registry).catch(() => null);
+  let root: Pick<CoreConfig, 'owner'> | null = null;
+  return ok(await runActionTree(deps, {
+    schema: schemaIds.upgradeTree,
+    root: { home, node: identity?.ok === true ? { id: identity.value.id, layer: null } : null },
+    trust: async (link) => {
+      const checked = await trustTreeTarget(deps, link, home);
+      return checked.ok && isInUserClaudeFolder(deps, checked.value)
+        ? err({ reason: treeReasons.registrationRefused, exitCode: exitCodeOf.safety })
+        : checked;
+    },
+    run: async (target) => {
+      const found = target.lister === null ? start : await upgradeHome(deps, target.home, registry, true, true);
+      if (!found.ok) return err(registrationFault(found.error));
+      const upgraded = await upgradeNode(deps, target, found.value, root, options, registry, upgrade);
+      if (!upgraded.ok) return upgraded;
+      if (target.lister === null) root = upgraded.value.core;
+      return ok(upgraded.value.action);
+    },
+  }));
+};
+
+export const runUpgrade = async (
+  base: Deps,
+  options: UpgradeOptions,
+  registry: RecipeRegistry,
+  upgrade: UpgradeSpec = specFor(registry),
+): Promise<CliResult<CommandOutput>> => {
+  if (options.tree === true) return runTreeUpgrade(base, options, registry, upgrade);
+  // The safety rules are a security boundary, so only the owner replaces the block, outside a session, also with yes.
+  if (inFactorySession(base) && options.overwrite.includes(blockNames.safety)) {
+    return safetyRefusal(
+      `a ${places.session} can not replace the ${blockNames.safety} block`,
+      `Run "${overwriteCommand(blockNames.safety)}" in a terminal window outside a ${places.session}.`,
+    );
+  }
+  const located = await upgradeHome(base, options.home, registry, false);
+  return located.ok ? upgradeAt(base, options, registry, upgrade, located.value) : located;
 };
