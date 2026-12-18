@@ -639,7 +639,7 @@ const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult
     stateFiles: stateFiles.value,
     approvals,
     warnings: [
-      ...(config.value.entry.roles.nameForLayer(layer) === null ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety block only.`] : []),
+      ...(config.value.entry.roles.nameForLayer(layer) === null ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks.`] : []),
       ...input.warnings,
     ],
   });

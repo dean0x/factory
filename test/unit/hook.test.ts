@@ -796,28 +796,27 @@ describe('factory hook: the role text of a worker session', () => {
     });
   });
 
-  describe.each(FOLDER_ORIGINS)('the context limit rules in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.contextLimits))('gives the rules only while the guard counts as on: %s', async (_state, setup, on) => {
+  describe.each(FOLDER_ORIGINS)('the worker rules in %s', (_folder, origin) => {
+    it.each(guardStatesOf(guardIds.contextLimits))('gives the context rules with the marks guard %s', async (_state, setup) => {
       const deps = await makeStart();
       const off = setup.off ?? [];
       registerRoot(deps, HOME, NODE_ID, [], origin);
       seedConfig(deps, HOME, withGuardsOff(sampleConfig(), off));
       if (setup.record !== false) deps.seed(STORE, guardStoreText(NODE_ID, HOME, off, new Date(NOW)));
-      const values = on ? allOn : { [guardIds.contextLimits]: guardValues.off };
       const ran = await ranFor(deps);
-      expect(ran).toEqual({ code: 0, out: [outputOf(composeRoleText(workerFileTemplatesFor(sampleConfig(), SETUP, values)))], err: [] });
-      expect(ran.out[0]?.includes('Do not compact or clear yourself.')).toBe(on);
+      expect(ran).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [] });
+      expect(ran.out[0]).toContain('At the 30% trigger');
+      expect(ran.out[0]).toContain('At the 40% cap');
+      expect(ran.out[0]).toContain('Do not compact or clear yourself.');
     });
 
-    it('gives the rules when only the proof finds that the factory list names another node id', async () => {
+    it('keeps the install rules when only the proof finds another node id in the factory list', async () => {
       const deps = await makeStart();
-      const off = [guardIds.contextLimits];
+      seedOff(deps);
       registerRoot(deps, HOME, OTHER_NODE_ID, [], origin);
-      seedConfig(deps, HOME, withGuardsOff(sampleConfig(), off));
-      deps.seed(STORE, guardStoreText(NODE_ID, HOME, off, new Date(NOW)));
       const ran = await ranFor(withFirstConfigReadFault(deps, HOME));
-      expect(ran).toEqual({ code: 0, out: [outputOf(composeRoleText(workerFileTemplatesFor(sampleConfig(), SETUP, allOn)))], err: [] });
-      expect(ran.out[0]?.includes('Do not compact or clear yourself.')).toBe(true);
+      expect(ran).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [] });
+      expect(ran.out[0]).toContain('Do not install outside your work copy');
     });
   });
 

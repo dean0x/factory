@@ -113,12 +113,6 @@ export const workerSectionParts: readonly TextPart[] = [
       'At the start of a session, start only the routines that do not run now. After a compact, start none.',
     ],
   },
-  {
-    guards: [guardIds.contextLimits],
-    lines: [
-      '- The context limits are in `{{configFile}}`. A {{worker}} finishes its step and saves a checkpoint at {{preparePct}} percent. No {{worker}} goes past {{maxPct}} percent.',
-    ],
-  },
 ];
 
 export const workerSectionLines: readonly string[] = linesFor(workerSectionParts, allOn);
@@ -143,6 +137,7 @@ export const coordinatorLines = (approval: readonly string[], guards: GuardValue
     ],
   },
   '- Own the loose ends. Know what each {{worker}} does and what its work changes for users.',
+  '- Clear the {{worker}} with `{{workerResetCommand}} <id> {{clearFlag}}` at each stage boundary: after `planning`, `building`, `review` and `fixes`.',
   {
     guards: [guardIds.workConduct],
     lines: [

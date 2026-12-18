@@ -59,6 +59,8 @@ export const workerValuesFor = (input: BlockInput): Readonly<Record<string, stri
   ...templateValues,
   coordinator: contactWordOf(input.holderLayer),
   nodeId: input.nodeId,
+  preparePct: String(input.limits.contextPreparePct),
+  maxPct: String(input.limits.contextMaxPct),
 });
 
 /**

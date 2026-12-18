@@ -7,6 +7,14 @@
 - Add `factory doctor --tree` to check a node and its registered child nodes on this machine.
 - Add `factory upgrade --tree` to upgrade those nodes in order. The text shows Claude settings changes and lists the writes that stay after a settings error. Run `factory upgrade --tree --dry-run` first from a terminal outside a factory session.
 - Show the node id and layer at the start of the coordinator and worker status line.
+- Add built-in context rules for coordinators, managers and workers. The rules apply with all guards off. Resume notes do not carry an owner go or approval.
+
+### Changed
+
+- Show context use as a share of the model window. On a one-million-token model, 25 percent is 250,000 tokens. The `context-limits` guard controls only the `PREPARE` and `MAX` marks.
+- New nodes have a 25 percent trigger and a 40 percent cap. Existing nodes keep their limits. To use the new defaults, set `limits.context_prepare_pct` to 25 and `limits.context_max_pct` to 40 in `factory.yaml`. Run `factory upgrade` to add the rules. Restart the sessions.
+- The measured software worker text with all guards on leaves 2,537 characters for setup text. Run `factory doctor` before you update the package.
+- Idle compaction stays off by default. To let Claude Code compact after an unplanned wait, set `session.idle_compaction` to `true`.
 
 ### Fixed
 

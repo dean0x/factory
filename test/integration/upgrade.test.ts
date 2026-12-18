@@ -307,7 +307,7 @@ describe('factory upgrade (built binary)', () => {
 
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('6 managed blocks are intact');
+    expect(doctor.stdout).toContain('8 managed blocks are intact');
     expect((await box.run(['upgrade', '--home', box.node])).stdout).toContain('Nothing to upgrade.');
   });
 
@@ -446,8 +446,8 @@ describe('factory upgrade (built binary)', () => {
   });
 
   it.each([
-    [1, 'coordinator', 10, 11],
-    [2, 'manager', 3, 4],
+    [1, 'coordinator', 11, 12],
+    [2, 'manager', 4, 5],
   ])(
     'on layer %i it writes the block %s of version %i again as version %i, and leaves the worker and safety labels as they are',
     async (layer, name, older, current) => {
@@ -474,7 +474,7 @@ describe('factory upgrade (built binary)', () => {
       expect(upgraded.stdout).toContain(`block ${name}: version ${older} to ${current}`);
       expect(await box.read(claudePath)).toContain(`<!-- factory:begin ${name} v${current} sha256=`);
       const state = JSON.parse(await box.read(nodePath)) as { blocks: Record<string, number> };
-      expect(state.blocks).toMatchObject({ [name]: current, safety: 2, worker: 7 });
+      expect(state.blocks).toMatchObject({ [name]: current, safety: 3, context: 1, worker: 8, 'worker-context': 1 });
       expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
     },
   );
@@ -510,13 +510,13 @@ describe('factory upgrade (built binary)', () => {
 
     it('adds the block before the setup block, records its version, and then the doctor exits 0', async () => {
       const version = await removeWorkRules(true);
-      expect(await blockNamesOf()).toEqual(['coordinator', 'safety', 'setup']);
+      expect(await blockNamesOf()).toEqual(['coordinator', 'safety', 'context', 'setup']);
 
       const upgraded = await box.run(['upgrade', '--home', box.node]);
 
       expect(upgraded.code, upgraded.stderr).toBe(0);
       expect(upgraded.stdout).toContain(`block work-rules: add version ${version}`);
-      expect(await blockNamesOf()).toEqual(['coordinator', 'safety', 'work-rules', 'setup']);
+      expect(await blockNamesOf()).toEqual(['coordinator', 'safety', 'context', 'work-rules', 'setup']);
       const state = JSON.parse(await box.read(nodePath())) as { blocks: Record<string, number> };
       expect(state.blocks['work-rules']).toBe(version);
       expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
@@ -630,7 +630,7 @@ describe('factory upgrade (built binary)', () => {
     const saved = (await readdir(join(box.node, '.factory', 'backups'))).filter((name) => name.endsWith('-block-setup.md'));
     expect(saved).toHaveLength(1);
     expect(await box.read(join(box.node, '.factory', 'backups', saved[0] ?? '?'))).toContain('Changed by hand');
-    expect((await box.run(['doctor', '--home', box.node])).stdout).toContain('6 managed blocks are intact');
+    expect((await box.run(['doctor', '--home', box.node])).stdout).toContain('8 managed blocks are intact');
   });
 
   it('replaces the edited block when it is named, and the doctor finds all blocks intact', async () => {
@@ -641,7 +641,7 @@ describe('factory upgrade (built binary)', () => {
     expect(upgraded.stdout).toContain('Changed 1 file.');
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('6 managed blocks are intact');
+    expect(doctor.stdout).toContain('8 managed blocks are intact');
   });
 
   it('keeps the last 5 backups, and leaves the run-time folders out of the new backup', async () => {
@@ -861,7 +861,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect(names).toContain('orders');
     expect(await readdir(join(state, 'roles'))).toEqual(['worker.md']);
     const node = JSON.parse(await box.read(join(state, 'node.json'))) as Record<string, unknown>;
-    expect(node).toMatchObject({ schema_version: 2, blocks: { coordinator: 11, safety: 2, worker: 7 } });
+    expect(node).toMatchObject({ schema_version: 2, blocks: { coordinator: 12, safety: 3, context: 1, worker: 8, 'worker-context': 1 } });
 
     const changes = await box.git(state, ['diff', '--name-status', '-M', 'HEAD~1', 'HEAD']);
     expect(changes.stdout).toContain('protocol.md');
@@ -949,7 +949,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     // A node from before the setup folder has no setup text, so only the worker block is the same.
     const workerBlockOf = (text: string): string => text.slice(0, text.indexOf('<!-- factory:end worker -->'));
     const upgradedWorker = workerBlockOf(await box.read(join(state, 'roles', 'worker.md')));
-    expect(upgradedWorker).toContain('<!-- factory:begin worker v7 sha256=');
+    expect(upgradedWorker).toContain('<!-- factory:begin worker v8 sha256=');
     expect(upgradedWorker).toContain('`factory lock run -- <command>`');
     expect(upgradedWorker).not.toContain('wait in a loop');
     expect(upgradedWorker).toBe(workerBlockOf(await box.read(join(fresh, 'roles', 'worker.md'))));

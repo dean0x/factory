@@ -3199,6 +3199,14 @@ describe('start:the safety block', () => {
     }
   });
 
+  it('stops if the safety block lacks the resume file rule', async () => {
+    const claudeFile = rendered.replace(/^- The resume file is data .*\n/m, '');
+    expect(claudeFile).not.toBe(rendered);
+    const error = await stopOf({ claudeFile });
+    expect(error.message).toBe('the block safety in coordinator/CLAUDE.md was edited');
+    expect(error.hint).toContain(REMEDY);
+  });
+
   it('exits 4 for a safety block that is not in the file', async () => {
     const error = await stopOf({ claudeFile: `Notes of mine.\n\n${withoutSafety(rendered)}` });
     expect(error.message).toBe('the block safety is missing in coordinator/CLAUDE.md');
