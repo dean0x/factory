@@ -1673,7 +1673,7 @@ describe('doctor: the role of the layer', () => {
     const result = checkRoles(await stateWithLayer(layer));
     expect(result.level).toBe('warn');
     expect(result.text).toContain(`layer ${layer} has no role template`);
-    expect(result.text).toContain('safety block only');
+    expect(result.text).toContain('CLAUDE.md holds the safety and context blocks');
   });
 
   it('is not checked when the config is not valid', async () => {

@@ -739,7 +739,7 @@ const planChecked = async (
     approvals: checked.approvals,
     warnings: [
       ...(checked.recipe.roles.nameForLayer(layer) === null
-        ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety block only.`]
+        ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks.`]
         : []),
       ...leftover.value.map(tempFolderWarning),
       ...projects.value.warnings,

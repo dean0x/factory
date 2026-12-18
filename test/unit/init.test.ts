@@ -1018,7 +1018,7 @@ describe('init: the layer and the recipe', () => {
     expect(statuses.map((status) => status.kind)).toEqual(Array(7).fill('intact'));
   });
 
-  it('makes a node on layer 3 with the safety block in CLAUDE.md, a worker file, and a warning that names the layer', async () => {
+  it('makes a layer 3 node with safety and context blocks, a worker file, and a warning that names the layer', async () => {
     const { deps } = setup();
     const result = await runInit(deps, options({ layer: '3' }));
     expect(result.ok).toBe(true);
@@ -1029,7 +1029,7 @@ describe('init: the layer and the recipe', () => {
     expect(files(deps)).toContain('.factory/roles/worker.md');
     const state = await loadState(deps, HOME);
     expect(state.ok && state.value.blocks).toEqual({ safety: 3, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1 });
-    expect(result.value.warnings).toContain('Layer 3 has no role template: CLAUDE.md holds the safety block only.');
+    expect(result.value.warnings).toContain('Layer 3 has no role template: CLAUDE.md holds the safety and context blocks.');
     expect(result.value.json['warnings']).toEqual(result.value.warnings);
   });
 
