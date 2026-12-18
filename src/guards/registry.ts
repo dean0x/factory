@@ -56,7 +56,7 @@ const coreGuards: readonly GuardDefinition[] = [
   guardOf(
     guardIds.contextLimits,
     'Context limits',
-    'The worker table marks a session near or past its context limits.',
+    `The ${worker} table marks a session near or past its context limits.`,
     contextKeys,
   ),
   guardOf(
