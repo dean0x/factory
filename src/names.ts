@@ -16,6 +16,12 @@ import { err, ok, type Result } from './core/result.js';
 
 export const program = 'factory';
 
+/** The text of a flag as a person types it. */
+export const flagText = (name: string): string => `--${name}`;
+
+/** A command as a person types it, for example `factory upgrade`. */
+export const commandText = (command: string): string => `${program} ${command}`;
+
 /** The role words of help and template text. */
 export const roles = {
   node: 'node',
@@ -1957,8 +1963,10 @@ export const actionTreeKeys = {
 export const actionTreeWords = {
   doctorHelp: 'Check this node and its tree of children.',
   upgradeHelp: 'Upgrade this node and its registered children. Run outside a factory session. Ask no questions.',
-  readableFolder: 'Choose a node folder that can be read.',
-  outsideSession: 'Run the command in a terminal window outside the factory session.',
+  readableFolder: `Choose a node folder that can be read. Run "${commandText(commands.doctor)} ${flagText(flags.home)} <path>".`,
+  outsideSession: `Run "${commandText(commands.upgrade)} ${flagText(flags.tree)}" in a terminal window outside the factory session.`,
+  unregisteredReason: 'The node has no entry in the factory list.',
+  unregisteredRemedy: `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} <path>" in a terminal window.`,
 } as const;
 
 export const actionTreeStates = {
@@ -1986,7 +1994,7 @@ export const treeReasons = {
   otherLayer: 'the child layer is not one less than the layer of the node that lists it',
   otherOwner: 'the owner of the child does not match the owner of the first node',
   otherParent: 'the parent link of the child does not name the node that lists it',
-  unregistered: `The node has no entry in the factory list. Run "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal window.`,
+  unregistered: `${actionTreeWords.unregisteredReason} ${actionTreeWords.unregisteredRemedy}`,
   registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
   upgradeFailed: `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`,
@@ -2634,12 +2642,6 @@ export const defaultOwnerPrefix =
   `at the ${roles.owner}'s explicit instruction, ${prefixPlaceholders.date}]`;
 
 export const capitalize = (word: string): string => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
-
-/** The text of a flag as a person types it. */
-export const flagText = (name: string): string => `--${name}`;
-
-/** A command as a person types it, for example `factory upgrade`. */
-export const commandText = (command: string): string => `${program} ${command}`;
 
 export const usageOptionHints = {
   program: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +

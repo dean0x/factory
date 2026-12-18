@@ -6,7 +6,7 @@ import type { CoreConfig, FactoryConfig, LinkConfig } from '../config/schema.js'
 import type { Deps } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
 import { isRecord, type DocState } from '../migrate/inspect.js';
-import { actionTreeKeys, actionTreeStates as states, files, keys, maxDisplayWidth, reportLimits, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
+import { actionTreeKeys, actionTreeStates as states, actionTreeWords, files, keys, maxDisplayWidth, reportLimits, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
 import { walkActionTree, type TreeVisit } from '../report/tree.js';
 
 type TreeState = (typeof states)[keyof typeof states];
@@ -89,7 +89,8 @@ export const treeFaultOf = (error: CliError, reason: Reason): TreeFault => ({ re
 
 export const registrationFault = (error: CliError): TreeFault => {
   const { message } = error;
-  if (message === treeReasons.unregistered || message === treeReasons.configInvalid) return treeFaultOf(error, message);
+  if (message === actionTreeWords.unregisteredReason) return treeFaultOf(error, treeReasons.unregistered);
+  if (message === treeReasons.configInvalid) return treeFaultOf(error, message);
   return treeFaultOf(error, treeReasons.registrationRefused);
 };
 

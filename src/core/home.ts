@@ -312,21 +312,22 @@ export const locateHome = async (
     if (isInUserClaudeFolder(deps, real.value)) return safetyRefusal(treeReasons.registrationRefused, actionTreeWords.readableFolder);
     home = real.value;
   }
-  const problem = await rootProblemOf(deps, home, readNodeId, options.tree === true);
-  if (!problem.ok) return problem;
-  if (problem.value === null) return ok({ home, source, unregistered: false });
+  const registration = await rootProblemOf(deps, home, readNodeId, options.tree === true);
+  if (!registration.ok) return registration;
+  if (registration.value === null) return ok({ home, source, unregistered: false });
 
-  if (options.allowUnregisteredSchema1 === true && source === 'flag' && problem.value.kind === 'no-entry') {
+  const { kind } = registration.value;
+  if (options.allowUnregisteredSchema1 === true && source === 'flag' && kind === 'no-entry') {
     const identity = await readNodeId(deps, home);
     if (identity.ok && identity.value.schema === OLDEST_SCHEMA) return ok({ home, source, unregistered: true });
   }
   if (options.tree === true) {
-    const reason = problem.value.kind === 'no-entry' || problem.value.kind === 'in-clone'
-      ? treeReasons.unregistered
-      : treeReasons.registrationRefused;
-    return safetyRefusal(reason, reason === treeReasons.unregistered ? actionTreeWords.outsideSession : actionTreeWords.readableFolder);
+    if (kind === 'no-entry' || kind === 'in-clone') {
+      return safetyRefusal(actionTreeWords.unregisteredReason, actionTreeWords.unregisteredRemedy);
+    }
+    return safetyRefusal(treeReasons.registrationRefused, actionTreeWords.readableFolder);
   }
-  return rootRefusalOf(home, problem.value);
+  return rootRefusalOf(home, registration.value);
 };
 
 /** Like `locateHome`, and the home must be a folder. */

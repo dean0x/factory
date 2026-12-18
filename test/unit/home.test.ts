@@ -544,8 +544,8 @@ describe('home: the exception of upgrade', () => {
       ok: false,
       error: {
         kind: 'safety',
-        message: treeReasons.unregistered,
-        hint: actionTreeWords.outsideSession,
+        message: 'The node has no entry in the factory list.',
+        hint: 'Run "factory upgrade --home <path>" in a terminal window.',
       },
     });
     expect(touched).not.toContain(`${HOME}/factory.local.yaml`);
@@ -560,7 +560,7 @@ describe('home: the exception of upgrade', () => {
     const deps = nodeAt(HOME);
     const realpath: FakeDeps['fs']['realpath'] = (path) => path === HOME ? Promise.resolve(ok('/elsewhere')) : deps.fs.realpath(path);
     const result = await locateHome({ ...deps, fs: { ...deps.fs, realpath } }, HOME, reader, commands.doctor, { tree: true });
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: treeReasons.unregistered } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: actionTreeWords.unregisteredReason } });
   });
 
   it('keeps the tree source for a registered target', async () => {

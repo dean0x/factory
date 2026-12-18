@@ -788,7 +788,7 @@ const upgradeFault = (error: CliError): TreeFault => {
 
 /** Keep completed writes in the row, also when a later step failed. */
 const upgradeRow = (
-  { json, lines }: UpgradeOutput, node: TreeNodeResult<UpgradeJson>['node'], dryRun: boolean,
+  { json, lines }: UpgradeOutput, node: TreeNodeResult<UpgradeJson>[typeof keys.root.node], dryRun: boolean,
 ): TreeNodeResult<UpgradeJson> => ({
   node,
   children: null,

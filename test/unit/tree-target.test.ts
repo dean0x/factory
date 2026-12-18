@@ -303,7 +303,8 @@ describe('tree upgrade session refusal', () => {
     const result = requireTreeOutsideSession({ env: { [env.session]: 'session' } });
 
     expect(result).toEqual(err({
-      kind: 'safety', message: treeReasons.sessionRefusal, hint: 'Run the command in a terminal window outside the factory session.',
+      kind: 'safety', message: treeReasons.sessionRefusal,
+      hint: 'Run "factory upgrade --tree" in a terminal window outside the factory session.',
     }));
     if (!result.ok) expect(exitCodeFor(result.error)).toBe(4);
   });
