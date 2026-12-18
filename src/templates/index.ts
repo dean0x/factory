@@ -3,8 +3,9 @@ import type { GuardValues } from '../guards/types.js';
 import type { BlockRename } from '../migrate/files.js';
 import { blockNames } from '../names.js';
 import { approvalLines, ownerModes, type ApprovalModes, type RecipeEntry } from '../recipes/index.js';
+import { CONTEXT_PARTS, WORKER_CONTEXT_PARTS } from './context.js';
 import { PROFILE_INDEX_LINES, PROFILE_README_LINES } from './decision-profile.js';
-import { coordinatorValuesFor, fillTemplate, linesFor } from './fill.js';
+import { coordinatorValuesFor, fillTemplate, linesFor, workerValuesFor } from './fill.js';
 import { ROADMAPS_README_LINES } from './roadmaps.js';
 import { safetyLines } from './safety.js';
 import { SETUP_COORDINATOR_LINES, SETUP_WORKER_LINES } from './setup.js';
@@ -17,7 +18,7 @@ import { WORK_RULES_PARTS } from './work-rules.js';
  */
 const safetyFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.safety,
-  version: 2,
+  version: 3,
   target: 'claudeFile',
   body: fillTemplate(
     safetyLines(approvalLines(input.recipe.approvalPoints, input.modes, input.guards), input.recipe.safetyLines, input.guards),
@@ -31,6 +32,20 @@ const workRulesFor = (input: BlockInput): BlockTemplate => ({
   version: 1,
   target: 'claudeFile',
   body: fillTemplate(linesFor(WORK_RULES_PARTS, input.guards), coordinatorValuesFor(input)),
+});
+
+const contextFor = (input: BlockInput): BlockTemplate => ({
+  name: blockNames.context,
+  version: 1,
+  target: 'claudeFile',
+  body: fillTemplate(linesFor(CONTEXT_PARTS, input.guards), coordinatorValuesFor(input)),
+});
+
+const workerContextFor = (input: BlockInput): BlockTemplate => ({
+  name: blockNames.workerContext,
+  version: 1,
+  target: 'workerFile',
+  body: fillTemplate(linesFor(WORKER_CONTEXT_PARTS, input.guards), workerValuesFor(input)),
 });
 
 const NO_SETUP: SetupTexts = { coordinator: null, worker: null };
@@ -50,35 +65,30 @@ const setupBlock = (name: string, target: BlockTemplate['target'], text: string 
   text === null ? [] : [{ name, version: 1, target, body: text }];
 
 /**
- * The managed blocks of a node on this layer: its role block, the safety block, the work rules block on layer 1 only, and,
- * on layer 1 and above, the worker block. A worker has no home, so the node that holds the workers has the instructions
- * that the workers follow. A node on layer 2 or above can hold workers and child nodes at the same time. A layer with no
- * role template has the safety block and the worker block. After the core blocks come the blocks of the setup texts: the
- * coordinator text goes into the coordinator file, and the worker text goes into the worker file of a node that has one.
- * The text of the blocks follows `input`.
+ * Each node has safety and context blocks. The role block follows the layer, and only layer 1 has work rules.
+ * If the recipe gives the node a worker block, put the worker context block after it.
+ * The setup blocks follow the core blocks in their files.
  */
 export const blockTemplatesFor = (input: BlockInput): readonly BlockTemplate[] => {
   const role = input.recipe.roles.templateFor(input);
   const workRules = input.layer === COORDINATOR_LAYER ? workRulesFor(input) : null;
-  const worker =
-    input.layer >= COORDINATOR_LAYER
-      ? input.recipe.roles.templateFor({ ...input, layer: WORKER_LAYER, holderLayer: input.layer })
-      : null;
-  const core = [role, safetyFor(input), workRules, worker].filter(
+  const workerInput = { ...input, layer: WORKER_LAYER, holderLayer: input.layer };
+  const worker = input.layer >= COORDINATOR_LAYER ? input.recipe.roles.templateFor(workerInput) : null;
+  const core = [role, safetyFor(input), workRules, contextFor(input), worker].filter(
     (template): template is BlockTemplate => template !== null,
   );
   const hasWorkerFile = core.some((template) => template.target === 'workerFile');
   return [
     ...core,
+    ...(hasWorkerFile ? [workerContextFor(workerInput)] : []),
     ...setupBlock(blockNames.setup, 'claudeFile', input.setup.coordinator),
     ...(hasWorkerFile ? setupBlock(blockNames.setupWorker, 'workerFile', input.setup.worker) : []),
   ];
 };
 
 /**
- * The blocks of the worker file of a node, as this package renders them for the config and the worker setup text: the
- * worker block, then the setup worker block when the text is not absent. No text of the worker file follows the approval
- * modes, so the function applies the modes of the owner and a caller reads no mode.
+ * Render the worker rules and context rules for the node. Add the worker setup block when its text is present.
+ * The worker file does not use approval modes, so use the owner modes.
  */
 export const workerFileTemplatesFor = (
   config: FactoryConfig,

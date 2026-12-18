@@ -42,12 +42,13 @@ export type RoleRead =
 const refused = (fault: RoleFault): CliResult<RoleRead> => ok({ kind: 'refused', fault });
 
 /**
- * The role text of these templates: the source line, the worker body and, when it is present, the setup worker body, with
- * `roleText.joiner` between them. The order is fixed, whatever the order of the templates.
+ * Join the source line, worker rules, context rules and any worker setup text, in that order.
+ * The order of the templates does not change the result.
  */
 export const composeRoleText = (templates: readonly BlockTemplate[]): string => {
   const bodyOf = (name: string): string | undefined => templates.find((template) => template.name === name)?.body;
-  const bodies = [bodyOf(blockNames.worker), bodyOf(blockNames.setupWorker)].filter((body): body is string => body !== undefined);
+  const bodies = [bodyOf(blockNames.worker), bodyOf(blockNames.workerContext), bodyOf(blockNames.setupWorker)]
+    .filter((body): body is string => body !== undefined);
   return [roleText.sourceLine, ...bodies].join(roleText.joiner);
 };
 
