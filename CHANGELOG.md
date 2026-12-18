@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Add `factory doctor --tree` to check a node and its registered child nodes on this machine.
+- Add `factory upgrade --tree` to upgrade those nodes in order. The text shows Claude settings changes and lists the writes that stay after a settings error. Run `factory upgrade --tree --dry-run` first from a terminal outside a factory session.
+- Show the node id and layer at the start of the coordinator and worker status line.
+
+### Fixed
+
 - `factory init` and `factory start` offer one folder question, so later sessions need no repeat answer. For a received factory, the first `start` offers the question after its checks. The short session runs your SessionStart hooks and MCP servers once. (#61)
 
 ## [0.2.0] - 2026-12-17

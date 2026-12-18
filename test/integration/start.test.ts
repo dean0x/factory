@@ -699,7 +699,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
       env: { FACTORY_HOME: box.node, FACTORY_SESSION: 'demo' },
       input: JSON.stringify(STATUS_PAYLOAD),
     });
-    expect(printed).toEqual({ code: 0, stdout: 'owner-line\n', stderr: '' });
+    expect(printed).toEqual({ code: 0, stdout: 'demo layer 1  owner-line\n', stderr: '' });
   });
 
   it('stops with exit 4 for a status line that the program did not write, names the key that keeps it, and changes nothing', async () => {

@@ -4,7 +4,7 @@ import { loadConfig } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { describeIssues } from '../core/zod.js';
-import { hookNames, statuslineTextOf } from '../names.js';
+import { hookNames, statuslinePrefixOf, statuslineTextOf } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { parseJsonText } from '../state/load.js';
 import { parsePercent, writeLastSeen } from '../workers/last-seen.js';
@@ -13,10 +13,9 @@ import { hasFactoryHome, sessionIdentityOf, type SessionIdentity } from './hook.
 /**
  * The status line wrapper (design 4.6): Claude Code runs `<program> hook statusline` and passes the status line input as
  * JSON on stdin. The wrapper records the context percent in the last-seen line of the session, then shows the status line:
- * the output of the command that the owner names in `session.statusline`, unchanged, or the short line `context N%`. It reads
- * the session id and the context window fields and no other: the schema has no field for the path of the transcript, so that
- * path is dropped unread and nothing opens the file. Every fault leaves the line on the screen, and the caller turns every
- * result into exit 0.
+ * the output of the command in `session.statusline` or the short line `context N%`. A checked config supplies the node id
+ * and layer at the start of the first line. The wrapper reads only the session id and context window fields from stdin.
+ * The schema drops the transcript path without opening the file. The caller turns every result into exit 0.
  */
 
 const keys = hookNames.statuslineKeys;
@@ -87,10 +86,17 @@ const record = async (deps: Deps, session: SessionIdentity, sessionId: string | 
   return written.ok ? ok(undefined) : written;
 };
 
-/** The command of the owner (`session.statusline`), or null when the config names none. */
-const ownerCommandOf = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<string | null>> => {
+interface SessionConfig {
+  readonly command: string | null;
+  readonly id: string;
+  readonly layer: number;
+}
+
+const sessionConfigOf = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<SessionConfig>> => {
   const config = await loadConfig(deps, home, registry);
-  return config.ok ? ok(config.value.core.session.statusline) : config;
+  if (!config.ok) return config;
+  const { node, session } = config.value.core;
+  return ok({ command: session.statusline, id: node.id, layer: node.layer });
 };
 
 /**
@@ -114,9 +120,9 @@ const ownerOutputOf = async (deps: Deps, command: string, stdin: string, stop: A
 /**
  * Show the status line and record the context percent. The percent is written only for a session that passes the guards of
  * the hook: a factory folder in the environment that passes the registration check, a session marker that is the id of the
- * node, and a session id in the input that is a UUID. Only such a session reads the config and runs the command of the
- * owner. A failed write, a failed command and an input with no percent never change the exit code: the text is the output
- * of the command, else `context N%`, else `context ?%` when no percent is known.
+ * node or a registered worker, and a session id in the input that is a UUID. The config supplies the prefix and the
+ * command only if the factory folder and session marker pass their checks. The text after the prefix is the command
+ * output or `context N%`. With no known percent and no command output, it is `context ?%`.
  *
  * While it runs, the signals of `hookNames.stopSignals` stop the command group of the owner, so that no command stays
  * behind when Claude Code ends the wrapper. The wrapper then ends as usual, with the fallback line. Its handlers are
@@ -153,8 +159,10 @@ const showStatusline = async (deps: Deps, registry: RecipeRegistry, stop: AbortS
     session === null || percent === null ? ok(undefined) : await record(deps, session, input?.[sessionKey], percent);
   keep(recorded, undefined);
 
-  const command = session === null ? null : keep(await ownerCommandOf(deps, session.home, registry), null);
+  const config = session === null ? null : keep(await sessionConfigOf(deps, session.home, registry), null);
+  const command = config?.command ?? null;
   const output = command === null ? null : keep(await ownerOutputOf(deps, command, stdin, stop), null);
+  const text = output ?? statuslineTextOf(percent);
 
-  return { text: output ?? statuslineTextOf(percent), note: notes[0] ?? null };
+  return { text: config === null ? text : `${statuslinePrefixOf(config.id, config.layer)}  ${text}`, note: notes[0] ?? null };
 };

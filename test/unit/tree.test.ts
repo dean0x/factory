@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 import type { ChildReportRead } from '../../src/comms/report-read.js';
 import type { NodeReport } from '../../src/comms/report-schema.js';
 import type { Transport } from '../../src/comms/transport.js';
-import { childReasons, layers, reportLimits, reportWords, schemaIds, treeLimits, treeWords } from '../../src/names.js';
-import { walkTree, type TreeEntry, type TreeRow, type TreeWalk } from '../../src/report/tree.js';
+import { err, ok } from '../../src/core/result.js';
+import { childReasons, layers, reportLimits, reportWords, schemaIds, treeLimits, treeReasons, treeWords } from '../../src/names.js';
+import { walkActionTree, walkTree, type ActionTreeRequest, type TreeEntry, type TreeRow, type TreeWalk } from '../../src/report/tree.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { fileTransport } from '../helpers/package-registry.js';
@@ -139,6 +140,106 @@ const rowAt = (walk: TreeWalk, at: number): TreeRow => {
   if (row === undefined) throw new Error(`the walk has no row ${at}`);
   return row;
 };
+
+interface ActionEntry {
+  readonly id: string;
+  readonly home: string;
+  readonly children?: readonly ActionEntry[];
+}
+
+interface ActionRow {
+  readonly id: string;
+  readonly depth: number;
+  readonly exitCode: number;
+  readonly reason: string | null;
+}
+
+const actionEntry = (id: string, children: readonly ActionEntry[] = []): ActionEntry => ({ id, home: pathOf(id), children });
+
+const actionOf = (deps: FakeDeps, root: ActionEntry, onRow?: (row: ActionRow) => void) => {
+  const request: ActionTreeRequest<ActionEntry, ActionEntry, ActionRow> = {
+    root,
+    targetOf: async ({ entry, depth }) => {
+      const real = await deps.fs.realpath(entry.home);
+      return real.ok ? ok({ ...entry, home: real.value }) : err({ id: entry.id, depth, exitCode: 4, reason: treeReasons.realpathFailed });
+    },
+    visit: async ({ entry, depth }, _target, emit) => {
+      emit({ id: entry.id, depth, exitCode: 0, reason: null });
+      return entry.children ?? [];
+    },
+    blockedRow: ({ entry, depth }, block) => ({ id: entry.id, depth, ...block }),
+    ...(onRow === undefined ? {} : { onRow }),
+  };
+  return walkActionTree(deps, request);
+};
+
+describe('action tree walk', () => {
+  it('visits the root first and walks each child list in depth-first order', async () => {
+    const deps = worldOf([nodeOf('a'), nodeOf('b'), nodeOf('c')]).deps;
+    const walk = await actionOf(deps, actionEntry(OWN_ID, [actionEntry('a', [actionEntry('c')]), actionEntry('b')]));
+    expect(walk.rows.map(({ id, depth }) => `${depth} ${id}`)).toEqual(['0 root', '1 a', '2 c', '1 b']);
+  });
+
+  it('refuses an unresolved target without a raw key and continues with a sibling', async () => {
+    const deps = worldOf([nodeOf('a'), nodeOf('b'), nodeOf('c')]).deps;
+    const root = actionEntry(OWN_ID, [{ ...actionEntry('a', [actionEntry('c')]), home: pathOf('missing') }, actionEntry('b')]);
+    const walk = await actionOf(deps, root);
+    expect(walk.rows).toEqual([
+      { id: OWN_ID, depth: 0, exitCode: 0, reason: null },
+      { id: 'a', depth: 1, exitCode: 4, reason: treeReasons.realpathFailed },
+      { id: 'b', depth: 1, exitCode: 0, reason: null },
+    ]);
+  });
+
+  it.each([['darwin', 4, treeReasons.cycle], ['linux', 0, null]] as const)(
+    'uses the path case rule on %s after the target resolves',
+    async (os, exitCode, reason) => {
+      const deps = createFakeDeps({ os, links: { [pathOf('alias')]: pathOf('a') } });
+      for (const name of [OWN_ID, 'A', 'a', 'alias']) deps.seedDir(pathOf(name));
+      const reads: string[] = [];
+      const watched = withFsWatch(deps, (method, path) => void reads.push(`${method} ${path}`));
+      const walk = await actionOf(watched, actionEntry(OWN_ID, [actionEntry('A'), actionEntry('alias')]));
+      expect(walk.rows.at(-1)).toMatchObject({ id: 'alias', exitCode, reason });
+      expect(reads).toEqual([OWN_ID, 'A', 'alias'].map((name) => `realpath ${pathOf(name)}`));
+    },
+  );
+
+  it('refuses a second folder with the same id', async () => {
+    const deps = worldOf([nodeOf('a'), nodeOf('b')]).deps;
+    const duplicate = { ...actionEntry('b', [actionEntry('below')]), id: 'a' };
+    const walk = await actionOf(deps, actionEntry(OWN_ID, [actionEntry('a'), duplicate]));
+    expect(walk.rows.map(({ exitCode, reason }) => [exitCode, reason])).toEqual([[0, null], [0, null], [4, treeReasons.duplicateId]]);
+  });
+
+  it('marks a subtree below the depth cap with exit 1', async () => {
+    const names = Array.from({ length: treeLimits.maxDepth + 1 }, (_, at) => `d${at + 1}`);
+    const deps = worldOf(names.map((name) => nodeOf(name))).deps;
+    const root = names.reduceRight<readonly ActionEntry[]>((children, name) => [actionEntry(name, children)], []);
+    const walk = await actionOf(deps, actionEntry(OWN_ID, root));
+    expect(walk.rows.filter((row) => row.exitCode === 0).map((row) => row.id)).toEqual([OWN_ID, ...names.slice(0, -1)]);
+    expect(walk.rows.at(-1)).toMatchObject({ depth: treeLimits.maxDepth, exitCode: 1, reason: treeReasons.depthCap });
+  });
+
+  it('counts the action on the root in the node cap', async () => {
+    const deps = createFakeDeps();
+    const nodes = Array.from({ length: treeLimits.maxNodes }, (_, at) => actionEntry(`n${at}`));
+    for (const target of nodes) deps.seedDir(target.home);
+    deps.seedDir(HOME);
+    const walk = await actionOf(deps, actionEntry(OWN_ID, nodes));
+    expect(walk.rows.filter((row) => row.exitCode === 0)).toHaveLength(treeLimits.maxNodes);
+    expect(walk.rows.at(-1)).toMatchObject({ exitCode: 1, reason: treeReasons.nodeCap });
+  });
+
+  it('reports a step cap even when the output cap leaves that row out', async () => {
+    const deps = worldOf([nodeOf('a')]).deps;
+    const children = Array<ActionEntry>(treeLimits.maxNodes * reportLimits.maxChildren + 1).fill(actionEntry('a'));
+    let last: ActionRow | undefined;
+    const walk = await actionOf(deps, actionEntry(OWN_ID, children), (row) => { last = row; });
+    expect(last).toMatchObject({ exitCode: 1, reason: treeReasons.stepCap });
+    expect(walk.rows).toHaveLength(treeLimits.maxLines);
+    expect(walk.omitted).toBe(children.length + 1 - treeLimits.maxLines);
+  });
+});
 
 describe('tree walk: the entries of the lists', () => {
   it('gives no row for a node with no child, and reads nothing', async () => {

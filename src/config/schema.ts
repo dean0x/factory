@@ -67,7 +67,7 @@ export const nodeSchema = z.strictObject({
   [keys.node.layer]: z.number().int().min(COORDINATOR_LAYER).max(MAX_LAYER),
 });
 
-const ownerSchema = z.strictObject({
+export const ownerSchema = z.strictObject({
   [keys.owner.display]: z.string().min(1).max(80),
   [keys.owner.github]: githubLogin.optional(),
   [keys.owner.prefix]: z

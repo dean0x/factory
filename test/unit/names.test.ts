@@ -85,8 +85,13 @@ import {
   sessionNames,
   setupAcceptance,
   stateKeys,
+  statuslinePrefixOf,
   templateValues,
   terms,
+  actionTreeKeys,
+  actionTreeStates,
+  reportLimits,
+  treeReasons,
   tmuxNames,
   trackedFiles,
   typing,
@@ -338,6 +343,39 @@ describe('the names of the usage panel', () => {
 
   it('keeps the one-line width of the usage panel at or below 100', () => {
     expect(usageNames.oneLineWidth).toBeLessThanOrEqual(100);
+  });
+});
+
+describe('the names of tree checks', () => {
+  it('names the flag and versioned documents', () => {
+    expect(flags.tree).toBe('tree');
+    expect(schemaIds.doctorTree).toBe('factory.doctor-tree/v1');
+    expect(schemaIds.upgradeTree).toBe('factory.upgrade-tree/v1');
+  });
+
+  it('names the fields of the tree document and its rows', () => {
+    expect(actionTreeKeys.doc).toEqual({
+      schema: 'schema', home: 'home', ok: 'ok', summary: 'summary', machine: 'machine', nodes: 'nodes', omitted: 'omitted',
+    });
+    expect(actionTreeKeys.node).toEqual({
+      id: 'id', layer: 'layer', home: 'home', depth: 'depth', state: 'state', exitCode: 'exitCode', reason: 'reason', result: 'result',
+    });
+  });
+
+  it('names the states of the rows', () => {
+    expect(Object.values(actionTreeStates)).toEqual(['ok', 'warn', 'fail', 'refused', 'not reached', 'changed', 'unchanged']);
+  });
+
+  it('uses fixed one-line reasons within the report text cap', () => {
+    expect(treeReasons.unregistered).toBe('The node has no entry in the factory list. Run "factory upgrade --home <path>" in a terminal window.');
+    for (const reason of Object.values(treeReasons)) {
+      expect(reason).toMatch(/^[ -~]+$/);
+      expect(reason.length).toBeLessThanOrEqual(reportLimits.maxTextChars);
+    }
+  });
+
+  it('gives the node id and layer of the status line', () => {
+    expect(statuslinePrefixOf('alpha', 2)).toBe('alpha layer 2');
   });
 });
 

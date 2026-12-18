@@ -1,4 +1,4 @@
-import { commandLines, commands, flags, flagText, guardIds, places, requestWords, roles } from '../names.js';
+import { commandLines, commands, flags, flagText, guardIds, places, requestWords, roles, treeGuardLabels } from '../names.js';
 import { alwaysOnRow, at, codeRow, textRow } from './build.js';
 import { contentGuardRows } from './content-rows.js';
 import { sessionGuardRows } from './session-rows.js';
@@ -803,6 +803,22 @@ const folderTrustRows: readonly GuardRow[] = [
     harm: false,
     sites: at('src/commands/init-home.ts', 'checkHomeOutsideRoots'),
   }),
+  alwaysOnRow({
+    id: 'tree-target-trust',
+    guard: guardIds.folderTrust,
+    name: treeGuardLabels.targetTrust,
+    applies: `${commands.doctor} and ${commands.upgrade} with ${flagText(flags.tree)}`,
+    harm: true,
+    sites: at('src/comms/tree-target.ts', 'trustTreeTarget'),
+  }),
+  alwaysOnRow({
+    id: 'tree-lister-agreement',
+    guard: guardIds.folderTrust,
+    name: treeGuardLabels.listerAgreement,
+    applies: `${commands.doctor} and ${commands.upgrade} with ${flagText(flags.tree)}`,
+    harm: true,
+    sites: at('src/comms/tree-target.ts', 'agreeWithLister'),
+  }),
   codeRow({
     id: 'root-listed',
     guard: guardIds.folderTrust,
@@ -1065,6 +1081,14 @@ export const coreGuardRows: readonly GuardRow[] = [
   ...gitSafetyRows,
   ...hookRuntimeRows,
   ...launchCommandRows,
+  alwaysOnRow({
+    id: 'tree-upgrade-outside-session',
+    guard: guardIds.sessionChecks,
+    name: treeGuardLabels.upgradeOutsideSession,
+    applies: `${commands.upgrade} ${flagText(flags.tree)}`,
+    harm: true,
+    sites: at('src/comms/tree-target.ts', 'requireTreeOutsideSession'),
+  }),
   ...sessionGuardRows,
   ...contentGuardRows,
 ];

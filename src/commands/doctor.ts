@@ -13,20 +13,21 @@ import {
 import { exitCodeOf, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { probeChildren } from '../comms/children.js';
-import { fileTransport } from '../comms/transport.js';
+import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
+import { agreeWithLister, trustTreeTarget } from '../comms/tree-target.js';
 import { inspectConfig, localFileAccess, readNodeIdentity, wideModeNote } from '../config/load.js';
 import { folderKey } from '../config/primitives.js';
-import { CONFIG_SCHEMA_VERSION, fixedGuardKeyWarnings, type FactoryConfig } from '../config/schema.js';
+import { CONFIG_SCHEMA_VERSION, fixedGuardKeyWarnings, type FactoryConfig, type LinkConfig } from '../config/schema.js';
 import { withGuards, type Deps } from '../core/deps.js';
 import { GIT_ENTRY, gitVersionProblem, hasCommit, hasIdentity, isWorkTreeRoot } from '../core/git.js';
 import { guardStorePathOf, type GuardReadState } from '../core/guard-records.js';
-import { guardReadOf } from '../core/guard-source.js';
-import { locateHomeFolder } from '../core/home.js';
+import { guardReadOf, guardSourceFor } from '../core/guard-source.js';
+import { locateHomeFolder, type LocateOptions } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
-import { folderKeyOf } from '../core/paths.js';
+import { comparable, folderKeyOf } from '../core/paths.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../core/instruction-files.js';
 import { effectiveModes } from '../core/owner-record.js';
-import { ok } from '../core/result.js';
+import { err, ok, type Result } from '../core/result.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
 import {
   agentVersionOf,
@@ -46,7 +47,9 @@ import { guardsFor } from '../guards/registry.js';
 import {
   blockNames,
   boardWarnPercent,
+  actionTreeStates,
   checkIds,
+  doctorMachineCheckIds,
   commandText,
   commands,
   commandLines,
@@ -77,10 +80,11 @@ import {
   setupBlockNames,
   setupFileOf,
   shareListLabel,
+  treeReasons,
   values,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { checkProxyHealth, isLoopbackProxy } from '../safety/proxy.js';
+import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import { findTokenPaths } from '../safety/secrets.js';
 import { locateShareList } from '../state/files.js';
 import { guardWarning } from '../state/guard.js';
@@ -96,6 +100,7 @@ import { readHookSettings, startOverCommands, type HookSettingsRead } from '../w
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
 import { hasRootFailure, rootCheckResults, scanRoot } from './root-content.js';
+import { registrationFault, runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
 export type CheckLevel = 'ok' | 'warn' | 'fail';
 
@@ -108,6 +113,7 @@ export interface CheckResult {
 
 export interface DoctorOptions {
   readonly home: string | undefined;
+  readonly tree?: boolean;
 }
 
 const MIN_NODE_MAJOR = 22;
@@ -291,7 +297,9 @@ export const checkIndex = async (deps: Deps): Promise<CheckResult> => {
  * give their sessions the same names, and the tmux session of one node stops the start of the other. It is a warning, because
  * the start already stops the second node.
  */
-export const checkNodeId = async (deps: Deps, home: string, state: DocState<FactoryConfig>): Promise<CheckResult> => {
+export const checkNodeId = async (
+  deps: Deps, home: string, state: DocState<FactoryConfig>, checkedRealHome = false,
+): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.nodeId, `${files.config} is not valid`);
   const id = state.value.core.node.id;
   const path = await indexPathOf(deps);
@@ -299,10 +307,14 @@ export const checkNodeId = async (deps: Deps, home: string, state: DocState<Fact
   if (path.value === null) return check(checkIds.nodeId, 'ok', `no ${places.list} is used, so no other ${roles.node} id is known`);
   const entries = await readHomeIndex(deps, path.value);
   if (!entries.ok) return notChecked(checkIds.nodeId, `${path.value} cannot be read`);
-  const ownKey = await folderKeyOf(deps, home);
-  const gone = await goneHomes(deps, entries.value);
+  const ownKey = checkedRealHome ? comparable(deps, home) : await folderKeyOf(deps, home);
+  // Only a different entry with the same id can conflict. Do not repeat the machine scan for each node.
+  const candidates = checkedRealHome
+    ? entries.value.filter((entry) => entry[homeIndex.keys.id] === id && entry[homeIndex.keys.home] !== home)
+    : entries.value;
+  const gone = await goneHomes(deps, candidates);
   const others: string[] = [];
-  for (const entry of entries.value) {
+  for (const entry of candidates) {
     const other = entry[homeIndex.keys.home];
     if (entry[homeIndex.keys.id] !== id || gone.includes(other) || others.includes(other)) continue;
     // An entry for this folder by another path, a link or another case on macOS, is this node.
@@ -364,18 +376,18 @@ const plural = (count: number, one: string, many: string): string => (count === 
  * than the one below this node is a failure, because the config is wrong. A child that shows another id than the config
  * lists is a failure too. So is a child with the id of a worker: workers and children share one id space.
  */
-export const checkChildren = async (
-  deps: Deps,
-  home: string,
-  state: DocState<FactoryConfig>,
-  registry: RecipeRegistry,
+export const checkChildren = (deps: Deps, home: string, state: DocState<FactoryConfig>, registry: RecipeRegistry): Promise<CheckResult> =>
+  checkChildLinks(deps, home, state, fileTransport(deps, registry).ping);
+
+const checkChildLinks = async (
+  deps: Deps, home: string, state: DocState<FactoryConfig>, ping: Transport['ping'],
 ): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.children, `${files.config} is not valid`);
   const { children, node } = state.value.core;
   if (children.length === 0) return check(checkIds.children, 'ok', 'no child is configured');
 
   const needed = node.layer - 1;
-  const rows = await probeChildren(fileTransport(deps, registry), children);
+  const rows = await probeChildren({ ping }, children);
   const wrong = rows.flatMap((row) =>
     row.status === 'ok' && row.layer !== needed
       ? [`wrong layer: ${row.id} is on layer ${row.layer}, but layer ${needed} is needed`]
@@ -711,6 +723,7 @@ export const checkProxies = async (
   deps: Deps,
   state: DocState<FactoryConfig>,
   guards: GuardValues = allOn,
+  healthOf: typeof checkProxyHealth = checkProxyHealth,
 ): Promise<readonly CheckResult[]> => {
   if (state.kind !== 'valid') return [notChecked(checkIds.proxy, `${files.config} is not valid`)];
   const { core } = state.value;
@@ -722,7 +735,7 @@ export const checkProxies = async (
   return Promise.all(
     used.map(async (proxy): Promise<CheckResult> => {
       const id = `${checkIds.proxy}:${proxy.id}`;
-      const health = await checkProxyHealth(deps, proxy);
+      const health = await healthOf(deps, proxy);
       const remote = !isLoopbackProxy(proxy.base_url);
       if (health.up) {
         return remote
@@ -781,7 +794,10 @@ export const checkTools = async (deps: Deps): Promise<CheckResult> => {
  */
 export const checkAgentVersion = async (deps: Deps, state: DocState<FactoryConfig>): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.agentVersion, `${files.config} is not valid`);
-  const agent = state.value.core.session.agent;
+  return checkAgentProgram(deps, state.value.core.session.agent);
+};
+
+const checkAgentProgram = async (deps: Deps, agent: string): Promise<CheckResult> => {
   if (!(await onPath(deps, agent))) return notChecked(checkIds.agentVersion, `${agent} is missing`);
   const version = await agentVersionOf(deps, agent);
   if (version === null) return check(checkIds.agentVersion, 'warn', `cannot read the version of ${agent}`);
@@ -996,8 +1012,77 @@ interface CheckRun {
 const skippedProxyCheck = (): CheckResult =>
   notChecked(checkIds.proxy, `a check of the ${places.folder} failed, so no health check went to a proxy`);
 
-const runChecks = async (base: Deps, home: string, registry: RecipeRegistry): Promise<CheckRun> => {
-  const config = await inspectConfig(base, home, registry);
+type ProxyTarget = Parameters<typeof checkProxyHealth>[1];
+const healthKey = (proxy: ProxyTarget): string => {
+  const url = parseProxyUrl(proxy.base_url);
+  return url.ok ? healthUrl(url.value, proxy.health) : proxy.id;
+};
+const levelRank: Readonly<Record<CheckLevel, number>> = { ok: 0, warn: 1, fail: 2 };
+
+/** Keep the probe separate from its policy. A proxy id and its policy can differ from one node to another. */
+const machineChecks = (deps: Deps) => {
+  let index: Promise<CheckResult> | undefined;
+  let tools: Promise<CheckResult> | undefined;
+  const indexOf = () => (index ??= checkIndex(deps));
+  const toolsOf = () => (tools ??= checkTools(deps));
+  const proxyEnv = checkProxyEnv(deps);
+  const agents = new Map<string, Promise<CheckResult>>();
+  const health = new Map<string, ReturnType<typeof checkProxyHealth>>();
+  const proxies = new Map<string, CheckResult>();
+  let noProxy: CheckResult | undefined;
+  return {
+    index: indexOf,
+    tools: toolsOf,
+    proxyEnv,
+    agent: (config: DocState<FactoryConfig>) => {
+      if (config.kind !== 'valid') return checkAgentVersion(deps, config);
+      const name = config.value.core.session.agent;
+      const prior = agents.get(name);
+      if (prior !== undefined) return prior;
+      const pending = checkAgentProgram(deps, name);
+      agents.set(name, pending);
+      return pending;
+    },
+    health: async (_nodeDeps: Deps, proxy: ProxyTarget) => {
+      const key = healthKey(proxy);
+      let pending = health.get(key);
+      if (pending === undefined) {
+        pending = checkProxyHealth(deps, proxy);
+        health.set(key, pending);
+      }
+      const answer = await pending;
+      const url = parseProxyUrl(proxy.base_url);
+      return { ...answer, label: url.ok ? proxyLabel(proxy.id, url.value) : proxy.id };
+    },
+    recordProxies: ({ core }: FactoryConfig, checks: readonly CheckResult[]) => {
+      const used = new Map(core.proxies.map((proxy) => [`${checkIds.proxy}:${proxy.id}`, proxy]));
+      for (const result of checks) {
+        if (result.id === checkIds.proxy) {
+          if (noProxy === undefined || levelRank[noProxy.level] < levelRank[result.level]) noProxy = result;
+          continue;
+        }
+        const proxy = used.get(result.id);
+        if (proxy === undefined) continue;
+        const key = healthKey(proxy);
+        const prior = proxies.get(key);
+        if (prior === undefined || levelRank[prior.level] < levelRank[result.level]) proxies.set(key, result);
+      }
+    },
+    report: async (): Promise<readonly CheckResult[]> => {
+      const [indexCheck, toolsCheck, agentChecks] = await Promise.all([indexOf(), toolsOf(), Promise.all(agents.values())]);
+      const proxyChecks = proxies.size === 0 && noProxy !== undefined ? [noProxy] : proxies.values();
+      return [indexCheck, proxyEnv, ...proxyChecks, toolsCheck, ...agentChecks];
+    },
+  };
+};
+
+type MachineChecks = ReturnType<typeof machineChecks>;
+
+const runChecks = async (
+  base: Deps, home: string, registry: RecipeRegistry, config: DocState<FactoryConfig>,
+  tree?: { readonly machine: MachineChecks; readonly ping: Transport['ping'] },
+): Promise<CheckRun> => {
+  const machine = tree?.machine;
   const read = config.kind === 'valid' ? await guardReadOf(base, home, config.value, 'always') : null;
   const guards = read?.state ?? null;
   // Every check acts on the guard values that the report shows: one read gives both. A config that does not load keeps every guard on.
@@ -1027,17 +1112,17 @@ const runChecks = async (base: Deps, home: string, registry: RecipeRegistry): Pr
   ] = await Promise.all([
     checkRoot(deps, home),
     checkTempFolders(deps, home),
-    checkIndex(deps),
-    checkNodeId(deps, home, config),
+    machine?.index() ?? checkIndex(deps),
+    checkNodeId(deps, home, config, tree !== undefined),
     checkNodeBlocks(deps, home, config, guards?.values),
     checkSetupText(deps, home),
     checkRoleDelivery(deps, home, config, guards?.values),
     checkIdleCompaction(deps, home, config),
-    checkChildren(deps, home, config, registry),
+    checkChildLinks(deps, home, config, tree?.ping ?? fileTransport(deps, registry).ping),
     checkInstructionFiles(deps, home),
-    hasRootFailure(rootScan) ? Promise.resolve([skippedProxyCheck()]) : checkProxies(deps, config, guards?.values),
-    checkTools(deps),
-    checkAgentVersion(deps, config),
+    hasRootFailure(rootScan) ? Promise.resolve([skippedProxyCheck()]) : checkProxies(deps, config, guards?.values, machine?.health),
+    machine?.tools() ?? checkTools(deps),
+    machine?.agent(config) ?? checkAgentVersion(deps, config),
     checkStateRepo(deps, home),
     checkStateGuard(deps, home),
     checkBoardSize(deps, home),
@@ -1065,7 +1150,7 @@ const runChecks = async (base: Deps, home: string, registry: RecipeRegistry): Pr
     checkSecrets(config, guards?.values),
     ...rootCheckResults(rootScan),
     instructionFileCheck,
-    checkProxyEnv(deps),
+    machine?.proxyEnv ?? checkProxyEnv(deps),
     ...proxies,
     tools,
     agentVersion,
@@ -1086,22 +1171,122 @@ const runChecks = async (base: Deps, home: string, registry: RecipeRegistry): Pr
 const count = (results: readonly CheckResult[], level: CheckLevel): number =>
   results.filter((result) => result.level === level).length;
 
+const doctorJson = (home: string, checks: readonly CheckResult[]) => {
+  const summary = { ok: count(checks, 'ok'), warn: count(checks, 'warn'), fail: count(checks, 'fail') };
+  return { schema: schemaIds.doctor, home, ok: summary.fail === 0, summary, checks };
+};
+
+const findDoctorHome = (deps: Deps, home: string | undefined, registry: RecipeRegistry, options: LocateOptions) =>
+  locateHomeFolder(deps, home, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry), commands.doctor, options);
+
+const isProxyCheck = ({ id }: CheckResult): boolean => id === checkIds.proxy || id.startsWith(`${checkIds.proxy}:`);
+const CHILD_LOCATION = { tree: true, checkedRealHome: true } as const;
+
+/** Run the checks of a registered node with its own guard read and the machine probes of this run. */
+const doctorNode = async (
+  base: Deps, target: TreeTarget, registry: RecipeRegistry, machine: MachineChecks,
+  config: Extract<DocState<FactoryConfig>, { kind: 'valid' }>, ping: Transport['ping'],
+): Promise<TreeNodeResult<ReturnType<typeof doctorJson>>> => {
+  const { home } = target;
+  const deps = withGuards(base, guardSourceFor(base, home, registry, commands.doctor, CHILD_LOCATION));
+  const { results } = await runChecks(deps, home, registry, config, { machine, ping });
+  const proxyChecks = results.filter(isProxyCheck);
+  machine.recordProxies(config.value, proxyChecks);
+  const result = doctorJson(home, results.filter((check) => !isProxyCheck(check) && !doctorMachineCheckIds.has(check.id)));
+  const checks = [...result.checks, ...proxyChecks];
+  let state: 'ok' | 'warn' | 'fail' = actionTreeStates.ok;
+  if (checks.some((check) => check.level === 'warn')) state = actionTreeStates.warn;
+  if (checks.some((check) => check.level === 'fail')) state = actionTreeStates.fail;
+  const { summary } = result;
+  // A child check can fail because of the child. Let the walk give that child its own row.
+  const ownFailure = checks.some((check) => check.id !== checkIds.children && check.level === 'fail');
+  const { node, children } = config.value.core;
+  return {
+    node,
+    children: ownFailure && children.length > 0 ? null : children,
+    state,
+    exitCode: state === actionTreeStates.fail ? exitCodeOf.failure : 0,
+    result,
+    counts: `${summary.ok} ok, ${summary.warn} warn, ${summary.fail} fail`,
+    lines: result.checks.flatMap(({ id, level, text }) => level === 'ok' ? [] : [{ level, text: `${id}  ${text}` }]),
+  };
+};
+
+/** The child probe and the walk share one path resolution for each link. */
+const treeProbes = (deps: Deps, rootHome: string, registry: RecipeRegistry) => {
+  const targets = new WeakMap<LinkConfig, Promise<Result<string, TreeFault>>>();
+  const trust = (link: LinkConfig): Promise<Result<string, TreeFault>> => {
+    const prior = targets.get(link);
+    if (prior !== undefined) return prior;
+    const pending = trustTreeTarget(deps, link, rootHome)
+      .catch(() => err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure }));
+    targets.set(link, pending);
+    return pending;
+  };
+  const pingFor = (children: readonly LinkConfig[]): Transport['ping'] => {
+    const links = new Map(children.map((link) => [link.address, link]));
+    return async (address) => {
+      const link = links.get(address);
+      if (link === undefined) return { kind: 'unknown', reason: treeReasons.addressInvalid };
+      const trusted = await trust(link);
+      if (!trusted.ok) return { kind: 'unknown', reason: trusted.error.reason };
+      try {
+        const answer = await pingFileHome(deps, trusted.value, registry);
+        return answer.kind === 'known' ? answer : { kind: 'unknown', reason: treeReasons.configInvalid };
+      } catch {
+        return { kind: 'unknown', reason: treeReasons.unexpectedFailure };
+      }
+    };
+  };
+  return { trust, pingFor };
+};
+
+const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
+  const deps = withoutTreePrompt(base);
+  const rootConfig = await inspectConfig(deps, rootHome, registry).catch(() => null);
+  const rootCore = rootConfig?.kind === 'valid' ? rootConfig.value.core : null;
+  const machine = machineChecks(deps);
+  const { trust, pingFor } = treeProbes(deps, rootHome, registry);
+  return ok(await runActionTree(deps, {
+    schema: schemaIds.doctorTree,
+    root: { home: rootHome, node: rootCore?.node ?? null },
+    trust,
+    machine: machine.report,
+    run: async (target) => {
+      const { home: targetHome, lister } = target;
+      let config = rootConfig;
+      if (lister !== null) {
+        const located = await findDoctorHome(deps, targetHome, registry, CHILD_LOCATION);
+        if (!located.ok) return err(registrationFault(located.error));
+        config = await inspectConfig(deps, targetHome, registry);
+      }
+      if (config === null) return err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure });
+      if (config.kind !== 'valid') return err(treeConfigFault(config));
+      if (lister !== null && rootCore !== null) {
+        const agreement = await agreeWithLister(deps, config.value.core, lister, rootCore);
+        if (!agreement.ok) return agreement;
+      }
+      return ok(await doctorNode(deps, target, registry, machine, config, pingFor(config.value.core.children)));
+    },
+  }));
+};
+
 export const runDoctor = async (
   deps: Deps,
   options: DoctorOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  const located = await locateHomeFolder(
-    deps,
-    options.home,
-    (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
-    commands.doctor,
-  );
+  const location = options.tree === true ? { tree: true } : {};
+  const located = await findDoctorHome(deps, options.home, registry, location);
   if (!located.ok) return located;
   const home = located.value.home;
 
-  const { results, localMissing, localUnsafe } = await runChecks(deps, home, registry);
-  const summary = { ok: count(results, 'ok'), warn: count(results, 'warn'), fail: count(results, 'fail') };
+  if (options.tree === true) return runTreeDoctor(deps, home, registry);
+
+  const config = await inspectConfig(deps, home, registry);
+  const { results, localMissing, localUnsafe } = await runChecks(deps, home, registry, config);
+  const json = doctorJson(home, results);
+  const { summary } = json;
   const width = Math.max(...results.map((result) => result.id.length));
   const lines: OutLine[] = [
     { level: 'text', text: `Config: ${layoutOf(home).configFile}` },
@@ -1113,7 +1298,7 @@ export const runDoctor = async (
   ];
   return ok({
     lines,
-    json: { schema: schemaIds.doctor, home, ok: summary.fail === 0, summary, checks: results },
+    json,
     warnings: [],
     failed: summary.fail > 0,
     // The check names `init`: the person has to run it, so this is a usage problem and not a failed check of a good setup.

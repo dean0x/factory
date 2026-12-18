@@ -78,16 +78,16 @@ For the Usage widget and its data source, see the [desktop guide](plugins/factor
 | `factory guard list` | Show the guards, their effective values, their defaults, their sources and the harm mark `H`. `--all` shows every guard. `--family NAME` shows the rows of one guard. `--json` also gives record times and identifies fixed guards. It only reads. See "Guards". |
 | `factory guard set ID on\|off` | Set one guard in the local file and record the change. `--all on\|off` sets every guard that is not fixed. Run it in a terminal window outside factory and Claude Code sessions. Off needs consent. See "Guards". |
 | `factory guard confirm` | Show the exact owner prefix and ask for consent to record it for this folder. Run it in a terminal window outside factory and Claude Code sessions. See "Guards". |
-| `factory doctor` | Run 33 checks. See "Doctor". |
+| `factory doctor [--tree]` | Check one factory or its whole tree. See [Doctor](#doctor). |
 | `factory machine` | Judge the free memory, the free disk space and the load of this machine against the `limits` of `factory.yaml`. See "Machine". |
 | `factory board [--home DIR] [--width N] [--tokenmeter PROGRAM] [--usage-data-dir DIR] [--json]` | Show requests, workers, open items, the queue, machine facts and Usage, in that order. Text width is 40 to 120 characters. The default is 120. `--json` prints `factory.board/v1` and ignores width. A section that cannot be read is `null`, with its reason in `faults`. Other sections remain visible. If tokenmeter or its data is absent, Usage gives a note, not a fault. It changes nothing. |
 | `factory lock run [--priority] -- COMMAND [ARG]...` | Run one heavy command, such as a full test run, after the other heavy runs of this user have ended. The double dash is required. See "Run a heavy command". |
 | `factory check PR [--head SHA] [--project ID]` | Check one pull request and its board item. `READY` gives no approval. See [Check a pull request](#check-a-pull-request). |
 | `factory pr merge PR --head SHA [--admin] [--project ID]` | Merge at the full head SHA and record the merge on the board. See [Merge a pull request](#merge-a-pull-request). |
 | `factory pr watch PR [--head SHA] [--project ID]` | Watch the checks of one pull request at one head, with up to 60 reads, 60 seconds apart. It exits with code 0 only when every check passed. It never merges, and a pass is no approval. See "Watch a pull request". |
-| `factory upgrade` | Migrate the config and the state to this version, and refresh the managed blocks. |
+| `factory upgrade [--tree]` | Migrate the config and state, and refresh the managed blocks. See [Upgrade a factory](#upgrade-a-factory). |
 | `factory hook EVENT` | For Claude Code, not for people. It records when a session was last seen, for the events `SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`, `PreToolUse` and `Notification`. It records `Notification` only for the types `permission_prompt` and `elicitation_dialog`. It does its work only when `FACTORY_HOME` is set. It writes the line under a lock file in the same folder, and it skips the write when it gets no lock within 300 ms. For a worker it then also records the newest session in `.factory/workers/ID/last-session`. It exits with code 0 on every path. It prints to stdout in one case only: the event `SessionStart` of a worker session. It then prints one JSON object with the role text of the worker, or with a fixed refusal text when a check of the text fails or its input cannot be used, and one fixed reason on stderr. The coordinator session and every other event of a worker print nothing to stdout. See "The role text of a worker". |
-| `factory hook statusline` | For Claude Code, not for people. It is the status line of the coordinator. It records the context percent of the session in the last-seen record, then prints the output of the command in `session.statusline` of `factory.local.yaml` as it is (the command gets the same input, and has 2 seconds; at the limit, every process that it started stops, and a SIGTERM, SIGHUP or SIGINT of the wrapper stops them too; a SIGKILL of the wrapper leaves them running). With no command, or with a command that fails or takes too long, it prints `context N%`. When the input gives no percent, or is not whole after 2 seconds, it prints `context ?%`. It exits with code 0 on every path and prints at most one line on stderr. The field names of the input come from the devflow HUD, which reads the live payload; checked against the Claude Code status line docs. |
+| `factory hook statusline` | Show the node id, layer and context percent or owner output. Claude Code calls it. See [Status line](#status-line). |
 | `factory node children` | List the child nodes, with the layer and the state of each. |
 | `factory node add-child PATH` | Add a child node that is one layer lower. |
 | `factory node remove-child ID` | Remove a child from the config. The files of the child stay. |
@@ -100,6 +100,17 @@ For the Usage widget and its data source, see the [desktop guide](plugins/factor
 Run `factory <command> --help` to see the flags of one command. All commands take `--json`, `--quiet` and `--no-color`. In `--json` output, only control, bidi and invisible characters are removed from string values. A line break stays as an escape, and no string is cut to a width.
 
 No command needs python3, jq or glow.
+
+### Status line
+
+In a coordinator or worker session, the status line starts with the node id and layer, for example `alpha layer 2  context 8%`.
+The checked config supplies the id and layer. Two spaces separate the prefix from the rest of the line.
+
+The wrapper records the context percent in the last-seen record. If `session.statusline` in `factory.local.yaml` names a command, the wrapper adds the prefix to its first line. It keeps the rest of the output as it is. The command gets the same input and has 2 seconds to finish.
+
+If the config names no command, or the command fails or takes too long, the wrapper shows `context N%` after the prefix. If no percent is known, it shows `context ?%` instead. Outside a factory session, or if the config does not load, the fallback has no prefix. Outside a session, the wrapper reads no config.
+
+At the time limit, the wrapper stops the command and its processes. A SIGTERM, SIGHUP or SIGINT to the wrapper stops them too. A SIGKILL to the wrapper does not stop them. The wrapper exits with code 0 and prints at most one line on stderr.
 
 ### Make a factory
 
@@ -1153,6 +1164,16 @@ The check of the Claude Code settings warns about `crossSessionInbound` set to `
 
 `doctor` warns about each temp folder that a stopped `init` left. It removes nothing.
 
+#### Check the whole tree
+
+Run `factory doctor --tree` to check this node and the nodes below it. Use `--home DIR` to select the start node. The command follows the child links in the config, not the report files. It checks only registered nodes of the same owner on this machine. It writes nothing and can run in a factory session.
+
+Each node uses the guard values of its own folder. The command shares machine checks across the run. It checks each agent program version and each proxy health address at most once.
+
+The text shows one total result, the machine checks and a row for each node. The row shows the id, layer, state and check counts or a reason for the stop. `--json` prints one `factory.doctor-tree/v1` object with `home`, `ok`, `summary`, `machine`, `nodes` and `omitted`. Each node row has `id`, `layer`, `home`, `depth`, `state`, `exitCode`, `reason` and `result`. A row with no check result has `result: null`.
+
+The exit code is the highest code from the node rows. A failed machine check or an incomplete walk counts as code 1. An unregistered child gives a refused row with code 4. The command does not register it.
+
 ### Machine
 
 `factory machine` reads four facts of this machine: the free memory, the free disk space of the file system of the factory folder, the load of the last minute and the count of processors. It judges the first three against `limits` in `factory.yaml`: `memory_free_min_pct`, `disk_free_min_gb` and `load_max`. With `load_max: cpu_count`, the limit is the count of processors. A value that equals its limit is `ok`.
@@ -1399,6 +1420,24 @@ When `upgrade` replaces a block that was edited (a block that you name with `--o
 If `factory.yaml` or `CLAUDE.md` is a link to a file, the backup holds a regular file with the content of the target. If the backup itself fails, `upgrade` removes the backup folder that it made and changes nothing else.
 
 `upgrade` makes one commit in `.factory/` with the files that it writes or moves, and no other file. It runs no git hook for that commit. Before it changes anything, it stops when `.factory/` has a staged change, or a change in a file that the upgrade changes. Commit that change, or put the file back, and run `upgrade` again. If git reports an error after it wrote the commit, `upgrade` keeps the new files and tells you how to check the commit. After a successful upgrade, `upgrade` writes the factory folder into the factory list, as `init` does. A problem with the list is a warning.
+
+#### Upgrade the whole tree
+
+From a terminal window outside a factory session, run the dry run first:
+
+```sh
+factory upgrade --tree --dry-run
+```
+
+The dry run writes nothing. If a node has an older config, the dry run cannot check below it. The result marks that part of the tree as `not reached`.
+
+After you check the result, run `factory upgrade --tree`. Use `--home DIR` to select the start node. The command upgrades registered nodes of the same owner on this machine, with each parent before its children. Each node uses its own lock, backup and rollback rules. A fault does not undo changes to other nodes. On the next run, nodes that are already current need no change.
+
+The command never registers a folder or asks a question. If a node needs changes to its Claude settings, add `--yes` to agree to those changes only. If setup text needs consent, use the separate terminal command shown in the result.
+
+In a factory session, the command stops with exit code 4, also with `--dry-run`. This stop prevents an accidental run only. Outside a session, `--tree` with `--overwrite` is a usage error with exit code 2.
+
+The text shows one total result and one row per node, with details of backups and Claude settings changes. `--json` prints `factory.upgrade-tree/v1`, with the same tree fields as `doctor --tree`. Each node's `result` holds its upgrade details when available. The exit code is the highest row code. An incomplete walk counts as code 1.
 
 ## The factory folder
 

@@ -3,7 +3,7 @@ import type { OutLine } from '../cli/output.js';
 import { ensureHookSettings, holdsOwnHook, ownDenyRulesOf } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { commands, commandText, flags, flagText, hookSessions, type HookSession } from '../names.js';
+import { commands, commandText, flags, flagText, hookSessions, treeReasons, type HookSession } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { listWorkerRecords, workCopyOf } from '../workers/registry.js';
 
@@ -86,13 +86,16 @@ export const planHookSettings = async (
 };
 
 /** The lines of a dry run: the change of each file, and what a real run does. Nothing for a plan with no change. */
-export const hookPlanLines = (changes: readonly HookChange[], yes: boolean): readonly OutLine[] =>
-  changes.length === 0
-    ? []
-    : [
-        ...changes.flatMap((change) => change.change.split('\n').map(text)),
-        text(yes ? 'A real run writes these changes.' : 'A real run asks before it writes these changes.'),
-      ];
+export const hookPlanLines = (
+  changes: readonly HookChange[], { yes, tree }: { readonly yes: boolean; readonly tree: boolean },
+): readonly OutLine[] => {
+  if (changes.length === 0) return [];
+  const consent = tree ? treeReasons.settingsConsent : 'A real run asks before it writes these changes.';
+  return [
+    ...changes.flatMap((change) => change.change.split('\n').map(text)),
+    text(yes ? 'A real run writes these changes.' : consent),
+  ];
+};
 
 /** The stop of a write: the error of the write, and the files that this step changed before it. A stop for safety stays one. */
 const stoppedBy = (error: CliError, changed: readonly string[]): CliResult<never> => {
@@ -107,7 +110,9 @@ const stoppedBy = (error: CliError, changed: readonly string[]): CliResult<never
  * terminal and no yes, or the yes flag inside a factory session) leaves this file and every file after it, and warns once with the
  * remedy. Any other error stops the step (exit 1, or exit 4 for a safety stop) and names the files changed so far.
  */
-export const applyHookSettings = async (deps: Deps, changes: readonly HookChange[], yes: boolean): Promise<CliResult<HookApplied>> => {
+export const applyHookSettings = async (
+  deps: Deps, changes: readonly HookChange[], yes: boolean, onWrite?: (file: string) => void,
+): Promise<CliResult<HookApplied>> => {
   const changed: string[] = [];
   const lines: OutLine[] = [];
   for (const [index, change] of changes.entries()) {
@@ -130,6 +135,7 @@ export const applyHookSettings = async (deps: Deps, changes: readonly HookChange
     }
     if (outcome.value.kind === 'written') {
       changed.push(outcome.value.file);
+      onWrite?.(outcome.value.file);
       lines.push({ level: 'ok', text: `Changed the hook settings in ${outcome.value.file}.` });
     }
     if (outcome.value.kind === 'declined') {

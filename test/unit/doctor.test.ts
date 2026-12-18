@@ -1107,6 +1107,26 @@ describe('doctor: proxies', () => {
     else expect(found?.text).not.toContain('without it');
   });
 
+  it('keeps separate results in text and JSON when two proxy ids use one address', async () => {
+    let requests = 0;
+    const deps = await initialized({ fetch: () => ok({ status: ++requests === 1 ? 200 : 503 }) });
+    const sample = withProxies('stop', { 'web-search': { proxy: 'spare' } });
+    const proxies = sample.core.proxies.map((proxy) => ({ ...proxy, base_url: 'http://127.0.0.1:8787/v1' }));
+    writeConfig(deps, { ...sample, core: { ...sample.core, proxies }, recipe: { ...sample.recipe, projects: [] } });
+    const output = await doctor(deps);
+    const expected = [
+      { id: 'proxy:local', level: 'ok', text: 'local (127.0.0.1:8787) answers' },
+      { id: 'proxy:spare', level: 'fail', text: 'spare (127.0.0.1:8787) does not answer. Start the proxy, or set proxy to none for the session.' },
+    ];
+    const checks = output.json['checks'] as readonly CheckResult[];
+    expect(checks.filter(({ id }) => id.startsWith('proxy:'))).toEqual(expected);
+    const width = Math.max(...checks.map(({ id }) => id.length));
+    expect(output.lines.filter(({ text }) => text.startsWith('proxy:'))).toEqual(
+      expected.map(({ id, level, text }) => ({ level, text: `${id.padEnd(width)}  ${text}` })),
+    );
+    expect(requests).toBe(2);
+  });
+
   it('checks a proxy that only a worker uses, and skips a proxy that nothing uses', async () => {
     const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
     const used = withProxies('stop', { 'web-search': { proxy: 'spare' } });

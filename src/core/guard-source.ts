@@ -5,7 +5,7 @@ import type { GuardContext, GuardNeed, GuardSource } from '../guards/types.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { withGuards, type Deps } from './deps.js';
 import { readGuardState, readsStore, unprovedState, type GuardConfig, type GuardReadState } from './guard-records.js';
-import { locateHome, type NodeIdReader } from './home.js';
+import { locateHome, type LocateOptions, type NodeIdReader } from './home.js';
 
 /** A read with no facts of the node: every guard is on for every home, and the state keeps the reason. */
 const unproved = (reason: string): GuardContext => ({ home: null, values: allOn, state: unprovedState(reason) });
@@ -17,7 +17,7 @@ const unproved = (reason: string): GuardContext => ({ home: null, values: allOn,
  * any kind gives every guard on: a throw, and also a failed read of the node id in the registration check, which that check
  * itself lets pass. No later step of the read can undo such a fault.
  */
-const preReadGuards = async (deps: Deps, homeFlag: string | undefined, registry: RecipeRegistry, command: CommandName): Promise<GuardContext> => {
+const preReadGuards = async (deps: Deps, homeFlag: string | undefined, registry: RecipeRegistry, command: CommandName, options: LocateOptions): Promise<GuardContext> => {
   // The read prints nothing: a warning of a step never reaches the person.
   const quiet: Deps = { ...deps, warn: () => undefined };
   try {
@@ -27,7 +27,7 @@ const preReadGuards = async (deps: Deps, homeFlag: string | undefined, registry:
       if (!identity.ok) faults.push(identity.error);
       return identity;
     };
-    const located = await locateHome(quiet, homeFlag, readId, command);
+    const located = await locateHome(quiet, homeFlag, readId, command, options);
     if (!located.ok || faults.length > 0) return unproved(guardRecordWords.unproved);
     const { home } = located.value;
     const narrow = await inspectGuardConfig(quiet, home, registry);
@@ -43,11 +43,11 @@ const preReadGuards = async (deps: Deps, homeFlag: string | undefined, registry:
  * The guard source of one command line. The pre-read runs at most once, at the first ask, and every later ask gets the same
  * values. A command that asks for no value, for example one that refuses its words, reads no file for it.
  */
-export const guardSourceFor = (deps: Deps, homeFlag: string | undefined, registry: RecipeRegistry, command: CommandName): GuardSource => {
+export const guardSourceFor = (deps: Deps, homeFlag: string | undefined, registry: RecipeRegistry, command: CommandName, options: LocateOptions = {}): GuardSource => {
   let pending: Promise<GuardContext> | null = null;
   return {
     read: () => {
-      pending ??= preReadGuards(deps, homeFlag, registry, command);
+      pending ??= preReadGuards(deps, homeFlag, registry, command, options);
       return pending;
     },
   };

@@ -28,7 +28,7 @@ const problemRow = (link: LinkConfig, status: 'unknown' | 'mismatch', reason: st
  * config, so it has at most 200 entries.
  */
 export const probeChildren = async (
-  transport: Transport,
+  transport: Pick<Transport, 'ping'>,
   children: readonly LinkConfig[],
 ): Promise<readonly ChildRow[]> => {
   const rows: ChildRow[] = [];

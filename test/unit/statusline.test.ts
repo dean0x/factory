@@ -5,7 +5,7 @@ import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
-import { hookNames, schemaIds, statuslineTextOf } from '../../src/names.js';
+import { hookNames, schemaIds } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
@@ -22,7 +22,9 @@ const NOW = '2030-01-02T03:04:05.678Z';
 /** The command of the owner. The fake runs no shell, so the text only has to be the one that the config holds. */
 const OWNER_COMMAND = 'owner-status --short';
 /** The output of the command of the owner: colors, spaces and a final new line, which must reach the screen as they are. */
-const OWNER_OUTPUT = 'owner \u001b[32mgreen\u001b[0m  line\n';
+const OWNER_OUTPUT = 'owner \u001b[32mgreen\u001b[0m  line\nsecond line\n';
+const PREFIX = 'demo layer 1  ';
+const PREFIXED_OWNER_OUTPUT = `${PREFIX}${OWNER_OUTPUT}`;
 const ONE_STDERR_LINE = /^factory hook: [^\n]+\n$/;
 /** The failure of a group run that passes its time limit: the stop of the group is a SIGKILL. */
 const TIMED_OUT = 'cannot run /bin/sh: SIGKILL';
@@ -54,9 +56,10 @@ interface MakeOptions {
   readonly registered?: boolean;
 }
 
-const configWith = (statusline: string | null): FactoryConfig => {
+const configWith = (statusline: string | null, layer = 1): FactoryConfig => {
   const base = sampleConfig();
-  return { ...base, core: { ...base.core, session: { ...base.core.session, statusline } } };
+  const { core } = base;
+  return { ...base, core: { ...core, node: { ...core.node, layer }, session: { ...core.session, statusline } } };
 };
 
 /** A registered factory folder on a fake file system, with the environment of the status line of its coordinator. */
@@ -90,9 +93,19 @@ const lineOf = (deps: FakeDeps): unknown => JSON.parse(deps.files.get(FILE) ?? '
 const heartbeatFiles = (deps: FakeDeps): string[] => [...deps.files.keys()].filter((path) => path.startsWith(`${FOLDER}/`));
 
 describe('factory hook statusline: the command of the owner', () => {
-  it('prints exactly the output of the command of the owner, and writes the last-seen line', async () => {
+  it('adds the prefix to the first line of the owner output and reads the local config once', async () => {
     const deps = make({ statusline: OWNER_COMMAND, run: () => exited(0, OWNER_OUTPUT) });
-    expect(await statusline(deps)).toEqual({ code: 0, out: OWNER_OUTPUT, err: '' });
+    const reads: string[] = [];
+    const result = await statusline(withFsWatch(deps, (method, path) => {
+      if (method.startsWith('read') && path === layoutOf(HOME).localConfigFile) reads.push(path);
+    }));
+    expect(result).toEqual({ code: 0, out: PREFIXED_OWNER_OUTPUT, err: '' });
+    expect(reads).toHaveLength(1);
+  });
+
+  it('writes the last-seen line when the owner names a command', async () => {
+    const deps = make({ statusline: OWNER_COMMAND, run: () => exited(0, OWNER_OUTPUT) });
+    await statusline(deps);
     expect(lineOf(deps)).toEqual({
       schema: schemaIds.lastSeen,
       session_id: SESSION,
@@ -105,9 +118,9 @@ describe('factory hook statusline: the command of the owner', () => {
     expect(heartbeatFiles(deps)).toEqual([FILE]);
   });
 
-  it('prints the output without a new line when the command prints none, and an empty output as it is', async () => {
-    expect((await statusline(make({ statusline: OWNER_COMMAND, run: () => exited(0, 'no new line') }))).out).toBe('no new line');
-    expect((await statusline(make({ statusline: OWNER_COMMAND, run: () => exited(0, '') }))).out).toBe('');
+  it('adds no new line and shows only the prefix for empty command output', async () => {
+    expect((await statusline(make({ statusline: OWNER_COMMAND, run: () => exited(0, 'no new line') }))).out).toBe(`${PREFIX}no new line`);
+    expect((await statusline(make({ statusline: OWNER_COMMAND, run: () => exited(0, '') }))).out).toBe(PREFIX);
   });
 
   it('runs the command with /bin/sh -c, the same input text, the time limit of the wrapper, the environment of the process and its own process group', async () => {
@@ -149,7 +162,7 @@ describe('factory hook statusline: the command of the owner', () => {
 
   it('still prints the output of the command when the input gives no percent, and writes nothing', async () => {
     const deps = make({ statusline: OWNER_COMMAND, stdin: withWindow(null), run: () => exited(0, OWNER_OUTPUT) });
-    expect(await statusline(deps)).toEqual({ code: 0, out: OWNER_OUTPUT, err: '' });
+    expect(await statusline(deps)).toEqual({ code: 0, out: PREFIXED_OWNER_OUTPUT, err: '' });
     expect(heartbeatFiles(deps)).toEqual([]);
   });
 
@@ -157,7 +170,7 @@ describe('factory hook statusline: the command of the owner', () => {
     const deps = make({ statusline: OWNER_COMMAND, stdin: 'this is not json', run: () => exited(0, OWNER_OUTPUT) });
     const result = await statusline(deps);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(OWNER_OUTPUT);
+    expect(result.out).toBe(PREFIXED_OWNER_OUTPUT);
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(result.err).toContain('not valid JSON');
     expect(deps.calls[0]?.input).toBe('this is not json');
@@ -173,16 +186,17 @@ describe('factory hook statusline: the fallback line', () => {
     ['a shell that cannot start', { statusline: OWNER_COMMAND, run: () => failure('cannot run /bin/sh: ENOENT') }],
   ];
 
-  it.each(failing)('prints context N%% and exits 0 for %s', async (_name, options) => {
+  it.each(failing)('prints the prefix and fallback text and exits 0 for %s', async (_name, options) => {
     const deps = make(options);
     const result = await statusline(deps);
     expect(result.code).toBe(0);
-    expect(result.out).toBe('context 8%');
+    expect(result.out).toBe(`${PREFIX}context 8%`);
   });
 
-  it('prints nothing else on stdout, and runs no command when the config names none', async () => {
-    const deps = make({ statusline: null });
-    expect(await statusline(deps)).toEqual({ code: 0, out: 'context 8%', err: '' });
+  it('adds the node id and layer to the fallback line of the coordinator', async () => {
+    const deps = make();
+    seedConfig(deps, HOME, configWith(null, 2));
+    expect(await statusline(deps)).toEqual({ code: 0, out: 'demo layer 2  context 8%', err: '' });
     expect(deps.calls).toEqual([]);
   });
 
@@ -213,13 +227,13 @@ describe('factory hook statusline: the context percent', () => {
 
   it('takes used_percentage when it is a number', async () => {
     const deps = make({ stdin: withWindow({ ...WINDOW, used_percentage: 12, current_usage: usage }) });
-    expect((await statusline(deps)).out).toBe('context 12%');
+    expect((await statusline(deps)).out).toBe(`${PREFIX}context 12%`);
     expect(lineOf(deps)).toMatchObject({ context_pct: 12 });
   });
 
   it('counts 0 as a percent', async () => {
     const deps = make({ stdin: withWindow({ ...WINDOW, used_percentage: 0 }) });
-    expect((await statusline(deps)).out).toBe('context 0%');
+    expect((await statusline(deps)).out).toBe(`${PREFIX}context 0%`);
     expect(lineOf(deps)).toMatchObject({ context_pct: 0, pct_at: NOW });
   });
 
@@ -231,7 +245,7 @@ describe('factory hook statusline: the context percent', () => {
     [100, 100],
   ])('rounds %s to the whole percent %s', async (given, shown) => {
     const deps = make({ stdin: withWindow({ ...WINDOW, used_percentage: given }) });
-    expect((await statusline(deps)).out).toBe(`context ${shown}%`);
+    expect((await statusline(deps)).out).toBe(`${PREFIX}context ${shown}%`);
     expect(lineOf(deps)).toMatchObject({ context_pct: shown });
   });
 
@@ -243,7 +257,7 @@ describe('factory hook statusline: the context percent', () => {
   ])('falls back to the sum of the usage when used_percentage is %s', async (_name, value) => {
     // 8500 + 5000 + 2000 tokens of a 200000 window are 7.75 percent.
     const deps = make({ stdin: withWindow({ ...WINDOW, used_percentage: value }) });
-    expect((await statusline(deps)).out).toBe('context 8%');
+    expect((await statusline(deps)).out).toBe(`${PREFIX}context 8%`);
     expect(lineOf(deps)).toMatchObject({ context_pct: 8, pct_at: NOW });
   });
 
@@ -253,7 +267,7 @@ describe('factory hook statusline: the context percent', () => {
       used_percentage: null,
       current_usage: { input_tokens: 100, cache_creation_input_tokens: 200, cache_read_input_tokens: 300, output_tokens: 999 },
     };
-    expect((await statusline(make({ stdin: withWindow(window) }))).out).toBe('context 60%');
+    expect((await statusline(make({ stdin: withWindow(window) }))).out).toBe(`${PREFIX}context 60%`);
   });
 
   it.each<readonly [string, unknown]>([
@@ -276,13 +290,8 @@ describe('factory hook statusline: the context percent', () => {
   ])('gives no percent, no write and no error for %s', async (_name, window) => {
     const deps = make({ stdin: withWindow(window) });
     const before = snapshot(deps);
-    expect(await statusline(deps)).toEqual({ code: 0, out: statuslineTextOf(null), err: '' });
+    expect(await statusline(deps)).toEqual({ code: 0, out: `${PREFIX}context ?%`, err: '' });
     expect(snapshot(deps)).toBe(before);
-  });
-
-  it('prints context ?% for an input with no percent, when the owner names no command', async () => {
-    expect(statuslineTextOf(null)).toBe('context ?%');
-    expect((await statusline(make({ stdin: withWindow(null) }))).out).toBe('context ?%');
   });
 
   it('clears no stored percent when the input gives none', async () => {
@@ -298,7 +307,7 @@ describe('factory hook statusline: the context percent', () => {
     const before = snapshot(deps);
     const result = await statusline(deps);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(statuslineTextOf(null));
+    expect(result.out).toBe(`${PREFIX}context ?%`);
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(result.err).toContain('0-100');
     expect(snapshot(deps)).toBe(before);
@@ -308,7 +317,7 @@ describe('factory hook statusline: the context percent', () => {
     const window = { context_window_size: 100, used_percentage: null, current_usage: { input_tokens: 150, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } };
     const deps = make({ stdin: withWindow(window) });
     const result = await statusline(deps);
-    expect(result.out).toBe(statuslineTextOf(null));
+    expect(result.out).toBe(`${PREFIX}context ?%`);
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(heartbeatFiles(deps)).toEqual([]);
   });
@@ -326,12 +335,12 @@ describe('factory hook statusline: the guards of the write', () => {
     expect(deps.calls).toEqual([]);
   });
 
-  it('writes the percent for the id of a worker that has a record in the registry', async () => {
+  it('shows the node id and layer for a worker and records the percent for the worker', async () => {
     const deps = make({ env: { FACTORY_SESSION: 'fix-login' } });
     const record = { id: 'fix-login', project: 'web', workCopy: '/h/factory/work-copies/web/fix-login', branch: 'worker/fix-login' };
     expect((await writeWorkerRecord(deps, HOME, record)).ok).toBe(true);
     const result = await statusline(deps);
-    expect(result).toEqual({ code: 0, out: 'context 8%', err: '' });
+    expect(result).toEqual({ code: 0, out: `${PREFIX}context 8%`, err: '' });
     expect(lineOf(deps)).toMatchObject({ session_id: SESSION, context_pct: 8, pct_at: NOW, session_marker: 'fix-login' });
   });
 
@@ -397,7 +406,7 @@ describe('factory hook statusline: the guards of the write', () => {
     const before = snapshot(deps);
     const result = await statusline(deps);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(OWNER_OUTPUT);
+    expect(result.out).toBe(PREFIXED_OWNER_OUTPUT);
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(snapshot(deps)).toBe(before);
   });
@@ -413,7 +422,7 @@ describe('factory hook statusline: the guards of the write', () => {
     deps.seedDir(FOLDER);
     const result = await statusline(deps);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(OWNER_OUTPUT);
+    expect(result.out).toBe(PREFIXED_OWNER_OUTPUT);
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(result.err).toContain('is a link');
     expect([...deps.files.keys()].filter((path) => path.startsWith('/elsewhere'))).toEqual([]);
@@ -427,7 +436,7 @@ describe('factory hook statusline: the guards of the write', () => {
     };
     const result = await statusline(failingWrite);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(OWNER_OUTPUT);
+    expect(result.out).toBe(PREFIXED_OWNER_OUTPUT);
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(result.err).toContain('disk full');
   });
@@ -440,16 +449,18 @@ describe('factory hook statusline: the guards of the write', () => {
     };
     const result = await statusline(failingWrite);
     expect(result.code).toBe(0);
-    expect(result.out).toBe('context 8%');
+    expect(result.out).toBe(`${PREFIX}context 8%`);
   });
 
-  it('prints the fallback line and the reason when the local config can not be read, and still writes the percent', async () => {
+  it('keeps the note and leaves the fallback line without a prefix when the local config cannot load', async () => {
     const deps = make({ statusline: OWNER_COMMAND, run: () => exited(0, OWNER_OUTPUT) });
-    deps.seed(`${HOME}/factory.local.yaml`, 'session: [not closed');
+    deps.seed(layoutOf(HOME).localConfigFile, 'session: [not closed');
     const result = await statusline(deps);
     expect(result.code).toBe(0);
     expect(result.out).toBe('context 8%');
     expect(result.err).toMatch(ONE_STDERR_LINE);
+    expect(result.err).toContain('factory.local.yaml');
+    expect(result.err).toContain('line 1:');
     expect(deps.calls).toEqual([]);
     expect(lineOf(deps)).toMatchObject({ context_pct: 8 });
   });
@@ -494,7 +505,7 @@ describe('factory hook statusline: the input', () => {
     const before = snapshot(deps);
     const result = await statusline(deps);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(statuslineTextOf(null));
+    expect(result.out).toBe(`${PREFIX}context ?%`);
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(snapshot(deps)).toBe(before);
   });
@@ -503,7 +514,7 @@ describe('factory hook statusline: the input', () => {
     const deps = make({ stdinIsTTY: true, statusline: OWNER_COMMAND, run: () => exited(0, OWNER_OUTPUT) });
     const result = await statusline(deps);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(OWNER_OUTPUT);
+    expect(result.out).toBe(PREFIXED_OWNER_OUTPUT);
   });
 
   it('prints the fallback line, runs no command and writes nothing for an input over the byte cap', async () => {
@@ -511,7 +522,7 @@ describe('factory hook statusline: the input', () => {
     const before = snapshot(deps);
     const result = await statusline(deps);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(statuslineTextOf(null));
+    expect(result.out).toBe('context ?%');
     expect(result.err).toMatch(ONE_STDERR_LINE);
     expect(result.err).toContain('larger than');
     expect(deps.calls).toEqual([]);
@@ -539,14 +550,14 @@ describe('factory hook statusline: the stop signals', () => {
       },
     });
     expect(handlersOf(deps)).toEqual(NONE);
-    expect(await statusline(deps)).toEqual({ code: 0, out: OWNER_OUTPUT, err: '' });
+    expect(await statusline(deps)).toEqual({ code: 0, out: PREFIXED_OWNER_OUTPUT, err: '' });
     expect(during).toEqual(ONE_EACH);
     expect(handlersOf(deps)).toEqual(NONE);
   });
 
   it('removes the handlers when the command does not end in time', async () => {
     const deps = make({ statusline: OWNER_COMMAND, run: () => failure(TIMED_OUT) });
-    expect((await statusline(deps)).out).toBe('context 8%');
+    expect((await statusline(deps)).out).toBe(`${PREFIX}context 8%`);
     expect(handlersOf(deps)).toEqual(NONE);
   });
 
@@ -576,7 +587,7 @@ describe('factory hook statusline: the stop signals', () => {
     const result = await statusline(deps);
     expect(aborted).toBe(true);
     expect(result.code).toBe(0);
-    expect(result.out).toBe('context 8%');
+    expect(result.out).toBe(`${PREFIX}context 8%`);
     expect(handlersOf(deps)).toEqual(NONE);
   });
 
@@ -598,7 +609,7 @@ describe('factory hook statusline: the stop signals', () => {
 describe('factory hook statusline through runCli', () => {
   it('runs before the check of the platform, so it prints on Windows too', async () => {
     const result = await statusline(make({ os: 'win32' }));
-    expect(result).toEqual({ code: 0, out: 'context 8%', err: '' });
+    expect(result).toEqual({ code: 0, out: `${PREFIX}context 8%`, err: '' });
   });
 
   it.each([

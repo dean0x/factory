@@ -278,6 +278,7 @@ describe('factory hook (built binary)', () => {
 
 /** The status line input of the fixture (built from the field names of the status line docs; the values are made up). */
 const STATUS_INPUT = JSON.stringify(FIXTURE.statusline.payload);
+const STATUS_PREFIX = `${NODE_ID} layer 1  `;
 
 /** Run the status line wrapper in the sandbox, as the status line of the coordinator session. */
 const statusline = (input: string, env: Readonly<Record<string, string>> = {}): Promise<RunResult> =>
@@ -362,11 +363,11 @@ describe('factory hook (built binary): a pipe that Claude Code closed early', ()
 });
 
 describe('factory hook statusline (built binary)', () => {
-  it('prints the output of the command of the owner as it is, gives it the input, and writes the percent', async () => {
+  it('prefixes the owner output, passes the input and writes the percent', async () => {
     // The command prints the one part of its input that proves it got the input of the wrapper.
     await setOwnerCommand(`grep -o '"session_id":"[^"]*"'`);
     const result = await statusline(STATUS_INPUT);
-    expect(result).toEqual({ code: 0, stdout: `"session_id":"${SESSION}"\n`, stderr: '' });
+    expect(result).toEqual({ code: 0, stdout: `${STATUS_PREFIX}"session_id":"${SESSION}"\n`, stderr: '' });
 
     const line = JSON.parse(await readFile(lastSeenFile(), 'utf8')) as Record<string, unknown>;
     expect(line).toMatchObject({ session_id: SESSION, event: null, event_at: null, context_pct: 8 });
@@ -397,24 +398,24 @@ describe('factory hook statusline (built binary)', () => {
     expect(await exists(lastSeenFile())).toBe(false);
   });
 
-  it('prints context N% and exits 0 when the config names no command', async () => {
-    expect(await statusline(STATUS_INPUT)).toEqual({ code: 0, stdout: 'context 8%', stderr: '' });
+  it('prints the prefix and context percent when the config names no command', async () => {
+    expect(await statusline(STATUS_INPUT)).toEqual({ code: 0, stdout: `${STATUS_PREFIX}context 8%`, stderr: '' });
   });
 
-  it('prints context N%, drops the output of the command and exits 0 when the command fails', async () => {
+  it('prints the fallback line and exits 0 when the command fails', async () => {
     await setOwnerCommand('echo half an output; exit 3');
     const result = await statusline(STATUS_INPUT);
     expect(result.code).toBe(0);
-    expect(result.stdout).toBe('context 8%');
+    expect(result.stdout).toBe(`${STATUS_PREFIX}context 8%`);
     expect(result.stderr).toMatch(/^factory hook: [^\n]*code 3\n$/);
   });
 
-  it('prints context N% and exits 0 when the command does not end in time', async () => {
+  it('prints the fallback line and exits 0 when the command does not end in time', async () => {
     await setOwnerCommand('exec sleep 30');
     const started = Date.now();
     const result = await statusline(STATUS_INPUT);
     expect(result.code).toBe(0);
-    expect(result.stdout).toBe('context 8%');
+    expect(result.stdout).toBe(`${STATUS_PREFIX}context 8%`);
     expect(result.stderr).toMatch(/^factory hook: [^\n]+\n$/);
     expect(Date.now() - started).toBeLessThan(CHECK_END_MS);
   });
@@ -425,7 +426,7 @@ describe('factory hook statusline (built binary)', () => {
     const started = Date.now();
     const result = await statusline(STATUS_INPUT);
     expect(result.code).toBe(0);
-    expect(result.stdout).toBe('context 8%');
+    expect(result.stdout).toBe(`${STATUS_PREFIX}context 8%`);
     expect(Date.now() - started).toBeLessThan(CHECK_END_MS);
     // The wait starts at the end of the run, not before the start of the binary: the late write comes 3 s after the command
     // starts, and the run ends 2 s after that, so a group that was not stopped writes within 1 s of this point.

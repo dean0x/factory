@@ -16,6 +16,12 @@ import { err, ok, type Result } from './core/result.js';
 
 export const program = 'factory';
 
+/** The text of a flag as a person types it. */
+export const flagText = (name: string): string => `--${name}`;
+
+/** A command as a person types it, for example `factory upgrade`. */
+export const commandText = (command: string): string => `${program} ${command}`;
+
 /** The role words of help and template text. */
 export const roles = {
   node: 'node',
@@ -272,6 +278,7 @@ export const flags = {
   cancel: 'cancel',
   runner: 'runner',
   overwrite: 'overwrite',
+  tree: nodeCommands.tree,
   json: 'json',
   quiet: 'quiet',
   noColor: 'no-color',
@@ -1887,10 +1894,9 @@ export const reportWords = {
 } as const;
 
 /**
- * The limits of a walk over the report files of the child nodes. The walk goes at most `maxDepth` layers down, reads at most
- * `maxNodes` report files, and reads at most `maxWalkBytes` bytes of them in all: that is 64 report files of the full size
- * `reportLimits.maxBytes`. The output has at most `maxLines` lines. One report file has at most `reportLimits.maxBytes` bytes, and
- * one build of a report reads at most `reportLimits.maxBuildBytes` bytes of its children.
+ * A node walk goes at most `maxDepth` layers down and visits at most `maxNodes` targets. The output has at most `maxLines` lines.
+ * A report walk also reads at most `maxWalkBytes` bytes in all. That is 64 report files of the full size `reportLimits.maxBytes`.
+ * One build of a report reads at most `reportLimits.maxBuildBytes` bytes of its children.
  */
 export const treeLimits = {
   maxDepth: layers.max,
@@ -1961,6 +1967,63 @@ export const treeKeys = {
   },
 } as const;
 
+/** The keys and row states of the doctor and upgrade tree documents. */
+export const actionTreeKeys = {
+  doc: { schema: 'schema', home: 'home', ok: 'ok', summary: 'summary', machine: 'machine', nodes: 'nodes', omitted: 'omitted' },
+  node: { id: 'id', layer: 'layer', home: 'home', depth: 'depth', state: 'state', exitCode: 'exitCode', reason: 'reason', result: 'result' },
+} as const;
+
+export const actionTreeWords = {
+  doctorHelp: 'Check this node and its tree of children.',
+  upgradeHelp: 'Upgrade this node and its registered children. Run outside a factory session. Ask no questions.',
+  readableFolder: `Choose a node folder that can be read. Run "${commandText(commands.doctor)} ${flagText(flags.home)} <path>".`,
+  outsideSession: `Run "${commandText(commands.upgrade)} ${flagText(flags.tree)}" in a terminal window outside the factory session.`,
+  unregisteredReason: 'The node has no entry in the factory list.',
+  unregisteredRemedy: `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} <path>" in a terminal window.`,
+} as const;
+
+export const actionTreeStates = {
+  ok: 'ok',
+  warn: 'warn',
+  fail: 'fail',
+  refused: 'refused',
+  notReached: 'not reached',
+  changed: 'changed',
+  unchanged: 'unchanged',
+} as const;
+
+/** Fixed reasons for a tree action. A reason has no text from a target. */
+export const treeReasons = {
+  addressInvalid: childReasons.addressInvalid,
+  realpathFailed: 'the real path of the node folder is not known',
+  rootOverlap: 'the child folder is the start folder, above it, or inside it',
+  targetLink: 'a path of the node is a link',
+  targetWrongKind: 'a path of the node is not of the kind that it must be',
+  targetOtherOwner: 'a path of the node belongs to another account',
+  targetWritable: 'a group or other users can write a path of the node',
+  targetUnreadable: 'a path of the node could not be checked',
+  configInvalid: childReasons.configInvalid,
+  otherId: childReasons.otherId,
+  otherLayer: 'the child layer is not one less than the layer of the node that lists it',
+  otherOwner: 'the owner of the child does not match the owner of the first node',
+  otherParent: 'the parent link of the child does not name the node that lists it',
+  unregistered: `${actionTreeWords.unregisteredReason} ${actionTreeWords.unregisteredRemedy}`,
+  registrationRefused: 'the factory list or the node marker did not pass its check',
+  unexpectedFailure: 'the node check did not complete',
+  upgradeFailed: `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`,
+  setupConsent: `Accept the setup files with "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal.`,
+  setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
+  settingsConsent: `Add --${flags.yes} to agree to the Claude settings changes.`,
+  notReached: 'the walk could not reach the nodes below this node',
+  sessionRefusal: `${program} ${commands.upgrade} --${flags.tree} cannot run in a factory session`,
+  overwriteUsage: `--${flags.overwrite} cannot be used with --${flags.tree}`,
+  cycle: childReasons.cycle,
+  duplicateId: childReasons.duplicateId,
+  depthCap: childReasons.depthCap,
+  nodeCap: childReasons.nodeCap,
+  stepCap: 'the walk is at the cap of steps',
+} as const;
+
 /**
  * The rules and the words of `dismiss` (design 4.11). The work of a worker is pushed when, after a fetch of `remote`, the head of its
  * branch is on the branch of the same name of that remote. A line that says that it is not starts with `stuck`. The dry run and the free
@@ -2006,6 +2069,9 @@ export const hookCommandOf = (event: string): string => commandText(`${hookNames
  * `context N%`. When the input gives no context percent, the number is a mark: `context ?%`.
  */
 export const statuslineTextOf = (percent: number | null): string => `context ${percent ?? hookNames.unknownPercent}%`;
+
+/** The prefix of the status line in a factory session. */
+export const statuslinePrefixOf = (id: string, layer: number): string => `${id} ${keys.node.layer} ${layer}`;
 
 const refuseSessionId = (what: string): Result<never, string> => err(`the session name refuses ${what} that is not a slug`);
 
@@ -2376,6 +2442,11 @@ export const checkIds = {
   projectUrls: 'project-urls',
 } as const;
 
+/** Machine check ids. Proxy check ids can also have a proxy id after a colon. */
+export const doctorMachineCheckIds: ReadonlySet<string> = new Set([
+  checkIds.index, checkIds.proxyEnv, checkIds.proxy, checkIds.tools, checkIds.agentVersion,
+]);
+
 export const blockNames = {
   coordinator: 'coordinator',
   manager: 'manager',
@@ -2537,6 +2608,7 @@ export const schemaIds = {
   nodeTree: `${program}.node-tree/v1`,
   words: `${program}.words/v1`,
   doctor: `${program}.doctor/v1`,
+  doctorTree: `${program}.${commands.doctor}-tree/v1`,
   machine: `${program}.machine/v1`,
   board: `${program}.${commands.board}/v1`,
   workerNew: `${program}.worker-new/v1`,
@@ -2551,6 +2623,7 @@ export const schemaIds = {
   selfReset: `${program}.self-reset/v1`,
   layout: `${program}.layout/v1`,
   upgrade: `${program}.upgrade/v1`,
+  upgradeTree: `${program}.${commands.upgrade}-tree/v1`,
   hook: `${program}.hook/v1`,
   item: `${program}.item/v1`,
   itemList: `${program}.item-list/v1`,
@@ -2582,12 +2655,6 @@ export const defaultOwnerPrefix =
   `at the ${roles.owner}'s explicit instruction, ${prefixPlaceholders.date}]`;
 
 export const capitalize = (word: string): string => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
-
-/** The text of a flag as a person types it. */
-export const flagText = (name: string): string => `--${name}`;
-
-/** A command as a person types it, for example `factory upgrade`. */
-export const commandText = (command: string): string => `${program} ${command}`;
 
 export const usageOptionHints = {
   program: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +
@@ -2629,6 +2696,12 @@ export const guardIds = {
   spend: 'spend',
   workConduct: 'work-conduct',
   installRules: 'install-rules',
+} as const;
+
+export const treeGuardLabels = {
+  targetTrust: 'A tree action checks the child address, file kinds, owners and modes before a read. The child and the start folder do not overlap.',
+  listerAgreement: 'A tree child matches the listed id, the layer below the lister and the owner of the start node. A parent link names the lister.',
+  upgradeOutsideSession: `A tree upgrade stops in a factory session before it finds a ${actionTreeKeys.doc.home}, also for a dry run.`,
 } as const;
 
 /** The kinds of a guard or a row of it: a check in code, or a rule in the role text. */
