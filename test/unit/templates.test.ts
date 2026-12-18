@@ -280,14 +280,14 @@ it.each([
         safety,
         ['work-rules', 1, 'claudeFile', '3eeed8b66b1b2fa0d093e01fb1cfc7acf24cd1cc1357adad2ae141666fe30261'],
         context,
-        ['worker', 8, 'workerFile', '75038f127d710ab7e02507a6b892eacd415cb684f4847ccc71d8761b79dd0f53'],
+        ['worker', 8, 'workerFile', '1ffbc9bf603f67aa418e90c4de843bd58028f979eedcb38ad28cd6846271e255'],
         ['worker-context', 1, 'workerFile', '1d3b8bed669482272a8db3b55c3f9d1a7a2097e55411bc103d62e83be106b255'],
       ],
       [
         ['manager', 5, 'claudeFile', '2a82c2159d7e098a49426fc2e8d683dfb0fa1ae5436571792eff34ca806a3eb2'],
         safety,
         context,
-        ['worker', 8, 'workerFile', '16ff49a77196b2d22589bcd3b3a110ce8106a88fd9999240b27b1e6ddfcaf772'],
+        ['worker', 8, 'workerFile', '4800b2508e83014fd1ab29889673e1b4b87bcb9ebeed955e1476dd386d431051'],
         ['worker-context', 1, 'workerFile', '44e11a4501f66dd0a36d2e0711706f5f32e24221e36898ad79e4ab62ca0eb553'],
       ],
     ]);
@@ -2119,6 +2119,12 @@ describe('the working rules of the worker block', () => {
 
   it('tells a worker to name the item id of its assignment in a milestone report', () => {
     expect(worker()).toContain('Give the assignment item id in each milestone report.');
+  });
+
+  it('requires every open follow-up and every decision the worker could not make in each report', () => {
+    expect(worker()).toContain(
+      'In each report, name every open follow-up and decision you could not make. If none, say so.',
+    );
   });
 
   it('holds no request command and no log command', () => {

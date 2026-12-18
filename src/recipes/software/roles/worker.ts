@@ -98,7 +98,7 @@ export const workerPartsFor = (guards: GuardValues): readonly TextPart[] => {
     conduct
       ? {
           segments: [
-            'In each report, name open follow-ups and decisions you could not make. If none, say so.',
+            'In each report, name every open follow-up and decision you could not make. If none, say so.',
             { guards: [guardIds.ownerGo], text: ` ${DECIDER_RULE}` },
           ],
         }

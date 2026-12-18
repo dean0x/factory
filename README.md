@@ -424,7 +424,7 @@ The commands that start or reset a worker run the same checks before they act, s
 
 A worker that already runs gets the new text at its next clear or compact. The text enters a session only at its start, its resume, its clear and its compact.
 
-The measured software worker text with all guards on leaves room for 2,541 setup characters. The exact room depends on your config. Run `factory doctor` before you update the package.
+The measured software worker text with all guards on leaves room for 2,537 setup characters. The exact room depends on your config. Run `factory doctor` before you update the package.
 
 `upgrade` warns when the role text is above the cap of 9000 characters. The warning gives the size, the cap and the number of characters that `setup/roles/worker.md` may hold. `upgrade` still writes its files, and a worker gets the refusal text until the setup text is shorter.
 
