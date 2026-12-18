@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- `factory init` and `factory start` offer one folder question for a factory, so later session starts need no repeat answer. (#61)
+- `factory init` and `factory start` offer one folder question, so later sessions need no repeat answer. For a received factory, the first `start` offers the question after its checks. The short session runs your SessionStart hooks and MCP servers once. (#61)
 
 ## [0.2.0] - 2026-12-17
 

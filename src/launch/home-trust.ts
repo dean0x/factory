@@ -1,7 +1,8 @@
 import { printable } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
-import { env, homeTrustWords, localFileModes, privateFile } from '../names.js';
+import { homeTrustWords, localFileModes, privateFile } from '../names.js';
 import { layoutOf } from '../state/layout.js';
+import { freshSessionPrefix } from './argv.js';
 
 /** Open the question in the owner's terminal. This local record says only that the program exited with code 0. */
 export const runHomeTrust = async (deps: Deps, home: string, agent: string): Promise<void> => {
@@ -19,7 +20,8 @@ export const runHomeTrust = async (deps: Deps, home: string, agent: string): Pro
 
   const notice = await deps.writeStdout(`${homeTrustWords.notice(label)}\n`);
   if (!notice.ok) return warn();
-  const end = await deps.runAttached('env', ['-u', env.proxyBaseUrl, agent, '/exit'], { cwd: home });
+  const [command, ...prefix] = freshSessionPrefix;
+  const end = await deps.runAttached(command, [...prefix, agent, '/exit'], { cwd: home });
   if (end.kind !== 'code' || end.code !== 0) return warn();
 
   // Check again after the attached run, because the owner can leave the question open.

@@ -1588,6 +1588,9 @@ export const homeTrustWords = {
     `This opens one short Claude Code session in ${folder}. Your SessionStart hooks and MCP servers run once.`,
   remedy: (folder: string, agent: string = values.agent): string =>
     `Run "${agent}" once in ${folder} and choose "Yes, I trust this folder".`,
+  workerNew: (paneId: string, id: string): string =>
+    `If a folder question appears, the ${roles.owner} answers it once in the pane ${paneId}. ` +
+    `Then run "${commandText(commandLines.workerWatch)} ${flagText(flags.ready)} ${id}".`,
 } as const;
 
 /** What a session reset of a worker needs to name for one kind: the flag, the typed line, the events that confirm it, and the verb of the verdict. */

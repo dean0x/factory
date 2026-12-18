@@ -6,7 +6,7 @@ import { denyMatches } from '../helpers/deny-list.js';
 import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
 import { expectShortOutput } from '../helpers/short-output.js';
 import { runInTerminal, scriptGate, type Exchange } from './fake-terminal.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, PREFIX_RECORD_NOTICE, withoutHookNotice, type Sandbox } from './harness.js';
+import { DIST, FAKE_AGENT_VERSION, homeTrustWarning, makeSandbox, removeOpenSandboxes, PREFIX_RECORD_NOTICE, withoutHookNotice, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 const gate = scriptGate();
@@ -58,8 +58,16 @@ const dropSetupText = async (): Promise<void> => {
 };
 
 describe('factory init (built binary)', () => {
-  it.skipIf(gate !== 'run')('records the folder step in a private file that git ignores', async () => {
-    const result = await runInTerminal(box, [process.execPath, DIST, ...initArgs()]);
+  it.skipIf(gate !== 'run')('runs the folder step outside the parent session and saves a private record that git ignores', async () => {
+    await writeFile(join(box.root, 'agent-bin', 'claude'), [
+      '#!/bin/sh',
+      `if [ "$1" = --version ]; then echo '${FAKE_AGENT_VERSION}'; exit 0; fi`,
+      '[ "$1" = /exit ] && [ -z "${CLAUDECODE+x}${CLAUDE_CODE_SESSION_ID+x}" ] && [ "$CLAUDE_CONFIG_DIR" = "$HOME" ]',
+      '',
+    ].join('\n'));
+    const result = await runInTerminal(box, [process.execPath, DIST, ...initArgs()], {
+      env: { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'parent', CLAUDE_CONFIG_DIR: join(box.root, 'home') },
+    });
     expect(result.code, result.screen).toBe(0);
     expect(result.screen).toContain('Your SessionStart hooks and MCP servers run once.');
     const state = join(box.node, '.factory');
@@ -732,7 +740,7 @@ describe('factory init: a received factory (built binary)', () => {
     const received = await receivedFactory();
     const shared = await box.read(join(received, 'factory.yaml'));
     const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
-    expect([result.code, withoutHookNotice(result.stderr)]).toEqual([0, homeTrustWarning(await realpath(received)) + PREFIX_RECORD_NOTICE]);
+    expect([result.code, withoutHookNotice(result.stderr)]).toEqual([0, PREFIX_RECORD_NOTICE]);
     expect(result.stdout).toContain('Registered the received node "demo"');
     expect(await box.read(join(received, 'factory.yaml'))).toBe(shared);
     expect((await box.git(received, ['status', '--porcelain', '-uall'])).stdout).toBe('');

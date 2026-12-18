@@ -451,7 +451,7 @@ describe('worker new: the work, in order', () => {
     const output = await succeeded(made);
     expect(plainText(output)).toBe(
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\nIt runs in the pane %3 of the window workers.\n' +
-        'If a folder question appears, the owner answers it in the pane. Then run "factory worker watch --ready alpha". ' +
+        'If a folder question appears, the owner answers it once in the pane %3. Then run "factory worker watch --ready alpha". ' +
         `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".\n`,
     );
     expect(output.json).toEqual({
@@ -543,7 +543,7 @@ describe('worker new --assignment: the source check and the copy', () => {
     expect(plainText(withFile)).toBe(
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\n' +
         'It runs in the pane %3 of the window workers.\n' +
-        'If a folder question appears, the owner answers it in the pane. Then run "factory worker watch --ready alpha". ' +
+        'If a folder question appears, the owner answers it once in the pane %3. Then run "factory worker watch --ready alpha". ' +
         `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".\n` +
         'Copied the assignment to .factory/workers/alpha/inbox/assignment.md.\n',
     );

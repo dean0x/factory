@@ -108,6 +108,17 @@ const STRIP_PROGRAM = [
 
 export const stripScript = `s=$(awk '${STRIP_PROGRAM}' 2>/dev/null) || exit 1; eval "$s" 2>/dev/null; exec "$@"`;
 
+/** Clear the parent Claude Code session variables and any inherited proxy before the agent starts. */
+export const freshSessionPrefix = [
+  claudeEnvStrip.shell,
+  '-c',
+  stripScript,
+  claudeEnvStrip.scriptName,
+  'env',
+  '-u',
+  env.proxyBaseUrl,
+] as const;
+
 /**
  * The argument list of one start. The shell runs the strip text first. Then `exec` runs `env`, which clears the proxy
  * variable that a shell left behind, then sets the proxy variable only when the config names a proxy. The shell is the first
@@ -124,13 +135,7 @@ const startArgv = (
   name: string,
   folders: readonly string[],
 ): readonly string[] => [
-  claudeEnvStrip.shell,
-  '-c',
-  stripScript,
-  claudeEnvStrip.scriptName,
-  'env',
-  '-u',
-  env.proxyBaseUrl,
+  ...freshSessionPrefix,
   ...(input.proxyBaseUrl === null ? [] : [`${env.proxyBaseUrl}=${input.proxyBaseUrl}`]),
   ...(input.path === null ? [] : [`${env.path}=${input.path}`]),
   ...variables,

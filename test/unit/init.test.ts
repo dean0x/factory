@@ -16,7 +16,8 @@ import { guardsFor } from '../../src/guards/registry.js';
 import { expectShortOutput } from '../helpers/short-output.js';
 import { ok } from '../../src/core/result.js';
 import { acceptanceState, manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { blockNames, commands, env, files as fileNames, guardIds, guardRecordWords, hookNames, setupAcceptance, stateGuard, values } from '../../src/names.js';
+import { stripScript } from '../../src/launch/argv.js';
+import { blockNames, commands, env, files as fileNames, guardIds, guardRecordWords, homeTrustWords, hookNames, setupAcceptance, stateGuard, values } from '../../src/names.js';
 import { SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { loadState } from '../../src/state/load.js';
@@ -137,7 +138,7 @@ describe('init in an own folder: the owner prefix record', () => {
       prefix: { hash: createHash('sha256').update(config.value.core.owner.prefix, 'utf8').digest('hex'), at },
     }]));
     expect(deps.files.has(settings)).toBe(true);
-    expect(deps.atomicWrites.indexOf(settings)).toBeLessThan(deps.atomicWrites.indexOf(store));
+    expect(deps.atomicWrites.slice(-2)).toEqual([store, `${HOME}/.factory/state/home-trust-done`]);
     expect(config.value.core.guards).toEqual(Object.fromEntries(guards.map(({ id }) => [id, 'off'])));
     expect(config.value.core.shared_guards).toEqual({});
     const local = deps.files.get(`${HOME}/factory.local.yaml`) ?? '';
@@ -378,7 +379,9 @@ describe('init: the home trust step', () => {
       },
     });
     expect(await runCli(args, deps, captureSink())).toBe(0);
-    expect(deps.attached).toEqual([{ command: 'env', args: ['-u', 'ANTHROPIC_BASE_URL', 'claude', '/exit'], options: { cwd: HOME } }]);
+    expect(deps.attached).toEqual([{
+      command: '/bin/sh', args: ['-c', stripScript, 'factory-launch', 'env', '-u', 'ANTHROPIC_BASE_URL', 'claude', '/exit'], options: { cwd: HOME },
+    }]);
     expect(deps.files.has(record)).toBe(true);
     expect(await runCli(['init', '--yes', '--home', HOME], deps, captureSink())).toBe(0);
     expect(deps.attached).toHaveLength(1);
@@ -4022,8 +4025,9 @@ describe('init: instruction files at the root and above it', () => {
   const WRITES = new Set(['mkdir', 'writeText', 'writeTextExclusive', 'writeTextAtomic', 'rename', 'remove', 'chmod', 'copyTree']);
   const GIT_ACTIONS = new Set(['init', 'clone', 'add', 'commit']);
 
-  /** The warnings about instruction files: the notice of the hook change that the yes flag prints is no part of them. */
-  const fileWarnings = (deps: FakeDeps): string[] => deps.warned.filter((text) => text.startsWith('Agent instruction files'));
+  /** Keep all warnings except the hook notice and the folder remedy. */
+  const fileWarnings = (deps: FakeDeps): string[] =>
+    deps.warned.filter((text) => !text.startsWith(HOOK_QUESTION) && text !== homeTrustWords.remedy(HOME));
 
   /** The deps that note how many warnings were printed when the command first changed a file or ran a git action. */
   const noteWarningsAtFirstAction = (deps: FakeDeps): { readonly watched: FakeDeps; readonly seen: number[] } => {

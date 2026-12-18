@@ -37,7 +37,6 @@ import {
 import { describeIssues } from '../core/zod.js';
 import { refuse } from '../migrate/inspect.js';
 import { allOn } from '../guards/effective.js';
-import { runHomeTrust } from '../launch/home-trust.js';
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import {
   commands,
@@ -559,7 +558,6 @@ export const runReceived = async (
   if (!hook.ok) return withInitGuardHint(hook.error);
   const guards = await recordInitGuards(deps, planned.value);
   if (!guards.ok) return guards;
-  if (options.json !== true) await runHomeTrust(deps, home, planned.value.config.core.session.agent);
 
   const warnings = [...planned.value.warnings, ...applied.value.warnings, ...hook.value.warnings, ...guards.value.warnings];
   const written = [files.localConfig, join(dirs.coordinator, files.claudeMd), `${dirs.state}/`, ...hook.value.written];

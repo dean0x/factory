@@ -612,12 +612,13 @@ describe('start: the home trust step', () => {
   it('opens the step before a new coordinator starts', async () => {
     const { deps, tmux } = make({ tty: true, homeTrustDone: false });
     const runAttached: FakeDeps['runAttached'] = (command, args, options) => {
-      if (command === 'env') expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
+      if (args.at(-1) === '/exit') expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
       return deps.runAttached(command, args, options);
     };
     const output = await succeeded({ ...deps, runAttached });
     expect(output.json).toMatchObject({ started: true });
-    expect(deps.attached.map(({ command }) => command)).toEqual(['env', 'tmux']);
+    expect(deps.attached.map(({ command }) => command)).toEqual(['/bin/sh', 'tmux']);
+    expect(deps.attached[0]?.args.at(-1)).toBe('/exit');
     expect(deps.files.has(homeTrustRecord)).toBe(true);
   });
 
@@ -632,7 +633,7 @@ describe('start: the home trust step', () => {
   it.each(['--dry-run', '--json'])('does not open the step with %s', async (flag) => {
     const { deps } = make({ tty: true, homeTrustDone: false });
     expect(await runCli(['start', '--home', HOME, flag], deps, captureSink())).toBe(0);
-    expect(deps.attached.some(({ command }) => command === 'env')).toBe(false);
+    expect(deps.attached.some(({ args }) => args.at(-1) === '/exit')).toBe(false);
     expect(deps.files.has(homeTrustRecord)).toBe(false);
     expect(deps.warned).not.toContain(homeTrustRemedy);
   });

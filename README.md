@@ -158,7 +158,7 @@ Guards: 29 off; 28 with H
 
 `init` also makes sure that `coordinator/.claude/settings.local.json` holds the last-seen hook and the status line wrapper (`factory hook EVENT` and `factory hook statusline`). This holds for a new factory, a received factory and a registered one. `init` asks after its last write, and after the question about the setup text when there is one. In a terminal window it prints the exact change and the file, then asks (the default is no). After your answer, `init` reads the file again. If the file changed in the meantime so that the change differs from the one you saw, `init` writes nothing and exits with code 1. `--yes` is the yes outside a factory session. With no terminal window and no `--yes`, `init` checks this before its first write, writes nothing and exits with code 2, so a script that runs `init` needs `--yes`. Inside a factory session, `--yes` gives no consent, so the exit code is also 2, also in a terminal window. Run the command outside the factory session, or answer the question without `--yes`. If you answer no, `init` goes on without the hook and prints one line: factory has no last-seen record of the coordinator, so a restart or a reboot can not resume the session by its id. To add the hook later, run `init` again and answer yes. When the entries are in place, `init` does not ask about the settings or change them.
 
-At the end of a successful `init`, Factory can open the [folder question](#start-a-factory) in your terminal. It skips the step if it has a local record of success or you use `--json`.
+After a successful `init` of your own factory, Factory can open the [folder question](#start-a-factory) in your terminal. For a received factory, the first `start` can open the question after its checks. The step does not run if Factory has a local record of success or you use `--json`.
 
 `init` stops with exit code 1 for a factory folder inside a folder that the factory list holds, and names the remedy. A factory folder can sit beside another one. The factory folder is a git repo of its own, so `init` has no rule about a git work tree around it.
 
@@ -272,7 +272,7 @@ cd <folder>
 factory init
 ```
 
-`init` clones each project and registers the folder. In a terminal window it asks, in this order: your personal values (the owner name and login), the mode of each approval point, the acceptance of the setup text and of every other file that the config repo tracks, and a yes or a no for the hook settings of the coordinator. Then `factory start` works. `--yes` does not accept the files of a received factory. With no terminal window, or with `--yes`, `init` stops on a received factory that tracks setup text or other files. A script can not receive such a factory.
+`init` clones each project and registers the folder. In a terminal window it asks, in this order: your personal values (the owner name and login), the mode of each approval point, the acceptance of the setup text and of every other file that the config repo tracks, and a yes or a no for the hook settings of the coordinator. After its checks, the first `factory start` can open the folder question in your terminal. `--yes` does not accept the files of a received factory. With no terminal window, or with `--yes`, `init` stops on a received factory that tracks setup text or other files. A script can not receive such a factory.
 
 A received factory is a trust boundary: the files of another person are not trusted until you accept them. See "The setup text" and "Safety defaults".
 
@@ -473,7 +473,7 @@ Then it does these steps in order:
 
 If a step after the first fails, what exists stays, and nothing is undone. The message names the steps that remove the worker by hand: `git -C CLONE worktree remove WORK_COPY`, then `git -C CLONE branch -D worker/ID`, then the removal of the folder `.factory/workers/ID`. It also names `factory worker resume ID`, which starts the worker but does not make the exclude entry or the hook settings again. After the branch is pushed, `factory dismiss ID` frees the worker (see "Dismiss a worker"). A branch with a commit that no remote branch holds stops `dismiss`, so the steps by hand are the way for it.
 
-If Claude Code shows a folder question, the owner can answer it in the pane. Then run `factory worker watch --ready ID`. To prevent repeat questions, run `claude` once in the factory folder and choose **Yes, I trust this folder**.
+If Claude Code shows a folder question, answer it once in the pane that `worker new` names. Then run `factory worker watch --ready ID`. To prevent repeat questions, run `claude` once in the factory folder and choose **Yes, I trust this folder**.
 
 ### List the workers
 

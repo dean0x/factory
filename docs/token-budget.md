@@ -16,7 +16,7 @@ Rules:
 | 1 | Merge check and merge | `factory check <pr>`, `factory pr merge <pr> --head SHA` | This version | 2 calls, 3–6k | 6000 | 16 |
 | 2 | Status round | `factory status` | FAC-M4 | 1–2 calls, 3–5k | 5000 | 42 |
 | 3 | Restart of all workers | `factory reboot` | FAC-M4 | 2 calls, 3–5k | 5000 | 37 |
-| 4 | Worker creation | `factory worker new` | FAC-M4 | 1 call, 1–2k | 2000 | 75 |
+| 4 | Worker creation | `factory worker new` | FAC-M4 | 1 call, 1–2k | 2000 | 77 |
 | 5 | Board and owner-item updates | `factory item …`, `factory request …`, `factory track …` | FAC-M5 | 1–2 calls, 1–3k | 3000 | - |
 | 6 | Check a recorded answer | `factory decide read <D-n>` | This version (`local`); planned: `artifact` (FAC-M11), `github` (FAC-M3) | 1 call, <1k | 1000 | - |
 | 7 | Worker session reset, then a new assignment | `factory worker reset` | FAC-M4 | 1 call, 1k | 1000 | 74 |

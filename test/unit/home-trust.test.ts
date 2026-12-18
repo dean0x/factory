@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AttachedEnd } from '../../src/core/deps.js';
+import { stripScript } from '../../src/launch/argv.js';
 import { runHomeTrust } from '../../src/launch/home-trust.js';
 import { STATE_GITIGNORE, ignoresLine } from '../../src/state/files.js';
 import { createFakeDeps, withFailingWrites } from '../helpers/fake-deps.js';
@@ -48,7 +49,9 @@ describe('the home trust step', () => {
       expect(deps.files.has(RECORD)).toBe(false);
       return deps.runAttached(command, args, options);
     } }, HOME, AGENT);
-    expect(deps.attached).toEqual([{ command: 'env', args: ['-u', 'ANTHROPIC_BASE_URL', AGENT, '/exit'], options: { cwd: HOME } }]);
+    expect(deps.attached).toEqual([{
+      command: '/bin/sh', args: ['-c', stripScript, 'factory-launch', 'env', '-u', 'ANTHROPIC_BASE_URL', AGENT, '/exit'], options: { cwd: HOME },
+    }]);
     expect(deps.files.get(RECORD)).toBe('0\n');
     expect(deps.modes.get(RECORD)).toBe(0o600);
     expect(deps.warned).toEqual([]);
