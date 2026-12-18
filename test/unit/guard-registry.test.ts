@@ -659,7 +659,7 @@ describe('the rows of the registry', () => {
         'clone-project-path',
         'clone-unique-targets',
       ],
-      'context-limits': ['context-marks', 'context-limits-text', 'context-no-self-compact'],
+      'context-limits': ['context-marks'],
       'delete-guard': [
         'delete-hook',
         'delete-hook-install',
@@ -1059,7 +1059,7 @@ describe('the rows of the registry', () => {
 
   it('pins the split between core rows and recipe rows', () => {
     expect(guardRowsFor(publishRecipe)).toHaveLength(245);
-    expect(softwareRecipe.guardRows).toHaveLength(108);
+    expect(softwareRecipe.guardRows).toHaveLength(106);
   });
 
   it.each([
@@ -1170,10 +1170,15 @@ describe('the rows of the registry', () => {
     expect(software.guards.filter((guard) => guard.rows.length === 0).map((guard) => guard.id)).toEqual([]);
   });
 
-  it('keeps context limits as the context marks of the worker table and text rules, with no harm mark', () => {
+  it('lists context limits as a settable guard for worker table marks only', () => {
     const guard = software.guards.find((item) => item.id === guardIds.contextLimits);
-    expect(guard?.kinds).toEqual([guardKinds.code, guardKinds.text]);
-    expect(guard?.harm).toBe(false);
+    expect(guard).toMatchObject({
+      keepsSafe: 'The worker table marks a session near or past its context limits.',
+      fixed: false,
+      harm: false,
+      kinds: [guardKinds.code],
+      rows: ['context-marks'],
+    });
     expect(software.rows.find((row) => row.id === 'context-marks')).toMatchObject({
       guard: guardIds.contextLimits, kind: guardKinds.code, alwaysOn: false, harm: false, sites: [{ path: 'src/workers/status.ts', symbol: 'markOf' }],
     });
@@ -1383,8 +1388,6 @@ describe('the text rows of the registry', () => {
     'board-worker-field-text': ['changes only through', 'now refuses it. Use `factory item unassign'],
     'board-reserved-names-text': ['Never set them in a field.'],
     'board-single-store-text': ['Keep no other copy.'],
-    'context-limits-text': ['The context limits are in', 'finish the current step, save a checkpoint and report'],
-    'context-no-self-compact': ['Do not compact or clear yourself.'],
     'no-lost-item-ids-text': ['Never remove an item from it.'],
     'dismiss-dry-run-text': ['Run `factory dismiss <id>` first.'],
     'dismiss-pushed-text': ['its branch is pushed and its work copy is clean'],

@@ -1103,6 +1103,25 @@ describe('the shared file and the local file (design 4.4)', () => {
     expect(parsed.data.core.limits.idle_after).toBe('2h');
   });
 
+  it('keeps the earlier context limits and defaults idle compaction to false', () => {
+    const parsed = sharedOf((shared) => {
+      delete shared['session'].idle_compaction;
+    });
+    expect(parsed).toMatchObject({
+      success: true,
+      data: { core: { limits: { context_prepare_pct: 30, context_max_pct: 40 }, session: { idle_compaction: false } } },
+    });
+  });
+
+  it.each([
+    ['context_prepare_pct', '30'],
+    ['context_max_pct', '40'],
+  ])('refuses text for the context limit %s', (key, value) => {
+    const message = messageOf(sharedOf((raw) => (raw['limits'][key] = value)));
+    expect(message).toContain(`limits.${key}:`);
+    expect(message).toContain('number');
+  });
+
   it('keeps session.agent in the shared file: the local file refuses it, and the shared file does not call it local', () => {
     expect(sharedOf((raw) => (raw['session'].agent = 'claude')).success).toBe(true);
     expect(messageOf(sharedOf((raw) => (raw['session'].agent = 'claude')))).not.toContain('is a local key');

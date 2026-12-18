@@ -302,7 +302,7 @@ describe('worker list: the mark of the context percent', () => {
 
 describe('worker list: the context limits guard', () => {
   describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.contextLimits))('shows the prepare and the max mark only while the guard counts as on: %s', async (_state, setup, on) => {
+    it.each(guardStatesOf(guardIds.contextLimits))('keeps context percents and shows PREPARE and MAX only if the guard counts as on: %s', async (_state, setup, on) => {
       const off = setup.off ?? [];
       const made = await make({
         config: withGuardsOff(sampleConfig(), off),
@@ -314,6 +314,11 @@ describe('worker list: the context limits guard', () => {
       expect(await runCli(['worker', 'list', '--home', HOME, '--json'], made.deps, sink), sink.errors.join('')).toBe(0);
       const workers = (JSON.parse(sink.out.join('')) as { readonly workers: readonly JsonWorker[] }).workers;
       expect(workers.map((worker) => [worker.contextPct, worker.mark])).toEqual(on ? [[35, 'PREPARE'], [45, 'MAX']] : [[35, null], [45, null]]);
+      const table = captureSink();
+      expect(await runCli(['worker', 'list', '--home', HOME], made.deps, table), table.errors.join('')).toBe(0);
+      const text = table.out.join('');
+      expect(text.match(/\b\d+%/g)).toEqual(['35%', '45%']);
+      expect(text.match(/\b(?:PREPARE|MAX)\b/g) ?? []).toEqual(on ? ['PREPARE', 'MAX'] : []);
     });
   });
 });

@@ -919,6 +919,16 @@ describe('init: the setup acceptance of a received root', () => {
   describe('a received factory that a person accepts at the prompt', () => {
     const SENDER_MODEL = 'opus';
 
+    it('warns that a layer 3 node has no role template and names the safety and context blocks', async () => {
+      const base = sampleConfig();
+      const config = { ...base, core: { ...base.core, node: { ...base.core.node, layer: 3 } } };
+      const { deps } = received({ config, unaccepted: true }, { ...terminal, prompt: person('y') });
+      const result = await runInit(deps, options());
+      expect(result.ok && result.value.warnings).toContain(
+        'Layer 3 has no role template: CLAUDE.md holds the safety and context blocks.',
+      );
+    });
+
     it('puts the accepted setup text and the limits of the sender into the coordinator text, and start --dry-run launches with the model of the sender', async () => {
       const base = sampleConfig();
       const sender: FactoryConfig = {
@@ -940,8 +950,8 @@ describe('init: the setup acceptance of a received root', () => {
       expect(acceptancesOf(deps)).toEqual([expect.objectContaining({ root: ROOT, node: 'demo', hash: SETUP_HASH })]);
       const text = coordinatorText(deps);
       expect(text).toContain(COORDINATOR_TEXT.trim());
-      expect(text).toContain('at 33 percent');
-      expect(text).toContain('past 55 percent');
+      expect(text).toContain('At the 33% trigger');
+      expect(text).toContain('At the 55% cap');
 
       const { handler } = tmuxHandler();
       const withTmux = {

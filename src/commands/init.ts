@@ -205,7 +205,7 @@ const DEFAULT_LIMITS = {
   [keys.limits.memoryFreeMinPct]: 20,
   [keys.limits.diskFreeMinGb]: 20,
   [keys.limits.loadMax]: values.loadCpuCount,
-  [keys.limits.contextPreparePct]: 30,
+  [keys.limits.contextPreparePct]: 25,
   [keys.limits.contextMaxPct]: 40,
 };
 
@@ -739,7 +739,7 @@ const planChecked = async (
     approvals: checked.approvals,
     warnings: [
       ...(checked.recipe.roles.nameForLayer(layer) === null
-        ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety block only.`]
+        ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks.`]
         : []),
       ...leftover.value.map(tempFolderWarning),
       ...projects.value.warnings,

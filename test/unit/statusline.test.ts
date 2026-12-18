@@ -225,14 +225,40 @@ describe('factory hook statusline: the fallback line', () => {
 describe('factory hook statusline: the context percent', () => {
   const usage = WINDOW['current_usage'] as Readonly<Record<string, unknown>>;
 
-  it('takes used_percentage when it is a number', async () => {
-    const deps = make({ stdin: withWindow({ ...WINDOW, used_percentage: 12, current_usage: usage }) });
+  it.each([
+    ['a model with the 1M mark', { id: 'model[1m]' }, 150_000, 15],
+    ['a half percent on the 1M window', { id: 'model[1m]' }, 145_000, 15],
+    ['the default trigger on the 1M window', { id: 'model[1m]' }, 250_000, 25],
+    ['the default trigger on the 200k window', { id: 'model' }, 50_000, 25],
+    ['a model with no 1M mark', { id: 'model' }, 150_000, 75],
+    ['a token sum above 200k with no model id', undefined, 220_000, 22],
+    ['a token sum of exactly 200k with no mark', { id: 'model' }, 200_000, 100],
+    ['a malformed model id', { id: 1 }, 150_000, 75],
+    ['a malformed model object', 'model[1m]', 150_000, 75],
+  ])('uses the model window for %s', async (_name, model, tokens, shown) => {
+    const context_window = {
+      ...WINDOW,
+      context_window_size: 250_000,
+      used_percentage: 12,
+      current_usage: { input_tokens: tokens - 30_000, cache_creation_input_tokens: 10_000, cache_read_input_tokens: 20_000, output_tokens: 99_000 },
+    };
+    const deps = make({ stdin: input({ model, context_window }) });
+    expect(await statusline(deps)).toEqual({ code: 0, out: `${PREFIX}context ${shown}%`, err: '' });
+    expect(lineOf(deps)).toMatchObject({ context_pct: shown, pct_at: NOW });
+  });
+
+  it('uses used_percentage when the token counts are absent', async () => {
+    const deps = make({ stdin: withWindow({ used_percentage: 12 }) });
     expect((await statusline(deps)).out).toBe(`${PREFIX}context 12%`);
     expect(lineOf(deps)).toMatchObject({ context_pct: 12 });
   });
 
-  it('counts 0 as a percent', async () => {
-    const deps = make({ stdin: withWindow({ ...WINDOW, used_percentage: 0 }) });
+  it('uses zero token counts in place of used_percentage', async () => {
+    const deps = make({ stdin: withWindow({
+      ...WINDOW,
+      used_percentage: 12,
+      current_usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+    }) });
     expect((await statusline(deps)).out).toBe(`${PREFIX}context 0%`);
     expect(lineOf(deps)).toMatchObject({ context_pct: 0, pct_at: NOW });
   });
@@ -244,7 +270,7 @@ describe('factory hook statusline: the context percent', () => {
     [99.6, 100],
     [100, 100],
   ])('rounds %s to the whole percent %s', async (given, shown) => {
-    const deps = make({ stdin: withWindow({ ...WINDOW, used_percentage: given }) });
+    const deps = make({ stdin: withWindow({ used_percentage: given }) });
     expect((await statusline(deps)).out).toBe(`${PREFIX}context ${shown}%`);
     expect(lineOf(deps)).toMatchObject({ context_pct: shown });
   });
@@ -261,13 +287,9 @@ describe('factory hook statusline: the context percent', () => {
     expect(lineOf(deps)).toMatchObject({ context_pct: 8, pct_at: NOW });
   });
 
-  it('adds the three kinds of input tokens, and divides by the size of the window', async () => {
-    const window = {
-      context_window_size: 1000,
-      used_percentage: null,
-      current_usage: { input_tokens: 100, cache_creation_input_tokens: 200, cache_read_input_tokens: 300, output_tokens: 999 },
-    };
-    expect((await statusline(make({ stdin: withWindow(window) }))).out).toBe(`${PREFIX}context 60%`);
+  it('uses token counts even when no window size is present', async () => {
+    const deps = make({ stdin: withWindow({ current_usage: usage }) });
+    expect((await statusline(deps)).out).toBe(`${PREFIX}context 8%`);
   });
 
   it.each<readonly [string, unknown]>([
@@ -279,11 +301,7 @@ describe('factory hook statusline: the context percent', () => {
     ['a null used_percentage and a null current_usage', { context_window_size: 200000, used_percentage: null, current_usage: null }],
     ['a null used_percentage and no current_usage', { context_window_size: 200000, used_percentage: null }],
     ['a used_percentage that is text and no usage', { context_window_size: 200000, used_percentage: '12' }],
-    ['a null used_percentage and a size of 0', { ...WINDOW, used_percentage: null, context_window_size: 0 }],
-    ['a null used_percentage and a negative size', { ...WINDOW, used_percentage: null, context_window_size: -5 }],
-    ['a null used_percentage and a size that is text', { ...WINDOW, used_percentage: null, context_window_size: '200000' }],
-    ['a null used_percentage and no size', { current_usage: usage, used_percentage: null }],
-    ['a usage with a missing field', { ...WINDOW, used_percentage: null, current_usage: { input_tokens: 1, cache_creation_input_tokens: 2 } }],
+    ['a usage with a missing field', { ...WINDOW, current_usage: { input_tokens: 1, cache_creation_input_tokens: 2 } }],
     ['a usage with a null field', { ...WINDOW, used_percentage: null, current_usage: { ...usage, cache_read_input_tokens: null } }],
     ['a usage with a field that is text', { ...WINDOW, used_percentage: null, current_usage: { ...usage, input_tokens: 'many' } }],
     ['a usage that is a number', { ...WINDOW, used_percentage: null, current_usage: 15500 }],
@@ -303,7 +321,7 @@ describe('factory hook statusline: the context percent', () => {
   });
 
   it.each([[101], [100.6], [-1], [1e9]])('writes nothing for the percent %s, which is outside 0-100, and prints one line on stderr', async (given) => {
-    const deps = make({ stdin: withWindow({ ...WINDOW, used_percentage: given }) });
+    const deps = make({ stdin: withWindow({ used_percentage: given }) });
     const before = snapshot(deps);
     const result = await statusline(deps);
     expect(result.code).toBe(0);
@@ -314,7 +332,7 @@ describe('factory hook statusline: the context percent', () => {
   });
 
   it('writes nothing for a sum that is above 100 percent', async () => {
-    const window = { context_window_size: 100, used_percentage: null, current_usage: { input_tokens: 150, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } };
+    const window = { used_percentage: 12, current_usage: { input_tokens: 1_010_000, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } };
     const deps = make({ stdin: withWindow(window) });
     const result = await statusline(deps);
     expect(result.out).toBe(`${PREFIX}context ?%`);

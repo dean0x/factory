@@ -495,13 +495,13 @@ export const checkBlocks = (
       );
 };
 
-/** The layer of the node sets its role. A layer with no role template has the safety block only in `CLAUDE.md`. */
+/** The layer of the node sets its role. `CLAUDE.md` has the safety and context blocks on every layer. */
 export const checkRoles = (state: DocState<FactoryConfig>): CheckResult => {
   if (state.kind !== 'valid') return notChecked(checkIds.roles, `${files.config} is not valid`);
   const { layer } = state.value.core.node;
   const role = state.value.entry.roles.nameForLayer(layer);
   return role === null
-    ? check(checkIds.roles, 'warn', `layer ${layer} has no role template: ${files.claudeMd} holds the safety block only`)
+    ? check(checkIds.roles, 'warn', `layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks`)
     : check(checkIds.roles, 'ok', `layer ${layer} has the ${role} role template`);
 };
 

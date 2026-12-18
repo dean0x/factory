@@ -117,7 +117,6 @@ const textGuardIds = [
   guardIds.resumeRoutines,
   guardIds.installRules,
   guardIds.approvalDelegation,
-  guardIds.contextLimits,
   guardIds.deleteGuard,
   guardIds.fileLinkSafety,
   guardIds.paneSafety,
@@ -146,11 +145,6 @@ const guardedLineStarts: readonly (readonly [string, string])[] = [
   [guardIds.approvalDelegation, '- A step that needs an approval is an approval point.'],
   [guardIds.approvalDelegation, '- A delegation counts only for work that'],
   [guardIds.approvalDelegation, '- An approval point waits for the'],
-  [guardIds.contextLimits, '- The context limits are in'],
-  [guardIds.contextLimits, '- Measure your context as a percent'],
-  [guardIds.contextLimits, '- At `'],
-  [guardIds.contextLimits, '- Never go past `'],
-  [guardIds.contextLimits, '- Do not compact or clear yourself.'],
 ];
 
 /** The text at the end of a rendered line that a guard removes when it is off. Each one ends one line of the layer 1 templates. */
@@ -245,40 +239,56 @@ it.each([1, 2])('removes the resume and routine instructions from layer %i when 
   expect(role).not.toContain('To compact this session');
   expect(role).not.toContain(standingRoutines.section);
   expect(role).toContain('## Workers');
-  expect(role).toContain('The context limits are in');
+  expect(blocks.find(({ name }) => name === 'context')?.body).toContain('At the 30% trigger');
+});
+
+it.each([allOn, { [guardIds.contextLimits]: guardValues.off }])('lists the recipe stage clears only for the coordinator with guards %j', (guards) => {
+  const roleLines = (layer: number): string[] => (softwareRecipe.roles.templateFor(withGuards(layer, guards))?.body ?? '').split('\n');
+  const reset = commandText(commandLines.workerReset);
+  const clear = flagText(flags.clear);
+  expect(roleLines(1).filter((line) => line.includes('stage boundary'))).toEqual([
+    `- Clear the worker with \`${reset} <id> ${clear}\` at each stage boundary: after \`planning\`, \`building\`, \`review\` and \`fixes\`.`,
+  ]);
+  expect(roleLines(2).some((line) => line.includes('stage boundary'))).toBe(false);
 });
 
 // The coordinator and safety hashes follow the merge and release modes.
 it.each([
   [owner, owner,
-    '5a5e074c471e07e24a6803b43341b4698e509a0483796cc917df41c74828f161',
-    '03ca8b1bcb9385e74a322ed9f3f4c456f60c489b13dc2d2c5c247f4a50b59a41'],
+    'd1063383a67ea8197937c9ea30dcc7b8ec7c28c446557cab3f9dee5459346e1b',
+    'd98cbe36ec257ef05b9f271162bc419f89a38e5ac84c093bcfe25ea99fde00ac'],
   [delegated, owner,
-    'c6fb271bc66094c4fe28eca96a8b5337024758fe78fac226bca67816989ff521',
-    'e9ac704b9a1d2d27a1383df7510d755705ca7910d1fab2518a1ed5c7ed53973c'],
+    '5aa574f3c0f0a9ecf49f6e8aeb7cd3950871432e1e633d1879547da09c7e36d9',
+    'd0c3d1706719309ab2de81e41283b7cef5e30d6cece1ca72e3cbef60a5fb1a3e'],
   [owner, delegated,
-    '9dc68f8a056f56089d49628f0bd584115fe5c7657362ea557680fd1a1b0932b0',
-    '43142523d806d9c7634e6a482661f055ae420e4406312fe93924ed4de187c59d'],
+    '0ee2649c113b45e0a677d4870f6a628742ab245e764053e1e379fe2587b9984c',
+    '3cd528cda9b7e22ab823aace712515aef664f7267d6582e7fe8c83d8fcd9053e'],
   [delegated, delegated,
-    '09f3df5da999259e73dc171e94069115d0eb5b2671cc7a0fd08cb94596c556f2',
-    '951bcfac48d42deb37a270018c26164a233b8fa7eeb7314238336f4db18dad59'],
+    '0a635f86ee40a0ae8bb80ac90ca84880452b052deb0135fbbf40c1115cce9c64',
+    '0b181d121bdf3c2182a3038f4731935b942f768ffa3eff2c4e4293f8dea57c1d'],
 ] as const)('keeps the base text and block versions with merge %s and release %s when every guard is on',
   (merge, release, coordinatorHash, safetyHash) => {
     const blocks = [1, 2].map((layer) =>
       blockTemplatesFor(blockInput(layer, { modes: { merge, release }, guards: allOn }))
         .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]),
     );
+    const safety = ['safety', 3, 'claudeFile', safetyHash];
+    const context = ['context', 1, 'claudeFile', 'b87a7b6a7846be03d7e65601660e625236927bbdfcb6aee1dd8fc9136cc68696'];
     expect(blocks).toEqual([
       [
-        ['coordinator', 11, 'claudeFile', coordinatorHash],
-        ['safety', 2, 'claudeFile', safetyHash],
+        ['coordinator', 12, 'claudeFile', coordinatorHash],
+        safety,
         ['work-rules', 1, 'claudeFile', '3eeed8b66b1b2fa0d093e01fb1cfc7acf24cd1cc1357adad2ae141666fe30261'],
-        ['worker', 7, 'workerFile', '568a016304007ed4fd0ee047d0f48e5b2af9a042dde16f63436b364f1629eca8'],
+        context,
+        ['worker', 8, 'workerFile', '1ffbc9bf603f67aa418e90c4de843bd58028f979eedcb38ad28cd6846271e255'],
+        ['worker-context', 1, 'workerFile', 'c890cb39ccc9141a4d6fbf827d8b183f694f46478327aaad5596372fb1b8e22c'],
       ],
       [
-        ['manager', 4, 'claudeFile', 'd42fe6265eebe3518860c31a5ef1584cd204c2cdbd96db720c6d980dc924f875'],
-        ['safety', 2, 'claudeFile', safetyHash],
-        ['worker', 7, 'workerFile', '4f0db298a676a91044e35da95a4f96d0ecea522eeb51d11d05be53913545900f'],
+        ['manager', 5, 'claudeFile', '2a82c2159d7e098a49426fc2e8d683dfb0fa1ae5436571792eff34ca806a3eb2'],
+        safety,
+        context,
+        ['worker', 8, 'workerFile', '4800b2508e83014fd1ab29889673e1b4b87bcb9ebeed955e1476dd386d431051'],
+        ['worker-context', 1, 'workerFile', 'aa8839c23161f71c1ea769bb6fa6327b9d797ab666d3b539e2774ddf3c436c93'],
       ],
     ]);
   },
@@ -303,9 +313,9 @@ it('passes guard values through the config block input', () => {
 
 it('passes guard values through the worker file templates and keeps the setup text', () => {
   const templates = workerFileTemplatesFor(sampleConfig(), 'Setup text.', { [guardIds.installRules]: guardValues.off });
-  expect(templates.map((block) => block.name)).toEqual(['worker', 'setup-worker']);
+  expect(templates.map((block) => block.name)).toEqual(['worker', 'worker-context', 'setup-worker']);
   expect(templates[0]?.body).not.toContain('- Do not install outside');
-  expect(templates[1]?.body).toBe('Setup text.');
+  expect(templates[2]?.body).toBe('Setup text.');
 });
 
 const MAX_WORDS_PER_SENTENCE = 25;
@@ -374,27 +384,33 @@ const summary = (blocks: readonly { name: string; version: number; target: strin
   blocks.map(({ name, version, target }) => [name, version, target]);
 
 describe('block templates', () => {
-  it('gives layer 1 the coordinator, safety, work rules and worker blocks with their versions and targets', () => {
+  it('gives layer 1 the coordinator and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
-      ['coordinator', 11, 'claudeFile'],
-      ['safety', 2, 'claudeFile'],
+      ['coordinator', 12, 'claudeFile'],
+      ['safety', 3, 'claudeFile'],
       ['work-rules', 1, 'claudeFile'],
-      ['worker', 7, 'workerFile'],
+      ['context', 1, 'claudeFile'],
+      ['worker', 8, 'workerFile'],
+      ['worker-context', 1, 'workerFile'],
     ]);
   });
 
-  it('gives layer 2 the manager, safety and worker blocks, so that a node can hold workers and child nodes', () => {
+  it('gives layer 2 the manager and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(2)))).toEqual([
-      ['manager', 4, 'claudeFile'],
-      ['safety', 2, 'claudeFile'],
-      ['worker', 7, 'workerFile'],
+      ['manager', 5, 'claudeFile'],
+      ['safety', 3, 'claudeFile'],
+      ['context', 1, 'claudeFile'],
+      ['worker', 8, 'workerFile'],
+      ['worker-context', 1, 'workerFile'],
     ]);
   });
 
-  it.each([3, 4, 16])('gives layer %i, which has no role template, the safety block and the worker block', (layer) => {
+  it.each([3, 4, 16])('gives layer %i the safety, context and worker blocks without a home role block', (layer) => {
     expect(summary(blockTemplatesFor(blockInput(layer)))).toEqual([
-      ['safety', 2, 'claudeFile'],
-      ['worker', 7, 'workerFile'],
+      ['safety', 3, 'claudeFile'],
+      ['context', 1, 'claudeFile'],
+      ['worker', 8, 'workerFile'],
+      ['worker-context', 1, 'workerFile'],
     ]);
   });
 
@@ -609,7 +625,7 @@ describe('role templates', () => {
   });
 
   it.each([
-    ['worker', 0, ['Role', 'Questions and escalation', 'Assignments', 'Milestones', 'Denial is final', 'Context budget', 'Heavy tests', 'Disk', 'Writing']],
+    ['worker', 0, ['Role', 'Questions and escalation', 'Assignments', 'Milestones', 'Denial is final', 'Heavy tests', 'Disk', 'Writing']],
     ['coordinator', 1, ['Role', 'Owner authority', 'Approval points', 'Workers', 'State files']],
     ['manager', 2, ['Role', 'Children', 'Workers', 'Priorities and capacity', 'Owner items', 'Limits']],
   ])('gives the %s template its required sections', (_name, layer, sections) => {
@@ -1625,7 +1641,7 @@ describe('the coordinator text and the profile README: decisions and the owner p
   });
 });
 
-describe('the worker text: questions, assignments and resume notes', () => {
+describe('the worker text: questions, assignments and review results', () => {
   const workerOf = (nodeId: string): string =>
     blockTemplatesFor(blockInput(1, { nodeId })).find((template) => template.name === 'worker')?.body ?? '';
   const inbox = `\`${env.inbox}\``;
@@ -1650,16 +1666,12 @@ describe('the worker text: questions, assignments and resume notes', () => {
     expect(worker).toContain('Put long text in a file in that folder, and name the file.');
   });
 
-  it('writes the resume notes to the resume file in the inbox folder', () => {
-    expect(workerOf('acme')).toContain(`Write your resume notes to \`${files.resume}\` in the folder that ${inbox} names.`);
-  });
-
   it('says that a dismiss deletes the inbox folder, asks for each review result in a file of it, and names the reviews folder as the kept place', () => {
     const worker = workerOf('acme');
     expect(worker).toContain('A dismiss deletes your work copy, its ignored files and your inbox folder.');
-    expect(worker).toContain('Put each review result in a file in the inbox folder, and name the file in your report.');
+    expect(worker).toContain('Put each review result in a file in the inbox folder. Name it in your report.');
     expect(worker).toContain(`The coordinator keeps the file in \`${dirs.state}/${dirs.reviews}/\`.`);
-    expect(worker).toContain('A file that is not copied there is lost at the dismiss.');
+    expect(worker).toContain('Files not copied there are lost at dismiss.');
   });
 });
 
@@ -1794,17 +1806,12 @@ describe('the coordinator text and its paths', () => {
     expect(bodyOf(layer1Blocks, 'safety')).toContain(`\`${initOwnerPrefix}\``);
   });
 
-  it('states the context limits of the shared file in the coordinator block', () => {
-    const body = bodyOf(blockTemplatesFor(blockInput(1, { limits: { contextPreparePct: 25, contextMaxPct: 55 } })), 'coordinator');
-    expect(body).toContain('saves a checkpoint at 25 percent');
-    expect(body).toContain('No worker goes past 55 percent.');
-    expect(body).toContain('The context limits are in `../factory.yaml`.');
-  });
-
-  it('changes the coordinator block when a limit changes', () => {
-    const before = bodyOf(blockTemplatesFor(blockInput(1, { limits: { contextPreparePct: 30, contextMaxPct: 40 } })), 'coordinator');
-    const after = bodyOf(blockTemplatesFor(blockInput(1, { limits: { contextPreparePct: 30, contextMaxPct: 45 } })), 'coordinator');
-    expect(after).not.toBe(before);
+  it.each(['coordinator', 'manager'])('updates only the context block of the %s file when a limit changes', (role) => {
+    const layer = role === 'coordinator' ? 1 : 2;
+    const before = blockTemplatesFor(blockInput(layer, { limits: { contextPreparePct: 30, contextMaxPct: 40 } }));
+    const after = blockTemplatesFor(blockInput(layer, { limits: { contextPreparePct: 30, contextMaxPct: 45 } }));
+    expect(bodyOf(after, role)).toBe(bodyOf(before, role));
+    expect(bodyOf(after, 'context')).toContain('At the 30% trigger, finish the step. At the 45% cap, stop the step.');
   });
 
   it('gives the same text for the same input', () => {
@@ -1816,10 +1823,10 @@ describe('the setup blocks', () => {
   const setup = { coordinator: 'Text for the coordinator.\n', worker: 'Text for every worker.\n' };
   const names = (blocks: readonly BlockTemplate[]): string[] => blocks.map((block) => block.name);
 
-  it('adds the setup block after the core blocks of layer 1, and the worker setup block after the worker block', () => {
+  it('adds the setup blocks after the package blocks on layer 1', () => {
     const blocks = blockTemplatesFor(blockInput(1, { setup }));
-    expect(names(blocks)).toEqual(['coordinator', 'safety', 'work-rules', 'worker', 'setup', 'setup-worker']);
-    expect(summary(blocks.slice(4))).toEqual([
+    expect(names(blocks)).toEqual(['coordinator', 'safety', 'work-rules', 'context', 'worker', 'worker-context', 'setup', 'setup-worker']);
+    expect(summary(blocks.slice(-2))).toEqual([
       ['setup', 1, 'claudeFile'],
       ['setup-worker', 1, 'workerFile'],
     ]);
@@ -1832,26 +1839,15 @@ describe('the setup blocks', () => {
   });
 
   it('renders no block for a text that is absent', () => {
-    expect(names(blockTemplatesFor(blockInput(1)))).toEqual(['coordinator', 'safety', 'work-rules', 'worker']);
-    expect(names(blockTemplatesFor(blockInput(1, { setup: { coordinator: 'Only this.\n', worker: null } })))).toEqual([
-      'coordinator',
-      'safety',
-      'work-rules',
-      'worker',
-      'setup',
-    ]);
-    expect(names(blockTemplatesFor(blockInput(1, { setup: { coordinator: null, worker: 'Only this.\n' } })))).toEqual([
-      'coordinator',
-      'safety',
-      'work-rules',
-      'worker',
-      'setup-worker',
-    ]);
+    const base = ['coordinator', 'safety', 'work-rules', 'context', 'worker', 'worker-context'];
+    expect(names(blockTemplatesFor(blockInput(1)))).toEqual(base);
+    expect(names(blockTemplatesFor(blockInput(1, { setup: { coordinator: 'Only this.\n', worker: null } })))).toEqual([...base, 'setup']);
+    expect(names(blockTemplatesFor(blockInput(1, { setup: { coordinator: null, worker: 'Only this.\n' } })))).toEqual([...base, 'setup-worker']);
   });
 
-  it('gives the setup block to a node of every layer, and the worker setup block to a node that has a worker file', () => {
-    expect(names(blockTemplatesFor(blockInput(2, { setup })))).toEqual(['manager', 'safety', 'worker', 'setup', 'setup-worker']);
-    expect(names(blockTemplatesFor(blockInput(3, { setup })))).toEqual(['safety', 'worker', 'setup', 'setup-worker']);
+  it.each([2, 3])('adds both setup blocks after the package blocks on layer %i', (layer) => {
+    const base = names(blockTemplatesFor(blockInput(layer)));
+    expect(names(blockTemplatesFor(blockInput(layer, { setup })))).toEqual([...base, 'setup', 'setup-worker']);
   });
 
   it('keeps the setup block out of the core blocks: the core text does not hold the setup text', () => {
@@ -2007,17 +2003,18 @@ describe('the worker file templates of a config (workerFileTemplatesFor)', () =>
       (template) => template.target === 'workerFile',
     );
 
-  it('gives the worker block, then the setup worker block with the text as it is', () => {
+  it('puts the setup worker block after the worker and context blocks', () => {
     const templates = workerFileTemplatesFor(config, worker, allOn);
     expect(summary(templates)).toEqual([
-      ['worker', 7, 'workerFile'],
+      ['worker', 8, 'workerFile'],
+      ['worker-context', 1, 'workerFile'],
       ['setup-worker', 1, 'workerFile'],
     ]);
-    expect(templates[1]?.body).toBe(worker);
+    expect(templates[2]?.body).toBe(worker);
   });
 
-  it('gives the worker block alone when the setup text is absent', () => {
-    expect(workerFileTemplatesFor(config, null, allOn).map((template) => template.name)).toEqual(['worker']);
+  it('gives only the package blocks when the setup text is absent', () => {
+    expect(workerFileTemplatesFor(config, null, allOn).map((template) => template.name)).toEqual(['worker', 'worker-context']);
   });
 
   it('holds no template of the coordinator file', () => {
@@ -2074,7 +2071,7 @@ describe('the working rules of the worker block', () => {
   });
 
   it('allows the install of a dependency inside the work copy', () => {
-    expect(worker()).toContain('An install of a dependency inside your work copy is allowed.');
+    expect(worker()).toContain('You can install dependencies in your work copy.');
   });
 
   it('gives an owner go one source only: input typed into the session that starts with the exact owner prefix', () => {
@@ -2121,7 +2118,13 @@ describe('the working rules of the worker block', () => {
   });
 
   it('tells a worker to name the item id of its assignment in a milestone report', () => {
-    expect(worker()).toContain('In each milestone report, name the item id that your assignment gives.');
+    expect(worker()).toContain('Give the assignment item id in each milestone report.');
+  });
+
+  it('requires every open follow-up and every decision the worker could not make in each report', () => {
+    expect(worker()).toContain(
+      'In each report, name every open follow-up and decision you could not make. If none, say so.',
+    );
   });
 
   it('holds no request command and no log command', () => {
@@ -2142,7 +2145,7 @@ describe('the work rules block of the coordinator', () => {
 
   it('is a block of the coordinator file, after the safety block and before the setup block', () => {
     const names = layer1Blocks.map((template) => template.name);
-    expect(names).toEqual(['coordinator', 'safety', 'work-rules', 'worker', 'setup', 'setup-worker']);
+    expect(names).toEqual(['coordinator', 'safety', 'work-rules', 'context', 'worker', 'worker-context', 'setup', 'setup-worker']);
     expect(layer1Blocks.find((template) => template.name === 'work-rules')?.target).toBe('claudeFile');
   });
 
@@ -2210,7 +2213,7 @@ describe('the work rules block of the coordinator', () => {
 
   it('keeps work rules separate from the coordinator block and its approval point lines', () => {
     const template = layer1Blocks.find((candidate) => candidate.name === 'coordinator');
-    expect(template?.version).toBe(11);
+    expect(template?.version).toBe(12);
     expect(template?.body).not.toContain('Work rules');
     for (const line of approvalLines(points, softwareOwnerModes)) expect(rules()).not.toContain(line);
   });

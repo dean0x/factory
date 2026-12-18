@@ -148,6 +148,13 @@ describe('guard set writes', () => {
     expect(deps.prompts).toHaveLength(1);
   });
 
+  it('sets context-limits off by name and makes the value take effect', async () => {
+    const deps = fixture();
+    const result = await run(deps, ['set', guardIds.contextLimits, 'off']);
+    expect(result.code, result.err).toBe(0);
+    expect((await state(deps))?.values[guardIds.contextLimits]).toBe('off');
+  });
+
   it.each(['on', 'off'] as const)('sets every non-fixed guard to %s with all and shows no excluded count', async (value) => {
     const deps = fixture();
     const result = await run(deps, ['set', '--all', value], [recipe]);
