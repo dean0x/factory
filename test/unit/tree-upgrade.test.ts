@@ -4,7 +4,7 @@ import { runCli } from '../../src/cli/run.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { isRecord } from '../../src/migrate/inspect.js';
-import { env, guardIds, maxDisplayWidth, reportLimits, schemaIds, treeReasons } from '../../src/names.js';
+import { claudeSettingKeys, env, guardIds, maxDisplayWidth, reportLimits, schemaIds, stateGuard, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
@@ -13,6 +13,7 @@ import { GUARD_STORE, guardStoreText, seedGuardedHome, withFirstConfigReadFault 
 import { currentSpec, inspectConfig, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
+import { ACCEPTANCES } from '../helpers/setup-acceptance.js';
 import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, setup } from '../helpers/tree.js';
 
 const INDEX = '/state/factory/homes.json';
@@ -52,18 +53,20 @@ const withoutEntry = (deps: FakeDeps, home: string) => {
 const readsText = (method: string) => ['readText', 'readTextLimited', 'digestFile'].includes(method);
 const oldSettings = (deps: FakeDeps, path: string) => deps.seed(path, JSON.stringify({ hooks: { SessionStart: ownSettingsEntries.hooks.SessionStart } }));
 
-const seedOld = (deps: FakeDeps, home: string, id: string) => {
+const seedOld = (deps: FakeDeps, home: string, id: string, display = 'Alex') => {
   const { owner } = schema1Doc();
-  seedSchema1Node(deps, home, { ...schema1Doc(), node: { id, role: 'coordinator' }, owner: { ...owner, display: 'Alex' } });
+  seedSchema1Node(deps, home, { ...schema1Doc(), node: { id, role: 'coordinator' }, owner: { ...owner, display } });
 };
 
-const legacyTree = () => {
+const legacyTree = (childOwner = 'Alex') => {
   const git = gitHandler();
   const deps = createFakeDeps({ cwd: ROOT, env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: git.handler });
   seedOld(deps, ROOT, 'root');
-  seedOld(deps, LEAF, 'leaf');
+  seedOld(deps, LEAF, 'leaf', childOwner);
+  seedOld(deps, DECOY, 'descendant');
   registerRoot(deps, ROOT, 'root', [], 'own');
   registerRoot(deps, LEAF, 'leaf', [], 'own');
+  registerRoot(deps, DECOY, 'descendant', [], 'own');
   return deps;
 };
 
@@ -77,7 +80,9 @@ const specWithMigratedChild = () => {
       const result = migration.apply(raw);
       if (!result.ok || !isRecord(result.value) || !isRecord(result.value['node'])) return failure('Expected a migrated node');
       const node = result.value['node'];
-      return node['id'] === 'root' ? ok({ ...result.value, node: { ...node, layer: 2 }, children: [LEAF_LINK] }) : result;
+      if (node['id'] === 'root') return ok({ ...result.value, node: { ...node, layer: 3 }, children: [LEAF_LINK] });
+      if (node['id'] === 'leaf') return ok({ ...result.value, node: { ...node, layer: 2 }, children: [link('descendant', DECOY)] });
+      return result;
     } }] },
   };
 };
@@ -179,14 +184,38 @@ describe('upgrade --tree', () => {
 
   it('upgrades the old parent before using the links from its new config', async () => {
     const deps = legacyTree();
-    const configs = [layoutOf(ROOT).configFile, layoutOf(LEAF).configFile];
+    const configs = [ROOT, LEAF, DECOY].map((home) => layoutOf(home).configFile);
     const writes: string[] = [];
     const watched = withFsWatch(deps, (method, path) => { if (method.startsWith('writeText') && configs.includes(path)) writes.push(path); });
     const check = await runUpgrade(watched, { home: ROOT, dryRun: true, overwrite: [], yes: true }, specWithMigratedChild());
     expect(check.ok, JSON.stringify(check.ok ? null : check.error)).toBe(true);
     const result = await runUpgrade(watched, { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true }, specWithMigratedChild());
-    expect(result.ok && result.value.json, JSON.stringify(result.ok ? result.value.json : result.error)).toMatchObject({ nodes: [{ id: 'root', state: 'changed' }, { id: 'leaf', state: 'changed' }] });
+    expect(result.ok && result.value.json, JSON.stringify(result.ok ? result.value.json : result.error)).toMatchObject({
+      nodes: [{ id: 'root', state: 'changed' }, { id: 'leaf', state: 'changed' }, { id: 'descendant', state: 'changed' }],
+    });
     expect(writes).toEqual(configs);
+  });
+
+  it.each([false, true])('refuses an old child with a different owner before any write (dry run: %s)', async (dryRun) => {
+    const deps = legacyTree('Other owner');
+    // A dry run cannot use a migrated root's links. Use its current config to reach the old child.
+    if (dryRun) {
+      const root = await runUpgrade(deps, { home: ROOT, dryRun: false, overwrite: [], yes: true }, specWithMigratedChild());
+      expect(root.ok).toBe(true);
+    }
+    const prefix = dryRun ? '' : LEAF;
+    const before = snapshot(deps, prefix);
+    const result = await runUpgrade(deps, { home: ROOT, tree: true, dryRun, overwrite: [], yes: true }, specWithMigratedChild());
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.exitCode).toBe(4);
+    expect(result.value.json).toMatchObject({
+      nodes: [
+        { id: 'root' },
+        { id: 'leaf', state: 'refused', reason: treeReasons.otherOwner, exitCode: 4 },
+        { id: 'leaf', state: 'not reached' },
+      ],
+    });
+    expect(snapshot(deps, prefix)).toEqual(before);
   });
 
   it('skips the subtree of an old child in a dry run', async () => {
@@ -247,10 +276,26 @@ describe('upgrade --tree', () => {
     const deps = await setup();
     const file = `${BRANCH}/setup/coordinator.md`;
     deps.seed(file, `${deps.files.get(file) ?? ''}\nA new instruction.\n`);
+    const before = snapshot(deps, BRANCH);
     const prompt = vi.fn(async () => ok('y'));
-    const { doc } = await documentOf({ ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt }, '--yes');
-    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'refused', reason: expect.stringContaining('factory upgrade --home <path>') });
+    const { doc, exitCode } = await documentOf({ ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt }, '--yes');
+    expect(exitCode).toBe(4);
+    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'refused', reason: treeReasons.setupConsent, exitCode: 4 });
     expect(prompt).not.toHaveBeenCalled();
+    expect(snapshot(deps, BRANCH)).toEqual(before);
+  });
+
+  it('refuses setup text that the owner did not accept, even when yes is set', async () => {
+    const deps = await setup();
+    const store = JSON.parse(deps.files.get(ACCEPTANCES) ?? '') as { readonly acceptances: readonly { readonly root: string }[] };
+    const acceptances = store.acceptances.filter(({ root }) => root !== BRANCH);
+    expect(acceptances).toHaveLength(store.acceptances.length - 1);
+    deps.seed(ACCEPTANCES, JSON.stringify({ ...store, acceptances }));
+    const before = snapshot(deps);
+    const { doc, exitCode } = await documentOf(deps, '--yes');
+    expect(exitCode).toBe(4);
+    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'refused', reason: treeReasons.setupFirstConsent, exitCode: 4 });
+    expect(snapshot(deps)).toEqual(before);
   });
 
   it('uses the child guard record for the child setup text', async () => {
@@ -282,6 +327,34 @@ describe('upgrade --tree', () => {
     });
   });
 
+  it.each([false, true])('names the writes that stay after a settings failure (state changes: %s)', async (stateChanges) => {
+    const deps = await setup();
+    const layout = layoutOf(LEAF);
+    const file = `${layout.coordinatorDir}${SETTINGS}`;
+    const hook = `${layout.stateDir}/.git/${stateGuard.folder}/${stateGuard.hookFiles[0]}`;
+    expect(deps.files.delete(hook)).toBe(true);
+    oldSettings(deps, file);
+    if (stateChanges) {
+      stateOld(deps, LEAF);
+      const claude = deps.files.get(layout.claudeMd) ?? '';
+      deps.seed(layout.claudeMd, claude.replace('Write your own text', 'Edited setup block'));
+    }
+    const rename: FakeDeps['fs']['rename'] = async (from, to) => to === file ? failure('disk full') : deps.fs.rename(from, to);
+    const { exitCode, stdout, stderr } = await cli({ ...deps, fs: { ...deps.fs, rename } }, '--yes');
+    expect(exitCode).toBe(1);
+    expect(stderr).toBe('');
+    const leaf = stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));
+    expect(leaf).toContain(treeReasons.upgradeFailed);
+    expect(leaf).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
+    expect(leaf).not.toContain('disk full');
+    if (stateChanges) {
+      expect(leaf).toContain('The state upgrade is done and committed. The backup is in .factory/backups/');
+      expect(leaf).toMatch(/Kept the old text of block setup in \.factory\/backups\/[^\n]+-block-setup\.md\./);
+    } else {
+      expect(leaf).not.toContain('The state upgrade is done');
+    }
+  });
+
   it('does not put back an entry removed while an upgrade is in progress', async () => {
     const deps = await setup();
     stateOld(deps, BRANCH);
@@ -291,6 +364,24 @@ describe('upgrade --tree', () => {
     const { doc } = await documentOf(watched, '--yes');
     expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'changed' });
     expect(deps.files.get(INDEX)).not.toContain(BRANCH);
+  });
+
+  it.each([
+    { args: ['--dry-run'], state: 'changed  dry run' },
+    { args: ['--yes'], state: 'changed' },
+  ])('shows Claude settings changes in the node row with $args', async ({ args, state }) => {
+    const deps = await setup();
+    const file = `${BRANCH}/coordinator${SETTINGS}`;
+    oldSettings(deps, file);
+    const { exitCode, stdout, stderr } = await cli(deps, ...args);
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    const branch = stdout.slice(stdout.indexOf(`branch  layer 2  ${state}`), stdout.indexOf('leaf  layer 1'));
+    expect(branch).toContain(`This changes the settings of Claude Code in ${file}:`);
+    expect(branch).toContain(`${claudeSettingKeys.idleCompaction}: set to `);
+    expect(branch).not.toContain('asks before it writes');
+    if (args.includes('--dry-run')) expect(branch).toContain(treeReasons.settingsConsent);
+    else expect(branch).toContain(`Changed the hook settings in ${file}.`);
   });
 
   it('names all changed settings files and previews the same files in a dry run', async () => {
@@ -305,8 +396,10 @@ describe('upgrade --tree', () => {
     expect(snapshot(deps)).toEqual(before);
     const live = await documentOf(deps, '--yes');
     expect(live.exitCode).toBe(0);
-    for (const { doc } of [dry, live]) {
+    for (const { doc, stdout } of [dry, live]) {
       expect(doc.nodes.map((row) => row.result?.hookSettings)).toEqual([[], [branchFile], leafFiles, []]);
+      expect(stdout).not.toContain('This changes the settings of Claude Code');
+      expect(stdout).not.toContain(`${claudeSettingKeys.idleCompaction}: set to `);
     }
     for (const file of [branchFile, ...leafFiles]) expect(deps.files.get(file)).toContain('idleCompaction');
   });

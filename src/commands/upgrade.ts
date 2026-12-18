@@ -9,11 +9,11 @@ import {
 } from '../blocks/status.js';
 import { exitCodeFor, exitCodeOf, failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
-import { agreeWithLister, requireTreeOutsideSession, trustTreeTarget } from '../comms/tree-target.js';
+import { agreeWithLister, agreeWithOwner, requireTreeOutsideSession, trustTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, withGuards, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { inspectConfig, loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
-import type { CoreConfig, FactoryConfig } from '../config/schema.js';
+import { ownerSchema, type CoreConfig, type FactoryConfig } from '../config/schema.js';
 import {
   commitPaths,
   GIT_ENTRY,
@@ -548,7 +548,7 @@ const upgradeAt = async (
     hookFailure?: CliError,
   ): CliResult<UpgradeOutput> =>
     ok({
-      lines: [...lines, ...extra],
+      lines: [...(tree ? lines.filter((line) => line.level === 'warn') : lines), ...extra],
       json: {
         schema: schemaIds.upgrade,
         home,
@@ -568,9 +568,9 @@ const upgradeAt = async (
   const writtenSettings: string[] = [];
   const noteSettingsWrite = tree ? (file: string) => { writtenSettings.push(file); } : undefined;
 
-  if (!changed) return done([{ level: 'text', text: 'Nothing to upgrade.' }], null, false);
+  if (!changed) return done(tree ? [] : [{ level: 'text', text: 'Nothing to upgrade.' }], null, false);
   if (options.dryRun) {
-    const dryLines = [...hookPlanLines(hooks.value, options.yes), { level: 'text' as const, text: 'Dry run: no file was changed.' }];
+    const dryLines = [...hookPlanLines(hooks.value, { yes: options.yes, tree }), { level: 'text' as const, text: 'Dry run: no file was changed.' }];
     return done(dryLines, null, false, [], hooks.value.map((change) => change.file));
   }
 
@@ -582,8 +582,11 @@ const upgradeAt = async (
     if (!guarded.ok) return guarded;
     const applied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
     if (!applied.ok) {
-      if (tree) return done(guarded.value, null, false, [], writtenSettings, applied.error);
       const stays = guardStays(guarded.value);
+      if (tree) {
+        const facts: OutLine[] = stays === '' ? [] : [{ level: 'ok', text: stays.trim() }];
+        return done(facts, null, false, [], writtenSettings, applied.error);
+      }
       return stays === '' ? applied : err({ ...applied.error, message: `${applied.error.message}${stays}` });
     }
     return done([...guarded.value, ...applied.value.lines], null, false, [], applied.value.changed);
@@ -746,13 +749,16 @@ const upgradeAt = async (
   // The hook settings come last: the state is upgraded and registered by now, and a stop here names what is left to do.
   const hookApplied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
   if (!hookApplied.ok) {
-    if (tree) return done([...guardLines, ...keptLines, ...indexed], backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
-    // The error keeps its kind, so its exit code stays. The facts of the state upgrade would be lost without this text.
-    const facts = [
-      `The state upgrade is done${stateChanged ? ' and committed' : ''}. The backup is in ${backupPath}.`,
-      ...guardLines.map((line) => line.text),
-      ...keptLines.map((line) => line.text),
-    ];
+    const stateFact = `The state upgrade is done${stateChanged ? ' and committed' : ''}. The backup is in ${backupPath}.`;
+    if (tree) {
+      const stays = guardStays(guardLines);
+      const facts: OutLine[] = [{ level: 'ok', text: stateFact }];
+      if (stays !== '') facts.push({ level: 'ok', text: stays.trim() });
+      facts.push(...keptLines, ...indexed);
+      return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
+    }
+    // Keep the error kind and include only the facts of this upgrade after its message.
+    const facts = [stateFact, ...guardLines.map((line) => line.text), ...keptLines.map((line) => line.text)];
     return err({ ...hookApplied.error, message: `${hookApplied.error.message} ${facts.join(' ')}` });
   }
   return done(
@@ -789,6 +795,7 @@ const upgradeFault = (error: CliError): TreeFault => {
 /** Keep completed writes in the row, also when a later step failed. */
 const upgradeRow = (
   { json, lines }: UpgradeOutput, node: TreeNodeResult<UpgradeJson>[typeof keys.root.node], dryRun: boolean,
+  notices: readonly OutLine[],
 ): TreeNodeResult<UpgradeJson> => ({
   node,
   children: null,
@@ -797,13 +804,13 @@ const upgradeRow = (
   result: json,
   counts: dryRun && json.changed ? 'dry run' : '',
   lines: [
-    ...(json.backup === null ? [] : [{ level: 'ok' as const, text: `Backup: ${json.backup}` }]),
     ...json.hookSettings.map((file): OutLine => ({ level: 'text', text: `Claude settings: ${file}` })),
-    ...lines.filter((line) => line.level === 'warn'),
+    ...lines,
+    ...notices,
   ],
 });
 
-/** Run the single-node upgrade only after the registration and agreement checks. */
+/** Check current children before the upgrade. For older children, check id and owner first, then full agreement after migration. */
 const upgradeNode = async (
   deps: Deps,
   target: TreeTarget,
@@ -821,22 +828,33 @@ const upgradeNode = async (
   }
   if (lister !== null && root === null) return err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure });
   const before = await inspectConfig(deps, home, registry);
-  if (before.kind === 'valid' && lister !== null && root !== null) {
-    const agreement = await agreeWithLister(deps, before.value.core, lister, root);
-    if (!agreement.ok) return agreement;
-  }
   if (before.kind !== 'valid' && before.kind !== 'older') return err(treeConfigFault(before));
+  if (lister !== null && root !== null) {
+    if (before.kind === 'valid') {
+      const agreement = await agreeWithLister(deps, before.value.core, lister, root);
+      if (!agreement.ok) return agreement;
+    } else {
+      const owner = ownerSchema.safeParse(isRecord(before.raw) ? before.raw[keys.root.owner] : undefined);
+      if (!owner.success) return err({ reason: treeReasons.configInvalid, exitCode: exitCodeOf.failure });
+      const agreement = agreeWithOwner(owner.data, root.owner);
+      if (!agreement.ok) return agreement;
+    }
+  }
 
   const guards = guardSourceFor(deps, home, registry, commands.upgrade, { tree: true, checkedRealHome: true });
-  const upgraded = await upgradeAt(withGuards(deps, guards), options, registry, upgrade, located);
-  if (!upgraded.ok) return err(upgradeFault(upgraded.error));
+  const notices: OutLine[] = [];
+  const nodeDeps = withoutTreePrompt(deps, (text) => {
+    for (const line of text.split('\n')) notices.push({ level: 'warn', text: line });
+  });
+  const upgraded = await upgradeAt(withGuards(nodeDeps, guards), options, registry, upgrade, located);
+  if (!upgraded.ok) return err({ ...upgradeFault(upgraded.error), lines: notices });
   const { exitCode } = upgraded.value;
   const node = before.kind === 'valid' ? before.value.core.node : { id: identity.value.id, layer: null };
-  const action = upgradeRow(upgraded.value, node, options.dryRun);
-  const stopped = (fault: TreeFault) => ok({
+  const action = upgradeRow(upgraded.value, node, options.dryRun, notices);
+  const stopped = ({ reason, exitCode: code }: TreeFault) => ok({
     action: {
-      ...action, ...fault,
-      state: fault.exitCode === exitCodeOf.safety ? actionTreeStates.refused : actionTreeStates.fail,
+      ...action, reason, exitCode: code,
+      state: code === exitCodeOf.safety ? actionTreeStates.refused : actionTreeStates.fail,
     },
     core: null,
   });

@@ -13,6 +13,7 @@ import { configAccessOf } from './config-access.js';
 
 type TreeRefusal = { readonly reason: (typeof treeReasons)[keyof typeof treeReasons]; readonly exitCode: 4 };
 type ChildCore = Pick<CoreConfig, typeof keys.root.node | typeof keys.root.owner | typeof keys.root.parent>;
+type Owner = CoreConfig[typeof keys.root.owner];
 interface TreeLister {
   /** The checked real home of the node that lists this child. */
   readonly home: string;
@@ -64,6 +65,11 @@ export const trustTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: s
   return state.ok ? ok(real.value) : state;
 };
 
+export const agreeWithOwner = (child: Owner, root: Owner): Result<void, TreeRefusal> =>
+  child.display === root.display && child.github === root.github && child.prefix === root.prefix
+    ? ok(undefined)
+    : refused(treeReasons.otherOwner);
+
 /** Check the identity of a child from its parsed config before it can give the walk more targets. */
 export const agreeWithLister = async (
   deps: Deps,
@@ -73,11 +79,8 @@ export const agreeWithLister = async (
 ): Promise<Result<void, TreeRefusal>> => {
   if (child.node.id !== lister.listedId) return refused(treeReasons.otherId);
   if (child.node.layer !== lister.layer - 1) return refused(treeReasons.otherLayer);
-  const { display, github, prefix } = child.owner;
-  if (display !== root.owner.display || github !== root.owner.github || prefix !== root.owner.prefix) {
-    return refused(treeReasons.otherOwner);
-  }
-  if (child.parent === null) return ok(undefined);
+  const owner = agreeWithOwner(child.owner, root.owner);
+  if (!owner.ok || child.parent === null) return owner;
   const address = checkFileAddress(child.parent.address);
   if (!address.ok) return refused(treeReasons.otherParent);
   const real = await deps.fs.realpath(address.value);

@@ -5,7 +5,7 @@
 ### Added
 
 - Add `factory doctor --tree` to check a node and its registered child nodes on this machine.
-- Add `factory upgrade --tree` to upgrade those nodes in order. Run `factory upgrade --tree --dry-run` first from a terminal outside a factory session.
+- Add `factory upgrade --tree` to upgrade those nodes in order. The text shows Claude settings changes and lists the writes that stay after a settings error. Run `factory upgrade --tree --dry-run` first from a terminal outside a factory session.
 - Show the node id and layer at the start of the coordinator and worker status line.
 
 ### Fixed

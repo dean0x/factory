@@ -16,6 +16,7 @@ type Reason = (typeof treeReasons)[keyof typeof treeReasons];
 export interface TreeFault {
   readonly reason: Reason;
   readonly exitCode: number;
+  readonly lines?: readonly OutLine[];
 }
 
 export interface TreeRoot {
@@ -77,11 +78,11 @@ interface RowOutput<T> {
   readonly subtree?: boolean;
 }
 
-export const withoutTreePrompt = (deps: Deps): Deps => ({
+export const withoutTreePrompt = (deps: Deps, warn: Deps['warn'] = () => undefined): Deps => ({
   ...deps,
   stdinIsTTY: false,
   prompt: async () => failure('A tree command does not ask questions.'),
-  warn: () => undefined,
+  warn,
 });
 
 /** Keep the exit code of the error, not its text. */
@@ -151,11 +152,12 @@ const textOf = <T>(verdict: OutLine, machine: readonly MachineCheck[], rows: rea
 const walkNodes = async <T>(deps: Deps, action: TreeAction<T>, onRow: (row: RowOutput<T>) => void) => {
   const { root } = action;
   const faultRow = (node: TreeVisit<Entry>, fault: TreeFault, home: string | null = null, subtree = true): RowOutput<T> => {
+    const { reason, exitCode, lines = [] } = fault;
     const id = node.entry.kind === 'root' ? root.node?.id ?? null : node.entry.id;
     const layer = node.entry.kind === 'root' ? root.node?.layer ?? null : node.entry.lister.layer - 1;
     let state: TreeState = states.notReached;
-    if (subtree) state = fault.exitCode === exitCodeOf.safety ? states.refused : states.fail;
-    return { row: { id, layer, home, depth: node.depth, state, ...fault, result: null }, counts: '', lines: [], subtree };
+    if (subtree) state = exitCode === exitCodeOf.safety ? states.refused : states.fail;
+    return { row: { id, layer, home, depth: node.depth, state, reason, exitCode, result: null }, counts: '', lines, subtree };
   };
   await walkActionTree<Entry, TreeTarget, RowOutput<T>>(deps, {
     root: { id: root.node?.id ?? '', kind: 'root' },

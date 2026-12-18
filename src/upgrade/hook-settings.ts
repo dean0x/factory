@@ -3,7 +3,7 @@ import type { OutLine } from '../cli/output.js';
 import { ensureHookSettings, holdsOwnHook, ownDenyRulesOf } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { commands, commandText, flags, flagText, hookSessions, type HookSession } from '../names.js';
+import { commands, commandText, flags, flagText, hookSessions, treeReasons, type HookSession } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { listWorkerRecords, workCopyOf } from '../workers/registry.js';
 
@@ -86,13 +86,16 @@ export const planHookSettings = async (
 };
 
 /** The lines of a dry run: the change of each file, and what a real run does. Nothing for a plan with no change. */
-export const hookPlanLines = (changes: readonly HookChange[], yes: boolean): readonly OutLine[] =>
-  changes.length === 0
-    ? []
-    : [
-        ...changes.flatMap((change) => change.change.split('\n').map(text)),
-        text(yes ? 'A real run writes these changes.' : 'A real run asks before it writes these changes.'),
-      ];
+export const hookPlanLines = (
+  changes: readonly HookChange[], { yes, tree }: { readonly yes: boolean; readonly tree: boolean },
+): readonly OutLine[] => {
+  if (changes.length === 0) return [];
+  const consent = tree ? treeReasons.settingsConsent : 'A real run asks before it writes these changes.';
+  return [
+    ...changes.flatMap((change) => change.change.split('\n').map(text)),
+    text(yes ? 'A real run writes these changes.' : consent),
+  ];
+};
 
 /** The stop of a write: the error of the write, and the files that this step changed before it. A stop for safety stays one. */
 const stoppedBy = (error: CliError, changed: readonly string[]): CliResult<never> => {
