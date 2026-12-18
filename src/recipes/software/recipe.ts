@@ -20,7 +20,7 @@ const [mergeApproval] = softwareApprovalPoints;
  */
 const workerFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.worker,
-  version: 7,
+  version: 8,
   target: 'workerFile',
   body: fillTemplate(linesFor(workerPartsFor(input.guards), input.guards), workerValuesFor(input)),
 });
@@ -28,18 +28,18 @@ const workerFor = (input: BlockInput): BlockTemplate => ({
 /** The manager block lives in the coordinator folder, so its paths are written from that folder. */
 const managerFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.manager,
-  version: 4,
+  version: 5,
   target: 'claudeFile',
   body: fillTemplate(linesFor(MANAGER_PARTS, input.guards), coordinatorValuesFor(input)),
 });
 
 /**
- * The coordinator block has a section for the approval points, so its text follows the modes. It also states the context
- * limits of the shared file, and its paths are written from the coordinator folder.
+ * The coordinator block has a section for the approval points, so its text follows the modes.
+ * Its paths are written from the coordinator folder.
  */
 const coordinatorFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.coordinator,
-  version: 11,
+  version: 12,
   target: 'claudeFile',
   body: fillTemplate(
     coordinatorLines(
