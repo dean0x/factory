@@ -96,6 +96,9 @@ const HOOK_NOTICE = /warning: This changes the settings of Claude Code in [^\n]*
 /** The text of stderr without the notice of the hook change. */
 export const withoutHookNotice = (stderr: string): string => stderr.replace(HOOK_NOTICE, '');
 
+export const homeTrustWarning = (home: string): string =>
+  `warning: Run "claude" once in ${home} and choose "Yes, I trust this folder".\n`;
+
 /** Init has no owner terminal channel in a piped sandbox. */
 export const PREFIX_RECORD_NOTICE = 'warning: No owner prefix record was written. Run "factory guard confirm" in your terminal window to confirm the owner prefix.\n' +
   'warning: Every guard stays on. Run "factory guard set --all off" to turn the guards off.\n';

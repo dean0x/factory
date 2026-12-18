@@ -376,6 +376,7 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const tileWarnings = await tilePanes(deps, session);
   const confirmed = await confirmLaunch(deps, {
     home,
+    agent: config.core.session.agent,
     paneId: pane.value,
     workerId,
     launchedAt,

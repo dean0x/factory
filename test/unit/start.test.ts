@@ -99,6 +99,8 @@ interface Setup {
   readonly tty?: boolean;
   /** Overrides `tty` for the output only. */
   readonly stdoutTty?: boolean;
+  /** False: the local record for the home trust step is missing. */
+  readonly homeTrustDone?: boolean;
   readonly config?: FactoryConfig;
   readonly fetch?: FetchHandler;
   /** The programs on PATH. Default: tmux and claude. */
@@ -218,6 +220,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
     }
   }
   deps.seedDir(RUNTIME_DIR);
+  if (setup.homeTrustDone !== false) deps.seed(homeTrustRecord, '0\n');
   const config = setup.config ?? sampleConfig();
   seedConfig(deps, HOME, config);
   deps.seed(layoutOf(HOME).workerMd, workerFileText(config, noSetupTexts));
@@ -236,6 +239,8 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
   return { deps, tmux: log };
 };
 
+const homeTrustRecord = `${RUNTIME_DIR}/home-trust-done`;
+const homeTrustRemedy = `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`;
 const startFactory = async (deps: FakeDeps, options: Partial<StartOptions> = {}) =>
   runStart(deps, { home: HOME, dryRun: false, yes: false, ...options });
 
@@ -600,6 +605,44 @@ describe('start:the reviews folder', () => {
     const result = await startFactory(deps);
     expect(!result.ok && exitCodeOf[result.error.kind]).toBe(1);
     expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
+  });
+});
+
+describe('start: the home trust step', () => {
+  it('opens the step before a new coordinator starts', async () => {
+    const { deps, tmux } = make({ tty: true, homeTrustDone: false });
+    const runAttached: FakeDeps['runAttached'] = (command, args, options) => {
+      if (args.at(-1) === '/exit') expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
+      return deps.runAttached(command, args, options);
+    };
+    const output = await succeeded({ ...deps, runAttached });
+    expect(output.json).toMatchObject({ started: true });
+    expect(deps.attached.map(({ command }) => command)).toEqual(['/bin/sh', 'tmux']);
+    expect(deps.attached[0]?.args.at(-1)).toBe('/exit');
+    expect(deps.files.has(homeTrustRecord)).toBe(true);
+  });
+
+  it('starts without the step and warns once when stdout is not a terminal', async () => {
+    const { deps } = make({ tty: true, stdoutTty: false, homeTrustDone: false });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.attached).toEqual([]);
+    expect(deps.files.has(homeTrustRecord)).toBe(false);
+    expect(deps.warned.filter((line) => line.includes(homeTrustRemedy))).toHaveLength(1);
+  });
+
+  it.each(['--dry-run', '--json'])('does not open the step with %s', async (flag) => {
+    const { deps } = make({ tty: true, homeTrustDone: false });
+    expect(await runCli(['start', '--home', HOME, flag], deps, captureSink())).toBe(0);
+    expect(deps.attached.some(({ args }) => args.at(-1) === '/exit')).toBe(false);
+    expect(deps.files.has(homeTrustRecord)).toBe(false);
+    expect(deps.warned).not.toContain(homeTrustRemedy);
+  });
+
+  it('does not open the step when it only attaches to a session', async () => {
+    const { deps } = make({ tty: true, homeTrustDone: false, tmux: { sessions: { demo: HOME } } });
+    expect((await succeeded(deps)).json).toMatchObject({ started: false, attached: true });
+    expect(deps.attached.map(({ command }) => command)).toEqual(['tmux']);
+    expect(deps.files.has(homeTrustRecord)).toBe(false);
   });
 });
 

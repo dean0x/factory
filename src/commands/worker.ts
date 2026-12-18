@@ -31,6 +31,7 @@ import {
   flags,
   flagText,
   guardIds,
+  homeTrustWords,
   hookSessions,
   lastSeen,
   maxEchoChars,
@@ -412,10 +413,10 @@ const runNew = async (
     lines: [
       text(`Made the ${roles.worker} ${id} in ${relative(home, workCopy)} on the branch ${branch}.`),
       text(`It runs in the pane ${made.value.paneId} of the window ${tmuxNames.windowWorkers}.`),
-      text(
-        `If Claude Code asks to trust the folder, the ${roles.owner} answers once in the pane ${made.value.paneId}. ` +
-          `Then run "${commandText(commandLines.workerWatch)} ${flagText(flags.ready)} ${id}".`,
-      ),
+      text([
+        homeTrustWords.workerNew(made.value.paneId, id),
+        homeTrustWords.remedy(home, config.core.session.agent),
+      ].join(' ')),
       ...(copy === null ? [] : [text(`Copied the assignment to ${relative(home, copy)}.`)]),
       ...(copy === null || isGuardOn(prepared.value.guards.values, guardIds.taskFiles) ? [] : [UNPLACED_LINE]),
     ],

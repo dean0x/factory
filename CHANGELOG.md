@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- `factory init` and `factory start` offer one folder question, so later sessions need no repeat answer. For a received factory, the first `start` offers the question after its checks. The short session runs your SessionStart hooks and MCP servers once. (#61)
+
 ## [0.2.0] - 2026-12-17
 
 This is the first version on the npm registry. Install it with `npm install --global @dean0x/factory`. It holds all the changes of the early-access builds `v0.2.0-ea.1` to `v0.2.0-ea.8`.

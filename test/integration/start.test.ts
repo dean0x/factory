@@ -4,7 +4,7 @@ import { chmod, mkdir, readdir, readFile, realpath, rm, stat, symlink, unlink, w
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { runInTerminal, scriptGate } from './fake-terminal.js';
 import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
@@ -216,7 +216,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
   it('starts the session with the view and workers windows and one launch of claude in auto mode', async () => {
     const [web, api] = await initNode();
     const result = await startFactory();
-    expect(result.stderr).toBe('');
+    expect(result.stderr).toBe(homeTrustWarning(box.node));
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('Session demo runs. Attach with: tmux attach -t demo');
 
@@ -533,7 +533,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     await symlink(real, linked);
     const home = join(linked, 'factory');
     const init = await box.run(['init', '--yes', '--home', home, '--name', 'demo', '--owner-name', 'Test Owner'], { env: tmuxEnv });
-    expect({ code: init.code, stderr: withoutHookNotice(init.stderr) }).toEqual({ code: 0, stderr: PREFIX_RECORD_NOTICE });
+    expect({ code: init.code, stderr: withoutHookNotice(init.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(home) + PREFIX_RECORD_NOTICE });
 
     const byFlag = await box.run(['start', '--dry-run', '--home', home], { env: tmuxEnv });
     expect({ code: byFlag.code, stderr: byFlag.stderr }).toEqual({ code: 0, stderr: '' });
@@ -580,7 +580,8 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     const before = await stat(settingsFileOf());
     const result = await startFactory();
     expect(result.code, result.stderr).toBe(0);
-    expect(result.stderr.trim().split('\n')).toHaveLength(1);
+    expect(result.stderr).toContain(homeTrustWarning(box.node));
+    expect(result.stderr.replace(homeTrustWarning(box.node), '').trim().split('\n')).toHaveLength(1);
     expect(result.stderr).toContain('Run "factory upgrade" in a terminal window, or add --yes.');
     expect(await readFile(settingsFileOf(), 'utf8')).toBe(text);
     expect((await stat(settingsFileOf())).mtimeMs).toBe(before.mtimeMs);
@@ -847,10 +848,10 @@ const killedServer = async ({ coordinator = true }: { coordinator?: boolean } = 
 describe.skipIf(!hasTmux)(
   'factory start: the recovery after a kill of the tmux server (built binary)',
   () => {
-    it('resumes the coordinator and each worker with its own session id, and exits 0 with no warning', async () => {
+    it('resumes the coordinator and each worker with its own session id despite the folder warning', async () => {
       await killedServer();
       const again = await startFactory();
-      expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: '' });
+      expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
       expect(again.stdout).toContain('The coordinator resumes its earlier conversation.');
       expect(again.stdout).toContain('Resumed the workers: alpha, beta.');
       expect(resumeIdOf(await argvOf('demo'))).toBe(COORDINATOR_SESSION);
@@ -862,10 +863,10 @@ describe.skipIf(!hasTmux)(
       expect((await tmux(['has-session', '-t', '=demo'])).code).toBe(0);
     }, RECOVERY_CASE_MS);
 
-    it('starts a new conversation for the coordinator, with no warning, when it has no pointer', async () => {
+    it('starts a new conversation for the coordinator when it has no pointer', async () => {
       await killedServer({ coordinator: false });
       const again = await startFactory();
-      expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: '' });
+      expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
       expect(again.stdout).not.toContain('The coordinator resumes');
       // The first launch of the setup also wrote files with no `--resume` and no proxy: only the second launch can pass the checks.
       await waitForLaunches('demo', 2);
@@ -963,10 +964,10 @@ describe.skipIf(!hasTmux)(
 );
 
 describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built binary)', () => {
-  it('writes the machine id once and commits the mark with the first start, and the same machine does not warn after a kill of the server', async () => {
+  it('writes the machine id once and commits the mark with the first start', async () => {
     await initNode();
     const started = await startFactory();
-    expect({ code: started.code, stderr: started.stderr }).toEqual({ code: 0, stderr: '' });
+    expect({ code: started.code, stderr: started.stderr }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
     await waitForLaunch();
 
     const idFile = join(stateOf(), 'state', 'machine-id');
@@ -983,7 +984,7 @@ describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built 
 
     await stopServer();
     const again = await startFactory();
-    expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: '' });
+    expect({ code: again.code, stderr: again.stderr }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
     expect((await readFile(idFile, 'utf8')).trim()).toBe(id);
     expect(JSON.parse(await readFile(markFile, 'utf8'))).toMatchObject({ machine: id });
   }, RECOVERY_CASE_MS);
