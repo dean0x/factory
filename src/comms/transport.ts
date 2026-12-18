@@ -60,47 +60,45 @@ const configFault = async (deps: Deps, path: string): Promise<PingResult | null>
   }
 };
 
-/**
- * The transport for a `file://` address: a node home on this machine. The ping reads the shared config of that node
- * with the normal loader, after it checked that the file is no link, is of this account, and has no write bit for a group or for
- * others. It needs only the id and the layer, so it reads no local file of the other node. The delivery uses the same ping before
- * and after the write (see `deliverToHome`). The report is the report file of the node (see `readChildReport`).
- */
+/** Read the identity of a node at a checked path. Check its shared file before the read. Do not read its local file. */
+export const pingFileHome = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<PingResult> => {
+  const fault = await configFault(deps, layoutOf(home).configFile);
+  if (fault !== null) return fault;
+
+  const state = await inspectSharedConfig(deps, home, registry);
+  switch (state.kind) {
+    case 'valid':
+      return { kind: 'known', id: state.value.core.node.id, layer: state.value.core.node.layer, schema: state.version };
+    case 'missing':
+      return unknown(NO_CONFIG);
+    case 'unparsable':
+      return unknown(`${files.config} does not parse: ${state.message}`);
+    case 'invalid':
+      return unknown(childReasons.configInvalid);
+    case 'unsafe':
+      return unknown(state.message);
+    case 'older':
+      return unknown(
+        `${files.config} has ${keys.root.schema} ${state.version}: run "${commandText(commands.upgrade)}" in that ${places.folder}`,
+        state.version,
+      );
+    case 'newer':
+      return unknown(
+        `${files.config} has ${keys.root.schema} ${state.version}, but this ${program} reads up to ${CONFIG_SCHEMA_VERSION}: upgrade ${program}`,
+        state.version,
+      );
+    default: {
+      const unreachable: never = state;
+      return unreachable;
+    }
+  }
+};
+
+/** The transport for a file address on this machine. */
 export const fileTransport = (deps: Deps, registry: RecipeRegistry): Transport => {
   const ping = async (address: string): Promise<PingResult> => {
     const checked = checkFileAddress(address);
-    if (!checked.ok) return unknown(checked.error);
-
-    const fault = await configFault(deps, layoutOf(checked.value).configFile);
-    if (fault !== null) return fault;
-
-    const state = await inspectSharedConfig(deps, checked.value, registry);
-    switch (state.kind) {
-      case 'valid':
-        return { kind: 'known', id: state.value.core.node.id, layer: state.value.core.node.layer, schema: state.version };
-      case 'missing':
-        return unknown(NO_CONFIG);
-      case 'unparsable':
-        return unknown(`${files.config} does not parse: ${state.message}`);
-      case 'invalid':
-        return unknown(childReasons.configInvalid);
-      case 'unsafe':
-        return unknown(state.message);
-      case 'older':
-        return unknown(
-          `${files.config} has ${keys.root.schema} ${state.version}: run "${commandText(commands.upgrade)}" in that ${places.folder}`,
-          state.version,
-        );
-      case 'newer':
-        return unknown(
-          `${files.config} has ${keys.root.schema} ${state.version}, but this ${program} reads up to ${CONFIG_SCHEMA_VERSION}: upgrade ${program}`,
-          state.version,
-        );
-      default: {
-        const unreachable: never = state;
-        return unreachable;
-      }
-    }
+    return checked.ok ? pingFileHome(deps, checked.value, registry) : unknown(checked.error);
   };
   return {
     ping,

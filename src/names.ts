@@ -1980,6 +1980,8 @@ export const treeReasons = {
   otherOwner: 'the owner of the child does not match the owner of the first node',
   otherParent: 'the parent link of the child does not name the node that lists it',
   unregistered: `The node has no entry in the factory list. Run "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal window.`,
+  registrationRefused: 'the factory list or the node marker did not pass its check',
+  unexpectedFailure: 'the node check did not complete',
   notReached: 'the walk could not reach the nodes below this node',
   sessionRefusal: `${program} ${commands.upgrade} --${flags.tree} cannot run in a factory session`,
   overwriteUsage: `--${flags.overwrite} cannot be used with --${flags.tree}`,
@@ -2407,6 +2409,11 @@ export const checkIds = {
   projects: 'projects',
   projectUrls: 'project-urls',
 } as const;
+
+/** Machine check ids. Proxy check ids can also have a proxy id after a colon. */
+export const doctorMachineCheckIds: ReadonlySet<string> = new Set([
+  checkIds.index, checkIds.proxyEnv, checkIds.proxy, checkIds.tools, checkIds.agentVersion,
+]);
 
 export const blockNames = {
   coordinator: 'coordinator',

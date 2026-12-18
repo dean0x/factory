@@ -578,9 +578,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.doctor,
     summary: `Check the ${roles.node}, its config and its state.`,
-    usage: `${commandText(commands.doctor)} [${flagText(flags.home)} DIR]`,
-    options: { [flags.home]: foundHomeOption },
-    run: (given, deps) => runDoctor(deps, { home: given.string(flags.home) }, registry),
+    usage: `${commandText(commands.doctor)} [${flagText(flags.home)} DIR] [${flagText(flags.tree)}]`,
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.tree]: { type: 'boolean', description: 'Check this node and its tree of children.' },
+    },
+    run: (given, deps) => runDoctor(deps, { home: given.string(flags.home), tree: given.bool(flags.tree) }, registry),
   },
   {
     name: commands.machine,

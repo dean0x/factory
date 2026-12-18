@@ -181,8 +181,8 @@ export const recordNode = async (deps: Deps, indexPath: string | null, node: Ind
 };
 
 /** The entry of the index that has this home, as it is written or by its real path, or null when no entry has it. */
-export const entryOfHome = async (deps: Deps, entries: readonly HomeEntry[], home: string): Promise<HomeEntry | null> => {
-  const real = await realPathOf(deps, home);
+export const entryOfHome = async (deps: Deps, entries: readonly HomeEntry[], home: string, checkedRealHome = false): Promise<HomeEntry | null> => {
+  const real = checkedRealHome ? ok(home) : await realPathOf(deps, home);
   const wanted = [home, ...(real.ok ? [real.value] : [])].map((candidate) => comparable(deps, candidate));
   return entries.find((entry) => wanted.includes(comparable(deps, entry[homeIndex.keys.home]))) ?? null;
 };

@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { commands, commandText, env, files, flags, flagText, places, program, roles, type CommandName } from '../names.js';
+import { commands, commandText, env, files, flags, flagText, places, program, roles, treeReasons, type CommandName } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { inspectState, STATE_LABEL } from '../state/load.js';
 import type { Deps } from './deps.js';
@@ -61,6 +61,8 @@ export interface LocateOptions {
   readonly allowUnregisteredSchema1?: boolean;
   /** The explicit home argument names a target of a tree walk, not a home flag. */
   readonly tree?: boolean;
+  /** A tree target whose real path has already passed the path checks. */
+  readonly checkedRealHome?: boolean;
 }
 
 /** Why a config file does not count. The message and the remedy are plain text for the person. */
@@ -131,7 +133,7 @@ export const rootRefusalOf = (home: string, problem: RootProblem): Err<CliError>
 };
 
 /** The entry of the factory list for the folder, or the reason that none counts. */
-const listingOf = async (deps: Deps, home: string): Promise<CliResult<{ readonly entryId: string } | RootProblem>> => {
+const listingOf = async (deps: Deps, home: string, checkedRealHome: boolean): Promise<CliResult<{ readonly entryId: string } | RootProblem>> => {
   const path = await indexPathOf(deps);
   if (!path.ok) return path;
   if (path.value === null) {
@@ -149,9 +151,9 @@ const listingOf = async (deps: Deps, home: string): Promise<CliResult<{ readonly
       remedy: `Fix or remove ${path.value}, then run "${INIT}" in the ${places.folder} ${home}.`,
     });
   }
-  const entry = await entryOfHome(deps, entries.value, home);
+  const entry = await entryOfHome(deps, entries.value, home, checkedRealHome);
   if (entry !== null) return ok({ entryId: entry.id });
-  const real = await realPathOf(deps, home);
+  const real = checkedRealHome ? ok(home) : await realPathOf(deps, home);
   const factory = real.ok ? homeHoldingFolder(entries.value, real.value) : null;
   return ok(factory === null ? { kind: 'no-entry' } : { kind: 'in-clone', factory });
 };
@@ -190,8 +192,8 @@ export const markerProblemOf = async (deps: Deps, home: string): Promise<CliResu
  * folder, and the id of that entry is the node id of the config. A config that gives no node id is not used by the
  * command either, so only the entry is checked then. The value is null when the entry is right, else the reason.
  */
-export const entryProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader): Promise<CliResult<RootProblem | null>> => {
-  const listing = await listingOf(deps, home);
+export const entryProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader, checkedRealHome = false): Promise<CliResult<RootProblem | null>> => {
+  const listing = await listingOf(deps, home, checkedRealHome);
   if (!listing.ok) return listing;
   if (!('entryId' in listing.value)) return ok(listing.value);
 
@@ -207,7 +209,7 @@ export const entryProblemOf = async (deps: Deps, home: string, readNodeId: NodeI
  * folder with no config file has nothing to count: the command reports the missing file. The error is a failure of
  * the file system. The value is null when the config counts, else the reason.
  */
-const rootProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader): Promise<CliResult<RootProblem | null>> => {
+const rootProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader, checkedRealHome: boolean): Promise<CliResult<RootProblem | null>> => {
   const folder = await deps.fs.stat(home);
   if (!folder.ok) return folder;
   if (folder.value !== 'dir') return ok(null);
@@ -215,7 +217,7 @@ const rootProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader)
   if (!config.ok) return config;
   if (config.value !== 'file') return ok(null);
 
-  const entry = await entryProblemOf(deps, home, readNodeId);
+  const entry = await entryProblemOf(deps, home, readNodeId, checkedRealHome);
   if (!entry.ok || entry.value !== null) return entry;
   return markerProblemOf(deps, home);
 };
@@ -298,13 +300,19 @@ export const locateHome = async (
   // The check comes before any call on the folder, whatever gave it: a factory folder never sits in the folder of Claude Code.
   const outside = requireOutsideUserClaudeFolder(deps, home, commands.doctor);
   if (!outside.ok) return outside;
-  const problem = await rootProblemOf(deps, home, readNodeId);
+  const problem = await rootProblemOf(deps, home, readNodeId, options.checkedRealHome === true);
   if (!problem.ok) return problem;
   if (problem.value === null) return ok({ home, source, unregistered: false });
 
   if (options.allowUnregisteredSchema1 === true && source === 'flag' && problem.value.kind === 'no-entry') {
     const identity = await readNodeId(deps, home);
     if (identity.ok && identity.value.schema === OLDEST_SCHEMA) return ok({ home, source, unregistered: true });
+  }
+  if (options.tree === true) {
+    const reason = problem.value.kind === 'no-entry' || problem.value.kind === 'in-clone'
+      ? treeReasons.unregistered
+      : treeReasons.registrationRefused;
+    return safetyRefusal(reason, treeReasons.unregistered);
   }
   return rootRefusalOf(home, problem.value);
 };
