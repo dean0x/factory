@@ -53,7 +53,12 @@ const coreGuards: readonly GuardDefinition[] = [
       'A clone takes a plain URL and goes only into a missing folder of its own project.',
     ),
   ),
-  guardOf(guardIds.contextLimits, 'Context limits', 'A session saves its work before its context is full.', contextKeys),
+  guardOf(
+    guardIds.contextLimits,
+    'Context limits',
+    'The worker table marks a session near or past its context limits.',
+    contextKeys,
+  ),
   guardOf(
     guardIds.deleteGuard,
     'Delete guard',

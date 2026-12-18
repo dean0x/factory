@@ -205,24 +205,6 @@ export const softwareGuardRows: readonly GuardRow[] = [
     sites: at(CONFIG_FILE, 'normalUrlOf', 'uniqueProjectTargets'),
   }),
 
-  // Context limits.
-  textRow({
-    id: 'context-limits-text',
-    guard: guardIds.contextLimits,
-    name: `A ${worker} finishes its step and saves a checkpoint at the prepare percent, and none goes past the max percent`,
-    applies: `Role text of the ${coordinator} and the ${worker}`,
-    harm: false,
-    sites: [...at(COORDINATOR_FILE, 'workerSectionLines'), ...at(WORKER_FILE, 'WORKER_LINES')],
-  }),
-  textRow({
-    id: 'context-no-self-compact',
-    guard: guardIds.contextLimits,
-    name: `A ${worker} does not compact or clear itself; the ${coordinator} does it when the ${worker} is idle`,
-    applies: `Role text of the ${worker}`,
-    harm: false,
-    sites: at(WORKER_FILE, 'WORKER_LINES'),
-  }),
-
   // Delete guard.
   textRow({
     id: 'no-lost-item-ids-text',
