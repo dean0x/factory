@@ -1,15 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import { runActionTree } from '../../src/commands/tree-run.js';
+import { runActionTree, type TreeAction } from '../../src/commands/tree-run.js';
 import type { CoreConfig } from '../../src/config/schema.js';
+import { readHomeIndex } from '../../src/core/home-index.js';
 import { ok } from '../../src/core/result.js';
-import { env, guardIds, maxDisplayWidth, treeLimits, treeReasons } from '../../src/names.js';
+import { checkIds, env, guardIds, maxDisplayWidth, treeLimits, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps, registerRoot, withFsWatch } from '../helpers/fake-deps.js';
 import { seedGuardedHome } from '../helpers/guarded-node.js';
 import { runDoctor } from '../helpers/package-registry.js';
 import { BRANCH, DECOY, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
+
+const treeLimitOverride = vi.hoisted((): { maxLines?: number } => ({}));
+vi.mock('../../src/names.js', async (importOriginal) => {
+  const names = await importOriginal<typeof import('../../src/names.js')>();
+  return {
+    ...names,
+    treeLimits: {
+      ...names.treeLimits,
+      get maxLines() { return treeLimitOverride.maxLines ?? names.treeLimits.maxLines; },
+    },
+  };
+});
 
 const cli = async (deps: Parameters<typeof runCli>[1], ...args: readonly string[]) => {
   let stdout = '';
@@ -131,6 +144,24 @@ describe('doctor --tree', () => {
     expect(doc.machine.filter(({ id }) => id === 'proxy:local')).toHaveLength(2);
   });
 
+  it('uses the path checked by the parent probe for the child row', async () => {
+    const deps = await setup();
+    const alias = '/nodes/branch-alias';
+    deps.seedDir(alias);
+    await patchNode(deps, ROOT, (core) => ({ ...core, children: [link('branch', alias), link('sibling', SIBLING)] }));
+    const resolveAlias = vi.fn(async () => ok(SIBLING)).mockResolvedValueOnce(ok(BRANCH));
+    const realpath: typeof deps.fs.realpath = (path) => path === alias ? resolveAlias() : deps.fs.realpath(path);
+
+    const { doc, exitCode } = await documentOf({ ...deps, fs: { ...deps.fs, realpath } });
+    const root = doc.nodes.find(({ id }) => id === 'root');
+    expect(root?.result?.checks.find(({ id }) => id === checkIds.children)).toMatchObject({
+      level: 'ok', text: '2 children answer, all on layer 2',
+    });
+    expect.soft(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ home: BRANCH, exitCode: 0 });
+    expect(resolveAlias).toHaveBeenCalledTimes(1);
+    expect(exitCode).toBe(0);
+  });
+
   it('shares machine checks and applies the proxy policy of each node to its verdict', async () => {
     const fetch = vi.fn(() => ok({ status: 503 }));
     const deps = await setup({ fetch });
@@ -185,6 +216,31 @@ describe('doctor --tree', () => {
     expect(reads).not.toContain(layoutOf(LEAF).configFile);
     expect(deps.fetched).toEqual([]);
   });
+
+  it.each(['list entry has another id', 'marker is missing'] as const)(
+    'refuses a child before a local read when its %s',
+    async (fault) => {
+      const deps = await setup();
+      const branch = layoutOf(BRANCH);
+      if (fault === 'list entry has another id') {
+        const index = '/state/factory/homes.json';
+        const entries = await readHomeIndex(deps, index);
+        if (!entries.ok) throw new Error(entries.error);
+        const homes = entries.value.map((entry) => entry.home === BRANCH ? { ...entry, id: 'other' } : entry);
+        deps.seed(index, JSON.stringify({ schema: 1, homes }));
+      } else {
+        deps.files.delete(branch.nodeJson);
+      }
+      const reads: string[] = [];
+
+      const { doc, exitCode } = await documentOf(withFsWatch(deps, (method, path) => { if (readsText(method)) reads.push(path); }));
+      expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({
+        state: 'refused', exitCode: 4, reason: treeReasons.registrationRefused, result: null,
+      });
+      expect(exitCode).toBe(4);
+      expect(reads).not.toContain(branch.localConfigFile);
+    },
+  );
 
   it('takes the higher exit code of a failed node and a node with no local file', async () => {
     const deps = await setup();
@@ -294,5 +350,49 @@ describe('doctor --tree', () => {
     expect(doc.nodes.map((row) => row.id)).toEqual(['root', 'branch', 'leaf', 'sibling']);
     expect([...deps.files]).toEqual(files);
     expect([...deps.modes]).toEqual(modes);
+  });
+});
+
+describe('runActionTree: incomplete runs with successful nodes', () => {
+  const runSuccessfulTree = (machine: NonNullable<TreeAction<object>['machine']> = async () => []) =>
+    runActionTree(createFakeDeps(), {
+      schema: 'factory.doctor-tree/v1',
+      root: { home: ROOT, node: { id: 'root', layer: 2 } },
+      trust: async () => ok(BRANCH),
+      run: async ({ home }) => ok({
+        ...(home === ROOT
+          ? { node: { id: 'root', layer: 2 }, children: [link('branch', BRANCH)] }
+          : { node: { id: 'branch', layer: 1 }, children: [] }),
+        state: 'ok', exitCode: 0, result: {}, counts: '', lines: [],
+      }),
+      machine,
+    });
+  const successfulRows = [{ id: 'root', state: 'ok', exitCode: 0 }, { id: 'branch', state: 'ok', exitCode: 0 }];
+
+  it('returns exit 1 when a machine check fails', async () => {
+    const output = await runSuccessfulTree(async () => [{ id: 'tools', level: 'fail', text: 'Tools are not ready.' }]);
+    expect(output.json).toMatchObject({ ok: false, nodes: successfulRows, omitted: 0 });
+    expect(output.exitCode).toBe(1);
+  });
+
+  it('returns exit 1 and one failed machine row when the machine check throws', async () => {
+    const output = await runSuccessfulTree(async () => { throw new Error('The machine check threw.'); });
+    expect(output.json).toMatchObject({ ok: false, nodes: successfulRows, omitted: 0, machine: [{ level: 'fail' }] });
+    expect(output.exitCode).toBe(1);
+  });
+
+  it('returns a nonzero exit when successful node rows do not fit', async () => {
+    // At the production caps, successful visits cannot fill the row list.
+    treeLimitOverride.maxLines = 1;
+    try {
+      const output = await runSuccessfulTree();
+      expect(output.json).toMatchObject({
+        ok: false, nodes: successfulRows.slice(0, 1), omitted: 1, machine: [],
+        summary: { ok: 2, warn: 0, fail: 0, notReached: 0 },
+      });
+      expect(output.exitCode).toBeGreaterThanOrEqual(1);
+    } finally {
+      delete treeLimitOverride.maxLines;
+    }
   });
 });
