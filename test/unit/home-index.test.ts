@@ -22,7 +22,7 @@ import {
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { changePrivateFile } from '../../src/core/private-file.js';
 import { ok } from '../../src/core/result.js';
-import { commands } from '../../src/names.js';
+import { commands, homeIndex } from '../../src/names.js';
 import { createFakeDeps, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 
 const INDEX = '/state/factory/homes.json';
@@ -910,6 +910,41 @@ describe('home index: recording a node', () => {
     const result = await recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: ['web', 'api'], origin: 'own' });
     expect(result).toEqual({ ok: true, value: { warning: null } });
     expect(stored(deps)).toEqual({ schema: 1, homes: [own(HOME_A, [`${HOME_A}/web`, `${HOME_A}/api`])] });
+  });
+
+  describe('update-checked', () => {
+    const node = { home: HOME_A, id: 'web', projects: ['web'], origin: 'own' } as const;
+    const updated = own(HOME_A, [`${HOME_A}/web`]);
+
+    it('refuses an id change after the check and leaves the list file unchanged', async () => {
+      const deps = withIndex([own(HOME_A, [])]);
+      expect(await readHomeIndex(deps, INDEX)).toEqual(ok([own(HOME_A, [])]));
+      const changed = indexText([own(HOME_A, [], 'other')]);
+      deps.seed(INDEX, changed);
+
+      const result = await recordNode(deps, INDEX, node, 'update-checked');
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('no longer has the checked entry') });
+      expect(deps.files.get(INDEX)).toBe(changed);
+      expect(deps.atomicWrites).toEqual([]);
+    });
+
+    it('updates the one entry when the home differs in letter case on macOS', async () => {
+      const deps = withIndex([own(HOME_A.toUpperCase(), [])], { os: 'darwin' }, [HOME_A]);
+
+      expect(await recordNode(deps, INDEX, node, 'update-checked')).toEqual(ok({ warning: null }));
+      expect(stored(deps)).toEqual({ schema: 1, homes: [updated] });
+    });
+
+    it('updates a full list in place and keeps all other entries in order', async () => {
+      const homes = Array.from({ length: homeIndex.maxHomes }, (_, index) =>
+        index === 7 ? own(HOME_A, []) : entry(`/h/h${index}`, []));
+      const deps = withIndex(homes, {}, [HOME_A]);
+
+      expect(await recordNode(deps, INDEX, node, 'update-checked')).toEqual(ok({ warning: null }));
+      expect(stored(deps)).toEqual({
+        schema: 1, homes: homes.map((candidate) => candidate.home === HOME_A ? updated : candidate),
+      });
+    });
   });
 
   it('counts the entry as saved when only the lock file stays, with a warning that names the index and the lock file', async () => {
