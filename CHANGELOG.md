@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Add `factory doctor --tree` to check a node and its registered child nodes on this machine.
+- Add `factory upgrade --tree` to upgrade those nodes in order. Run `factory upgrade --tree --dry-run` first from a terminal outside a factory session.
+- Show the node id and layer at the start of the coordinator and worker status line.
+
 ## [0.2.0] - 2026-12-17
 
 This is the first version on the npm registry. Install it with `npm install --global @dean0x/factory`. It holds all the changes of the early-access builds `v0.2.0-ea.1` to `v0.2.0-ea.8`.
