@@ -12,7 +12,7 @@ import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cl
 import { agreeWithLister, requireTreeOutsideSession, trustTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, withGuards, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
-import { configResult, inspectConfig, loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import { inspectConfig, loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
 import type { CoreConfig, FactoryConfig } from '../config/schema.js';
 import {
   commitPaths,
@@ -24,7 +24,6 @@ import {
   type RepoPaths,
 } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
-import { isInUserClaudeFolder } from '../core/paths.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
@@ -38,7 +37,6 @@ import { requireNoRootLinks } from '../core/root-paths.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
   actionTreeStates,
-  actionTreeWords,
   blockNames,
   commands,
   commandText,
@@ -111,7 +109,7 @@ import { applyHookSettings, hookPlanLines, planHookSettings } from '../upgrade/h
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
 import { acceptReason, checkRootSetup, settleSetup } from './setup-check.js';
-import { runActionTree, treeFaultOf, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
+import { registrationFault, runActionTree, treeConfigFault, treeFaultOf, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
 export interface UpgradeOptions {
   readonly home: string | undefined;
@@ -478,7 +476,7 @@ const upgradeAt = async (
     changes.length > 0;
   // The guard is written inside the git folder, so it is no change of the saved state: it needs no backup and no commit.
   const guardChange = guard.value.action === 'install';
-  const changed = stateChanges || hooks.value.length > 0 || guardChange || recordLines.length > 0;
+  const changed = stateChanges || hooks.value.length > 0 || guardChange || recordLines.length > 0 || (tree && modeNotes.value.length > 0);
 
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
   const stateText = stateFileText(state.value, upgrade, changes);
@@ -776,9 +774,6 @@ const upgradeAt = async (
   );
 };
 
-const registrationFault = (error: CliError): TreeFault =>
-  treeFaultOf(error, error.message === treeReasons.unregistered ? treeReasons.unregistered : treeReasons.registrationRefused);
-
 const upgradeFault = (error: CliError): TreeFault => {
   const { message } = error;
   switch (message) {
@@ -790,6 +785,23 @@ const upgradeFault = (error: CliError): TreeFault => {
       return treeFaultOf(error, treeReasons.upgradeFailed);
   }
 };
+
+/** Keep completed writes in the row, also when a later step failed. */
+const upgradeRow = (
+  { json, lines }: UpgradeOutput, node: TreeNodeResult<UpgradeJson>['node'], dryRun: boolean,
+): TreeNodeResult<UpgradeJson> => ({
+  node,
+  children: null,
+  state: json.changed ? actionTreeStates.changed : actionTreeStates.unchanged,
+  exitCode: 0,
+  result: json,
+  counts: dryRun && json.changed ? 'dry run' : '',
+  lines: [
+    ...(json.backup === null ? [] : [{ level: 'ok' as const, text: `Backup: ${json.backup}` }]),
+    ...json.hookSettings.map((file): OutLine => ({ level: 'text', text: `Claude settings: ${file}` })),
+    ...lines.filter((line) => line.level === 'warn'),
+  ],
+});
 
 /** Run the single-node upgrade only after the registration and agreement checks. */
 const upgradeNode = async (
@@ -813,29 +825,14 @@ const upgradeNode = async (
     const agreement = await agreeWithLister(deps, before.value.core, lister, root);
     if (!agreement.ok) return agreement;
   }
-  if (before.kind !== 'valid' && before.kind !== 'older') {
-    const invalid = configResult(before);
-    if (!invalid.ok) return err(treeFaultOf(invalid.error, treeReasons.configInvalid));
-  }
+  if (before.kind !== 'valid' && before.kind !== 'older') return err(treeConfigFault(before));
 
   const guards = guardSourceFor(deps, home, registry, commands.upgrade, { tree: true, checkedRealHome: true });
   const upgraded = await upgradeAt(withGuards(deps, guards), options, registry, upgrade, located);
   if (!upgraded.ok) return err(upgradeFault(upgraded.error));
-  const { json, exitCode, lines } = upgraded.value;
-  const details: readonly OutLine[] = [
-    ...(json.backup === null ? [] : [{ level: 'ok' as const, text: `Backup: ${json.backup}` }]),
-    ...json.hookSettings.map((file): OutLine => ({ level: 'text', text: `Claude settings: ${file}` })),
-    ...lines.filter((line) => line.level === 'warn'),
-  ];
-  const action: TreeNodeResult<UpgradeJson> = {
-    node: before.kind === 'valid' ? before.value.core.node : { id: identity.value.id, layer: null },
-    children: null,
-    state: json.changed ? actionTreeStates.changed : actionTreeStates.unchanged,
-    exitCode: 0,
-    result: json,
-    counts: options.dryRun && json.changed ? 'dry run' : '',
-    lines: details,
-  };
+  const { exitCode } = upgraded.value;
+  const node = before.kind === 'valid' ? before.value.core.node : { id: identity.value.id, layer: null };
+  const action = upgradeRow(upgraded.value, node, options.dryRun);
   const stopped = (fault: TreeFault) => ok({
     action: {
       ...action, ...fault,
@@ -863,24 +860,15 @@ const runTreeUpgrade = async (
   if (!outside.ok) return outside;
   if (options.overwrite.length > 0) return usageError(treeReasons.overwriteUsage);
   const deps = withoutTreePrompt(base);
-  const located = await upgradeHome(deps, options.home, registry, true);
-  if (!located.ok) return located;
-  const real = await deps.fs.realpath(located.value.home);
-  if (!real.ok) return safetyRefusal(treeReasons.realpathFailed, actionTreeWords.readableFolder);
-  const home = real.value;
-  const start = await upgradeHome(deps, home, registry, true, true);
+  const start = await upgradeHome(deps, options.home, registry, true);
   if (!start.ok) return start;
+  const { home } = start.value;
   const identity = await readNodeIdentity(deps, home, registry).catch(() => null);
   let root: Pick<CoreConfig, typeof keys.root.owner> | null = null;
   return ok(await runActionTree(deps, {
     schema: schemaIds.upgradeTree,
     root: { home, node: identity?.ok === true ? { id: identity.value.id, layer: null } : null },
-    trust: async (link) => {
-      const checked = await trustTreeTarget(deps, link, home);
-      return checked.ok && isInUserClaudeFolder(deps, checked.value)
-        ? err({ reason: treeReasons.registrationRefused, exitCode: exitCodeOf.safety })
-        : checked;
-    },
+    trust: (link) => trustTreeTarget(deps, link, home),
     run: async (target) => {
       const found = target.lister === null ? start : await upgradeHome(deps, target.home, registry, true, true);
       if (!found.ok) return err(registrationFault(found.error));

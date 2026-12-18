@@ -2,45 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { runActionTree } from '../../src/commands/tree-run.js';
-import type { CoreConfig, LinkConfig } from '../../src/config/schema.js';
+import type { CoreConfig } from '../../src/config/schema.js';
 import { ok } from '../../src/core/result.js';
 import { env, guardIds, maxDisplayWidth, treeLimits, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { createFakeDeps, registerRoot, withFsWatch, type FakeOptions } from '../helpers/fake-deps.js';
-import { gitHandler } from '../helpers/git-fake.js';
+import { createFakeDeps, registerRoot, withFsWatch } from '../helpers/fake-deps.js';
 import { seedGuardedHome } from '../helpers/guarded-node.js';
-import { inspectConfig, runDoctor, runInit } from '../helpers/package-registry.js';
-import { seedConfig } from '../helpers/sample-config.js';
-
-const ROOT = '/nodes/root';
-const BRANCH = '/nodes/branch';
-const LEAF = '/nodes/leaf';
-const SIBLING = '/nodes/sibling';
-const DECOY = '/nodes/decoy';
-const link = (id: string, home: string): LinkConfig => ({ id, address: `file://${home}` });
-const BRANCH_LINK = link('branch', BRANCH);
-const SIBLING_LINK = link('sibling', SIBLING);
-const LEAF_LINK = link('leaf', LEAF);
-
-const setup = async (options: FakeOptions = {}) => {
-  const git = gitHandler({});
-  const deps = createFakeDeps({ cwd: ROOT, ...options, env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: git.handler });
-  const seed = async (home: string, id: string, layer: number, children: readonly LinkConfig[], patch: Partial<CoreConfig> = {}) => {
-    const init = await runInit(deps, {
-      home, name: id, layer: String(layer), yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
-    });
-    expect(init.ok).toBe(true);
-    const config = await inspectConfig(deps, home);
-    if (config.kind !== 'valid') throw new Error('Expected a valid fixture');
-    seedConfig(deps, home, { ...config.value, core: { ...config.value.core, children: [...children], ...patch } });
-    return config.value;
-  };
-  await seed(ROOT, 'root', 3, [BRANCH_LINK, SIBLING_LINK]);
-  await seed(BRANCH, 'branch', 2, [LEAF_LINK]);
-  await seed(LEAF, 'leaf', 1, []);
-  await seed(SIBLING, 'sibling', 2, []);
-  return { ...deps, env: { ...deps.env, ...options.env } };
-};
+import { runDoctor } from '../helpers/package-registry.js';
+import { BRANCH, DECOY, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
 const cli = async (deps: Parameters<typeof runCli>[1], ...args: readonly string[]) => {
   let stdout = '';
@@ -59,6 +28,9 @@ interface DoctorCheck {
 }
 interface NodeRow {
   readonly id: string;
+  readonly home: string;
+  readonly layer: number;
+  readonly depth: number;
   readonly state: string;
   readonly result: null | { readonly checks: readonly DoctorCheck[] };
 }
@@ -76,13 +48,6 @@ const withProxy = (core: CoreConfig): CoreConfig => ({
   proxies: [{ id: 'local', base_url: 'http://127.0.0.1:8787/v1', health: '/health', on_fail: 'stop' }],
 });
 
-const patchNode = async (deps: Awaited<ReturnType<typeof setup>>, home: string, patch: (core: CoreConfig) => CoreConfig) => {
-  const config = await inspectConfig(deps, home);
-  if (config.kind !== 'valid') throw new Error('Expected a valid fixture');
-  seedConfig(deps, home, { ...config.value, core: patch(config.value.core) });
-  return { ...config.value, core: patch(config.value.core) };
-};
-
 const readsText = (method: string): boolean => ['readText', 'readTextLimited', 'digestFile'].includes(method);
 
 describe('doctor --tree', () => {
@@ -98,17 +63,72 @@ describe('doctor --tree', () => {
     expect(doc.nodes.every((row) => row.result !== null)).toBe(true);
   });
 
-  it('puts the verdict, machine checks, and indented node results in order', async () => {
-    const output = await cli(await setup());
+  it('matches every node result to doctor for that home, without the machine checks or their counts', async () => {
+    const deps = await setup();
+    const { doc, exitCode } = await documentOf(deps);
+    expect(exitCode).toBe(0);
+    expect(doc).toMatchObject({ ok: true, summary: { fail: 0, notReached: 0 } });
+    expect(doc.machine.map(({ id }) => id)).toEqual(['index', 'proxy-env', 'proxy', 'tools', 'agent-version']);
+    for (const row of doc.nodes) {
+      const single = await runDoctor(deps, { home: row.home });
+      if (!single.ok) throw new Error(single.error.message);
+      const all = single.value.json['checks'] as readonly DoctorCheck[];
+      const checks = all.filter(({ id }) => !machineId(id));
+      const count = (level: string) => checks.filter((check) => check.level === level).length;
+      expect(row.result).toEqual({
+        schema: 'factory.doctor/v1', home: row.home, ok: true, checks,
+        summary: { ok: count('ok'), warn: count('warn'), fail: 0 },
+      });
+      expect(Object.keys(row).sort()).toEqual(['depth', 'exitCode', 'home', 'id', 'layer', 'reason', 'result', 'state']);
+    }
+  });
+
+  it('puts the verdict, machine checks, and indented node results in order with only warn and fail details', async () => {
+    const deps = await setup();
+    deps.dirs.delete(`${LEAF}/.factory/.git`);
+    const { doc } = await documentOf(deps);
+    const output = await cli(deps);
     const lines = output.stdout.trimEnd().split('\n');
-    expect(lines[0]).toMatch(/root.*layer 3.*\d+ ok, \d+ warn, \d+ fail, \d+ not reached/);
-    const machine = lines.indexOf('Machine');
-    const root = lines.findIndex((line) => line.includes('root  layer 3'));
-    const branch = lines.findIndex((line) => line.includes('  branch  layer 2'));
-    expect(machine).toBeGreaterThan(0);
-    expect(root).toBeGreaterThan(machine);
-    expect(branch).toBeGreaterThan(root);
-    expect(lines.slice(root + 1, branch).every((line) => /^\[(warn|FAIL)\] /.test(line))).toBe(true);
+    expect(lines[0]).toMatch(/root.*layer 3.*\d+ ok, \d+ warn, 1 fail, 0 not reached/);
+    expect(lines[1]).toBe('Machine');
+    let at = 2 + doc.machine.length;
+    for (const row of doc.nodes) {
+      const checks = row.result?.checks ?? [];
+      const counts = ['ok', 'warn', 'fail'].map((level) => `${checks.filter((check) => check.level === level).length} ${level}`);
+      expect(lines[at]).toBe(`${'  '.repeat(row.depth)}${row.id}  layer ${row.layer}  ${row.state}  ${counts.join(', ')}`);
+      at += 1;
+      for (const check of checks.filter(({ level }) => level !== 'ok')) {
+        const prefix = check.level === 'fail' ? '[FAIL]' : '[warn]';
+        expect(lines[at]).toContain(`${prefix} ${'  '.repeat(row.depth + 1)}${check.id}  `);
+        at += 1;
+      }
+    }
+    expect(lines).toHaveLength(at);
+  });
+
+  it('runs each machine probe once across three nodes and checks each distinct health URL once', async () => {
+    const deps = await setup({ fetch: () => ok({ status: 200 }) });
+    await patchNode(deps, ROOT, (core) => ({ ...withProxy(core), children: [link('branch', BRANCH)] }));
+    await patchNode(deps, BRANCH, (core) => {
+      const proxied = withProxy(core);
+      return { ...proxied, proxies: proxied.proxies.map((proxy) => ({ ...proxy, base_url: `${proxy.base_url}/` })) };
+    });
+    await patchNode(deps, LEAF, (core) => {
+      const proxied = withProxy(core);
+      return { ...proxied, proxies: proxied.proxies.map((proxy) => ({ ...proxy, health: '/ready' })) };
+    });
+    for (const tool of ['tmux', 'claude', 'gh']) deps.seed(`/bin/${tool}`, '');
+    const stats: string[] = [];
+    const before = deps.calls.length;
+    const { doc } = await documentOf(withFsWatch(deps, (method, path) => { if (method === 'stat') stats.push(path); }));
+    expect(doc.nodes.map(({ id }) => id)).toEqual(['root', 'branch', 'leaf']);
+    expect(stats.filter((path) => path === layoutOf(SIBLING).configFile)).toHaveLength(1);
+    expect(stats.filter((path) => path === '/bin/gh')).toHaveLength(1);
+    const calls = deps.calls.slice(before);
+    expect(calls.filter(({ command }) => command === 'tmux')).toHaveLength(1);
+    expect(calls.filter(({ command }) => command === 'claude')).toHaveLength(1);
+    expect(deps.fetched).toEqual(['http://127.0.0.1:8787/v1/health', 'http://127.0.0.1:8787/v1/ready']);
+    expect(doc.machine.filter(({ id }) => id === 'proxy:local')).toHaveLength(2);
   });
 
   it('shares machine checks and applies the proxy policy of each node to its verdict', async () => {
@@ -147,7 +167,8 @@ describe('doctor --tree', () => {
   });
 
   it('refuses an unregistered child before a local read, skips its subtree, and checks its sibling', async () => {
-    const deps = await setup();
+    const deps = await setup({ fetch: () => ok({ status: 200 }) });
+    await patchNode(deps, BRANCH, withProxy);
     const index = '/state/factory/homes.json';
     const list = JSON.parse(deps.files.get(index) ?? '{}') as { homes: { home: string }[] };
     deps.seed(index, JSON.stringify({ ...list, homes: list.homes.filter((entry) => entry.home !== BRANCH) }));
@@ -162,6 +183,30 @@ describe('doctor --tree', () => {
     expect(exitCode).toBe(4);
     expect(reads).not.toContain(layoutOf(BRANCH).localConfigFile);
     expect(reads).not.toContain(layoutOf(LEAF).configFile);
+    expect(deps.fetched).toEqual([]);
+  });
+
+  it('takes the higher exit code of a failed node and a node with no local file', async () => {
+    const deps = await setup();
+    deps.files.delete(layoutOf(BRANCH).localConfigFile);
+    deps.dirs.delete(`${SIBLING}/.factory/.git`);
+    const { doc, exitCode } = await documentOf(deps);
+    expect(doc.nodes).toMatchObject([
+      { id: 'root', exitCode: 0 },
+      { id: 'branch', exitCode: 2, reason: treeReasons.configInvalid, result: null },
+      { id: 'branch', exitCode: 1, state: 'not reached', reason: treeReasons.notReached },
+      { id: 'sibling', exitCode: 1, state: 'fail' },
+    ]);
+    expect(exitCode).toBe(2);
+  });
+
+  it('allows doctor in a session and returns the highest node code', async () => {
+    const deps = await setup({ env: { [env.session]: 'root', [env.home]: ROOT } });
+    expect((await documentOf(deps)).exitCode).toBe(0);
+    deps.files.delete(layoutOf(LEAF).localConfigFile);
+    const { doc, exitCode } = await documentOf(deps);
+    expect(exitCode).toBe(2);
+    expect(doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({ exitCode: 2, reason: treeReasons.configInvalid });
   });
 
   it('refuses a child before its config is read when its state folder has a group write bit', async () => {
@@ -197,6 +242,21 @@ describe('doctor --tree', () => {
     });
     expect(output.lines).toHaveLength(treeLimits.maxLines);
     expect(output.lines.at(-1)?.text).toBe(`more than ${treeLimits.maxLines} lines: 3 rows are not shown`);
+  });
+
+  it('counts rows past the JSON cap in the human cut line too', async () => {
+    const node = { id: 'root', layer: 2 };
+    const links = Array.from({ length: treeLimits.maxLines }, (_, index) => link(`child-${index}`, BRANCH));
+    const output = await runActionTree(createFakeDeps(), {
+      schema: 'factory.doctor-tree/v1', root: { home: ROOT, node },
+      trust: async () => ({ ok: false, error: { reason: treeReasons.targetLink, exitCode: 4 } }),
+      run: async () => ok({ node, children: links, state: 'ok', exitCode: 0, result: {}, counts: '', lines: [] }),
+    });
+    const rows = 1 + 2 * links.length;
+    expect(output.json['omitted']).toBe(rows - treeLimits.maxLines);
+    expect(output.lines).toHaveLength(treeLimits.maxLines);
+    expect(output.lines.at(-1)?.text).toContain(`${rows + 2 - treeLimits.maxLines} rows are not shown`);
+    expect(output.exitCode).toBe(4);
   });
 
   it('cleans a child check to one line within the width cap, including the status symbol', async () => {

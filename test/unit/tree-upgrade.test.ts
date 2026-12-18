@@ -4,43 +4,19 @@ import { runCli } from '../../src/cli/run.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { isRecord } from '../../src/migrate/inspect.js';
-import { env, guardIds, maxDisplayWidth, treeReasons } from '../../src/names.js';
+import { env, guardIds, maxDisplayWidth, reportLimits, schemaIds, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
-import { createFakeDeps, registerRoot, withFailingWrites, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
-import { GUARD_STORE, guardStoreText, seedGuardedHome } from '../helpers/guarded-node.js';
-import { currentSpec, inspectConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
+import { GUARD_STORE, guardStoreText, seedGuardedHome, withFirstConfigReadFault } from '../helpers/guarded-node.js';
+import { currentSpec, inspectConfig, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
+import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, setup } from '../helpers/tree.js';
 
-const ROOT = '/nodes/root';
-const BRANCH = '/nodes/branch';
-const LEAF = '/nodes/leaf';
-const SIBLING = '/nodes/sibling';
-const DECOY = '/nodes/decoy';
 const INDEX = '/state/factory/homes.json';
-const link = (id: string, home: string) => ({ id, address: `file://${home}` });
-const LEAF_LINK = link('leaf', LEAF);
 const SETTINGS = '/.claude/settings.local.json';
-
-const setup = async (options: FakeOptions = {}) => {
-  const homes = [ROOT, BRANCH, LEAF, SIBLING];
-  const git = gitHandler({ hooksPath: Object.fromEntries(homes.map((home) => [`${home}/.factory`, `${home}/.factory/.git/factory-guard`])) });
-  const deps = createFakeDeps({ cwd: ROOT, ...options, env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: git.handler });
-  const seed = async (home: string, id: string, layer: number, children: ReturnType<typeof link>[]) => {
-    const init = await runInit(deps, { home, name: id, layer: String(layer), yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined, approval: [] });
-    expect(init.ok).toBe(true);
-    const config = await inspectConfig(deps, home);
-    if (config.kind !== 'valid') throw new Error('Expected a valid fixture');
-    seedConfig(deps, home, { ...config.value, core: { ...config.value.core, children } });
-  };
-  await seed(ROOT, 'root', 3, [link('branch', BRANCH), link('sibling', SIBLING)]);
-  await seed(BRANCH, 'branch', 2, [LEAF_LINK]);
-  await seed(LEAF, 'leaf', 1, []);
-  await seed(SIBLING, 'sibling', 2, []);
-  return { ...deps, env: { ...deps.env, ...options.env } };
-};
 
 const cli = async (deps: FakeDeps, ...args: readonly string[]) => {
   let stdout = '';
@@ -128,9 +104,22 @@ describe('upgrade --tree', () => {
     const deps = await setup();
     seedOld(deps, DECOY, 'decoy');
     registerRoot(deps, DECOY, 'decoy');
-    deps.seed(layoutOf(BRANCH).reportFile, JSON.stringify({ children: [link('decoy', DECOY)] }));
+    const report = layoutOf(BRANCH).reportFile;
+    deps.seed(report, JSON.stringify({
+      schema: schemaIds.report, schemaVersion: reportLimits.schemaVersion, id: 'branch', layer: 2, factoryVersion: '1.0.0', cursor: null,
+      workers: [], board: { states: [], statesOmitted: 0, fields: [] }, inProgress: [], requests: [], events: [],
+      children: [{ ...link('decoy', DECOY), state: 'ok', reason: null, counts: null, age: null }],
+    }));
     const before = snapshot(deps, DECOY);
-    const { doc } = await documentOf(deps, '--yes');
+    const calls: string[] = [];
+    const watched = withFsWatch(deps, (_method, path) => { if (path === report) calls.push(path); });
+    let doctor = '';
+    await runCli(['doctor', '--tree', '--json'], watched, {
+      isTTY: false, stdout: async (text) => { doctor += text; }, stderr: async () => undefined,
+    });
+    expect(JSON.parse(doctor)).toMatchObject({ nodes: [{ id: 'root' }, { id: 'branch' }, { id: 'leaf' }, { id: 'sibling' }] });
+    const { doc } = await documentOf(watched, '--yes');
+    expect(calls).toEqual([]);
     expect(doc.nodes.map(({ id }) => id)).toEqual(['root', 'branch', 'leaf', 'sibling']);
     expect(snapshot(deps, DECOY)).toEqual(before);
   });
@@ -146,6 +135,19 @@ describe('upgrade --tree', () => {
     expect(doc.nodes).toMatchObject([
       { id: 'root' }, { id: 'branch', state: 'refused', reason: treeReasons.targetWritable },
       { id: 'branch', state: 'not reached' }, { id: 'sibling', state: 'changed' },
+    ]);
+    expect(snapshot(deps, BRANCH)).toEqual(before);
+  });
+
+  it('stops at a failed id read during registration, even if the next read would work', async () => {
+    const deps = await setup();
+    stateOld(deps, BRANCH);
+    const before = snapshot(deps, BRANCH);
+    const { doc, exitCode } = await documentOf(withFirstConfigReadFault(deps, BRANCH), '--yes');
+    expect(exitCode).toBe(1);
+    expect(doc.nodes).toMatchObject([
+      { id: 'root' }, { id: 'branch', state: 'fail', reason: treeReasons.configInvalid },
+      { id: 'branch', state: 'not reached' }, { id: 'sibling', state: 'unchanged' },
     ]);
     expect(snapshot(deps, BRANCH)).toEqual(before);
   });

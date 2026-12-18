@@ -1,6 +1,7 @@
 import { chmod, lstat, readFile, readdir, readlink, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 
@@ -52,6 +53,36 @@ describe('read-only tree commands (built binary)', () => {
       schema: 'factory.doctor-tree/v1', nodes: [{ id: 'parent', result: { ok: true } }, { id: 'child', result: { ok: true } }],
     });
     expect(await snapshot()).toEqual(before);
+  });
+
+  it.each(['../child', '%child'])('refuses a bad child address at config load: %s', async (suffix) => {
+    const local = layoutOf(root).localConfigFile;
+    const text = await readFile(local, 'utf8');
+    const address = `file://${child}`;
+    expect(text).toContain(address);
+    await writeFile(local, text.replace(address, `${address}/${suffix}`));
+    const before = await snapshot();
+    for (const command of ['doctor', 'upgrade']) {
+      const result = await box.run([command, '--tree', '--home', root, '--json']);
+      expect(result.stderr).toBe('');
+      expect(result.code).toBe(4);
+      expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [
+        { state: 'refused', reason: treeReasons.addressInvalid, exitCode: 4, result: null },
+        { state: 'not reached', reason: treeReasons.notReached },
+      ] });
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('reports a local mode change in the preview and in one upgrade only', async () => {
+    const local = layoutOf(child).localConfigFile;
+    await chmod(local, 0o640);
+    for (const [args, state, mode] of [[['--dry-run'], 'changed', 0o640], [[], 'changed', 0o600], [[], 'unchanged', 0o600]] as const) {
+      const result = await box.run(['upgrade', '--tree', '--home', root, '--json', ...args]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [{ id: 'parent' }, { id: 'child', state }] });
+      expect((await lstat(local)).mode & 0o777).toBe(mode);
+    }
   });
 
   it('leaves both old nodes, the factory list and the guard store intact during a dry run', async () => {

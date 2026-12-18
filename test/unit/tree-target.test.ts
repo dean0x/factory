@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { exitCodeFor, failure } from '../../src/cli/errors.js';
+import { runCli } from '../../src/cli/run.js';
 import { agreeWithLister, requireTreeOutsideSession, trustTreeTarget } from '../../src/comms/tree-target.js';
 import { withGuards } from '../../src/core/deps.js';
 import { err, ok } from '../../src/core/result.js';
-import { address, env, guardIds, guardValues, treeReasons } from '../../src/names.js';
+import { address, env, guardIds, guardRecords, guardValues, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { createFakeDeps as fakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
+import { createFakeDeps as fakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
+import { guardsFor } from '../../src/guards/registry.js';
+import { FOLDER_ORIGINS, GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
+import { inspectConfig } from '../helpers/package-registry.js';
+import { seedConfig } from '../helpers/sample-config.js';
+import { BRANCH, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
-const ROOT = '/nodes/root';
 const CHILD = '/nodes/child';
 const layout = layoutOf(CHILD);
 const linkTo = (id: string, path: string) => ({ id, address: `${address.scheme}${path}` });
@@ -55,6 +60,18 @@ describe.each([guardValues.on, guardValues.off])('tree target trust with guards 
     expect(await trustTreeTarget(withGuardValue(deps, value), linkTo('child', '/alias/child'), ROOT)).toEqual(ok(CHILD));
     expect(realpath.mock.calls).toEqual([['/alias/child']]);
     expect(reads()).toEqual([]);
+  });
+
+  it('does not probe a child in the user settings folder, by path or by alias', async () => {
+    const hidden = '/user/.claude/node';
+    const deps = depsWithTarget({ env: { HOME: '/user' }, links: { '/alias': '/user/.claude' } });
+    deps.seedDir('/alias/node');
+    const touched: string[] = [];
+    const watched = withFsWatch(withGuardValue(deps, value), (_method, path) => { touched.push(path); });
+    for (const path of [hidden, '/alias/node']) {
+      expect(await trustTreeTarget(watched, linkTo('child', path), ROOT)).toEqual(refused(treeReasons.registrationRefused));
+    }
+    expect(touched.filter((path) => path.startsWith('/user/.claude'))).toEqual([]);
   });
 
   it('accepts a missing local file so a registered node with the first schema can be checked', async () => {
@@ -185,6 +202,95 @@ describe('tree lister agreement', () => {
     const linked = { ...child, parent: linkTo('root', ROOT) };
 
     expect(await agreeWithLister(deps, linked, lister, { owner })).toEqual(refused(treeReasons.otherParent));
+  });
+});
+
+const allSettingsOff = async (deps: FakeDeps) => {
+  const records = [];
+  for (const home of [ROOT, BRANCH, LEAF, SIBLING]) {
+    const state = await inspectConfig(deps, home);
+    if (state.kind !== 'valid') throw new Error('Expected a valid fixture');
+    const off = guardsFor(state.value.entry).filter((guard) => !guard.fixed).map((guard) => guard.id);
+    seedConfig(deps, home, withGuardsOff(state.value, off));
+    const store = JSON.parse(guardStoreText(state.value.core.node.id, home, off, deps.now())) as { records: unknown[] };
+    records.push(...store.records);
+  }
+  deps.seed(GUARD_STORE, JSON.stringify({ schema: guardRecords.schema, records }));
+};
+
+const checkTree = async (deps: FakeDeps) => {
+  let stdout = '';
+  let stderr = '';
+  const exit = await runCli(['upgrade', '--tree', '--dry-run', '--yes', '--json'], deps, {
+    isTTY: false, stdout: async (text) => { stdout += text; }, stderr: async (text) => { stderr += text; },
+  });
+  expect(stderr).toBe('');
+  return { exit, doc: JSON.parse(stdout) as unknown };
+};
+
+const expectRefusal = async (deps: FakeDeps, reason: string, id = 'branch') => {
+  const below: string[] = [];
+  const result = await checkTree(withFsWatch(deps, (method, path) => {
+    if (method.startsWith('read') && path.startsWith(`${LEAF}/`)) below.push(path);
+  }));
+  expect(result.exit).toBe(4);
+  expect(result.doc).toMatchObject({ nodes: [
+    { id: 'root', exitCode: 0 }, { id, state: 'refused', reason, exitCode: 4, result: null },
+    { id, state: 'not reached', reason: treeReasons.notReached }, { id: 'sibling', exitCode: 0 },
+  ] });
+  expect(below).toEqual([]);
+};
+
+describe.each(FOLDER_ORIGINS)('tree target checks from %s', (_label, origin) => {
+  it('keeps the path checks active with every guard setting off', async () => {
+    const deps = await setup();
+    registerRoot(deps, ROOT, 'root', [], origin);
+    await allSettingsOff(deps);
+    expect((await checkTree(deps)).exit).toBe(0);
+    const paths = layoutOf(BRANCH);
+    for (const path of [BRANCH, paths.configFile, paths.localConfigFile, paths.stateDir]) {
+      const lstatInfo: FakeDeps['fs']['lstatInfo'] = async (name) => name === path ? ok({ kind: 'link' }) : deps.fs.lstatInfo(name);
+      await expectRefusal({ ...deps, fs: { ...deps.fs, lstatInfo } }, treeReasons.targetLink);
+    }
+    deps.owners.set(paths.localConfigFile, 1001);
+    await expectRefusal(deps, treeReasons.targetOtherOwner);
+    deps.owners.delete(paths.localConfigFile);
+    deps.modes.set(paths.stateDir, 0o770);
+    await expectRefusal(deps, treeReasons.targetWritable);
+  });
+
+  it('refuses each overlap with the root before it can read a child config', async () => {
+    const deps = await setup();
+    registerRoot(deps, ROOT, 'root', [], origin);
+    for (const home of [ROOT, `${ROOT}/inside`, '/nodes']) {
+      const realpath: FakeDeps['fs']['realpath'] = async (path) => path === BRANCH ? ok(home) : deps.fs.realpath(path);
+      await expectRefusal({ ...deps, fs: { ...deps.fs, realpath } }, treeReasons.rootOverlap);
+    }
+    const realpath: FakeDeps['fs']['realpath'] = async (path) => path === BRANCH ? failure('not found') : deps.fs.realpath(path);
+    await expectRefusal({ ...deps, fs: { ...deps.fs, realpath } }, treeReasons.realpathFailed);
+  });
+
+  it('checks the listed id before it visits the next layer', async () => {
+    const deps = await setup();
+    registerRoot(deps, ROOT, 'root', [], origin);
+    await patchNode(deps, ROOT, (core) => ({ ...core, children: [link('wrong', BRANCH), link('sibling', SIBLING)] }));
+    await expectRefusal(deps, treeReasons.otherId, 'wrong');
+  });
+
+  it('checks the layer, owner and set parent, but accepts a null parent', async () => {
+    const deps = await setup();
+    registerRoot(deps, ROOT, 'root', [], origin);
+    const valid = await patchNode(deps, BRANCH, (core) => ({ ...core, parent: null }));
+    expect((await checkTree(deps)).exit).toBe(0);
+    const { node, owner } = valid.core;
+    for (const [change, reason] of [
+      [{ node: { ...node, layer: 3 } }, treeReasons.otherLayer],
+      [{ owner: { ...owner, display: 'Other' } }, treeReasons.otherOwner],
+      [{ parent: link('root', SIBLING) }, treeReasons.otherParent],
+    ] as const) {
+      seedConfig(deps, BRANCH, { ...valid, core: { ...valid.core, ...change } });
+      await expectRefusal(deps, reason);
+    }
   });
 });
 

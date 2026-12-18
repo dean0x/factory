@@ -206,7 +206,8 @@ describe('action tree walk', () => {
 
   it('refuses a second folder with the same id', async () => {
     const deps = worldOf([nodeOf('a'), nodeOf('b')]).deps;
-    const walk = await actionOf(deps, actionEntry(OWN_ID, [actionEntry('a'), { ...actionEntry('b'), id: 'a' }]));
+    const duplicate = { ...actionEntry('b', [actionEntry('below')]), id: 'a' };
+    const walk = await actionOf(deps, actionEntry(OWN_ID, [actionEntry('a'), duplicate]));
     expect(walk.rows.map(({ exitCode, reason }) => [exitCode, reason])).toEqual([[0, null], [0, null], [4, treeReasons.duplicateId]]);
   });
 

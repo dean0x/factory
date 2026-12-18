@@ -4,7 +4,7 @@ import type { CoreConfig, LinkConfig } from '../config/schema.js';
 import { accessFaultOf } from '../core/access.js';
 import type { Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
-import { comparable, isSameOrInside } from '../core/paths.js';
+import { comparable, isInUserClaudeFolder, isSameOrInside } from '../core/paths.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
 import { actionTreeKeys, actionTreeWords, keys, treeReasons } from '../names.js';
 import { layoutOf } from '../state/layout.js';
@@ -44,10 +44,12 @@ export const trustTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: s
 
   // Remove a trailing slash or dot before lstat so it checks the folder itself.
   const path = resolve(address.value);
+  if (isInUserClaudeFolder(deps, path)) return refused(treeReasons.registrationRefused);
   const folder = await requireTargetPath(deps, path, 'dir');
   if (!folder.ok) return folder;
   const real = await deps.fs.realpath(path);
   if (!real.ok) return refused(treeReasons.realpathFailed);
+  if (isInUserClaudeFolder(deps, real.value)) return refused(treeReasons.registrationRefused);
   const childKey = comparable(deps, real.value);
   const rootKey = comparable(deps, rootReal);
   if (isSameOrInside(rootKey, childKey) || isSameOrInside(childKey, rootKey)) return refused(treeReasons.rootOverlap);

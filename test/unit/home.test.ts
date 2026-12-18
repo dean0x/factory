@@ -8,7 +8,7 @@ import {
   type NodeIdReader,
 } from '../../src/core/home.js';
 import { err, ok } from '../../src/core/result.js';
-import { commands } from '../../src/names.js';
+import { actionTreeWords, commands, treeReasons } from '../../src/names.js';
 import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
 
@@ -544,11 +544,23 @@ describe('home: the exception of upgrade', () => {
       ok: false,
       error: {
         kind: 'safety',
-        message: `${HOME}/factory.yaml does not count: the factory list has no entry for ${HOME}`,
-        hint: `Run "factory init" in the factory folder ${HOME}.`,
+        message: treeReasons.unregistered,
+        hint: actionTreeWords.outsideSession,
       },
     });
     expect(touched).not.toContain(`${HOME}/factory.local.yaml`);
+  });
+
+  it('does not accept a tree target when its id cannot be checked against the list', async () => {
+    const result = await locateHome(nodeAt(HOME), HOME, unreadable, commands.upgrade, { tree: true });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: treeReasons.configInvalid } });
+  });
+
+  it('checks the entry of the real folder even when an alias has a valid entry', async () => {
+    const deps = nodeAt(HOME);
+    const realpath: FakeDeps['fs']['realpath'] = (path) => path === HOME ? Promise.resolve(ok('/elsewhere')) : deps.fs.realpath(path);
+    const result = await locateHome({ ...deps, fs: { ...deps.fs, realpath } }, HOME, reader, commands.doctor, { tree: true });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: treeReasons.unregistered } });
   });
 
   it('keeps the tree source for a registered target', async () => {

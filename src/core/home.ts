@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { commands, commandText, env, files, flags, flagText, places, program, roles, treeReasons, type CommandName } from '../names.js';
+import { actionTreeWords, commands, commandText, env, files, flags, flagText, places, program, roles, treeReasons, type CommandName } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { inspectState, STATE_LABEL } from '../state/load.js';
 import type { Deps } from './deps.js';
@@ -189,15 +189,17 @@ export const markerProblemOf = async (deps: Deps, home: string): Promise<CliResu
 
 /**
  * The entry part of the root rule, for a folder that holds its config file: the factory list has an entry for the
- * folder, and the id of that entry is the node id of the config. A config that gives no node id is not used by the
- * command either, so only the entry is checked then. The value is null when the entry is right, else the reason.
+ * folder, and the id of that entry is the node id of the config. A single-node command can diagnose a config with
+ * no node id. A tree action needs a verified id and a real home. The value is null when the entry is right.
  */
-export const entryProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader, checkedRealHome = false): Promise<CliResult<RootProblem | null>> => {
-  const listing = await listingOf(deps, home, checkedRealHome);
+export const entryProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader, tree = false): Promise<CliResult<RootProblem | null>> => {
+  const listing = await listingOf(deps, home, tree);
   if (!listing.ok) return listing;
   if (!('entryId' in listing.value)) return ok(listing.value);
 
   const identity = await readNodeId(deps, home);
+  // A tree action must not act on a later read if it could not verify the registered id here.
+  if (tree && !identity.ok) return failure(treeReasons.configInvalid);
   return identity.ok && identity.value.id !== listing.value.entryId
     ? ok({ kind: 'other-id', listed: listing.value.entryId })
     : ok(null);
@@ -206,18 +208,21 @@ export const entryProblemOf = async (deps: Deps, home: string, readNodeId: NodeI
 /**
  * The registration check, the root rule of design 4.3. A config file counts only when the factory list has an entry
  * for its folder, the id of that entry is the node id of the config, and the factory marker is there and valid. A
- * folder with no config file has nothing to count: the command reports the missing file. The error is a failure of
- * the file system. The value is null when the config counts, else the reason.
+ * single-node command can report a missing config file. A tree command always verifies the entry and marker.
+ * The value is null when the config counts, else the reason.
  */
-const rootProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader, checkedRealHome: boolean): Promise<CliResult<RootProblem | null>> => {
-  const folder = await deps.fs.stat(home);
-  if (!folder.ok) return folder;
-  if (folder.value !== 'dir') return ok(null);
-  const config = await deps.fs.stat(layoutOf(home).configFile);
-  if (!config.ok) return config;
-  if (config.value !== 'file') return ok(null);
+const rootProblemOf = async (deps: Deps, home: string, readNodeId: NodeIdReader, tree: boolean): Promise<CliResult<RootProblem | null>> => {
+  // A single-node command can diagnose an absent file. A tree target always needs a checked entry.
+  if (!tree) {
+    const folder = await deps.fs.stat(home);
+    if (!folder.ok) return folder;
+    if (folder.value !== 'dir') return ok(null);
+    const config = await deps.fs.stat(layoutOf(home).configFile);
+    if (!config.ok) return config;
+    if (config.value !== 'file') return ok(null);
+  }
 
-  const entry = await entryProblemOf(deps, home, readNodeId, checkedRealHome);
+  const entry = await entryProblemOf(deps, home, readNodeId, tree);
   if (!entry.ok || entry.value !== null) return entry;
   return markerProblemOf(deps, home);
 };
@@ -296,11 +301,18 @@ export const locateHome = async (
 ): Promise<CliResult<LocatedHome>> => {
   const chosen = await chosenHome(deps, homeFlag, command, options);
   if (!chosen.ok) return chosen;
-  const { home, source } = chosen.value;
+  const { source } = chosen.value;
+  let home = chosen.value.home;
   // The check comes before any call on the folder, whatever gave it: a factory folder never sits in the folder of Claude Code.
   const outside = requireOutsideUserClaudeFolder(deps, home, commands.doctor);
   if (!outside.ok) return outside;
-  const problem = await rootProblemOf(deps, home, readNodeId, options.checkedRealHome === true);
+  if (options.tree === true && !options.checkedRealHome) {
+    const real = await deps.fs.realpath(home);
+    if (!real.ok) return safetyRefusal(treeReasons.realpathFailed, actionTreeWords.readableFolder);
+    if (isInUserClaudeFolder(deps, real.value)) return safetyRefusal(treeReasons.registrationRefused, actionTreeWords.readableFolder);
+    home = real.value;
+  }
+  const problem = await rootProblemOf(deps, home, readNodeId, options.tree === true);
   if (!problem.ok) return problem;
   if (problem.value === null) return ok({ home, source, unregistered: false });
 
@@ -312,7 +324,7 @@ export const locateHome = async (
     const reason = problem.value.kind === 'no-entry' || problem.value.kind === 'in-clone'
       ? treeReasons.unregistered
       : treeReasons.registrationRefused;
-    return safetyRefusal(reason, treeReasons.unregistered);
+    return safetyRefusal(reason, reason === treeReasons.unregistered ? actionTreeWords.outsideSession : actionTreeWords.readableFolder);
   }
   return rootRefusalOf(home, problem.value);
 };
