@@ -29,11 +29,10 @@ export const findNearestConfig = async (deps: Deps, startDir: string): Promise<C
 };
 
 /**
- * How the node home was found: from the home flag, from the environment, in the current folder,
- * in a parent folder, or in the home index. A home from the environment that is the current folder
- * counts as the current folder.
+ * How the node home was found: from a tree walk, the home flag, the environment, the current folder,
+ * a parent folder, or the home index. An environment home that is the current folder counts as the current folder.
  */
-export type HomeSource = 'flag' | 'env' | 'cwd' | 'ancestor' | 'index';
+export type HomeSource = 'tree' | 'flag' | 'env' | 'cwd' | 'ancestor' | 'index';
 
 export interface LocatedHome {
   readonly home: string;
@@ -60,6 +59,8 @@ export interface LocateOptions {
    * flag names it. The caller must get the consent of the owner before it writes.
    */
   readonly allowUnregisteredSchema1?: boolean;
+  /** The explicit home argument names a target of a tree walk, not a home flag. */
+  readonly tree?: boolean;
 }
 
 /** Why a config file does not count. The message and the remedy are plain text for the person. */
@@ -251,8 +252,9 @@ const chosenHome = async (
   deps: Deps,
   homeFlag: string | undefined,
   command: CommandName,
+  options: LocateOptions,
 ): Promise<CliResult<{ readonly home: string; readonly source: HomeSource }>> => {
-  if (homeFlag !== undefined) return ok({ home: resolve(deps.cwd, homeFlag), source: 'flag' });
+  if (homeFlag !== undefined) return ok({ home: resolve(deps.cwd, homeFlag), source: options.tree === true ? 'tree' : 'flag' });
   const fromEnv = deps.env[env.home];
   if (fromEnv !== undefined && fromEnv !== '') return envHome(deps, resolve(deps.cwd, fromEnv), command);
   // The walk asks about the current folder and every folder above it, so it never starts in the folder of Claude Code.
@@ -290,7 +292,7 @@ export const locateHome = async (
   command: CommandName,
   options: LocateOptions = {},
 ): Promise<CliResult<LocatedHome>> => {
-  const chosen = await chosenHome(deps, homeFlag, command);
+  const chosen = await chosenHome(deps, homeFlag, command, options);
   if (!chosen.ok) return chosen;
   const { home, source } = chosen.value;
   // The check comes before any call on the folder, whatever gave it: a factory folder never sits in the folder of Claude Code.

@@ -533,6 +533,29 @@ describe('home: the exception of upgrade', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
   });
 
+  it('refuses an unlisted schema 1 tree target and reads no local config', async () => {
+    const touched: string[] = [];
+    const deps = withFsWatch(unregisteredNode(), (_method, path) => void touched.push(path));
+    const result = await locateHome(deps, HOME, idOf('demo', 1), commands.upgrade, {
+      tree: true,
+      allowUnregisteredSchema1: true,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        kind: 'safety',
+        message: `${HOME}/factory.yaml does not count: the factory list has no entry for ${HOME}`,
+        hint: `Run "factory init" in the factory folder ${HOME}.`,
+      },
+    });
+    expect(touched).not.toContain(`${HOME}/factory.local.yaml`);
+  });
+
+  it('keeps the tree source for a registered target', async () => {
+    const result = await locateHome(nodeAt('/w/elsewhere'), HOME, reader, commands.upgrade, { tree: true });
+    expect(result).toEqual({ ok: true, value: { home: HOME, source: 'tree', unregistered: false } });
+  });
+
   it('does not count a folder with an entry of another id, also with schema 1', async () => {
     const deps = nodeAt(HOME);
     registerRoot(deps, HOME, 'other');
