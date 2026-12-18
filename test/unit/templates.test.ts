@@ -273,22 +273,22 @@ it.each([
         .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]),
     );
     const safety = ['safety', 3, 'claudeFile', safetyHash];
-    const context = ['context', 1, 'claudeFile', 'b8599a4c82f76d07647d03202a2f3ef8aebf72072086297d94bff23d34d60834'];
+    const context = ['context', 1, 'claudeFile', 'dbd75e789ff76b6231a454ebb68f98c57ebffde1f6c0e39b49fff4db3cc91a75'];
     expect(blocks).toEqual([
       [
         ['coordinator', 12, 'claudeFile', coordinatorHash],
         safety,
         ['work-rules', 1, 'claudeFile', '3eeed8b66b1b2fa0d093e01fb1cfc7acf24cd1cc1357adad2ae141666fe30261'],
         context,
-        ['worker', 8, 'workerFile', '8c5198e8fda8ea9a5c0e7debf1aed11cf6b81c1c1dd01d6d13c034ab955ff11c'],
-        ['worker-context', 1, 'workerFile', '2cc12e63da326d1d894e9419f78022b6a617c8726e3be339009f75998230cea0'],
+        ['worker', 8, 'workerFile', '75038f127d710ab7e02507a6b892eacd415cb684f4847ccc71d8761b79dd0f53'],
+        ['worker-context', 1, 'workerFile', '1d3b8bed669482272a8db3b55c3f9d1a7a2097e55411bc103d62e83be106b255'],
       ],
       [
         ['manager', 5, 'claudeFile', '2a82c2159d7e098a49426fc2e8d683dfb0fa1ae5436571792eff34ca806a3eb2'],
         safety,
         context,
-        ['worker', 8, 'workerFile', 'cdf3ea6e2c5919d6ab3bc2ef3ae9953060698aba72e3d22e1145f77f7bb0c85c'],
-        ['worker-context', 1, 'workerFile', 'e4ea236fe33a2b587dfb2912a00a2802eeecaab41a2ebc155336af0324a62002'],
+        ['worker', 8, 'workerFile', '16ff49a77196b2d22589bcd3b3a110ce8106a88fd9999240b27b1e6ddfcaf772'],
+        ['worker-context', 1, 'workerFile', '44e11a4501f66dd0a36d2e0711706f5f32e24221e36898ad79e4ab62ca0eb553'],
       ],
     ]);
   },

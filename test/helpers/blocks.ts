@@ -48,10 +48,7 @@ export const freshBlocks = (layer: number): readonly BlockTemplate[] =>
     setup: initSetupTexts,
   }));
 
-/**
- * The text of `coordinator/CLAUDE.md` as the package renders it for this config and these modes: the role block and the
- * safety block of the file, one after the other, with no setup text.
- */
+/** The package blocks of `coordinator/CLAUDE.md` for this config and these modes, with no setup text. */
 export const claudeFileText = (config: FactoryConfig, modes: ApprovalModes = softwareOwnerModes): string =>
   fileTextOf('claudeFile', config, noSetupTexts, modes);
 

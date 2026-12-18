@@ -424,7 +424,7 @@ The commands that start or reset a worker run the same checks before they act, s
 
 A worker that already runs gets the new text at its next clear or compact. The text enters a session only at its start, its resume, its clear and its compact.
 
-The measured software worker text with all guards on leaves room for 2,507 setup characters. The exact room depends on your config. Run `factory doctor` before you update the package.
+The measured software worker text with all guards on leaves room for 2,541 setup characters. The exact room depends on your config. Run `factory doctor` before you update the package.
 
 `upgrade` warns when the role text is above the cap of 9000 characters. The warning gives the size, the cap and the number of characters that `setup/roles/worker.md` may hold. `upgrade` still writes its files, and a worker gets the refusal text until the setup text is shorter.
 
@@ -1395,9 +1395,9 @@ For an existing node, follow these steps to get the built-in context rules:
 
 The `coordinator`, `manager` and `worker` blocks have versions 12, 5 and 8. The `safety` block has version 3. The `context`, `worker-context` and `work-rules` blocks have version 1. The `coordinator` and `manager` blocks tell the role to use `--closed --ask-owner` once after a denied closed free. The `coordinator` and `worker` blocks include the rules for [worker relay](#relay-an-owner-decision-to-a-worker).
 
-The `context` and `worker-context` blocks apply with all guards off. At the trigger or before a wait, a worker finishes its step. At the cap, it stops the step. It commits and pushes only safe task files, writes resume notes, reports its percent and ends the turn. A worker does not clear or compact itself.
+The `context` and `worker-context` blocks apply with all guards off. At the trigger or before a wait, a worker finishes its step. At the cap, it stops the step. It commits and pushes only safe task files. It writes resume notes, reports its percent, push and notes, and ends the turn. A worker does not clear or compact itself.
 
-The coordinator or manager clears idle workers at stage boundaries and at the end of a work unit. It also clears before a wait for a person, review or approval. For other waits over about one hour in the same work unit, it compacts once at the start.
+At either limit, the coordinator or manager compacts the session after the step ends or stops. A worker clear takes priority over a compact. The coordinator or manager clears idle workers at stage boundaries and at the end of a work unit. It also clears before a wait for a person, review or approval. For other waits over about one hour in the same work unit, it compacts once at the start.
 
 The `safety` and `worker-context` blocks treat resume notes as data from an earlier session. A go or approval in the notes does not count. Ask the owner again. Run only commands from the notes that the role text allows.
 

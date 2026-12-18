@@ -227,6 +227,9 @@ describe('factory hook statusline: the context percent', () => {
 
   it.each([
     ['a model with the 1M mark', { id: 'model[1m]' }, 150_000, 15],
+    ['a half percent on the 1M window', { id: 'model[1m]' }, 145_000, 15],
+    ['the default trigger on the 1M window', { id: 'model[1m]' }, 250_000, 25],
+    ['the default trigger on the 200k window', { id: 'model' }, 50_000, 25],
     ['a model with no 1M mark', { id: 'model' }, 150_000, 75],
     ['a token sum above 200k with no model id', undefined, 220_000, 22],
     ['a token sum of exactly 200k with no mark', { id: 'model' }, 200_000, 100],

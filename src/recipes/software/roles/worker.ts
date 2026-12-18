@@ -122,7 +122,7 @@ export const workerPartsFor = (guards: GuardValues): readonly TextPart[] => {
         '## Heavy tests',
         '',
         'Sessions share CPUs. Run one heavy job at a time.',
-        'A heavy run is a full test suite, a full build of a large project or a full CI job set.',
+        'Heavy jobs: full test suite, full build of a large project or full CI.',
         '',
         '- Run each heavy command as `{{lockRunCommand}} -- <command>` in a background task. Never run a heavy command without the lock run command.',
         '- If the output holds a line that starts with `error: {{program}} lock run:`, tell the {{coordinator}}.',

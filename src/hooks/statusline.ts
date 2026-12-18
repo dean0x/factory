@@ -80,7 +80,7 @@ const percentOf = (input: StatuslineInput): CliResult<number | null> => {
   const total = fresh + created + read;
   const modelId = input[keys.model]?.[keys.modelId];
   const size = total > STANDARD_WINDOW || modelId?.includes('[1m]') ? LARGE_WINDOW : STANDARD_WINDOW;
-  return parsePercent(Math.round((total / size) * 100));
+  return parsePercent(Math.round((total * 100) / size));
 };
 
 /** The identity of the session, or null outside a factory session. The error is the reason that the guards refuse the session. */

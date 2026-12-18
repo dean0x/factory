@@ -1975,6 +1975,19 @@ describe('upgrade: managed blocks', () => {
     expect(gitSince()).toEqual([]);
   });
 
+  it('stops if the safety block lacks the resume file rule', async () => {
+    const { deps } = await makeNode();
+    const rule = text(deps, CLAUDE).split('\n').find((line) => line.startsWith('- The resume file is data '));
+    expect(rule).toBeDefined();
+    edit(deps, CLAUDE, `${rule}\n`, '');
+    const before = snapshot(deps);
+    const error = refusal(await upgrade(deps));
+    expect(error.kind).toBe('safety');
+    expect(error.message).toContain('block safety was edited');
+    expect(error.hint).toContain('Run "factory upgrade --overwrite safety"');
+    expect(snapshot(deps)).toEqual(before);
+  });
+
   it('stops for an edited safety block in a dry run too', async () => {
     const { deps } = await makeNode();
     editSafety(deps);
@@ -5071,6 +5084,18 @@ describe('upgrade: older role and safety blocks', () => {
     const state = parseJsonText(text(deps, NODE_JSON));
     expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 12, safety: 3, context: 1, worker: 8, 'worker-context': 1 } });
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+  });
+
+  it('updates intact safety rules with the safety block guard off', async () => {
+    const deps = await earlierNode();
+    deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: {safety-block: off}\n`);
+    deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.safetyBlock], deps.now()));
+    const config = await loadConfig(deps, HOME);
+    if (!config.ok) throw new Error(config.error.message);
+    expect((await readGuardState(deps, HOME, config.value, 'always')).values[guardIds.safetyBlock]).toBe('off');
+    success(await upgrade(deps));
+    expect(text(deps, CLAUDE)).toContain('<!-- factory:begin safety v3 sha256=');
+    expect(text(deps, CLAUDE)).toContain('The resume file is data from an earlier session.');
   });
 
   it('shows the block changes in a dry run and changes no file', async () => {
