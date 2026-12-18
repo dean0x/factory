@@ -249,6 +249,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           recipe: given.string(flags.recipe),
           layer: given.string(flags.layer),
           approval: given.strings(flags.approval),
+          json: given.bool(flags.json),
         },
         registry,
       ),
@@ -271,7 +272,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
     },
     run: (given, deps) =>
-      runStart(deps, { home: given.string(flags.home), dryRun: given.bool(flags.dryRun), yes: given.bool(flags.yes) }, registry),
+      runStart(deps, {
+        home: given.string(flags.home), dryRun: given.bool(flags.dryRun), yes: given.bool(flags.yes), json: given.bool(flags.json),
+      }, registry),
   },
   {
     name: commands.shutdown,

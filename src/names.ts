@@ -317,6 +317,8 @@ export const files = {
   refreshRun: 'refresh-run.json',
   /** The id of this machine, in the run-time folder: made once, and never shared. */
   machineId: 'machine-id',
+  /** The exit code of the home trust step, in the run-time folder. */
+  homeTrust: 'home-trust-done',
   /** The mark of the active machine, in the state folder: the state repo tracks it, so it travels with the state. */
   activeMachine: 'active-machine.json',
   board: 'board.json',
@@ -1586,6 +1588,17 @@ export const launchConfirm = { attempts: 10, intervalMs: 1_000, event: 'SessionS
  * For `reboot`, a false match can change exit code 1 to 3 if every worker that did not start again matches.
  */
 export const trustQuestion = { pattern: /^(?=.*\btrust\b)(?=.*\bfolder\b)/im } as const;
+
+export const homeTrustWords = {
+  notice: (folder: string): string =>
+    `Claude Code can ask if you trust ${folder}. Answer in this terminal. Factory does not answer. ` +
+    `This opens one short Claude Code session in ${folder}. Your SessionStart hooks and MCP servers run once.`,
+  remedy: (folder: string, agent: string = values.agent): string =>
+    `Run "${agent}" once in ${folder} and choose "Yes, I trust this folder".`,
+  workerNew: (paneId: string, id: string): string =>
+    `If a folder question appears, the ${roles.owner} answers it once in the pane ${paneId}. ` +
+    `Then run "${commandText(commandLines.workerWatch)} ${flagText(flags.ready)} ${id}".`,
+} as const;
 
 /** What a session reset of a worker needs to name for one kind: the flag, the typed line, the events that confirm it, and the verb of the verdict. */
 interface ResetKindWords {

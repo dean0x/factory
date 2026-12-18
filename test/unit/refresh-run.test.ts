@@ -806,7 +806,14 @@ describe('refresh runner', () => {
     const lab = await make({ events: {}, coordinatorHook: 'SessionStart' });
     lab.onRun(async (call) => found(call, 'capture-pane') ? exited(0, 'Do you trust this folder?\n❯ 1. Yes\n  2. No\n') : undefined);
     const run = await finish(lab);
-    expect(run.outcomes).toEqual([expect.objectContaining({ id: NODE, status: 'trust-wait', remedy: expect.stringContaining(`pane ${lab.coordinator.id}`) })]);
+    expect(run.outcomes).toEqual([expect.objectContaining({
+      id: NODE, status: 'trust-wait',
+      remedy: expect.stringContaining(`Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`),
+    })]);
+    const [outcome] = run.outcomes;
+    const remedy = outcome?.status === 'trust-wait' ? outcome.remedy : '';
+    expect(remedy).toContain(`pane ${lab.coordinator.id}`);
+    expect(remedy).toContain('Check that the coordinator continues its task.');
     expect(refreshExitCode(run)).toBe(3);
     expect(lab.log.typed()).toEqual([]);
   });

@@ -319,6 +319,13 @@ describe('node deps: run with the terminal', { timeout: ATTACHED_TEST_TIMEOUT_MS
     expect(result).toEqual({ kind: 'code', code: 0 });
   });
 
+  it('starts the attached child in the specified folder', async () => {
+    const folder = fresh('attached cwd');
+    await mkdir(folder);
+    await writeFile(join(folder, 'cwd-probe'), 'present');
+    expect(await deps.runAttached('/bin/test', ['-f', 'cwd-probe'], { cwd: folder })).toEqual({ kind: 'code', code: 0 });
+  });
+
   it('gives the code of the error when the program does not exist', async () => {
     expect(await deps.runAttached('factory-no-such-program', [])).toEqual({ kind: 'spawn', code: 'ENOENT' });
   });

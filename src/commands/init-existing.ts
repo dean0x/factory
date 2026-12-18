@@ -16,11 +16,12 @@ import {
   unstagePaths,
 } from '../core/git.js';
 import { entryProblemOf, markerProblemOf, reasonOf, rootRefusalOf } from '../core/home.js';
-import { recordNode } from '../core/home-index.js';
+import { originOfHome, recordNode } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { guardReadOf } from '../core/guard-source.js';
 import type { GuardValues } from '../guards/types.js';
 import { err, ok } from '../core/result.js';
+import { runHomeTrust } from '../launch/home-trust.js';
 import {
   commands,
   commandText,
@@ -704,6 +705,9 @@ export const runExisting = async (
   // The root is registered. A failure of the hook settings leaves it, and a second run of init finishes the step.
   const hook = await writeHookSettings(deps, home, options.yes, idleCompaction);
   if (!hook.ok) return hook;
+  if (!received && options.json !== true && (await originOfHome(deps, home)) === 'own') {
+    await runHomeTrust(deps, home, config.core.session.agent);
+  }
 
   const written = [
     ...writtenNames(plan.value, checked.value.repair, applied.value.text, applied.value.guarded),

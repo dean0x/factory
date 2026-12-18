@@ -257,6 +257,7 @@ describe('init: a registered root, the checks and the acceptance', () => {
   it('asks on a terminal window, writes the acceptance, and changes no other file', async () => {
     const asked: string[] = [];
     const { deps } = existing({ unaccepted: true }, { ...terminal, prompt: person({}, asked) });
+    deps.seed(`${STATE}/state/home-trust-done`, '0\n');
     const before = rootFiles(deps);
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
@@ -319,6 +320,7 @@ describe('init: a registered root, the checks and the acceptance', () => {
 
   it('writes no acceptance when the owner answers no, changes no file, and names the command', async () => {
     const { deps } = existing({ unaccepted: true }, { ...terminal, prompt: person({ accept: 'n' }) });
+    deps.seed(`${STATE}/state/home-trust-done`, '0\n');
     const before = rootFiles(deps);
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
@@ -943,6 +945,17 @@ describe('init: the text of the coordinator follows a changed mode of a register
     expect(result.ok).toBe(true);
     expect(deps.files.has(COORDINATOR_FILE)).toBe(false);
     expect(warningsOf(result).join('\n')).not.toContain('coordinator');
+  });
+});
+
+describe('init: the folder question in an existing received factory', () => {
+  describe.each([['moved', null], ['registered', 'demo']] as const)('with a %s root', (_standing, entry) => {
+    it.each([['accepts', 'y'], ['declines', 'n']])('leaves the question for start when the owner %s the setup', async (_choice, accept) => {
+      const { deps } = existing({ entry, origin: 'received', unaccepted: true }, { ...terminal, prompt: person({ accept }) });
+      expect((await runInit(deps, options())).ok).toBe(true);
+      expect(acceptancesOf(deps)).toHaveLength(accept === 'y' ? 1 : 0);
+      expect(deps.attached).toEqual([]);
+    });
   });
 });
 
@@ -1785,13 +1798,14 @@ describe('init: the hook settings of a registered root', () => {
     expect(deps.files.has(HOOK_FILE)).toBe(false);
   });
 
-  it('asks nothing and writes nothing when the entries are in place, also with no terminal window and no yes flag', async () => {
-    const { deps } = existing();
+  it('warns about the folder question for an own root with hooks in place and no terminal', async () => {
+    const { deps } = existing({ origin: 'own' });
     const before = rootFiles(deps);
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect(deps.prompts).toEqual([]);
-    expect(deps.warned).toEqual([]);
+    expect(deps.attached).toEqual([]);
+    expect(deps.warned).toEqual([`Run "claude" once in ${ROOT} and choose "Yes, I trust this folder".`]);
     expect(rootFiles(deps)).toBe(before);
     expect(result.ok && result.value.json['files']).not.toContain('coordinator/.claude/settings.local.json');
   });

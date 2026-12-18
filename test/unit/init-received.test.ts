@@ -163,6 +163,7 @@ describe('init: the owner prefix of a received factory', () => {
     }]));
     expect(deps.files.has(HOOK_FILE)).toBe(true);
     expect(deps.atomicWrites.at(-1)).toBe(store);
+    expect(deps.attached).toEqual([]);
     const loaded = await loadConfig(deps, ROOT);
     if (!loaded.ok) throw new Error(loaded.error.message);
     expect(loaded.value.core.guards).toEqual(Object.fromEntries(guards.map(({ id }) => [id, 'off'])));
@@ -649,6 +650,7 @@ describe('init: the setup acceptance of a received root', () => {
       expect(question).toContain(SETUP_HASH);
       expect(acceptancesOf(deps)).toEqual([expect.objectContaining({ root: ROOT, node: 'demo', hash: SETUP_HASH })]);
       expect(coordinatorText(deps)).toContain(COORDINATOR_TEXT.trim());
+      expect(deps.attached).toEqual([]);
     });
 
     it('renders no setup block and names the accept command after a no, and writes no acceptance', async () => {
@@ -660,6 +662,7 @@ describe('init: the setup acceptance of a received root', () => {
       expect(linesOf(result)).toContain('factory init');
       expect(linesOf(result)).toContain('terminal window');
       expect(deps.files.has(`${ROOT}/.factory/node.json`)).toBe(true);
+      expect(deps.attached).toEqual([]);
     });
 
     it('lists a tracked script in the setup folder before any write, and the manifest covers it', async () => {

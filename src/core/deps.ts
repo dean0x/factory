@@ -220,6 +220,8 @@ export interface SignalSource {
 
 /** How `runAttached` runs a program. Every part is optional, and a call with no options runs the program as a plain child. */
 export interface AttachedOptions {
+  /** The working folder of the child. The default is the working folder of this process. */
+  readonly cwd?: string;
   /**
    * True to hold the run: the program is the leader of a new process group, it gets no standard input, and this process
    * forwards INT, TERM and HUP to that group only (no other process gets them). The forward handlers stay until the run ends.
