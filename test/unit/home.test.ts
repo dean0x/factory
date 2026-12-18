@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
 import {
   entryProblemOf,
   locateHome,
@@ -208,6 +209,22 @@ describe('home: a folder in the settings folder of Claude Code', () => {
     expect(await located(factoryIn('/users/me/.CLAUDE/factory').deps, '/users/me/.CLAUDE/factory')).toMatchObject({
       source: 'flag',
     });
+  });
+
+  it('refuses a tree root alias into that folder without file access there', async () => {
+    const home = `${CLAUDE}/factory`;
+    const alias = '/alias/factory';
+    const deps = createFakeDeps({ env: { XDG_STATE_HOME: '/state', HOME: USER }, links: { '/alias': CLAUDE } });
+    deps.seedDir(alias);
+    deps.seed(`${home}/factory.yaml`, 'schema: 2\n');
+    registerRoot(deps, home, 'demo');
+    const seen: string[] = [];
+
+    const result = await locateHome(withFsWatch(deps, (_method, path) => seen.push(path)), alias, reader, commands.doctor, { tree: true });
+    expect(result).toMatchObject({
+      ok: false, error: { kind: 'safety', message: treeReasons.registrationRefused, hint: actionTreeWords.readableFolder },
+    });
+    expect(seen.filter(underClaude)).toEqual([]);
   });
 
   it('does not stop for a home flag outside that folder when the current folder is in it, and asks nothing about it', async () => {
@@ -554,6 +571,17 @@ describe('home: the exception of upgrade', () => {
   it('does not accept a tree target when its id cannot be checked against the list', async () => {
     const result = await locateHome(nodeAt(HOME), HOME, unreadable, commands.upgrade, { tree: true });
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: treeReasons.configInvalid } });
+  });
+
+  it('refuses a tree root when its real path cannot be resolved', async () => {
+    const deps = nodeAt(HOME);
+    const realpath: FakeDeps['fs']['realpath'] = (path) =>
+      path === HOME ? Promise.resolve(failure('Could not resolve the folder.')) : deps.fs.realpath(path);
+
+    const result = await locateHome({ ...deps, fs: { ...deps.fs, realpath } }, HOME, reader, commands.doctor, { tree: true });
+    expect(result).toMatchObject({
+      ok: false, error: { kind: 'safety', message: treeReasons.realpathFailed, hint: actionTreeWords.readableFolder },
+    });
   });
 
   it('checks the entry of the real folder even when an alias has a valid entry', async () => {
