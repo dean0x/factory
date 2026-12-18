@@ -21,6 +21,7 @@ import { effectiveModes } from '../core/owner-record.js';
 import { guardReadOf } from '../core/guard-source.js';
 import type { GuardValues } from '../guards/types.js';
 import { err, ok } from '../core/result.js';
+import { runHomeTrust } from '../launch/home-trust.js';
 import {
   commands,
   commandText,
@@ -704,6 +705,7 @@ export const runExisting = async (
   // The root is registered. A failure of the hook settings leaves it, and a second run of init finishes the step.
   const hook = await writeHookSettings(deps, home, options.yes, idleCompaction);
   if (!hook.ok) return hook;
+  if (options.json !== true) await runHomeTrust(deps, home, config.core.session.agent);
 
   const written = [
     ...writtenNames(plan.value, checked.value.repair, applied.value.text, applied.value.guarded),

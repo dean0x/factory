@@ -627,6 +627,7 @@ const runAttachedProgram = (command: string, args: readonly string[], options: A
     try {
       child = spawn(command, [...args], {
         stdio: held ? ['ignore', 'inherit', 'inherit'] : 'inherit',
+        cwd: options.cwd,
         detached: held,
         windowsHide: true,
         ...(options.extraEnv === undefined ? {} : { env: { ...process.env, ...options.extraEnv } }),

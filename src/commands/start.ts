@@ -19,6 +19,7 @@ import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { toolNames } from '../core/tools.js';
 import { launchArgv } from '../launch/argv.js';
+import { runHomeTrust } from '../launch/home-trust.js';
 import { attachArgs, attachHint, killSessionArgs, startSteps, switchArgs, type TmuxArgs } from '../launch/tmux.js';
 import { coordinatorEnded, requireOwnSession, sessionExists, tmuxStep } from '../launch/tmux-run.js';
 import {
@@ -67,6 +68,7 @@ import { acceptReason, settleSetup } from './setup-check.js';
 export interface StartOptions {
   readonly home: string | undefined;
   readonly dryRun: boolean;
+  readonly json?: boolean;
   /** True when the person gave the yes flag. It is the consent to the change of the hook settings. */
   readonly yes: boolean;
 }
@@ -677,6 +679,7 @@ export const runStart = async (
   }
 
   if (planned !== null) {
+    if (options.json !== true) await runHomeTrust(deps, home, loaded.value.core.session.agent);
     const started = await startSession(deps, id, planned.steps);
     if (!started.ok) return started;
   }

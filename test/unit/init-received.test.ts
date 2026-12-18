@@ -162,7 +162,9 @@ describe('init: the owner prefix of a received factory', () => {
       prefix: { hash: createHash('sha256').update(sample.core.owner.prefix, 'utf8').digest('hex'), at },
     }]));
     expect(deps.files.has(HOOK_FILE)).toBe(true);
-    expect(deps.atomicWrites.at(-1)).toBe(store);
+    expect(deps.atomicWrites.indexOf(HOOK_FILE)).toBeLessThan(deps.atomicWrites.indexOf(store));
+    expect(deps.attached).toEqual([{ command: 'env', args: ['-u', 'ANTHROPIC_BASE_URL', 'claude', '/exit'], options: { cwd: ROOT } }]);
+    expect(deps.files.has(`${ROOT}/.factory/state/home-trust-done`)).toBe(true);
     const loaded = await loadConfig(deps, ROOT);
     if (!loaded.ok) throw new Error(loaded.error.message);
     expect(loaded.value.core.guards).toEqual(Object.fromEntries(guards.map(({ id }) => [id, 'off'])));

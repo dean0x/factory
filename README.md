@@ -156,7 +156,9 @@ warning: Rendered the role blocks again after a guard change or a package change
 Guards: 29 off; 28 with H
 ```
 
-`init` also makes sure that `coordinator/.claude/settings.local.json` holds the last-seen hook and the status line wrapper (`factory hook EVENT` and `factory hook statusline`). This holds for a new factory, a received factory and a registered one. `init` asks after its last write, and after the question about the setup text when there is one. In a terminal window it prints the exact change and the file, then asks (the default is no). After your answer, `init` reads the file again. If the file changed in the meantime so that the change differs from the one you saw, `init` writes nothing and exits with code 1. `--yes` is the yes outside a factory session. With no terminal window and no `--yes`, `init` checks this before its first write, writes nothing and exits with code 2, so a script that runs `init` needs `--yes`. Inside a factory session, `--yes` gives no consent, so the exit code is also 2, also in a terminal window. Run the command outside the factory session, or answer the question without `--yes`. If you answer no, `init` goes on without the hook and prints one line: factory has no last-seen record of the coordinator, so a restart or a reboot can not resume the session by its id. To add the hook later, run `init` again and answer yes. When the entries are in place, `init` asks nothing and writes nothing.
+`init` also makes sure that `coordinator/.claude/settings.local.json` holds the last-seen hook and the status line wrapper (`factory hook EVENT` and `factory hook statusline`). This holds for a new factory, a received factory and a registered one. `init` asks after its last write, and after the question about the setup text when there is one. In a terminal window it prints the exact change and the file, then asks (the default is no). After your answer, `init` reads the file again. If the file changed in the meantime so that the change differs from the one you saw, `init` writes nothing and exits with code 1. `--yes` is the yes outside a factory session. With no terminal window and no `--yes`, `init` checks this before its first write, writes nothing and exits with code 2, so a script that runs `init` needs `--yes`. Inside a factory session, `--yes` gives no consent, so the exit code is also 2, also in a terminal window. Run the command outside the factory session, or answer the question without `--yes`. If you answer no, `init` goes on without the hook and prints one line: factory has no last-seen record of the coordinator, so a restart or a reboot can not resume the session by its id. To add the hook later, run `init` again and answer yes. When the entries are in place, `init` does not ask about the settings or change them.
+
+At the end of a successful `init`, Factory can open the [folder question](#start-a-factory) in your terminal. It skips the step if it has a local record of success or you use `--json`.
 
 `init` stops with exit code 1 for a factory folder inside a folder that the factory list holds, and names the remedy. A factory folder can sit beside another one. The factory folder is a git repo of its own, so `init` has no rule about a git work tree around it.
 
@@ -225,6 +227,8 @@ A `factory.yaml` counts only at a factory folder that `init` registered. This ho
 For any other `factory.yaml`, `start`, `doctor`, `node` and `upgrade` exit with code 4. They name the file, the reason and one remedy. For a missing entry, another id or a missing marker, the remedy is to run `factory init` in the factory folder. For a clone of a registered factory that holds its own `factory.yaml`, the remedy is to go to the factory folder, or to name it with `--home`. If `.factory` is not a folder, the command stops with exit code 4 too; move the file away, then run `factory init`. If you received the folder or moved it, `factory init` registers it.
 
 ### Run `init` again
+
+If `init` could not complete the [folder step](#start-a-factory), run `factory init` again in your terminal.
 
 In a folder that holds `factory.yaml` and `factory.local.yaml`, `init` makes no new factory. It never changes `factory.yaml`, `setup/` or the `.gitignore` of the factory folder. It makes the checks of a received folder before it asks anything. The two files hold every value, so `--name`, `--layer`, `--recipe`, `--project`, `--owner-name` and `--owner-github` exit with code 2. If `factory.yaml` is not valid, `init` exits with code 1 and names `factory doctor`.
 
@@ -415,6 +419,10 @@ factory start --yes
 
 `start` starts a tmux session with the id of the node. It works from the factory folder, from `coordinator/` and from a project clone. The coordinator runs in the window `view`, in the folder `coordinator/` of the factory folder. If that folder is missing, its safety block is missing, so `start` exits with code 4 and names `factory upgrade --overwrite safety`. The session option `@factory_home` and the variable `FACTORY_HOME` name the factory folder. The coordinator runs in auto permission mode, with one `--add-dir` for the state folder `.factory/` and one for each project. There is no `--add-dir` for the top of the factory folder. It runs with the `PATH` of the shell that ran `start`, not the `PATH` of a tmux server that started before. The window `workers` is empty.
 
+Before a new coordinator starts, `start` can open one short Claude Code session in the factory folder. Claude Code can ask if you trust this folder. Answer in your terminal. Factory does not answer. Your SessionStart hooks and MCP servers run once in that short session.
+
+Factory keeps a local record only if the short session exits with code 0. The record does not prove that the folder is trusted. If the record exists, `init` and `start` skip the step. A dry run, `--json`, or a `start` that only attaches also skips it. Without a terminal, or if the step fails, Factory gives a warning and continues. Run `claude` once in the factory folder and choose **Yes, I trust this folder**. One answer for that folder covers the folders of the factory sessions.
+
 The coordinator never inherits `ANTHROPIC_BASE_URL` from the shell. Its proxy comes only from the config, and only when it answers. The board pane of the slot and the shells of the worker window get no `ANTHROPIC_BASE_URL` either: `start` removes it from the environment of the session, and from no other session. `start` also sets `FACTORY_SESSION` to the node id in the environment of the session, so the board pane and the shells of the worker window carry it like the coordinator does.
 
 `start` also checks `coordinator/.claude/settings.local.json` for the last-seen hook, the status line wrapper and the idle compaction value. The hook and wrapper are `factory hook EVENT` and `factory hook statusline`. The value comes from `session.idle_compaction` and applies at the next session start. It prints the exact change and the file first, then asks in a terminal window (the default is no). It keeps every other key of the file, and it names a status line that it replaces.
@@ -425,11 +433,11 @@ With no terminal window and no `--yes`, a change with hook or status line lines 
 
 If you answer no to a hook change, `start` goes on without the hook and prints a notice. factory has no last-seen record of the coordinator, so a restart or reboot cannot resume it by its id. To add the hook later, run `start` again and answer yes. If you decline only the idle value, the hooks stay in place and the file keeps its current value. With no value in the file, Claude Code uses its default. Run `start` again and answer yes to write the value later.
 
-When the entries are in place, `start` asks nothing and writes nothing, and the file gives no warning. `--dry-run` shows the change and writes nothing. A link at `.claude/` or at the file, or a real path outside `coordinator/`, stops `start` with exit code 4. A file that is not a JSON object stops it with exit code 1 and stays as it is.
+When the entries are in place, `start` does not ask about the settings or change them. `--dry-run` shows the change and writes nothing. A link at `.claude/` or at the file, or a real path outside `coordinator/`, stops `start` with exit code 4. A file that is not a JSON object stops it with exit code 1 and stays as it is.
 
 If the tmux server stops, for example after a machine restart, `start` also resumes the recorded workers. If the last-seen line belongs to the coordinator, it resumes with the session id from `.factory/state/coordinator-last-session`. Else it starts a new conversation. Each worker resumes with the session id of its last-seen line, under the rules of `worker resume`.
 
-`start` warns if a worker has no usable id or its work copy has a wrong settings file. If a worker does not start again, the warning includes the worker's error and remedy. If the pane matches a folder trust question with its choices, the warning tells the owner to answer each question in the pane. Then run `factory worker watch --ready ID`. `start` still tries the next worker. The session stays, and the exit code stays 0.
+`start` warns if a worker has no usable id or its work copy has a wrong settings file. If a worker does not start again, the warning includes the worker's error and remedy. If the pane shows a folder question, the owner can answer it in the pane. Then run `factory worker watch --ready ID`. The warning also names the factory folder step for later starts. `start` still tries the next worker. The session stays, and the exit code stays 0.
 
 One run asks each proxy once. `start` also writes the mark of the active machine, `.factory/active-machine.json`, with the id of this machine, and commits it. If the mark names another machine, `start` warns before it resumes any worker and names `factory shutdown`, which clears the mark on that machine, while the guard `board-edits` is on. The exit code stays 0.
 
@@ -465,7 +473,7 @@ Then it does these steps in order:
 
 If a step after the first fails, what exists stays, and nothing is undone. The message names the steps that remove the worker by hand: `git -C CLONE worktree remove WORK_COPY`, then `git -C CLONE branch -D worker/ID`, then the removal of the folder `.factory/workers/ID`. It also names `factory worker resume ID`, which starts the worker but does not make the exclude entry or the hook settings again. After the branch is pushed, `factory dismiss ID` frees the worker (see "Dismiss a worker"). A branch with a commit that no remote branch holds stops `dismiss`, so the steps by hand are the way for it.
 
-Claude Code can ask to trust the work copy. The owner answers this question once, in the pane that the output of `worker new` names. The trust of the factory folder does not cover a work copy, because a work copy is a git repository of its own. factory does not answer the question. After the owner answers, the coordinator runs `factory worker watch --ready ID`.
+If Claude Code shows a folder question, the owner can answer it in the pane. Then run `factory worker watch --ready ID`. To prevent repeat questions, run `claude` once in the factory folder and choose **Yes, I trust this folder**.
 
 ### List the workers
 
@@ -855,7 +863,7 @@ A resume with `--resume` prints "Resumed" only after the new session proves itse
 
 While Claude Code asks to trust a folder of the launch, the session holds back its hooks, so no line comes. After the last check, the command reads the screen of the pane once and types nothing. A match needs a dialog choice list and both words, "trust" and "folder", on a choice line or the line directly above the choices.
 
-If the screen matches, the exit code is still 3. The message names the question and the reason from the last check. With `worker resume --json`, the `factory.error/v1` document has `error.code` set to `"trust-question-wait"`. The owner answers each folder trust question in the pane. Then run `factory worker watch --ready ID`. If the owner sees no question and the earlier conversation did not load, use the recovery steps above.
+If the screen matches, the exit code is still 3. The message names the question and the reason from the last check. With `worker resume --json`, the `factory.error/v1` document has `error.code` set to `"trust-question-wait"`. The owner can answer in the pane. Then run `factory worker watch --ready ID`. The remedy also names the factory folder step for later starts. If the owner sees no question and the earlier conversation did not load, use the recovery steps above.
 
 ### Shut down, restart and reboot
 
@@ -902,7 +910,7 @@ factory refresh --cancel
 
 `--dry-run` shows the sessions, their state, the order, the caller mode, the wait limits and any warnings. It changes nothing. `--result` shows the latest run, session notices and any faults with their remedies. `factory status` shows the notice count. Only one run can be active for each factory. `--cancel` stops the run from starting more restarts. A worker restart in progress can finish. You cannot cancel after the coordinator restart starts.
 
-A folder question at a session start holds that resume. `refresh` never answers the question. If a worker waits at a folder question, the coordinator does not restart. The background tasks, crons and watches of each restarted session end.
+A folder question at a session start holds that resume. `refresh` never answers the question. If a worker waits at a folder question, the coordinator does not restart. To prevent repeat questions, run `claude` once in the factory folder and choose **Yes, I trust this folder**. The background tasks, crons and watches of each restarted session end.
 
 ### Summon a worker
 

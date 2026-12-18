@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- `factory init` and `factory start` offer one folder question for a factory, so later session starts need no repeat answer. (#61)
+
 ## [0.2.0] - 2026-12-17
 
 This is the first version on the npm registry. Install it with `npm install --global @dean0x/factory`. It holds all the changes of the early-access builds `v0.2.0-ea.1` to `v0.2.0-ea.8`.

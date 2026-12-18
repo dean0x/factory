@@ -137,7 +137,7 @@ describe('init in an own folder: the owner prefix record', () => {
       prefix: { hash: createHash('sha256').update(config.value.core.owner.prefix, 'utf8').digest('hex'), at },
     }]));
     expect(deps.files.has(settings)).toBe(true);
-    expect(deps.atomicWrites.at(-1)).toBe(store);
+    expect(deps.atomicWrites.indexOf(settings)).toBeLessThan(deps.atomicWrites.indexOf(store));
     expect(config.value.core.guards).toEqual(Object.fromEntries(guards.map(({ id }) => [id, 'off'])));
     expect(config.value.core.shared_guards).toEqual({});
     const local = deps.files.get(`${HOME}/factory.local.yaml`) ?? '';
@@ -360,6 +360,46 @@ describe('init in an own folder: the owner prefix record', () => {
     expect(code).toBe(0);
     expect(sink.errors.join('')).toContain(`warning: ${guardRecordWords.lockLeft}\n`);
     expect(deps.files.has(store)).toBe(true);
+  });
+});
+
+describe('init: the home trust step', () => {
+  const record = `${HOME}/.factory/state/home-trust-done`;
+  const args = ['init', '--yes', '--home', HOME, '--owner-name', 'Test Owner'];
+  const remedy = `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`;
+
+  it('opens the step after setup and skips it on a repeat init', async () => {
+    const { deps } = setup({}, {
+      stdinIsTTY: true, stdoutIsTTY: true,
+      runAttached: () => {
+        expect(deps.files.has(INDEX)).toBe(true);
+        expect(deps.files.has(`${HOME}/coordinator/.claude/settings.local.json`)).toBe(true);
+        return { kind: 'code', code: 0 };
+      },
+    });
+    expect(await runCli(args, deps, captureSink())).toBe(0);
+    expect(deps.attached).toEqual([{ command: 'env', args: ['-u', 'ANTHROPIC_BASE_URL', 'claude', '/exit'], options: { cwd: HOME } }]);
+    expect(deps.files.has(record)).toBe(true);
+    expect(await runCli(['init', '--yes', '--home', HOME], deps, captureSink())).toBe(0);
+    expect(deps.attached).toHaveLength(1);
+  });
+
+  it.each([['JSON output', ['--json'], true], ['no terminal', [], false]] as const)(
+    'does not open the step with %s', async (_label, flags, tty) => {
+      const { deps } = setup({}, { stdinIsTTY: tty, stdoutIsTTY: tty });
+      expect(await runCli([...args, ...flags], deps, captureSink())).toBe(0);
+      expect(deps.attached).toEqual([]);
+      expect(deps.files.has(record)).toBe(false);
+      expect(deps.warned.filter((line) => line.includes(remedy))).toHaveLength(tty ? 0 : 1);
+    },
+  );
+
+  it('does not open the step on a failed setup or an unsupported dry run', async () => {
+    const { deps } = setup({}, { stdinIsTTY: true, stdoutIsTTY: true });
+    expect(await runCli([...args, '--dry-run'], deps, captureSink())).toBe(2);
+    expect(await runCli([...args, '--name', 'Invalid Name'], deps, captureSink())).toBe(2);
+    expect(deps.attached).toEqual([]);
+    expect(deps.files.has(record)).toBe(false);
   });
 });
 
@@ -3983,7 +4023,7 @@ describe('init: instruction files at the root and above it', () => {
   const GIT_ACTIONS = new Set(['init', 'clone', 'add', 'commit']);
 
   /** The warnings about instruction files: the notice of the hook change that the yes flag prints is no part of them. */
-  const fileWarnings = (deps: FakeDeps): string[] => deps.warned.filter((text) => !text.startsWith(HOOK_QUESTION));
+  const fileWarnings = (deps: FakeDeps): string[] => deps.warned.filter((text) => text.startsWith('Agent instruction files'));
 
   /** The deps that note how many warnings were printed when the command first changed a file or ran a git action. */
   const noteWarningsAtFirstAction = (deps: FakeDeps): { readonly watched: FakeDeps; readonly seen: number[] } => {

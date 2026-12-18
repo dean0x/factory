@@ -10,6 +10,7 @@ import {
   commandText,
   flags,
   flagText,
+  homeTrustWords,
   lastSeen,
   launchConfirm,
   program,
@@ -48,6 +49,7 @@ export interface PaneFailureRequest {
 }
 
 export interface LaunchConfirmRequest extends PaneFailureRequest {
+  readonly agent: string;
   /** The time before the pane was made. A hook event counts only when it is after this time. */
   readonly launchedAt: Date;
   /** The positional prompt, if the launch has one. */
@@ -134,13 +136,14 @@ export const showsTrustQuestion = async (deps: Deps, paneId: string, prompted: b
  * `worker watch --ready` then waits for the worker. It never says that the worker resumed.
  */
 const waitsOnTrust = (request: LaunchConfirmRequest, reason: string): CliResult<never> => {
-  const { paneId, workerId } = request;
+  const { home, agent, paneId, workerId } = request;
   return codedNotReady(
     trustQuestionWait,
     `resume not confirmed: the pane ${paneId} of the ${roles.worker} ${workerId} waits on a folder trust question, ` +
       (request.prompt === undefined ? `so its session wrote no ${launchConfirm.event} line within ${SECONDS} seconds (${reason})` : `so ${program} cannot confirm its continue line`),
     `The ${roles.owner} answers each folder trust question in the pane ${paneId}. ` +
       `Then run "${commandText(commandLines.workerWatch)} ${flagText(flags.ready)} ${workerId}". ` +
+      `${homeTrustWords.remedy(home, agent)} ` +
       `If the ${roles.owner} sees no question in the pane and the earlier conversation did not load, ${recoverySteps(request)}`,
   );
 };

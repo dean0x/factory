@@ -160,6 +160,7 @@ describe('layout', () => {
       heartbeatDir: '/h/node/.factory/state/heartbeat',
       coordinatorLastSessionFile: '/h/node/.factory/state/coordinator-last-session',
       machineIdFile: '/h/node/.factory/state/machine-id',
+      homeTrustFile: '/h/node/.factory/state/home-trust-done',
       watchRunFile: '/h/node/.factory/state/worker-watch-run',
       activeMachineFile: '/h/node/.factory/active-machine.json',
       locksDir: '/h/node/.factory/locks',

@@ -451,7 +451,8 @@ describe('worker new: the work, in order', () => {
     const output = await succeeded(made);
     expect(plainText(output)).toBe(
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\nIt runs in the pane %3 of the window workers.\n' +
-        'If Claude Code asks to trust the folder, the owner answers once in the pane %3. Then run "factory worker watch --ready alpha".\n',
+        'If a folder question appears, the owner answers it in the pane. Then run "factory worker watch --ready alpha". ' +
+        `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".\n`,
     );
     expect(output.json).toEqual({
       schema: 'factory.worker-new/v1',
@@ -482,6 +483,12 @@ describe('worker new: a node on a layer of 2 or more holds workers', () => {
 });
 
 describe('worker new: the output is short', () => {
+  it('names the home trust step and the watch command', async () => {
+    const output = await succeeded(make());
+    expect(plainText(output)).toContain(`Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`);
+    expect(plainText(output)).toContain('Then run "factory worker watch --ready alpha".');
+  });
+
   it('has a short first line and few lines, also with warnings', async () => {
     const made = make({ machine: { memory: 'System-wide memory free percentage: 5%\n', disk: null } });
     const output = await succeeded(made);
@@ -536,7 +543,8 @@ describe('worker new --assignment: the source check and the copy', () => {
     expect(plainText(withFile)).toBe(
       'Made the worker alpha in work-copies/web/alpha on the branch worker/alpha.\n' +
         'It runs in the pane %3 of the window workers.\n' +
-        'If Claude Code asks to trust the folder, the owner answers once in the pane %3. Then run "factory worker watch --ready alpha".\n' +
+        'If a folder question appears, the owner answers it in the pane. Then run "factory worker watch --ready alpha". ' +
+        `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".\n` +
         'Copied the assignment to .factory/workers/alpha/inbox/assignment.md.\n',
     );
     expect(withFile.json).toMatchObject({ assignment: ASSIGNMENT });

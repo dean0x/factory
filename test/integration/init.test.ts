@@ -6,7 +6,7 @@ import { denyMatches } from '../helpers/deny-list.js';
 import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
 import { expectShortOutput } from '../helpers/short-output.js';
 import { runInTerminal, scriptGate, type Exchange } from './fake-terminal.js';
-import { DIST, makeSandbox, removeOpenSandboxes, PREFIX_RECORD_NOTICE, withoutHookNotice, type Sandbox } from './harness.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, PREFIX_RECORD_NOTICE, withoutHookNotice, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 const gate = scriptGate();
@@ -58,6 +58,17 @@ const dropSetupText = async (): Promise<void> => {
 };
 
 describe('factory init (built binary)', () => {
+  it.skipIf(gate !== 'run')('records the folder step in a private file that git ignores', async () => {
+    const result = await runInTerminal(box, [process.execPath, DIST, ...initArgs()]);
+    expect(result.code, result.screen).toBe(0);
+    expect(result.screen).toContain('Your SessionStart hooks and MCP servers run once.');
+    const state = join(box.node, '.factory');
+    const record = join(state, 'state', 'home-trust-done');
+    expect(await box.read(record)).toBe('0\n');
+    expect((await stat(record)).mode & 0o777).toBe(0o600);
+    expect((await box.git(state, ['check-ignore', '--', 'state/home-trust-done'])).code).toBe(0);
+  });
+
   it.skipIf(gate !== 'run')('writes ten guard records and leaves the approval store free for ten later decisions', async () => {
     const nodes = Array.from({ length: 10 }, (_, index) => `demo-${index}`);
     const store = join(box.root, 'home', '.local', 'state', 'factory');
@@ -279,7 +290,7 @@ describe('factory init (built binary)', () => {
 
   it('makes the root a git repo of its own with a first commit of the three shared paths, and doctor exits 0', async () => {
     const result = await box.run(initArgs());
-    expect({ code: result.code, stderr: withoutHookNotice(result.stderr) }).toEqual({ code: 0, stderr: PREFIX_RECORD_NOTICE });
+    expect({ code: result.code, stderr: withoutHookNotice(result.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) + PREFIX_RECORD_NOTICE });
     expect((await box.git(box.node, ['rev-parse', '--is-inside-work-tree', '--show-prefix'])).stdout).toBe('true\n\n');
     expect((await box.git(box.node, ['log', '--format=%s'])).stdout.trim()).toBe('chore: initialize the config repo');
     const tracked = await box.git(box.node, ['ls-files']);
@@ -353,7 +364,7 @@ describe('factory init (built binary)', () => {
     expect(flagged.code).toBe(2);
     expect(flagged.stderr).toContain('--name');
     const plain = await box.run(['init', '--home', box.node, '--yes']);
-    expect([plain.code, plain.stderr]).toEqual([0, '']);
+    expect([plain.code, plain.stderr]).toEqual([0, homeTrustWarning(box.node)]);
     expect(plain.stdout).toContain('is registered');
   });
 
@@ -721,7 +732,7 @@ describe('factory init: a received factory (built binary)', () => {
     const received = await receivedFactory();
     const shared = await box.read(join(received, 'factory.yaml'));
     const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
-    expect([result.code, withoutHookNotice(result.stderr)]).toEqual([0, PREFIX_RECORD_NOTICE]);
+    expect([result.code, withoutHookNotice(result.stderr)]).toEqual([0, homeTrustWarning(await realpath(received)) + PREFIX_RECORD_NOTICE]);
     expect(result.stdout).toContain('Registered the received node "demo"');
     expect(await box.read(join(received, 'factory.yaml'))).toBe(shared);
     expect((await box.git(received, ['status', '--porcelain', '-uall'])).stdout).toBe('');
@@ -1170,7 +1181,7 @@ describe('factory init: a folder that holds both config files (built binary)', (
   it('sets an approval point again on a registered root, and writes the record after the entry in the factory list', async () => {
     await registered();
     const result = await box.run(['init', '--yes', '--approval', 'merge=owner'], { cwd: box.node });
-    expect([result.code, result.stderr]).toEqual([0, '']);
+    expect([result.code, result.stderr]).toEqual([0, homeTrustWarning(await realpath(box.node))]);
     expect(await listed()).toHaveLength(1);
   });
 });

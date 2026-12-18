@@ -33,6 +33,7 @@ import { entryOfText, recordSetupAcceptance, type AcceptanceInput, type Manifest
 import { describeIssues } from '../core/zod.js';
 import { allOn, isSettable } from '../guards/effective.js';
 import { guardsFor } from '../guards/registry.js';
+import { runHomeTrust } from '../launch/home-trust.js';
 import {
   commandLines,
   commands,
@@ -116,6 +117,7 @@ import { oldFolderWarning, originCredentialsWarning, unsharedWarning } from './p
 
 export interface InitOptions {
   readonly home: string | undefined;
+  readonly json?: boolean;
   readonly name: string | undefined;
   readonly ownerName: string | undefined;
   readonly ownerGithub: string | undefined;
@@ -1132,6 +1134,7 @@ export const runInit = async (
   if (!hook.ok) return withInitGuardHint(hook.error);
   const guards = await recordInitGuards(deps, plan.value);
   if (!guards.ok) return guards;
+  if (options.json !== true) await runHomeTrust(deps, home, plan.value.config.core.session.agent);
   const notes = truncated ? [`Only the first ${MAX_SCAN_ENTRIES} entries of ${deps.cwd} were read.`] : [];
   const warnings = [...plan.value.warnings, ...applied.value.warnings, ...hook.value.warnings, ...guards.value.warnings, ...notes];
 
