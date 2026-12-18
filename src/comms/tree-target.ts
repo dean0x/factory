@@ -6,13 +6,13 @@ import type { Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { comparable, isSameOrInside } from '../core/paths.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
-import { treeReasons } from '../names.js';
+import { actionTreeKeys, actionTreeWords, keys, treeReasons } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { checkFileAddress } from './address.js';
 import { configAccessOf } from './config-access.js';
 
 type TreeRefusal = { readonly reason: (typeof treeReasons)[keyof typeof treeReasons]; readonly exitCode: 4 };
-type ChildCore = Pick<CoreConfig, 'node' | 'owner' | 'parent'>;
+type ChildCore = Pick<CoreConfig, typeof keys.root.node | typeof keys.root.owner | typeof keys.root.parent>;
 interface TreeLister {
   /** The checked real home of the node that lists this child. */
   readonly home: string;
@@ -20,7 +20,7 @@ interface TreeLister {
   readonly listedId: string;
 }
 
-const refused = (reason: TreeRefusal['reason']): Err<TreeRefusal> => err({ reason, exitCode: 4 });
+const refused = (reason: TreeRefusal[typeof actionTreeKeys.node.reason]): Err<TreeRefusal> => err({ reason, exitCode: 4 });
 
 const requireTargetPath = async (
   deps: Deps, path: string, kind: 'dir' | 'file', optional = false,
@@ -67,7 +67,7 @@ export const agreeWithLister = async (
   deps: Deps,
   child: ChildCore,
   lister: TreeLister,
-  root: Pick<CoreConfig, 'owner'>,
+  root: Pick<CoreConfig, typeof keys.root.owner>,
 ): Promise<Result<void, TreeRefusal>> => {
   if (child.node.id !== lister.listedId) return refused(treeReasons.otherId);
   if (child.node.layer !== lister.layer - 1) return refused(treeReasons.otherLayer);
@@ -87,5 +87,5 @@ export const agreeWithLister = async (
 /** Stop a tree upgrade before home lookup when the process has a session marker. */
 export const requireTreeOutsideSession = (deps: Pick<Deps, 'env'>): CliResult<void> =>
   inFactorySession(deps)
-    ? safetyRefusal(treeReasons.sessionRefusal, 'Run the command in a terminal window outside the factory session.')
+    ? safetyRefusal(treeReasons.sessionRefusal, actionTreeWords.outsideSession)
     : ok(undefined);

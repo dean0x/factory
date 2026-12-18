@@ -32,6 +32,7 @@ import { runWorker } from '../commands/worker.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import {
+  actionTreeWords,
   approvalOptions,
   assignmentSource,
   boardTextLimits,
@@ -581,7 +582,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     usage: `${commandText(commands.doctor)} [${flagText(flags.home)} DIR] [${flagText(flags.tree)}]`,
     options: {
       [flags.home]: foundHomeOption,
-      [flags.tree]: { type: 'boolean', description: 'Check this node and its tree of children.' },
+      [flags.tree]: { type: 'boolean', description: actionTreeWords.doctorHelp },
     },
     run: (given, deps) => runDoctor(deps, { home: given.string(flags.home), tree: given.bool(flags.tree) }, registry),
   },
@@ -617,7 +618,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     options: {
       [flags.home]: foundHomeOption,
       [flags.dryRun]: { type: 'boolean', description: 'Show what would change. Change no file.' },
-      [flags.tree]: { type: 'boolean', description: 'Upgrade this node and its registered children. Run outside a factory session. Ask no questions.' },
+      [flags.tree]: { type: 'boolean', description: actionTreeWords.upgradeHelp },
       [flags.overwrite]: {
         type: 'string',
         multiple: true,

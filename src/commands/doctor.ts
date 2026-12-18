@@ -48,6 +48,7 @@ import {
   blockNames,
   boardWarnPercent,
   actionTreeStates,
+  actionTreeWords,
   checkIds,
   doctorMachineCheckIds,
   commandText,
@@ -1204,7 +1205,7 @@ const doctorNode = async (
 
 const runTreeDoctor = async (base: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const real = await base.fs.realpath(home);
-  if (!real.ok) return safetyRefusal(treeReasons.realpathFailed, 'Choose a node folder that can be read.');
+  if (!real.ok) return safetyRefusal(treeReasons.realpathFailed, actionTreeWords.readableFolder);
   const deps = withoutTreePrompt(base);
   const rootHome = real.value;
   const rootConfig = await inspectConfig(deps, rootHome, registry).catch(() => null);

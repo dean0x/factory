@@ -38,6 +38,7 @@ import { requireNoRootLinks } from '../core/root-paths.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
   actionTreeStates,
+  actionTreeWords,
   blockNames,
   commands,
   commandText,
@@ -49,6 +50,7 @@ import {
   guardKeys,
   guardRecordWords,
   homeIndex,
+  keys,
   localFileModes,
   overwriteCommand,
   places,
@@ -794,7 +796,7 @@ const upgradeNode = async (
   deps: Deps,
   target: TreeTarget,
   located: LocatedHome,
-  root: Pick<CoreConfig, 'owner'> | null,
+  root: Pick<CoreConfig, typeof keys.root.owner> | null,
   options: UpgradeOptions,
   registry: RecipeRegistry,
   upgrade: UpgradeSpec,
@@ -864,12 +866,12 @@ const runTreeUpgrade = async (
   const located = await upgradeHome(deps, options.home, registry, true);
   if (!located.ok) return located;
   const real = await deps.fs.realpath(located.value.home);
-  if (!real.ok) return safetyRefusal(treeReasons.realpathFailed, 'Choose a node folder that can be read.');
+  if (!real.ok) return safetyRefusal(treeReasons.realpathFailed, actionTreeWords.readableFolder);
   const home = real.value;
   const start = await upgradeHome(deps, home, registry, true, true);
   if (!start.ok) return start;
   const identity = await readNodeIdentity(deps, home, registry).catch(() => null);
-  let root: Pick<CoreConfig, 'owner'> | null = null;
+  let root: Pick<CoreConfig, typeof keys.root.owner> | null = null;
   return ok(await runActionTree(deps, {
     schema: schemaIds.upgradeTree,
     root: { home, node: identity?.ok === true ? { id: identity.value.id, layer: null } : null },

@@ -1954,6 +1954,13 @@ export const actionTreeKeys = {
   node: { id: 'id', layer: 'layer', home: 'home', depth: 'depth', state: 'state', exitCode: 'exitCode', reason: 'reason', result: 'result' },
 } as const;
 
+export const actionTreeWords = {
+  doctorHelp: 'Check this node and its tree of children.',
+  upgradeHelp: 'Upgrade this node and its registered children. Run outside a factory session. Ask no questions.',
+  readableFolder: 'Choose a node folder that can be read.',
+  outsideSession: 'Run the command in a terminal window outside the factory session.',
+} as const;
+
 export const actionTreeStates = {
   ok: 'ok',
   warn: 'warn',
@@ -2674,6 +2681,12 @@ export const guardIds = {
   spend: 'spend',
   workConduct: 'work-conduct',
   installRules: 'install-rules',
+} as const;
+
+export const treeGuardLabels = {
+  targetTrust: 'A tree action checks the child address, file kinds, owners and modes before a read. The child and the start folder do not overlap.',
+  listerAgreement: 'A tree child matches the listed id, the layer below the lister and the owner of the start node. A parent link names the lister.',
+  upgradeOutsideSession: `A tree upgrade stops in a factory session before it finds a ${actionTreeKeys.doc.home}, also for a dry run.`,
 } as const;
 
 /** The kinds of a guard or a row of it: a check in code, or a rule in the role text. */

@@ -3,11 +3,11 @@ import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js'
 import type { CoreConfig, LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
-import { actionTreeStates as states, maxDisplayWidth, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
+import { actionTreeKeys, actionTreeStates as states, keys, maxDisplayWidth, reportWords, treeLimits, treeReasons, treeWords } from '../names.js';
 import { walkActionTree, type TreeVisit } from '../report/tree.js';
 
 type TreeState = (typeof states)[keyof typeof states];
-type Identity = { readonly id: CoreConfig['node']['id']; readonly layer: number | null };
+type Identity = { readonly id: CoreConfig[typeof keys.root.node][typeof keys.node.id]; readonly layer: number | null };
 type Reason = (typeof treeReasons)[keyof typeof treeReasons];
 
 export interface TreeFault {
@@ -196,7 +196,7 @@ export const runActionTree = async <T>(deps: Deps, action: TreeAction<T>): Promi
   try {
     machine = await action.machine?.() ?? [];
   } catch {
-    machine = [{ id: 'machine', level: 'fail', text: 'The machine check did not complete.' }];
+    machine = [{ id: actionTreeKeys.doc.machine, level: 'fail', text: 'The machine check did not complete.' }];
   }
   if (omitted > 0 || machine.some((check) => check.level === 'fail')) exitCode = Math.max(exitCode, exitCodeOf.failure);
   const passed = exitCode === 0;

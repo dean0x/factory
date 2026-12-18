@@ -1,4 +1,4 @@
-import { commandLines, commands, flags, flagText, guardIds, places, requestWords, roles } from '../names.js';
+import { commandLines, commands, flags, flagText, guardIds, places, requestWords, roles, treeGuardLabels } from '../names.js';
 import { alwaysOnRow, at, codeRow, textRow } from './build.js';
 import { contentGuardRows } from './content-rows.js';
 import { sessionGuardRows } from './session-rows.js';
@@ -806,7 +806,7 @@ const folderTrustRows: readonly GuardRow[] = [
   alwaysOnRow({
     id: 'tree-target-trust',
     guard: guardIds.folderTrust,
-    name: 'A tree action checks the child address, file kinds, owners and modes before a read. The child and the start folder do not overlap.',
+    name: treeGuardLabels.targetTrust,
     applies: `${commands.doctor} and ${commands.upgrade} with ${flagText(flags.tree)}`,
     harm: true,
     sites: at('src/comms/tree-target.ts', 'trustTreeTarget'),
@@ -814,7 +814,7 @@ const folderTrustRows: readonly GuardRow[] = [
   alwaysOnRow({
     id: 'tree-lister-agreement',
     guard: guardIds.folderTrust,
-    name: 'A tree child matches the listed id, the layer below the lister and the owner of the start node. A parent link names the lister.',
+    name: treeGuardLabels.listerAgreement,
     applies: `${commands.doctor} and ${commands.upgrade} with ${flagText(flags.tree)}`,
     harm: true,
     sites: at('src/comms/tree-target.ts', 'agreeWithLister'),
@@ -1084,7 +1084,7 @@ export const coreGuardRows: readonly GuardRow[] = [
   alwaysOnRow({
     id: 'tree-upgrade-outside-session',
     guard: guardIds.sessionChecks,
-    name: 'A tree upgrade stops in a factory session before it finds a home, also for a dry run.',
+    name: treeGuardLabels.upgradeOutsideSession,
     applies: `${commands.upgrade} ${flagText(flags.tree)}`,
     harm: true,
     sites: at('src/comms/tree-target.ts', 'requireTreeOutsideSession'),
