@@ -233,7 +233,8 @@ describe.each([
     expect(coordinator()).toContain('Before a worker reset, check that the worker is idle at its prompt.');
     expect(coordinator()).toContain('Check that it reported its push and resume notes after its last step.');
     expect(coordinator()).toContain('If `factory worker reset` cannot confirm the reset, do not type it again. Look at the pane. Tell the owner.');
-    expect(coordinator()).toContain('Before you compact your session, commit and push only safe task files. Never include files with keys.');
+    expect(coordinator()).toContain('Before you compact your session, commit and push only task files to the task repository.');
+    expect(coordinator()).toContain(`Exclude \`../${files.localConfig}\` and all files with credentials, access tokens or private keys.`);
     expect(coordinator()).toContain('Write the resume file `../.factory/resume/demo.md` before `factory self reset`');
     expect(coordinator()).toContain('The compact runs after the turn ends. Do not check it in this turn.');
     expect(coordinator()).toContain('In the next turn, check that the compact occurred. Read the resume file.');
@@ -256,9 +257,10 @@ describe.each([
     const text = worker();
     expect(text).toContain('Model window percent: see your row in `factory worker list --json` or ask the coordinator.');
     expect(text).toContain('At the 30% trigger or before you end a turn to wait, finish the step.');
-    expect(text).toContain('At the 40% cap, stop the step.\n- Then commit and push only safe task files, never files with keys.');
-    expect(text).toContain(`Write resume notes to \`$FACTORY_INBOX/${files.resume}\`.`);
-    expect(text).toContain('Report your percent, push and notes. End the turn.');
+    expect(text).toContain('At the 40% cap, stop the step.\n- Commit and push task files to task repo.');
+    expect(text).toContain(`No credentials, tokens, private keys or \`${files.localConfig}\`.`);
+    expect(text).toContain(`Save $FACTORY_INBOX/${files.resume}.`);
+    expect(text).toContain('Report %, push, notes. End turn.');
     expect(text.match(/Do not compact or clear yourself\./g)).toHaveLength(1);
     expect(text).not.toMatch(/factory self reset|\/(?:compact|clear)\b/);
   });

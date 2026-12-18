@@ -1397,7 +1397,9 @@ For an existing node, follow these steps to get the built-in context rules:
 
 The `coordinator`, `manager` and `worker` blocks have versions 12, 5 and 8. The `safety` block has version 3. The `context`, `worker-context` and `work-rules` blocks have version 1. The `coordinator` and `manager` blocks tell the role to use `--closed --ask-owner` once after a denied closed free. The `coordinator` and `worker` blocks include the rules for [worker relay](#relay-an-owner-decision-to-a-worker).
 
-The `context` and `worker-context` blocks apply with all guards off. At the trigger or before a wait, a worker finishes its step. At the cap, it stops the step. It commits and pushes only safe task files. It writes resume notes, reports its percent, push and notes, and ends the turn. A worker does not clear or compact itself.
+The `context` and `worker-context` blocks apply with all guards off. Both blocks limit commits and pushes to task files in the task repository. They name the files to exclude. At the trigger or before a wait, a worker finishes its step. At the cap, it stops the step.
+
+The worker commits and pushes the task files. It writes resume notes, reports its percent, push and notes, and ends the turn. A worker does not clear or compact itself.
 
 At either limit, the coordinator or manager compacts the session after the step ends or stops. A worker clear takes priority over a compact. The coordinator or manager clears idle workers at stage boundaries and at the end of a work unit. It also clears before a wait for a person, review or approval. For other waits over about one hour in the same work unit, it compacts once at the start.
 

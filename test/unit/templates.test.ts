@@ -273,7 +273,7 @@ it.each([
         .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]),
     );
     const safety = ['safety', 3, 'claudeFile', safetyHash];
-    const context = ['context', 1, 'claudeFile', 'dbd75e789ff76b6231a454ebb68f98c57ebffde1f6c0e39b49fff4db3cc91a75'];
+    const context = ['context', 1, 'claudeFile', 'b87a7b6a7846be03d7e65601660e625236927bbdfcb6aee1dd8fc9136cc68696'];
     expect(blocks).toEqual([
       [
         ['coordinator', 12, 'claudeFile', coordinatorHash],
@@ -281,14 +281,14 @@ it.each([
         ['work-rules', 1, 'claudeFile', '3eeed8b66b1b2fa0d093e01fb1cfc7acf24cd1cc1357adad2ae141666fe30261'],
         context,
         ['worker', 8, 'workerFile', '1ffbc9bf603f67aa418e90c4de843bd58028f979eedcb38ad28cd6846271e255'],
-        ['worker-context', 1, 'workerFile', '1d3b8bed669482272a8db3b55c3f9d1a7a2097e55411bc103d62e83be106b255'],
+        ['worker-context', 1, 'workerFile', 'c890cb39ccc9141a4d6fbf827d8b183f694f46478327aaad5596372fb1b8e22c'],
       ],
       [
         ['manager', 5, 'claudeFile', '2a82c2159d7e098a49426fc2e8d683dfb0fa1ae5436571792eff34ca806a3eb2'],
         safety,
         context,
         ['worker', 8, 'workerFile', '4800b2508e83014fd1ab29889673e1b4b87bcb9ebeed955e1476dd386d431051'],
-        ['worker-context', 1, 'workerFile', '44e11a4501f66dd0a36d2e0711706f5f32e24221e36898ad79e4ab62ca0eb553'],
+        ['worker-context', 1, 'workerFile', 'aa8839c23161f71c1ea769bb6fa6327b9d797ab666d3b539e2774ddf3c436c93'],
       ],
     ]);
   },
