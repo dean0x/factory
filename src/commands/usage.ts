@@ -161,13 +161,17 @@ const limitLines = ({ limits, noLimit }: UsageFacts, width: number, now: number)
     const burn = burnText(forecast.sevenDay, now);
     const weekly = `${five === null ? `${label} ` : '  '}${seven}`;
     const weeklyWithBurn = `${weekly} ${burn}`;
-    if (five === null) return weeklyWithBurn.length <= width ? [weeklyWithBurn] : [weekly, `  ${burn}`];
-    const wide = `${five} | ${seven} ${burn}`;
-    if (width >= names.oneLineWidth && wide.length <= width) return [wide];
-    if (weeklyWithBurn.length <= width) return [five, weeklyWithBurn];
-    const fiveWithBurn = `${five} ${burn}`;
-    // Keep both quota lines whole when the burn does not fit.
-    return [fiveWithBurn.length <= width ? fiveWithBurn : five, weekly];
+    const wide = five === null ? weeklyWithBurn : `${five} | ${seven} ${burn}`;
+    if ((five === null || width >= names.oneLineWidth) && wide.length <= width) return [wide];
+    const first = five === null ? [] : [five];
+    if (weeklyWithBurn.length <= width) return [...first, weeklyWithBurn];
+    const weeklyLines = weekly.length <= width || sevenDay === null ? [weekly] : [
+      `${five === null ? `${label} ` : '  '}7d ${bar}${formatNumber(sevenDay.pct, 'percent')}`,
+      `  ${resetText(sevenDay.resetsAt, now)}`,
+    ];
+    const fiveWithBurn = five === null ? null : `${five} ${burn}`;
+    if (fiveWithBurn !== null && fiveWithBurn.length <= width) return [fiveWithBurn, ...weeklyLines];
+    return [...first, ...weeklyLines, `  ${burn}`];
   });
   return [...lines, ...noLimitLines(noLimit ?? [], width)];
 };

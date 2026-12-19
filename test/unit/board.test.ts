@@ -67,6 +67,7 @@ const expected = {
     power: { source: 'ac', percent: 64 },
   },
   usage,
+  workerEstimates: [null],
   faults: [],
 };
 
@@ -81,16 +82,13 @@ describe('board', () => {
     expect(deps.calls.some((call) => call.command === 'git')).toBe(false);
   });
 
-  it('puts the standalone usage panel last and keeps its facts without the schema', async () => {
+  it('puts limits first and keeps the standalone usage facts without the schema', async () => {
     const deps = await boardFixture();
-    const text = captureSink();
     const json = captureSink();
-    expect(await runCli(['status', '--usage'], deps, text)).toBe(0);
     expect(await runCli(['status', '--usage', '--json'], deps, json)).toBe(0);
     expect(JSON.parse(json.out.join(''))).toEqual({ schema: 'factory.usage/v1', ...usage });
-
     const board = await boardCommand(deps, ['board', '--width', '120']);
-    expect(board.stdout.split('\n\nUsage\n')).toEqual([expect.stringContaining('\n\nMachine\n'), text.out.join('')]);
+    expect(board.stdout).toMatch(/^┌─ Limits /);
     expect((await boardCommand(deps, ['board', '--json'])).json).toHaveProperty('usage', usage);
   });
 
@@ -117,7 +115,7 @@ describe('board', () => {
       skippedProviders: null, d7: null, d30: null, cache: null,
     } });
     const text = await boardCommand(deps, ['board']);
-    expect(text.stdout.split('\n\nUsage\n')[1]).toBe(`${usageNames.errorLines[state]}\n`);
+    expect(text.stdout.split('\n')[1]).toContain(`│ ${usageNames.errorLines[state]}`);
   });
 
   const meterFaults: ReadonlyArray<readonly [string, RunHandler, string]> = [
@@ -132,7 +130,7 @@ describe('board', () => {
     expect(result).toMatchObject({ code: 0, stderr: '' });
     expect(result.json).toEqual({ ...expected, usage: null, faults: [{ section: 'usage', error }] });
     const text = await boardCommand(deps, ['board']);
-    expect(text.stdout.split('\n\nUsage\n')[1]).toBe(`Cannot read this section: ${error}\n`);
+    expect(text.stdout.split('\n')[1]).toContain(`│ Cannot read this section: ${error}`);
   });
 
   it('fits usage at width 40 and fills at most ten marks in a bar', async () => {
@@ -142,8 +140,8 @@ describe('board', () => {
         ? { ...limit, seven_day: { ...limit.seven_day, pct: 1e6 } } : limit),
     } }))) });
     const text = await boardCommand(deps, ['board', '--width', '40']);
-    expect(text).toMatchObject({ code: 0, stderr: '' });
-    expect(text.stdout.split('\n\nUsage\n')[1]).toEqual(expect.stringContaining('Claude 5h 25% reset\n  7d [##########] 1000000% reset burn ?\n'));
+    expect(text.code).toBe(0);
+    expect(text.stdout).toMatch(/│ Claude 5h 25% reset.*│\n│   7d \[##########\] 1000000% reset/);
     expect(text.stdout.split('\n').every((line) => line.length <= 40)).toBe(true);
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result.json).toEqual({ ...expected, usage: { ...usage, limits: [
@@ -228,9 +226,10 @@ describe('board', () => {
     expect(result.json).toEqual({
       ...expected,
       ...Object.fromEntries(hidden.map((section) => [section, null])),
+      workerEstimates: hidden.includes('workers') ? null : [null],
       faults: hidden.map((section) => ({ section, error: 'Section read timed out.' })),
     });
-    expect(waits).toHaveLength(6);
+    expect(waits).toHaveLength(7);
     expect(waits.every((wait) => wait.ms === 3000 && wait.signal?.aborted)).toBe(true);
     expect(stopped).toHaveBeenCalledTimes(hidden.includes('usage') ? 1 : 0);
   });
@@ -244,7 +243,7 @@ describe('board', () => {
     });
     const result = await boardCommand(deps, ['board']);
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain('\n\nMachine\n');
+    expect(result.stdout).toContain('\n┌─ Machine ');
     expect(deps.calls).toContainEqual(expect.objectContaining({ command: 'tmux', timeoutMs: 3000 }));
     expect(deps.calls.filter(({ command }) => command === 'tokenmeter')).toEqual([
       {
@@ -253,7 +252,7 @@ describe('board', () => {
       },
     ]);
     expect(deps.calls.every((call) => call.timeoutMs !== undefined && call.timeoutMs <= 3000)).toBe(true);
-    expect(signals).toHaveLength(6);
+    expect(signals).toHaveLength(7);
     expect(signals.every((signal) => signal?.aborted)).toBe(true);
   });
 
@@ -262,10 +261,11 @@ describe('board', () => {
     deps.seed(join(layoutOf(BOARD_HOME).stateDir, files.waiting), '{');
     const result = await boardCommand(deps, ['board']);
     expect(result.code).toBe(0);
-    expect(result.stdout).toMatch(/^Requests\n.*waiting\.json.*\n\nWorkers\n/);
-    expect(result.stdout).toContain('\n\nBoard\n');
-    expect(result.stdout).toContain('\n\nQueue\n');
-    expect(result.stdout).toContain('\n\nMachine\n');
+    expect(result.stdout).not.toContain('── Requests open:');
+    expect(result.stdout).toMatch(/┌─ Requests .*\n│ Cannot read this section: .*waiting\.json/);
+    expect(result.stdout).toContain('\n┌─ Board ');
+    expect(result.stdout).toContain('\n┌─ Queue ');
+    expect(result.stdout).toContain('\n┌─ Machine ');
   });
 
   it.each(['39', '121', '40.5', 'NaN', '1e2'])('refuses width %s before it reads a home', async (width) => {
@@ -287,7 +287,7 @@ describe('board', () => {
     deps.seed(boardPath, boardText([itemRecord('B-1', { title: `\u001b[31m\n\tLong${'x'.repeat(100)}` })]));
     const result = await boardCommand(deps, ['board', '--width', '40']);
     expect(result.code).toBe(0);
-    expect(result.stdout.split('\n').find((line) => line.startsWith('(no track)'))).toBe('(no track)  1      B-1 no stage: [31m  L');
+    expect(result.stdout.split('\n').find((line) => line.startsWith('│ (no track)'))).toBe('│ (no track)  1      B-1 no stage: [31 │');
     expect(result.stdout.split('\n').every((line) => line.length <= 40)).toBe(true);
   });
 

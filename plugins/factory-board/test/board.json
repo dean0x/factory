@@ -343,6 +343,9 @@
       }
     }
   },
+  "workerEstimates": [
+    null
+  ],
   "itemsMore": 0,
   "faults": []
 }
