@@ -73,10 +73,10 @@ describe('highlight history', () => {
   it('shows all long history in two groups, five model rows and the cache rates at width 40', () => {
     expect(linesOf(historyAnswer(longSample), 40)).toEqual([
       'counted 12:00 UTC',
-      'Claude 5h 25% 1h',
-      '  7d [####......] 42% 1h burn ?',
-      'Codex 5h 25% 1h',
-      '  7d [########..] 81% 1h burn ?',
+      'Claude 7d [####......] 42% 1h burn ?',
+      '  5h 25% 1h',
+      'Codex 7d [########..] 81% 1h burn ?',
+      '  5h 25% 1h',
       'no limit data: Cursor, Kimi',
       '7d in 11.6M        |  7d out 101.7k',
       '7.3M ░░░┃░░ 11.4M     93.1k ░┃░░ 109.8k',
@@ -101,8 +101,8 @@ describe('highlight history', () => {
     expect(lines.filter((line) => line.startsWith('model-'))).toHaveLength(9);
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "counted 12:00 UTC
-      Claude 5h 25% 1h | 7d [####......] 42% 1h burn ?
-      Codex 5h 25% 1h | 7d [########..] 81% 1h burn ?
+      Claude 7d [####......] 42% 1h burn ? | 5h 25% 1h
+      Codex 7d [########..] 81% 1h burn ? | 5h 25% 1h
       no limit data: Cursor, Kimi
       7d in 11.6M            |  7d out 101.7k          |  30d in 47M             |  30d out 424.1k
       7.3M ░░░░░┃░░░░ 11.4M     93.1k ░░░┃░░░░ 109.8k     36.3M ░░░┃░░░░░ 52.6M     434k ░░░░░┃░░░ 445.7k
@@ -278,8 +278,8 @@ describe('the usage panel', () => {
   it.each([100, 120])('shows the full-width panel at width %s', (width) => {
     expect(linesOf(answerOf(), width, stale)).toEqual([
       'counted 12:00 UTC · data 16 min old',
-      'Claude 5h 25% 44m | 7d [####......] 42% 44m burn ?',
-      'Codex 5h 25% 44m | 7d [########..] 81% 44m burn ?',
+      'Claude 7d [####......] 42% 44m burn ? | 5h 25% 44m',
+      'Codex 7d [########..] 81% 44m burn ? | 5h 25% 44m',
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k',
       '?             ?             ?              ?',
@@ -292,10 +292,10 @@ describe('the usage panel', () => {
     expect(lines).toEqual([
       'counted 12:00 UTC',
       'data 16 min old',
-      'Claude 5h 25% 44m',
-      '  7d [####......] 42% 44m burn ?',
-      'Codex 5h 25% 44m',
-      '  7d [########..] 81% 44m burn ?',
+      'Claude 7d [####......] 42% 44m burn ?',
+      '  5h 25% 44m',
+      'Codex 7d [########..] 81% 44m burn ?',
+      '  5h 25% 44m',
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k',
       '?             ?',
@@ -342,7 +342,7 @@ describe('the usage panel', () => {
 
   it('keeps the limits when rolling totals have a store fault', () => {
     const read = answerOf({ rolling: null, rolling_error: 'store_corrupt' });
-    expect(linesOf(read)).toContain('Claude 5h 25% 1h | 7d [####......] 42% 1h burn ?');
+    expect(linesOf(read)).toContain('Claude 7d [####......] 42% 1h burn ? | 5h 25% 1h');
     expect(linesOf(read)).toContain('7d in ?  |  7d out ?  |  30d in ?  |  30d out ?');
     expect(linesOf(read)).toContain('Claude cache 7d: ?');
     expect(usageFactsOf(read)).toMatchObject({ state: 'ok', reason: 'store_corrupt', d7: null, d30: null, cache: null });
@@ -417,7 +417,7 @@ describe('the usage panel', () => {
     const lines = linesOf(answerOf({ limits }), 40, stale);
     expect(lines).toHaveLength(20);
     expect(lines.filter((line) => line.includes(' 5h '))).toHaveLength(7);
-    expect(lines.filter((line) => line.startsWith('  7d ['))).toHaveLength(7);
+    expect(lines.filter((line) => line.includes(' 7d ['))).toHaveLength(7);
     expect(lines.slice(-4)).toEqual([
       '7d in 24k  |  7d out 6k', '?             ?', '30d in 48k  |  30d out 12k', '?              ?',
     ]);
@@ -431,9 +431,27 @@ describe('the usage panel', () => {
     const lines = linesOf(read, 40);
     expect(lines).toContain('counted 03:04 UTC');
     expect(lines).toContain('7d in 1000000B  |  7d out 1000000B');
-    expect(lines).toContain('  7d [##########] 1000000% 99979544d15h');
+    expect(lines).toContain('Other proxy 7d [##########] 1000000%');
+    expect(lines).toContain('  99979544d15h');
+    expect(lines).toContain('  burn ? | 5h 1000000% 99979544d15h');
     expect(lines.find((line) => line.startsWith('Total'))).toMatch(/^Total\s+2000000B\s+2000000B$/);
     expect(lines.every((line) => line.length <= 40)).toBe(true);
+  });
+
+  it('keeps whole forecasts and current totals inside a 40-column board box at the numeric bounds', () => {
+    const quota = { pct: names.maxPct, at: data.collect.at, resets_at: Number.MAX_SAFE_INTEGER };
+    const seven_day = { burn_pct_per_h: names.maxBurnPctPerHour, runs_out_at: quota.resets_at, at: quota.at };
+    const limits = Object.keys(names.providerLabels).map((id) => ({
+      id, has_limit: true, five_hour: quota, seven_day: quota, forecast: { five_hour: null, seven_day },
+    }));
+    const lines = linesOf(answerOf({ limits }), 36);
+    expect(lines).toHaveLength(names.lineCap);
+    expect(lines).toContain('Claude 7d [##########] 1000000%');
+    expect(lines).toContain('Codex 7d [##########] 1000000%');
+    expect(lines.filter((line) => /burn 1000000%\/h, \d+d(?:\d+h)? left$/.test(line))).toHaveLength(4);
+    expect(lines).toContain('3 more limits');
+    expect(lines.slice(-2)).toEqual(['7d in 24k  |  7d out 6k', '30d in 48k  |  30d out 12k']);
+    expect(lines.every((line) => line.length <= 36)).toBe(true);
   });
 
   it('clamps the bar even if the caller supplies a percent below zero', () => {
@@ -457,7 +475,7 @@ describe('usage number text', () => {
 
   it.each([[0, '0%'], [0.4, '<1%'], [0.5, '1%'], [27.8, '28%']])('shows %s percent as %s', (pct, text) => {
     const limits = data.limits.map((row) => row.id !== 'claude' ? row : { ...row, five_hour: { ...row.five_hour, pct } });
-    expect(linesOf(answerOf({ limits }))[1]).toContain(`Claude 5h ${text} `);
+    expect(linesOf(answerOf({ limits }))[1]).toContain(` | 5h ${text} `);
   });
 
   it('sets the text renderer width for the status command', async () => {

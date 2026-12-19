@@ -11,7 +11,7 @@ If a marker is absent, the widget shows a fault. If the process fails, the widge
 - Use a factory build that shows the Limits box in `factory board`.
 - Use a Claude Desktop build with the early-access mod API from Claude Code 2.1.326.
 - Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer for Limits.
-- Use a newer tokenmeter release with per-source queues for the source queue line.
+- For Tokens and the source queue line, use a tokenmeter release with per-source queues.
 - Use Node 22 or newer for tokenmeter.
 - Set your own collect schedule. See [Keep the numbers fresh](https://github.com/dean0x/tokenmeter#keep-the-numbers-fresh).
 

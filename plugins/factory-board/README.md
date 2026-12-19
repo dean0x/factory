@@ -8,7 +8,7 @@ The desktop widget shows the header, the Limits lines and the open request count
 
 ## Meter data
 
-Use tokenmeter 0.7.0 or newer for Limits. Use a newer release with per-source queues for the source queue line.
+Use tokenmeter 0.7.0 or newer for Limits. For Tokens and the source queue line, use a meter release with per-source queues.
 Tokens and the source queue line fill only when a producer sends this home's tasks to the meter. The mod and `factory board` only read. Set your own collect schedule.
 The task key is `factory:<home tag>:<item id>`. The queue source is `factory-<home tag>`, for example `factory-0a1b2c3d`.
 In Tokens, `-` means no estimate, `?` means unreadable, and `open` means no upper bound. A queue line with `?` has a count but no readable range.

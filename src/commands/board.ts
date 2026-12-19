@@ -12,7 +12,7 @@ import { gatherMachine } from '../workers/machine.js';
 import { readPower } from '../workers/power.js';
 import { readStatus } from '../workers/status-read.js';
 import { readHomeTag } from '../workers/usage-key.js';
-import { readUsage, usageCallOf, usageIsFresh } from '../workers/usage.js';
+import { readUsage, usageCallOf, usageIsFresh, type UsageCall } from '../workers/usage.js';
 import type { WorkItemPort } from '../workers/work-items.js';
 import { openBoard, type OpenBoard } from './board-open.js';
 import { boardBox, boardQueueLines, boardWorkersView, boxInnerWidth } from './board-view.js';
@@ -86,6 +86,43 @@ const readInTime = async <T>(deps: Deps, read: (timed: Deps, signal: AbortSignal
   }
 };
 
+const readSections = async (deps: Deps, board: OpenBoard, workItems: WorkItemPort, usageCall: UsageCall) => {
+  const { home, config, connector } = board;
+  const [requests, workers, items, queue, machine, usage, tag] = await Promise.all([
+    readInTime(deps, () => connector.listRequests()),
+    readInTime(deps, (timed) => readStatus(timed, { home, config, workItems })),
+    readInTime(deps, () => readItems(board)),
+    readInTime(deps, () => connector.listQueue()),
+    readInTime(deps, async (timed) => {
+      const [report, power] = await Promise.all([gatherMachine(timed, home, config.core.limits), readPower(timed)]);
+      return ok({ report, power });
+    }),
+    readInTime(deps, async (timed, signal) => {
+      const read = await readUsage(timed, usageCall, signal);
+      if (read.state === usageNames.ok || read.state === 'not_installed' || read.state === 'not_collected') return ok(read);
+      return failure(read.line);
+    }),
+    readInTime(deps, async (timed) => ok(await readHomeTag(timed, home))),
+  ]);
+  return { requests, workers, items, queue, machine, usage, tag };
+};
+
+const boardLines = (
+  sections: Readonly<Record<SectionName, Section>>,
+  width: number,
+  requestCount: number | null,
+  queueLines: readonly OutLine[],
+): readonly OutLine[] => {
+  const boxOf = (section: Section) => boardBox(capitalize(boardWords.headings[section.name]), section.lines, width);
+  return [
+    ...boxOf(sections.usage),
+    ...(requestCount === null ? [] : [{ level: 'text' as const, text: `${boardWords.requestsOpen} ${requestCount}` }]),
+    ...boxOf(sections.workers),
+    ...queueLines,
+    ...[sections.requests, sections.queue, sections.machine, sections.items].flatMap(boxOf),
+  ].map(({ level, text }) => ({ level, text: displayLine(text, width) }));
+};
+
 /** Read each section without a lock. A fault hides that section, not the facts of the other sections. */
 export const runBoard = async (
   deps: Deps,
@@ -99,25 +136,9 @@ export const runBoard = async (
   if (!usageCall.ok) return usageCall;
   const opened = await openBoard(deps, options.home, registry, commands.board);
   if (!opened.ok) return opened;
-  const board = opened.value;
-  const { home, config, connector } = board;
+  const { home, config } = opened.value;
   const rowFields = declaredFields(config.core.board, rowTarget);
-  const [requests, workers, items, queue, machine, usage, tag] = await Promise.all([
-    readInTime(deps, () => connector.listRequests()),
-    readInTime(deps, (timed) => readStatus(timed, { home, config, workItems })),
-    readInTime(deps, () => readItems(board)),
-    readInTime(deps, () => connector.listQueue()),
-    readInTime(deps, async (timed) => {
-      const [report, power] = await Promise.all([gatherMachine(timed, home, config.core.limits), readPower(timed)]);
-      return ok({ report, power });
-    }),
-    readInTime(deps, async (timed, signal) => {
-      const read = await readUsage(timed, usageCall.value, signal);
-      if (read.state === usageNames.ok || read.state === 'not_installed' || read.state === 'not_collected') return ok(read);
-      return failure(read.line);
-    }),
-    readInTime(deps, async (timed) => ok(await readHomeTag(timed, home))),
-  ]);
+  const { requests, workers, items, queue, machine, usage, tag } = await readSections(deps, opened.value, workItems, usageCall.value);
   const now = deps.now();
   const homeTag = tag.ok ? tag.value : null;
   const meter = usage.ok && usage.value.state === usageNames.ok ? usage.value : null;
@@ -136,17 +157,10 @@ export const runBoard = async (
     machine: sectionOf(boardDocKeys.machine, machine, ({ report, power }) => ({ facts: machineFactsOf(report, power), lines: machineOutput(home, report, power).lines })),
     usage: sectionOf(boardDocKeys.usage, usage, (read) => ({ facts: usageFactsOf(read), lines: usageLines(read, inner, now) })),
   };
-  const boxOf = (section: Section) => boardBox(capitalize(boardWords.headings[section.name]), section.lines, width.value);
-  const lines: readonly OutLine[] = [
-    ...boxOf(sections.usage),
-    ...(requests.ok ? [{ level: 'text' as const, text: `${boardWords.requestsOpen} ${requests.value.length}` }] : []),
-    ...boxOf(sections.workers),
-    ...boardQueueLines(fresh ? meter?.sourceQueue ?? null : null, homeTag, width.value),
-    ...[sections.requests, sections.queue, sections.machine, sections.items].flatMap(boxOf),
-  ].map(({ level, text }) => ({ level, text: displayLine(text, width.value) }));
+  const queueLines = boardQueueLines(fresh ? meter?.sourceQueue ?? null : null, homeTag, width.value);
   const facts = Object.values(sections);
   return ok({
-    lines,
+    lines: boardLines(sections, width.value, requests.ok ? requests.value.length : null, queueLines),
     width: width.value,
     json: {
       schema: schemaIds.board,

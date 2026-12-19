@@ -58,10 +58,12 @@ const headerOf = (usage: SessionUsage, at: string | null): string => {
 };
 const missingMarkers = { ok: false, error: 'Factory board markers are missing.' } as const;
 const widgetRows = (rows: BoardLines): BoardRead => {
-  if (!/^┌─ Limits ─+┐$/.test(rows[0] ?? '')) return missingMarkers;
-  // Only the top box and the line after it can supply widget text.
-  const end = rows.findIndex((row, index) => index > 0 && !(row.startsWith('│ ') && row.endsWith(' │')));
-  if (end < 2 || !/^└─+┘$/.test(rows[end] ?? '')) return missingMarkers;
+  const top = rows[0] ?? '';
+  if (top.length < MIN_WIDTH || !/^┌─ Limits ─+┐$/.test(top)) return missingMarkers;
+  // The top, body and end must all belong to the same frame.
+  const end = rows.findIndex((row, index) => index > 0
+    && (row.length !== top.length || !row.startsWith('│ ') || !row.endsWith(' │')));
+  if (end < 2 || rows[end] !== `└${'─'.repeat(top.length - 2)}┘`) return missingMarkers;
   const count = /^── Requests open: ([0-9]+)$/.exec(rows[end + 1] ?? '')?.[1];
   if (count === undefined) return missingMarkers;
   const body = rows.slice(1, end).map(row => row.slice(2, -2).trimEnd());

@@ -55,7 +55,7 @@ describe('the tokenmeter answer', () => {
   it('keeps only the checked values from the status answer', () => {
     expect(parseUsageAnswer(tokenmeterRun())).toEqual({
       state: 'ok', collect: data.collect, rollingError: null, periods: null,
-      estimates: { rawKeyCount: 0, byKey: new Map() }, sourceQueue: null,
+      estimates: null, sourceQueue: null,
       rollingEnds: { d7: { end: d7.end }, d30: { end: data.rolling.d30.end } },
       rolling: {
         d7: {
@@ -258,6 +258,14 @@ describe('the current meter answer', () => {
     expect(parseUsageAnswer(patchCurrent({ limits }))).toMatchObject({ state: 'ok', limits: { rows: [
       { id: 'claude', forecast: { seven_day: { burn_pct_per_h: -2, at: null, runs_out_at: null } } },
       { id: 'codex' }, { id: 'kimi' },
+    ] } });
+  });
+
+  it.each([undefined, null, 'bad forecast'])('keeps both quotas when the forecast part is %j', (forecast) => {
+    const limits = current.limits.map((row) => row.id === 'claude' ? { ...row, forecast } : row);
+    expect(parseUsageAnswer(patchCurrent({ limits }))).toMatchObject({ state: 'ok', limits: { rows: [
+      { id: 'claude', five_hour: { pct: 25 }, seven_day: { pct: 42 }, forecast: { five_hour: null, seven_day: null } },
+      { id: 'codex', forecast: { seven_day: checkedForecast } }, { id: 'kimi' },
     ] } });
   });
 

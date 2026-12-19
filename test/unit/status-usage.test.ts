@@ -44,8 +44,8 @@ describe('status usage', () => {
     const result = await status(['--usage'], withFsWatch(deps, fs));
 
     expect(result).toMatchObject({ exit: 0, error: '', text: expect.stringContaining('counted 12:00 UTC') });
-    expect(result.text).toContain('Claude 5h 25%');
-    expect(result.text).toContain('Codex 5h 25%');
+    expect(result.text).toContain('Claude 7d [####......] 42% 1h burn ? | 5h 25% 1h');
+    expect(result.text).toContain('Codex 7d [########..] 81% 1h burn ? | 5h 25% 1h');
     expect(result.text).toContain('7d in 24k');
     expect(run.mock.calls).toStrictEqual([['tokenmeter', ['status'], { cwd: home, timeoutMs: 10_000, input: '', processGroup: true }]]);
     expect(fs.mock.calls).toEqual([['stat', home]]);
@@ -58,8 +58,8 @@ describe('status usage', () => {
     const result = await status(['--usage'], setup({ run: () => ok(run) }));
     expect(result).toMatchObject({ exit: 0, error: '' });
     expect(result.text).toContain('Claude 7d [####......] 42% 1h burn 2%/h, 30m left\n');
-    expect(result.text).not.toContain('Claude 5h');
-    expect(result.text).toContain('Codex 5h 25% 1h | 7d [########..] 81% 1h burn 2%/h, 30m left\n');
+    expect(result.text.match(/5h /g)).toHaveLength(1);
+    expect(result.text).toContain('Codex 7d [########..] 81% 1h burn 2%/h, 30m left | 5h 25% 1h\n');
   });
 
   it('shows zero for both a negative rate and a past run-out time', async () => {

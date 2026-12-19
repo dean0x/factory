@@ -45,7 +45,7 @@ Pulse shows Limits, the open request count, Workers and the source queue line. T
 The Workers box shows item titles, time in phase and the Tokens column when space permits.
 The desktop widget shows the session header, Limits and the open request count. It reads the `┌─ Limits ` start, the `└…┘` end of that box and the next `── Requests open: <n>` line.
 
-Use tokenmeter 0.7.0 or newer for Limits. Use a newer meter release with per-source queues for the source queue line.
+Use tokenmeter 0.7.0 or newer for Limits. For Tokens and the source queue line, use a meter release with per-source queues.
 Tokens and the source queue line fill only when a producer sends this home's tasks to the meter. The mod and `factory board` only read.
 The task key is `factory:<home tag>:<item id>`. The queue source is `factory-<home tag>`, for example `factory-0a1b2c3d`.
 In Tokens, `-` means no estimate, `?` means unreadable, and `open` means no upper bound. A queue line with `?` has a count but no readable range.
@@ -582,7 +582,7 @@ Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer. Set y
 
 Both `factory status --usage` and `factory board` take the two usage options. The program defaults to `tokenmeter` on `PATH`. If you supply a path, use an absolute path to a regular file with an execute bit. Do not add arguments. Use an absolute path for a custom data folder. If you omit `--usage-data-dir`, tokenmeter uses its default. Do not use `--home` with `status --usage`.
 
-The panel shows five-hour and seven-day limits, rolling token totals, and tokens by model. The `7d in`, `7d out`, `30d in` and `30d out` highlights compare the current totals with earlier full windows of the same length. Each comparison shows a bar from the lowest to the highest earlier total, with a mark at their average. The panel also shows 7-day cache hit rates for Claude and Codex.
+The panel shows seven-day limits, the hourly burn rate, five-hour limits when available, rolling token totals and tokens by model. An unknown burn rate shows `burn ?`. The `7d in`, `7d out`, `30d in` and `30d out` highlights compare the current totals with earlier full windows of the same length. Each comparison shows a bar from the lowest to the highest earlier total, with a mark at their average. The panel also shows 7-day cache hit rates for Claude and Codex.
 
 `--json` prints `factory.usage/v1`. Status exits 0 for an accepted answer, 1 when there is no usable answer, and 2 for invalid options. For the marks and the result states, see [the usage panel design](docs/design.md#411-sessions-in-tmux-workers-view-and-the-lifecycle).
 

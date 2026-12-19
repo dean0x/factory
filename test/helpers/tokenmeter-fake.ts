@@ -32,12 +32,12 @@ export const tokenmeterAnswer = {
     },
     rolling_error: null,
     limits: [
-      { id: 'claude', has_limit: true, use_d30: providers[0], five_hour: quota, seven_day: { ...quota, pct: 42 }, forecast: { five_hour: null, seven_day: null } },
-      { id: 'codex', has_limit: true, use_d30: providers[1], five_hour: quota, seven_day: { ...quota, pct: 81 }, forecast: { five_hour: null, seven_day: null } },
+      { id: 'claude', has_limit: true, use_d30: providers[0], five_hour: quota, seven_day: { ...quota, pct: 42 } },
+      { id: 'codex', has_limit: true, use_d30: providers[1], five_hour: quota, seven_day: { ...quota, pct: 81 } },
       { id: 'cursor', has_limit: false, use_d30: providers[2] },
       { id: 'kimi', has_limit: false, use_d30: providers[3] },
     ],
-    endpoint: 'unused endpoint', tasks: ['unused task'], estimates: [], periods: ['unused period'],
+    endpoint: 'unused endpoint', tasks: ['unused task'], periods: ['unused period'],
   },
 };
 

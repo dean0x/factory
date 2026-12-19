@@ -56,7 +56,9 @@ describe('board layout and joined usage', () => {
       '┌─ Limits', requestsMarker, '┌─ Workers', '┌─ Requests', '┌─ Queue', '┌─ Machine', '┌─ Board',
     ]);
     const limits = boxOf(result.stdout, limitsMarker);
-    expect(limits.slice(1, -1).every((line) => line.startsWith('│ ') && line.trim().length > 2)).toBe(true);
+    expect(limits.slice(1, -1).every((line) => line.startsWith('│ ') && line.slice(2, -2).trim() !== '')).toBe(true);
+    expect(limits.join('\n')).toContain('Claude 7d [####......] 42% reset burn 2%/h, 0m left | 5h 25% reset');
+    expect(limits.join('\n')).toContain('Codex 7d [########..] 81% reset burn 2%/h, 0m left | 5h 25% reset');
     expect(boxOf(result.stdout, workersMarker)[1]).toMatch(/\bID\b.*\bTITLE\b.*\bSTATE\b.*\bPHASE\b.*\bTOKENS\b/);
     expect(workerRow(result.stdout)).toMatch(/alpha +Build the board +unknown +0m +6%/);
     expect(result.stdout).toContain(`${boxOf(result.stdout, workersMarker).at(-1)}\n${queueLine}\n`);
@@ -66,7 +68,7 @@ describe('board layout and joined usage', () => {
 
   it.each([
     ['days and hours', 76 * 60, '3d4h'], ['hours and minutes', 125, '2h5m'], ['minutes', 9, '9m'],
-    ['missing', null, '-'], ['invalid', '2030-02-31T01:00:00.000Z', '-'], ['future', -1, '-'],
+    ['missing', null, '-'], ['invalid', '2029-02-31T01:00:00.000Z', '-'], ['future', -1, '-'],
   ])('shows %s as time in phase', async (_name, value, expected) => {
     const deps = await withMeter();
     const stageAt = typeof value === 'number' ? new Date(now - value * minute).toISOString() : value;
@@ -151,8 +153,9 @@ describe('board layout and joined usage', () => {
     const limits = boxOf(result.stdout, limitsMarker).join('\n');
     expect(limits).toMatch(limit);
     expect(limits).toMatch(/Codex.*burn 2%/);
-    if (kind === 'limit row') expect(limits).not.toContain('Claude 5h');
+    if (kind === 'limit row') expect(limits).not.toContain('Claude 7d');
     expect(result.stdout.split('┌─ Requests ').at(-1)).toBe(valid.stdout.split('┌─ Requests ').at(-1));
+    expect((await boardCommand(deps, ['board', '--json'])).json).toHaveProperty('faults', []);
   });
 
   it.each([['never', now], ['stopped', now], ['ok', now - 15 * minute - 1]])('shows unknown Tokens when collect is %s at %s', async (state, at) => {
@@ -165,14 +168,22 @@ describe('board layout and joined usage', () => {
 
   it('shows unknown Tokens without a fault for a legacy answer', async () => {
     const deps = await boardFixture({ run: () => ok(tokenmeterRun((answer) => ({
-      ...answer, data: { ...answer.data, estimates: undefined, collect: { ...answer.data.collect, at: now } },
+      ...answer, data: { ...answer.data, collect: { ...answer.data.collect, at: now } },
     }))) });
     deps.seed(homeTagFileOf(layout), '0a1b2c3d');
     const result = await boardCommand(deps, ['board']);
     expect(result).toMatchObject({ code: 0, stderr: '' });
     expect(workerRow(result.stdout)).toMatch(/0m +\? +web/);
     expect(result.stdout).not.toMatch(/Queue: |Cannot read this section/);
-    expect(result.stdout).toContain('burn ?');
+    expect(result.stdout).toContain('Claude 7d [####......] 42% reset burn ?');
+    expect((await boardCommand(deps, ['board', '--json'])).json).toHaveProperty('faults', []);
+  });
+
+  it('shows no match for an empty estimate list and keeps the source queue', async () => {
+    const deps = await withMeter((data) => ({ ...data, estimates: [] }));
+    const result = await boardCommand(deps, ['board']);
+    expect(workerRow(result.stdout)).toMatch(/unknown +0m +- +web/);
+    expect(result.stdout).toContain(queueLine);
   });
 
   it('adds only the joined estimate or null for each worker to JSON', async () => {

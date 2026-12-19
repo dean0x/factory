@@ -141,7 +141,7 @@ describe('board', () => {
     } }))) });
     const text = await boardCommand(deps, ['board', '--width', '40']);
     expect(text.code).toBe(0);
-    expect(text.stdout).toMatch(/│ Claude 5h 25% reset.*│\n│   7d \[##########\] 1000000% reset/);
+    expect(text.stdout).toMatch(/│ Claude 7d \[##########\] 1000000% +│\n│   reset +│\n│   burn \? \| 5h 25% reset/);
     expect(text.stdout.split('\n').every((line) => line.length <= 40)).toBe(true);
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result.json).toEqual({ ...expected, usage: { ...usage, limits: [

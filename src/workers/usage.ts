@@ -110,15 +110,15 @@ const forecastOf = (value: unknown): UsageForecast => {
   const row = forecastRow.safeParse(value);
   return row.success ? row.data : null;
 };
-const forecast = z.unknown().optional().transform((value) => {
+const readForecast = (value: unknown) => {
   const parts = forecastInput.safeParse(value);
   return { five_hour: forecastOf(parts.data?.five_hour), seven_day: forecastOf(parts.data?.seven_day) };
-});
+};
 const limitId = z.object({ id: z.string() });
 const limit = z.discriminatedUnion('has_limit', [
-  limitId.extend({ has_limit: z.literal(true), five_hour: quota, seven_day: quota, forecast }),
+  limitId.extend({ has_limit: z.literal(true), five_hour: quota, seven_day: quota, forecast: z.unknown().optional() }),
   limitId.extend({ has_limit: z.literal(false) }),
-]);
+]).transform((row) => row.has_limit ? { ...row, forecast: readForecast(row.forecast) } : row);
 const limits = boundedList(z.unknown(), names.maxProviders).transform((raw) => {
   const ids = new Set<string>();
   const rows: (z.output<typeof limit> & { id: UsageProviderId })[] = [];

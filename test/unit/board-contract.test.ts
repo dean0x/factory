@@ -21,6 +21,9 @@ describe('board section contracts', () => {
     const text = await boardCommand(deps, ['board', '--width', '100']);
     const facts = await boardCommand(deps, ['board', '--json']);
     expect([text.code, facts.code]).toEqual([0, 0]);
+    const limitsEnd = text.stdout.split('\n').findIndex((line) => line.startsWith('└'));
+    expect(limitsEnd).toBeGreaterThan(1);
+    expect(limitsEnd - 1).toBeLessThanOrEqual(20);
     const highlights = text.stdout.split('\n').findIndex((line) => line.startsWith('│ 7d in '));
     const history = text.stdout.split('\n')[highlights + 1]?.slice(2, -2);
     expect(history?.trim().split(/\s+/)).toEqual(['?', '?']);

@@ -482,6 +482,9 @@ for (const [name, stdout, expected] of [
   ['shows a zero request count', boardTextFixture.replace('── Requests open: 1', '── Requests open: 0'), [...LIMITS_ROWS, 'requests 0']],
   ['rejects a different limits heading', boardTextFixture.replace('┌─ Limits ', '┌─ LimitsX'), ['Factory board markers are missing.']],
   ['rejects a different limits closing line', boardTextFixture.replace('\n└', '\n└─x'), ['Factory board markers are missing.']],
+  ['rejects a short limits start', boardTextFixture.replace('┌─ Limits ─', '┌─ Limits '), ['Factory board markers are missing.']],
+  ['rejects a short limits end', boardTextFixture.replace('\n└─', '\n└'), ['Factory board markers are missing.']],
+  ['rejects a short limits row', boardTextFixture.replace('  │\n', ' │\n'), ['Factory board markers are missing.']],
   ['rejects a missing request marker', boardTextFixture.replace('── Requests open: 1\n', ''), ['Factory board markers are missing.']],
   ['rejects text after the request count', boardTextFixture.replace('── Requests open: 1', '── Requests open: 1 more'), ['Factory board markers are missing.']],
 ] as const) {
