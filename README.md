@@ -26,8 +26,8 @@ You need:
 
 ### Install the board mod
 
-The optional Claude Code mod shows `factory board` beside the chat. Install factory first, as above.
-The mod needs a factory version that has the `board` command and the early-access mod API of Claude Code 2.1.326.
+The optional Claude Code mod shows `factory board` in a pane titled Pulse. Install factory first, as above.
+Use a factory build with the Limits box and the early-access mod API of Claude Code 2.1.326.
 
 At the prompt of a Claude Code terminal session, run:
 
@@ -39,7 +39,16 @@ Accept the marketplace with `y`, then select the install scope. Set the `command
 Run `/board` to open the pane. By default, the mod opens no pane until you ask.
 The mod comes from this repo, not from the npm package.
 See [the mod guide](plugins/factory-board/README.md) for the options and update steps.
-For the Usage widget and its data source, see the [desktop guide](plugins/factory-board/DESKTOP.md).
+For desktop setup, see the [desktop guide](plugins/factory-board/DESKTOP.md).
+
+Pulse shows Limits, the open request count, Workers and the source queue line. The Requests, Queue, Machine and Board boxes follow.
+The Workers box shows item titles, time in phase and the Tokens column when space permits.
+The desktop widget shows the session header, Limits and the open request count. It reads the `┌─ Limits ` start, the `└…┘` end of that box and the next `── Requests open: <n>` line.
+
+Use tokenmeter 0.7.0 or newer for Limits. Use a newer meter release with per-source queues for the source queue line.
+Tokens and the source queue line fill only when a producer sends this home's tasks to the meter. The mod and `factory board` only read.
+The task key is `factory:<home tag>:<item id>`. The queue source is `factory-<home tag>`, for example `factory-0a1b2c3d`.
+In Tokens, `-` means no estimate, `?` means unreadable, and `open` means no upper bound. A queue line with `?` has a count but no readable range.
 
 ## Commands
 
@@ -80,7 +89,7 @@ For the Usage widget and its data source, see the [desktop guide](plugins/factor
 | `factory guard confirm` | Show the exact owner prefix and ask for consent to record it for this folder. Run it in a terminal window outside factory and Claude Code sessions. See "Guards". |
 | `factory doctor [--tree]` | Check one factory or its whole tree. See [Doctor](#doctor). |
 | `factory machine` | Judge the free memory, the free disk space and the load of this machine against the `limits` of `factory.yaml`. See "Machine". |
-| `factory board [--home DIR] [--width N] [--tokenmeter PROGRAM] [--usage-data-dir DIR] [--json]` | Show requests, workers, open items, the queue, machine facts and Usage, in that order. Text width is 40 to 120 characters. The default is 120. `--json` prints `factory.board/v1` and ignores width. A section that cannot be read is `null`, with its reason in `faults`. Other sections remain visible. If tokenmeter or its data is absent, Usage gives a note, not a fault. It changes nothing. |
+| `factory board [--home DIR] [--width N] [--tokenmeter PROGRAM] [--usage-data-dir DIR] [--json]` | Show Limits, the open request count, Workers and the source queue line. The Requests, Queue, Machine and Board boxes follow. Text width is 40 to 120 characters. The default is 120. `--json` prints `factory.board/v1` and ignores width. A section that cannot be read is `null`, with its reason in `faults`. Other sections remain visible. If tokenmeter or its data is absent, Limits gives a note, not a fault. It changes nothing. |
 | `factory lock run [--priority] -- COMMAND [ARG]...` | Run one heavy command, such as a full test run, after the other heavy runs of this user have ended. The double dash is required. See "Run a heavy command". |
 | `factory check PR [--head SHA] [--project ID]` | Check one pull request and its board item. `READY` gives no approval. See [Check a pull request](#check-a-pull-request). |
 | `factory pr merge PR --head SHA [--admin] [--project ID]` | Merge at the full head SHA and record the merge on the board. See [Merge a pull request](#merge-a-pull-request). |

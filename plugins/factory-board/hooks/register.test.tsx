@@ -6,7 +6,7 @@ import { boardTextFixture } from '../test/board';
 const PANE = {
   plugin: 'factory-board', component: 'Pane', requestId: 'factory-board',
   props: {
-    title: 'Factory board', isFocused: false, bodyColumns: 100,
+    title: 'Pulse', isFocused: false, bodyColumns: 100,
     placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {},
   },
 } as const;
@@ -30,8 +30,8 @@ const setup = (on: On, placed = true, beforeRegister?: () => Promise<void>) => {
   on('command.run', () => ({ text: '' }));
   on('session.start', (_, e) => ({ cwd: e.cwd }));
   on('session.end', () => ({ sessionId: 'demo' }));
-  on('ui.open', () => {
-    panes = [{ id: 'factory-board', title: 'Factory board', isShown: true, isPlaced: placed, isFocused: false }];
+  on('ui.open', (_, e) => {
+    panes = [{ id: e.id, title: e.title ?? e.id, isShown: true, isPlaced: placed, isFocused: false }];
     return placed ? { value: { isPlaced: true } } : { value: { isPlaced: false, reason: 'No surface places panes.' } };
   });
   on('ui.panes', () => ({ value: panes }));
@@ -53,7 +53,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(host.registrations()).toBe(1);
     expect(host.panes()).toHaveLength(0);
     await $.command.run(OPEN);
-    expect(host.panes()).toHaveLength(1);
+    expect(host.panes()).toEqual([expect.objectContaining({ id: 'factory-board', title: 'Pulse' })]);
     const ui = await $.ui.mount({ ...PANE, surface });
     await host.clock.advance(10000);
     const rows = (await ui.findAll({ type: 'Text' })).map(row => row.text);
@@ -66,7 +66,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`auto opens at session start on ${surface}`, { options: { open: 'auto' } }, async ($, on) => {
     const host = setup(on);
     await start($, surface);
-    expect(host.panes()).toHaveLength(1);
+    expect(host.panes()).toEqual([expect.objectContaining({ id: 'factory-board', title: 'Pulse' })]);
   });
 
   for (const [placed, text] of [
@@ -112,7 +112,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await host.clock.advance(30000);
     expect(runs).toBe(1);
     await host.clock.advance(5000);
-    expect(await ui.find({ type: 'Text', text: 'Requests' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /^┌─ Requests / })).toBeDefined();
     await ui.unmount();
   });
 
@@ -141,7 +141,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await host.clock.advance(10000);
     expect((await ui.find({ type: 'Text', text: 'Read failed' }))?.text).toBe('Read failed');
     expect(await ui.find({ type: 'Text', text: /Last good ·/ })).toBeDefined();
-    expect(await ui.find({ type: 'Text', text: 'Requests' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /^┌─ Requests / })).toBeDefined();
     expect((await ui.findAll({ type: 'Text' }))[0]?.text).toBe(header);
     expect(await ui.find({ type: 'Text', text: /private second line/ })).toBeUndefined();
     await ui.unmount();
@@ -161,7 +161,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(await ui.find({ type: 'Text', text: /failed or timed out/ })).toBeDefined();
     await host.clock.advance(10000);
     expect(await ui.find({ type: 'Text', text: /failed or timed out/ })).toBeUndefined();
-    expect(await ui.find({ type: 'Text', text: 'Requests' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /^┌─ Requests / })).toBeDefined();
     await ui.unmount();
   });
 
@@ -284,7 +284,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface });
     await host.clock.advance(20000);
     expect(await ui.find({ type: 'Text', text: /output was cut/ })).toBeDefined();
-    expect(await ui.find({ type: 'Text', text: 'Requests' })).toBeDefined();
+    expect(await ui.find({ type: 'Text', text: /^┌─ Requests / })).toBeDefined();
     expect(await ui.find({ type: 'Text', text: 'partial' })).toBeUndefined();
     await ui.unmount();
   });
@@ -297,7 +297,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface });
     await host.clock.advance(10000);
     expect(await ui.find({ type: 'Text', text: 'Factory returned invalid output.' })).toBeDefined();
-    expect(await ui.find({ type: 'Text', text: 'Requests' })).toBeUndefined();
+    expect(await ui.find({ type: 'Text', text: /^┌─ Requests / })).toBeUndefined();
     await ui.unmount();
   });
 
@@ -357,7 +357,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
       expect((await ui.findAll({ type: 'Text' }))[0]?.text).toMatch(/updated \?$/);
       await host.clock.advance(5000);
       expect(runs).toBe(restart ? 2 : 1);
-      if (restart) expect(await ui.find({ type: 'Text', text: 'Requests' })).toBeDefined();
+      if (restart) expect(await ui.find({ type: 'Text', text: /^┌─ Requests / })).toBeDefined();
       await ui.unmount();
     });
   }
@@ -377,7 +377,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
       const ui = await $.ui.mount({ ...PANE, surface });
       await host.clock.advance(20000);
       expect(await ui.find({ type: 'Text', text: 'Factory returned invalid output.' })).toBeDefined();
-      expect(await ui.find({ type: 'Text', text: 'Requests' })).toBeDefined();
+      expect(await ui.find({ type: 'Text', text: /^┌─ Requests / })).toBeDefined();
       expect(await ui.find({ type: 'Text', text: /Last good ·/ })).toBeDefined();
       await ui.unmount();
     });
@@ -456,33 +456,34 @@ for (const [key, name, value, hint] of [
 
 const WIDGET = { ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } } as const;
 const WIDGET_HEADER = expect.stringMatching(/^context 23% · 5h 42% · 7d 17% · updated \d{2}:\d{2}:\d{2}$/);
-const USAGE_ROWS = ['Usage', ...(boardTextFixture.trimEnd().split('\nUsage\n')[1] ?? '').split('\n')];
+const LIMITS_OUTPUT = boardTextFixture.split('\n── Requests open: 1\n', 1)[0] ?? '';
+const LIMITS_ROWS = ['Limits', ...LIMITS_OUTPUT.split('\n').slice(1, -1).map(row => row.slice(2, -2).trimEnd())];
 
-test('a desktop widget keeps the last good Usage lines on a failed refresh', async ($, on) => {
+test('a desktop widget keeps the last good limits and count on a failed refresh', async ($, on) => {
   const host = setup(on);
   let runs = 0;
   on('process.run', () => ({ value: ++runs === 2
-    ? { ...success('Requests\nNo open requests.\n\nUsage\nUnusable text\n'), exitCode: 1, stderr: 'Read failed' }
+    ? { ...success('Unusable text\n'), exitCode: 1, stderr: 'Read failed' }
     : success() }));
   await start($, 'desktop');
   await $.command.run(OPEN);
   const ui = await $.ui.mount(WIDGET);
   await host.clock.advance(20000);
   expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([
-    WIDGET_HEADER, 'Read failed', expect.stringMatching(/^Last good ·/), ...USAGE_ROWS, 'requests 1',
+    WIDGET_HEADER, 'Read failed', expect.stringMatching(/^Last good ·/), ...LIMITS_ROWS, 'requests 1',
   ]);
   await host.clock.advance(10000);
-  expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([WIDGET_HEADER, ...USAGE_ROWS, 'requests 1']);
+  expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([WIDGET_HEADER, ...LIMITS_ROWS, 'requests 1']);
   await ui.unmount();
 });
 
 for (const [name, stdout, expected] of [
-  ['shows Usage and the request count', boardTextFixture, [...USAGE_ROWS, 'requests 1']],
-  ['takes the last Usage heading up to the next empty line',
-    'Requests\n1 open request.\n\nUsage\nEarlier line\n\nUsage\nCurrent line\n\nOther\nOther line\n',
-    ['Usage', 'Current line', 'requests 1']],
-  ['shows only the request count without an exact Usage heading',
-    'Requests\nNo open requests.\n\nUsage notes\nOther line\n', ['requests 0']],
+  ['shows the limits and the request count', boardTextFixture, [...LIMITS_ROWS, 'requests 1']],
+  ['shows a zero request count', boardTextFixture.replace('── Requests open: 1', '── Requests open: 0'), [...LIMITS_ROWS, 'requests 0']],
+  ['rejects a different limits heading', boardTextFixture.replace('┌─ Limits ', '┌─ LimitsX'), ['Factory board markers are missing.']],
+  ['rejects a different limits closing line', boardTextFixture.replace('\n└', '\n└─x'), ['Factory board markers are missing.']],
+  ['rejects a missing request marker', boardTextFixture.replace('── Requests open: 1\n', ''), ['Factory board markers are missing.']],
+  ['rejects text after the request count', boardTextFixture.replace('── Requests open: 1', '── Requests open: 1 more'), ['Factory board markers are missing.']],
 ] as const) {
   test(`a desktop widget ${name}`, async ($, on) => {
     const host = setup(on);
@@ -495,3 +496,43 @@ for (const [name, stdout, expected] of [
     await ui.unmount();
   });
 }
+
+const box40 = (title: string, rows: readonly string[]): string[] => [
+  `┌─ ${title} `.padEnd(39, '─') + '┐', ...rows.map(row => `│ ${row.padEnd(36)} │`),
+  `└${'─'.repeat(38)}┘`,
+];
+
+const NARROW_LIMITS = ['Claude 7d [####......] 42%', '  reset burn ?'];
+const MAX_WORKERS = Array.from({ length: 256 }, (_, index) => `worker-${index}  Ready  idle  0m  -`);
+const MAX_ITEMS = ['Item 1: ── Requests open: 999', ...Array.from({ length: 499 }, (_, index) => `Item ${index + 2}`)];
+const NARROW_TOP = [
+  ...box40('Limits', NARROW_LIMITS), '── Requests open: 1',
+  ...box40('Workers', ['ID  TITLE  STATE  PHASE  TOKENS', ...MAX_WORKERS]),
+];
+const NARROW_BOARD = [...NARROW_TOP, ...box40('Board', MAX_ITEMS)].join('\n');
+
+test('a desktop widget keeps the summary before 256 workers and ignores a title that matches a marker', async ($, on) => {
+  const host = setup(on);
+  const calls: (readonly string[])[] = [];
+  on('process.run', (_, e) => { calls.push(e.argv); return { value: success(NARROW_BOARD) }; });
+  await start($, 'desktop');
+  await $.command.run(OPEN);
+  const ui = await $.ui.mount({ ...WIDGET, props: { ...WIDGET.props, bodyColumns: 40 } });
+  await host.clock.advance(10000);
+  expect(calls).toEqual([['factory', 'board', '--width', '40']]);
+  expect((await ui.findAll({ type: 'Text' })).map(row => row.text)).toEqual([WIDGET_HEADER, 'Limits', ...NARROW_LIMITS, 'requests 1']);
+  await ui.unmount();
+});
+
+test('the dock keeps both top boxes within 400 lines at width 40 with 500 items', async ($, on) => {
+  const host = setup(on);
+  on('process.run', () => ({ value: success(NARROW_BOARD) }));
+  await start($, 'desktop');
+  await $.command.run(OPEN);
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 40 } });
+  await host.clock.advance(10000);
+  const rows = (await ui.findAll({ type: 'Text' })).slice(1).map(row => row.text);
+  expect(rows).toHaveLength(400);
+  expect(rows.slice(0, NARROW_TOP.length)).toEqual(NARROW_TOP);
+  await ui.unmount();
+});

@@ -1,15 +1,23 @@
-# Factory board mod
+# Pulse: the factory board mod
 
-Show the factory board in a Claude Code pane beside the chat. Factory supplies all board text.
-The mod adds this session's context percent, five-hour and seven-day limits, and the UTC time of the last good run.
-A missing value shows `?`. A desktop widget shows this header, the Usage section, and the request count.
-The pane shows the full board, with Usage last.
+Pulse shows the factory board beside the chat. The header shows the session context percent, session limits and the UTC time of the last successful read.
+The pane shows Limits, the open request count, Workers and the source queue line. The Requests, Queue, Machine and Board boxes follow.
+The Workers box shows item titles, time in phase and the Tokens column when space permits.
+
+The desktop widget shows the header, the Limits lines and the open request count. It reads the `┌─ Limits ` start, the `└…┘` end of that box and the next `── Requests open: <n>` line.
+
+## Meter data
+
+Use tokenmeter 0.7.0 or newer for Limits. Use a newer release with per-source queues for the source queue line.
+Tokens and the source queue line fill only when a producer sends this home's tasks to the meter. The mod and `factory board` only read. Set your own collect schedule.
+The task key is `factory:<home tag>:<item id>`. The queue source is `factory-<home tag>`, for example `factory-0a1b2c3d`.
+In Tokens, `-` means no estimate, `?` means unreadable, and `open` means no upper bound. A queue line with `?` has a count but no readable range.
 
 ## Install
 
-Install factory first. For Usage, use a factory 0.2.0 build that shows `Usage` in `factory board`.
+Install a factory build that shows the Limits box in `factory board`.
 The mod uses the early-access mod API of Claude Code 2.1.326. Later builds can change this API.
-For desktop setup and tokenmeter requirements, see the [desktop guide](DESKTOP.md).
+For desktop setup, see the [desktop guide](DESKTOP.md).
 
 At the prompt of a Claude Code terminal session, run:
 
@@ -36,7 +44,7 @@ Set these fields in the plugin options of Claude Code at user scope:
 When factory is not on the session PATH, set `command` to its absolute path.
 A path with spaces stays one argument. The mod does not start a shell.
 An empty or blank `command` uses `factory`. An invalid path shows an option hint and starts no program.
-Set the usage options only on a factory build with the Usage section. The mod omits each empty usage option.
+The mod omits each empty usage option.
 When an automatic pane has too little room, Claude Code leaves it undrawn. Run `/board` to open it at any width.
 
 ## Refresh and faults
@@ -47,11 +55,10 @@ At most one run stays open. Each run has an explicit timeout: the refresh interv
 The timer stops when the session ends.
 
 The mod keeps at most 400 plain text lines. It removes terminal controls from process text.
-A failed run shows one fault line and keeps the last good text with its UTC time.
-A desktop widget keeps the last good Usage lines and the request count with that time.
-If the board exceeds 400 lines, the last section can be absent from the widget.
-A later successful run clears the fault. No background writer or shared text file is required.
-The pane reads no JSON and adds no board state words.
+The Limits box and request count come before the worker rows, within this cap.
+If the board lacks a marker, the widget shows a fault instead of part of the result.
+A process failure shows one fault line and keeps the last good text with its UTC time.
+A later valid read clears the fault. The mod runs no meter writer and reads no shared board file or JSON.
 
 ## Update
 
