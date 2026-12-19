@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 
 - Add `factory doctor --tree` to check a node and its registered child nodes on this machine.
