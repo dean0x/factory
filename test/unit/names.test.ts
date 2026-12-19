@@ -336,7 +336,7 @@ describe('the names of the usage panel', () => {
     expect(flags).toMatchObject({ usage: 'usage', tokenmeter: 'tokenmeter', usageDataDir: 'usage-data-dir' });
     expect(schemaIds.usage).toBe('factory.usage/v1');
     expect(boardDocKeys.usage).toBe('usage');
-    expect(boardWords.headings.usage).toBe('Usage');
+    expect(boardWords.headings.usage).toBe('Limits');
     expect(boardWords.summary).toContain('usage');
     expect(Object.values(reportKeys)).not.toContain('usage');
   });

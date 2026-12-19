@@ -30,7 +30,7 @@ const usageViewOf = (read: UsageRead) => {
     return {
       faultLine: read.line,
       facts: {
-        state: read.state, reason: read.reason, collect: null, limits: null, noLimit: null,
+        state: read.state, reason: read.reason, collect: null, [names.limitsKey]: null, noLimit: null,
         skippedProviders: null, d7: null, d30: null, cache: null,
       },
     } as const;
@@ -43,7 +43,7 @@ const usageViewOf = (read: UsageRead) => {
     facts: {
       state: read.state, reason: read.rollingError,
       collect: { at: collect.at, state: collect.state, progressPct: collect.progress_pct },
-      limits: rows?.flatMap((row) => row.has_limit ? [{
+      [names.limitsKey]: rows?.flatMap((row) => row.has_limit ? [{
         id: row.id, fiveHour: quotaFactsOf(row.five_hour), sevenDay: quotaFactsOf(row.seven_day),
         forecast: { fiveHour: forecastFactsOf(row.forecast.five_hour), sevenDay: forecastFactsOf(row.forecast.seven_day) },
       }] : []) ?? null,
@@ -151,7 +151,7 @@ const noLimitLines = (ids: readonly UsageProviderId[], width: number): readonly 
   return [...lines, line];
 };
 
-type LimitFacts = NonNullable<UsageFacts['limits']>[number];
+type LimitFacts = NonNullable<UsageFacts[typeof names.limitsKey]>[number];
 
 const providerLines = ({ id, fiveHour, sevenDay, forecast }: LimitFacts, width: number, now: number): string[] => {
   const label = names.providerLabels[id];

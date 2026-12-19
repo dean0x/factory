@@ -1,4 +1,4 @@
-import { workerRecord } from '../names.js';
+import { boardWords, workerRecord } from '../names.js';
 import { keyOf, type HomeTag } from '../workers/usage-key.js';
 import type { UsageEstimate, UsageEstimates } from '../workers/usage.js';
 
@@ -44,7 +44,7 @@ const cellOf = (estimates: UsageEstimates | null, key: string): TokenCell => {
 /** Join only exact keys. The meter parser owns the bounded estimate map. */
 export const joinTokens = ({ workers, estimates, homeTag, fresh }: TokenJoinInput): TokenJoin => {
   const cells = new Map<string, TokenCell>();
-  if (workers.length > workerRecord.maxEntries) return { cells, notes: ['Too many workers for token estimates.'] };
+  if (workers.length > workerRecord.maxEntries) return { cells, notes: [boardWords.tokenNotes.tooManyWorkers] };
   const available = fresh ? estimates : null;
   let invalidKey = false;
   for (const { id, itemId } of workers) {
@@ -61,7 +61,7 @@ export const joinTokens = ({ workers, estimates, homeTag, fresh }: TokenJoinInpu
     cells.set(id, cellOf(available, key.value));
   }
   const notes: string[] = [];
-  if (homeTag === null) notes.push('No usable home tag. No token estimates match this home.');
+  if (homeTag === null) notes.push(boardWords.tokenNotes.noTag);
   if (invalidKey) notes.push('An item key does not match the meter label rule.');
   return { cells, notes };
 };

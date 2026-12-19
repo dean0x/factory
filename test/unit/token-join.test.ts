@@ -102,7 +102,7 @@ describe('joinTokens', () => {
     const workers = [worker, { id: 'two', itemId: 'B-2' }];
     const result = joinTokens({ workers, estimates: estimatesOf([row]), homeTag: null, fresh: true });
     expect(result.cells).toEqual(new Map([[worker.id, empty], ['two', empty]]));
-    expect(result.notes).toEqual(['No usable home tag. No token estimates match this home.']);
+    expect(result.notes).toEqual(['No usable folder tag. No token estimates match this factory folder.']);
   });
 
   it('gives no estimate for invalid keys with one note and keeps the valid match', () => {

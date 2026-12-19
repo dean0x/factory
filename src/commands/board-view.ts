@@ -9,6 +9,9 @@ import type { workerRowsOf } from './worker-list.js';
 type WorkerRow = ReturnType<typeof workerRowsOf>[number];
 type Column = keyof typeof boardWords.workerColumns;
 const columns = boardWords.workerColumns;
+const columnKeys = boardWords.workerColumnKeys;
+const columnOrder = Object.values(columnKeys);
+const columnDropOrder = [columnKeys.mark, columnKeys.pane, columnKeys.project, columnKeys.tokens];
 const text = (value: string): OutLine => ({ level: 'text', text: value });
 const divider = '─';
 const plain = createStyle({ color: false, unicode: false });
@@ -59,12 +62,11 @@ export const boardWorkersView = (rows: readonly WorkerRow[], tokens: TokenJoin, 
     id: columns.id.length, title: columns.title.length, state: columns.state.length, phase: columns.phase.length,
     tokens: columns.tokens.length, project: columns.project.length, pane: columns.pane.length, mark: columns.mark.length,
   };
-  const order: readonly Column[] = ['id', 'title', 'state', 'phase', 'tokens', 'project', 'pane', 'mark'];
-  for (const column of order) {
-    if (column !== 'title') widths[column] = Math.max(widths[column], ...cells.map((row) => displayLine(row[column]).length));
+  for (const column of columnOrder) {
+    if (column !== columnKeys.title) widths[column] = Math.max(widths[column], ...cells.map((row) => displayLine(row[column]).length));
   }
-  const shown = order.slice();
-  for (const drop of ['mark', 'pane', 'project', 'tokens'] as const) {
+  const shown = columnOrder.slice();
+  for (const drop of columnDropOrder) {
     if (wholeWidth(shown, widths) <= width) break;
     shown.splice(shown.indexOf(drop), 1);
   }
@@ -73,8 +75,8 @@ export const boardWorkersView = (rows: readonly WorkerRow[], tokens: TokenJoin, 
   const titleWidth = widths.title + Math.max(0, spare);
   return tableLines(shown.map((column) => columns[column]), cells.map((row) => shown.map((column) => {
     const value = displayLine(row[column]);
-    if (column === 'title') return crop(value, titleWidth);
-    return column === 'id' ? crop(value, idWidth) : value;
+    if (column === columnKeys.title) return crop(value, titleWidth);
+    return column === columnKeys.id ? crop(value, idWidth) : value;
   })));
 };
 

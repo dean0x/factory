@@ -944,8 +944,14 @@ export const boardWords = {
   lateSection: 'Section read timed out.',
   widthPattern: /^[0-9]+$/,
   headings: { requests: requestWords.requests, workers: 'Workers', items: 'Board', queue: 'Queue', machine: 'Machine', usage: 'Limits' },
-  requestsOpen: '── Requests open:',
+  requestsOpen: `── ${capitalize(requestWords.requests)} open:`,
   workerColumns: { id: 'ID', title: 'TITLE', state: 'STATE', phase: 'PHASE', tokens: 'TOKENS', project: 'PROJECT', pane: 'PANE', mark: 'MARK' },
+  /** Column keys in display order. */
+  workerColumnKeys: { id: 'id', title: 'title', state: 'state', phase: 'phase', tokens: 'tokens', project: 'project', pane: 'pane', mark: 'mark' },
+  tokenNotes: {
+    tooManyWorkers: 'Too many workers for token estimates.',
+    noTag: 'No usable folder tag. No token estimates match this factory folder.',
+  },
   fault: 'Cannot read this section',
   summary: `Show the ${commands.request}s, ${roles.worker}s, board, queue, machine and token usage of one ${roles.node}.`,
   widthDescription: `Text width: a whole number from 40 to ${maxDisplayWidth}.`,
@@ -958,6 +964,7 @@ export const usageNames = {
   args: ['status'],
   dataDirFlag: '--data-dir',
   schema: 'tokenmeter.v1',
+  limitsKey: 'limits',
   callTimeoutMs: 10_000,
   lineCap: 20,
   modelChars: 24,
@@ -2665,7 +2672,9 @@ export const defaultOwnerPrefix =
   `[From ${prefixPlaceholders.owner}, typed by ${prefixPlaceholders.node} ` +
   `at the ${roles.owner}'s explicit instruction, ${prefixPlaceholders.date}]`;
 
-export const capitalize = (word: string): string => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+export function capitalize(word: string): string {
+  return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+}
 
 export const usageOptionHints = {
   program: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +

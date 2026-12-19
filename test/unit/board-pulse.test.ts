@@ -120,7 +120,7 @@ describe('board layout and joined usage', () => {
     const result = await boardCommand(deps, ['board']);
     expect(workerRow(result.stdout)).toMatch(/unknown +0m +- +web/);
     expect(result.stdout).not.toContain('Queue: ');
-    expect(result.stderr).toBe('warning: No usable home tag. No token estimates match this home.\n');
+    expect(result.stderr).toBe('warning: No usable folder tag. No token estimates match this factory folder.\n');
     if (tag === null) expect(deps.files.has(homeTagFileOf(layout))).toBe(false);
   });
 

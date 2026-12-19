@@ -15,7 +15,8 @@ If a marker is absent, the widget shows a fault. If the process fails, the widge
 - Use Node 22 or newer for tokenmeter.
 - Set your own collect schedule. See [Keep the numbers fresh](https://github.com/dean0x/tokenmeter#keep-the-numbers-fresh).
 
-Factory reads the last result with `tokenmeter status`. Neither the board nor the mod runs `tokenmeter collect` or sends tasks to the meter.
+Factory reads the last result with `tokenmeter status`. Factory never runs `tokenmeter collect`.
+Neither the board nor the mod sends tasks to the meter.
 
 ## Task estimates and source queue
 
@@ -35,7 +36,7 @@ The desktop app's PATH can differ from your shell's PATH. Absolute program paths
 
 | Option | Value |
 | --- | --- |
-| `command` | Absolute path from `command -v factory`. |
+| `command` | Absolute path from `command -v factory`, for example `/Users/example/bin/factory`. |
 | `tokenmeter` | Absolute path from `command -v tokenmeter`. |
 | `usageDataDir` | Absolute path of your custom tokenmeter data folder. Leave empty for the default folder. |
 | `home` | Factory folder. Leave empty to let factory find it from the session folder. |

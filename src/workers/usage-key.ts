@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Deps } from '../core/deps.js';
 import { err, ok, type Result } from '../core/result.js';
-import { program, usageNames } from '../names.js';
+import { files, program, usageNames } from '../names.js';
 import { homeTagFileOf, layoutOf } from '../state/layout.js';
 import { readCheckedFile } from './registry.js';
 
@@ -32,7 +32,7 @@ export const readHomeTag = async (deps: Deps, home: string): Promise<HomeTag | n
   const found = await readCheckedFile(deps, [
     { path: layout.stateDir, what: 'the state folder' },
     { path: layout.runtimeDir, what: 'the run-time folder' },
-  ], { path: homeTagFileOf(layout), what: 'the home tag file' }, tagLength + 1);
+  ], { path: homeTagFileOf(layout), what: `the ${files.homeTag} file` }, tagLength + 1);
   if (!found.ok || found.value.state !== 'text') return null;
   const { text } = found.value;
   const tag = parseHomeTag(text.endsWith('\n') ? text.slice(0, -1) : text);
