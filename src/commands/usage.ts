@@ -4,7 +4,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { maxDisplayWidth, schemaIds, usageNames as names } from '../names.js';
 import {
-  readUsage, usageHistoryOf, type UsageCall, type UsageHighlightHistory,
+  readUsage, usageHistoryOf, type UsageCall, type UsageForecast, type UsageHighlightHistory,
   type UsageProviderId, type UsageQuota, type UsageRead, type UsageWindow,
 } from '../workers/usage.js';
 
@@ -17,6 +17,9 @@ const windowFactsOf = (window: UsageWindow) => ({
   modelsOther: window.models_other.count, skippedModels: window.skippedModels, skippedProviders: window.skippedProviders,
 });
 const quotaFactsOf = (quota: UsageQuota) => quota === null ? null : { pct: quota.pct, at: quota.at, resetsAt: quota.resets_at };
+const forecastFactsOf = (row: UsageForecast) => row === null ? null : {
+  burnPctPerHour: row.burn_pct_per_h, runsOutAt: row.runs_out_at, at: row.at,
+};
 const cacheFactOf = (window: UsageWindow, id: UsageProviderId) => {
   const row = window.providers.find((provider) => provider.id === id);
   return row === undefined || row.in + row.out === 0 ? null : { hitRate: row.cache_hit_rate };
@@ -40,8 +43,10 @@ const usageViewOf = (read: UsageRead) => {
     facts: {
       state: read.state, reason: read.rollingError,
       collect: { at: collect.at, state: collect.state, progressPct: collect.progress_pct },
-      limits: rows?.flatMap((row) => row.has_limit
-        ? [{ id: row.id, fiveHour: quotaFactsOf(row.five_hour), sevenDay: quotaFactsOf(row.seven_day) }] : []) ?? null,
+      limits: rows?.flatMap((row) => row.has_limit ? [{
+        id: row.id, fiveHour: quotaFactsOf(row.five_hour), sevenDay: quotaFactsOf(row.seven_day),
+        forecast: { fiveHour: forecastFactsOf(row.forecast.five_hour), sevenDay: forecastFactsOf(row.forecast.seven_day) },
+      }] : []) ?? null,
       noLimit: rows?.flatMap((row) => row.has_limit ? [] : [row.id]) ?? null,
       skippedProviders: limits?.skippedProviders ?? null,
       d7: rolling === null ? null : windowFactsOf(rolling.d7),
@@ -68,7 +73,7 @@ const barChars = 10;
 const unknown = '?';
 const tokenUnits = [[1e3, 'k'], [1e6, 'M'], [1e9, 'B']] as const;
 
-const formatNumber = (value: number | null, kind: 'tokens' | 'percent'): string => {
+export const formatNumber = (value: number | null, kind: 'tokens' | 'percent'): string => {
   if (value === null || !Number.isFinite(value) || value < 0) return unknown;
   if (kind === 'percent') return value > 0 && value < 0.5 ? '<1%' : `${Math.round(value)}%`;
   if (Math.round(value) < 1000) return String(Math.round(value));
@@ -102,9 +107,7 @@ const collectLines = (collect: NonNullable<UsageFacts['collect']>, width: number
     : header;
 };
 
-const resetText = (at: number, now: number): string => {
-  if (!Number.isFinite(now) || at <= now) return 'reset';
-  const minutes = Math.ceil((at - now) / minuteMs);
+export const durationText = (minutes: number): string => {
   const hours = Math.floor(minutes / hourMinutes);
   const days = Math.floor(hours / dayHours);
   if (days > 0) return hours % dayHours === 0 ? `${days}d` : `${days}d${hours % dayHours}h`;
@@ -112,7 +115,18 @@ const resetText = (at: number, now: number): string => {
   return `${minutes}m`;
 };
 
-const barOf = (pct: number): string => {
+export const resetText = (at: number, now: number): string =>
+  !Number.isFinite(now) || at <= now ? 'reset' : durationText(Math.ceil((at - now) / minuteMs));
+
+export const burnText = (forecast: ReturnType<typeof forecastFactsOf>, now: number): string => {
+  if (forecast === null) return `burn ${unknown}`;
+  const rate = formatNumber(Math.max(0, forecast.burnPctPerHour), 'percent');
+  if (forecast.runsOutAt === null || !Number.isFinite(now)) return `burn ${rate}/h`;
+  const minutes = Math.max(0, Math.ceil((forecast.runsOutAt - now) / minuteMs));
+  return `burn ${rate}/h, ${durationText(minutes)} left`;
+};
+
+export const barOf = (pct: number): string => {
   const safe = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
   const fill = Math.round(safe * barChars / 100);
   return `[${'#'.repeat(fill)}${'.'.repeat(barChars - fill)}]`;
@@ -139,11 +153,21 @@ const noLimitLines = (ids: readonly UsageProviderId[], width: number): readonly 
 
 const limitLines = ({ limits, noLimit }: UsageFacts, width: number, now: number): readonly string[] => {
   if (limits === null) return ['limits ?'];
-  const lines = limits.flatMap(({ id, fiveHour, sevenDay }) => {
-    const five = `${displayLine(names.providerLabels[id])} 5h ${quotaText(fiveHour, now)}`;
+  const lines = limits.flatMap(({ id, fiveHour, sevenDay, forecast }) => {
+    const label = displayLine(names.providerLabels[id]);
+    const five = fiveHour === null ? null : `${label} 5h ${quotaText(fiveHour, now)}`;
     const bar = sevenDay === null ? '' : `${displayLine(barOf(sevenDay.pct))} `;
     const seven = `7d ${bar}${quotaText(sevenDay, now)}`;
-    return width < names.oneLineWidth ? [five, `  ${seven}`] : [`${five} | ${seven}`];
+    const burn = burnText(forecast.sevenDay, now);
+    const weekly = `${five === null ? `${label} ` : '  '}${seven}`;
+    const weeklyWithBurn = `${weekly} ${burn}`;
+    if (five === null) return weeklyWithBurn.length <= width ? [weeklyWithBurn] : [weekly, `  ${burn}`];
+    const wide = `${five} | ${seven} ${burn}`;
+    if (width >= names.oneLineWidth && wide.length <= width) return [wide];
+    if (weeklyWithBurn.length <= width) return [five, weeklyWithBurn];
+    const fiveWithBurn = `${five} ${burn}`;
+    // Keep both quota lines whole when the burn does not fit.
+    return [fiveWithBurn.length <= width ? fiveWithBurn : five, weekly];
   });
   return [...lines, ...noLimitLines(noLimit ?? [], width)];
 };

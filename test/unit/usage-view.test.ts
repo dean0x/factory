@@ -74,9 +74,9 @@ describe('highlight history', () => {
     expect(linesOf(historyAnswer(longSample), 40)).toEqual([
       'counted 12:00 UTC',
       'Claude 5h 25% 1h',
-      '  7d [####......] 42% 1h',
+      '  7d [####......] 42% 1h burn ?',
       'Codex 5h 25% 1h',
-      '  7d [########..] 81% 1h',
+      '  7d [########..] 81% 1h burn ?',
       'no limit data: Cursor, Kimi',
       '7d in 11.6M        |  7d out 101.7k',
       '7.3M ░░░┃░░ 11.4M     93.1k ░┃░░ 109.8k',
@@ -101,8 +101,8 @@ describe('highlight history', () => {
     expect(lines.filter((line) => line.startsWith('model-'))).toHaveLength(9);
     expect(lines.join('\n')).toMatchInlineSnapshot(`
       "counted 12:00 UTC
-      Claude 5h 25% 1h | 7d [####......] 42% 1h
-      Codex 5h 25% 1h | 7d [########..] 81% 1h
+      Claude 5h 25% 1h | 7d [####......] 42% 1h burn ?
+      Codex 5h 25% 1h | 7d [########..] 81% 1h burn ?
       no limit data: Cursor, Kimi
       7d in 11.6M            |  7d out 101.7k          |  30d in 47M             |  30d out 424.1k
       7.3M ░░░░░┃░░░░ 11.4M     93.1k ░░░┃░░░░ 109.8k     36.3M ░░░┃░░░░░ 52.6M     434k ░░░░░┃░░░ 445.7k
@@ -278,8 +278,8 @@ describe('the usage panel', () => {
   it.each([100, 120])('shows the full-width panel at width %s', (width) => {
     expect(linesOf(answerOf(), width, stale)).toEqual([
       'counted 12:00 UTC · data 16 min old',
-      'Claude 5h 25% 44m | 7d [####......] 42% 44m',
-      'Codex 5h 25% 44m | 7d [########..] 81% 44m',
+      'Claude 5h 25% 44m | 7d [####......] 42% 44m burn ?',
+      'Codex 5h 25% 44m | 7d [########..] 81% 44m burn ?',
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k',
       '?             ?             ?              ?',
@@ -293,9 +293,9 @@ describe('the usage panel', () => {
       'counted 12:00 UTC',
       'data 16 min old',
       'Claude 5h 25% 44m',
-      '  7d [####......] 42% 44m',
+      '  7d [####......] 42% 44m burn ?',
       'Codex 5h 25% 44m',
-      '  7d [########..] 81% 44m',
+      '  7d [########..] 81% 44m burn ?',
       'no limit data: Cursor, Kimi',
       '7d in 24k  |  7d out 6k',
       '?             ?',
@@ -342,7 +342,7 @@ describe('the usage panel', () => {
 
   it('keeps the limits when rolling totals have a store fault', () => {
     const read = answerOf({ rolling: null, rolling_error: 'store_corrupt' });
-    expect(linesOf(read)).toContain('Claude 5h 25% 1h | 7d [####......] 42% 1h');
+    expect(linesOf(read)).toContain('Claude 5h 25% 1h | 7d [####......] 42% 1h burn ?');
     expect(linesOf(read)).toContain('7d in ?  |  7d out ?  |  30d in ?  |  30d out ?');
     expect(linesOf(read)).toContain('Claude cache 7d: ?');
     expect(usageFactsOf(read)).toMatchObject({ state: 'ok', reason: 'store_corrupt', d7: null, d30: null, cache: null });
@@ -358,7 +358,7 @@ describe('the usage panel', () => {
     const limits = data.limits.map((row) => row.id !== 'claude' ? row : {
       ...row, five_hour: null, seven_day: { ...row.seven_day, resets_at: data.collect.at },
     });
-    expect(linesOf(answerOf({ limits }))).toContain('Claude 5h ? | 7d [####......] 42% reset');
+    expect(linesOf(answerOf({ limits }))).toContain('Claude 7d [####......] 42% reset burn ?');
   });
 
   it('joins by full id, cuts long ids, and keeps each unknown model apart', () => {

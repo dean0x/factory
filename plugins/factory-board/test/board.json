@@ -125,6 +125,10 @@
           "pct": 42,
           "at": 1767355200000,
           "resetsAt": 1767358800000
+        },
+        "forecast": {
+          "fiveHour": null,
+          "sevenDay": null
         }
       },
       {
@@ -138,6 +142,10 @@
           "pct": 81,
           "at": 1767355200000,
           "resetsAt": 1767358800000
+        },
+        "forecast": {
+          "fiveHour": null,
+          "sevenDay": null
         }
       }
     ],

@@ -28,8 +28,8 @@ Machine
 
 Usage
 counted 12:00 UTC · data 2103304 min old
-Claude 5h 25% reset | 7d [####......] 42% reset
-Codex 5h 25% reset | 7d [########..] 81% reset
+Claude 5h 25% reset | 7d [####......] 42% reset burn ?
+Codex 5h 25% reset | 7d [########..] 81% reset burn ?
 no limit data: Cursor, Kimi
 7d in 24k  |  7d out 6k  |  30d in 48k  |  30d out 12k
 ?             ?             ?              ?

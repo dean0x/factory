@@ -11,7 +11,7 @@ import { BOARD_HOME, BOARD_TIME, boardCommand, boardFixture } from '../helpers/b
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { createFakeDeps, missingProgram, withFsWatch, type RunHandler } from '../helpers/fake-deps.js';
 import { captureSink } from '../helpers/sink.js';
-import { tokenmeterAnswer, tokenmeterError, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
+import { currentTokenmeterRun, tokenmeterAnswer, tokenmeterError, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
 
 const boardPath = join(layoutOf(BOARD_HOME).stateDir, files.board);
 const meterProgram = '/Users/example/Local Tools/tokenmeter';
@@ -23,12 +23,13 @@ const expectWindow = (window: typeof rolling.d7) => ({
   complete: true, in: window.total.in, out: window.total.out, models: window.models, modelsOther: 3,
   skippedModels: 0, skippedProviders: 0,
 });
+const unknownForecast = { fiveHour: null, sevenDay: null };
 const usage = {
   state: 'ok', reason: null,
   collect: { at: collect.at, state: 'ok', progressPct: 100 },
   limits: [
-    { id: 'claude', fiveHour: quota, sevenDay: { ...quota, pct: 42 } },
-    { id: 'codex', fiveHour: quota, sevenDay: { ...quota, pct: 81 } },
+    { id: 'claude', fiveHour: quota, sevenDay: { ...quota, pct: 42 }, forecast: unknownForecast },
+    { id: 'codex', fiveHour: quota, sevenDay: { ...quota, pct: 81 }, forecast: unknownForecast },
   ],
   noLimit: ['cursor', 'kimi'], skippedProviders: 0,
   d7: expectWindow(rolling.d7), d30: expectWindow(rolling.d30),
@@ -93,6 +94,17 @@ describe('board', () => {
     expect((await boardCommand(deps, ['board', '--json'])).json).toHaveProperty('usage', usage);
   });
 
+  it('keeps board usage and the standalone document equal with a current answer', async () => {
+    const deps = await boardFixture({ run: () => ok(currentTokenmeterRun()) });
+    const result = await boardCommand(deps, ['board', '--json']);
+    const sink = captureSink();
+    expect(await runCli(['status', '--usage', '--json'], deps, sink)).toBe(0);
+    const { schema: _, ...facts } = JSON.parse(sink.out.join(''));
+    expect(result.json).toEqual({ ...expected, usage: facts });
+    expect(result).toMatchObject({ code: 0, stderr: '' });
+    expect(deps.calls.filter(({ command }) => command === 'tokenmeter').map(({ args }) => args)).toEqual([['status'], ['status']]);
+  });
+
   it.each([
     ['not_installed', () => missingProgram('tokenmeter')],
     ['not_collected', () => ok(tokenmeterRun(() => tokenmeterError, 1))],
@@ -131,7 +143,7 @@ describe('board', () => {
     } }))) });
     const text = await boardCommand(deps, ['board', '--width', '40']);
     expect(text).toMatchObject({ code: 0, stderr: '' });
-    expect(text.stdout.split('\n\nUsage\n')[1]).toEqual(expect.stringContaining('Claude 5h 25% reset\n  7d [##########] 1000000% reset\n'));
+    expect(text.stdout.split('\n\nUsage\n')[1]).toEqual(expect.stringContaining('Claude 5h 25% reset\n  7d [##########] 1000000% reset burn ?\n'));
     expect(text.stdout.split('\n').every((line) => line.length <= 40)).toBe(true);
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result.json).toEqual({ ...expected, usage: { ...usage, limits: [

@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { exitCodeFor, failure } from '../../src/cli/errors.js';
 import { GROUP_OUTPUT_TOO_LARGE, GROUP_STOP_SIGNAL } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
-import { parseUsageAnswer, readUsage, usageCallOf } from '../../src/workers/usage.js';
+import { parseUsageAnswer, readUsage, usageCallOf, usageIsFresh, type UsageSourceQueueRow } from '../../src/workers/usage.js';
 import { createFakeDeps, type RunHandler } from '../helpers/fake-deps.js';
-import { tokenmeterAnswer, tokenmeterError, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
+import {
+  currentTokenmeterAnswer, currentTokenmeterRun, forecastRow, sourceQueueRow, tokenmeterAnswer, tokenmeterError, tokenmeterRun,
+} from '../helpers/tokenmeter-fake.js';
 
 const { data } = tokenmeterAnswer;
 const { d7 } = data.rolling;
@@ -53,6 +55,7 @@ describe('the tokenmeter answer', () => {
   it('keeps only the checked values from the status answer', () => {
     expect(parseUsageAnswer(tokenmeterRun())).toEqual({
       state: 'ok', collect: data.collect, rollingError: null, periods: null,
+      estimates: { rawKeyCount: 0, byKey: new Map() }, sourceQueue: null,
       rollingEnds: { d7: { end: d7.end }, d30: { end: data.rolling.d30.end } },
       rolling: {
         d7: {
@@ -73,6 +76,7 @@ describe('the tokenmeter answer', () => {
             id: row.id, has_limit: true,
             five_hour: { pct: row.five_hour?.pct, at: row.five_hour?.at, resets_at: row.five_hour?.resets_at },
             seven_day: { pct: row.seven_day?.pct, at: row.seven_day?.at, resets_at: row.seven_day?.resets_at },
+            forecast: { five_hour: null, seven_day: null },
           };
         }),
         skippedProviders: 0,
@@ -194,10 +198,168 @@ describe('the tokenmeter answer', () => {
   it.each([
     ['more than 7 limits', patchData({ limits: [...data.limits, ...['gemini', 'together', 'proxy_other', 'extra'].map((id) => ({ id, has_limit: false }))] })],
     ['a duplicate limit', patchLimit({ id: 'codex' })],
-    ['percent over the bound', patchLimit({ five_hour: { ...data.limits[0]?.five_hour, pct: 1e6 + 1 } })],
-    ['an unsafe reset time', patchLimit({ five_hour: { ...data.limits[0]?.five_hour, resets_at: Number.MAX_SAFE_INTEGER + 1 } })],
+    ['a duplicate id on an unsupported row', patchData({ limits: [...data.limits, { id: 'claude', has_limit: true, windows: [] }] })],
+    ['a duplicate unknown id', patchData({ limits: [...data.limits, { id: 'future' }, { id: 'future' }] })],
   ])('keeps rolling but no limits with %s', (_name, run) => {
     expect(parseUsageAnswer(run)).toMatchObject({ state: 'ok', rolling: { d7: { total: { in: 24_000, out: 6_000 } } }, limits: null });
+  });
+  it.each([
+    ['percent over the bound', { five_hour: { ...data.limits[0]?.five_hour, pct: 1e6 + 1 } }],
+    ['an unsafe reset time', { five_hour: { ...data.limits[0]?.five_hour, resets_at: Number.MAX_SAFE_INTEGER + 1 } }],
+  ])('keeps the other limits when one row has %s', (_name, patch) => {
+    expect(parseUsageAnswer(patchLimit(patch))).toMatchObject({
+      state: 'ok', limits: { rows: [{ id: 'codex' }, { id: 'cursor' }, { id: 'kimi' }] },
+    });
+  });
+});
+
+const current = currentTokenmeterAnswer.data;
+const [similar, wide, none] = current.estimates;
+const patchCurrent = (patch: Record<string, unknown>) => currentTokenmeterRun((answer) => ({
+  ...answer, data: { ...answer.data, ...patch },
+}));
+
+const checkedForecast = { burn_pct_per_h: forecastRow.burn_pct_per_h, runs_out_at: forecastRow.runs_out_at, at: forecastRow.at };
+
+describe('the current meter answer', () => {
+  it('skips a windows-only row and keeps the checked forecast for each legacy window', () => {
+    const read = parseUsageAnswer(currentTokenmeterRun());
+    expect(read).toMatchObject({ state: 'ok', limits: { rows: [
+      { id: 'claude', forecast: { five_hour: null, seven_day: checkedForecast } },
+      { id: 'codex', forecast: { five_hour: checkedForecast, seven_day: checkedForecast } },
+      { id: 'kimi', has_limit: false },
+    ] } });
+    if (read.state === 'ok' && read.limits?.rows[0]?.has_limit) {
+      expect(read.limits.rows[0].forecast.seven_day).toEqual(checkedForecast);
+    }
+  });
+
+  it.each([
+    ['burn over the bound', { burn_pct_per_h: 1e6 + 1 }],
+    ['non-finite burn', { burn_pct_per_h: 1e6 + 2 }],
+    ['unsafe forecast time', { at: Number.MAX_SAFE_INTEGER + 1 }],
+    ['negative run-out time', { runs_out_at: -1 }],
+  ])('keeps a valid forecast next to a forecast with %s', (_name, patch) => {
+    const limits = current.limits.map((row) => row.id === 'claude' ? {
+      ...row, forecast: { five_hour: { ...forecastRow, ...patch }, seven_day: forecastRow },
+    } : row);
+    const run = patchCurrent({ limits });
+    const read = parseUsageAnswer({ ...run, stdout: run.stdout.replace('1000002', '1e999') });
+    expect(read).toMatchObject({ state: 'ok', limits: { rows: [
+      { id: 'claude', forecast: { five_hour: null, seven_day: checkedForecast } },
+      { id: 'codex', forecast: { five_hour: checkedForecast } },
+      { id: 'kimi' },
+    ] } });
+  });
+
+  it('keeps a negative burn and null forecast times as facts', () => {
+    const seven_day = { ...forecastRow, burn_pct_per_h: -2, at: null, runs_out_at: null };
+    const limits = current.limits.map((row) => row.id === 'claude' ? { ...row, forecast: { five_hour: null, seven_day } } : row);
+    expect(parseUsageAnswer(patchCurrent({ limits }))).toMatchObject({ state: 'ok', limits: { rows: [
+      { id: 'claude', forecast: { seven_day: { burn_pct_per_h: -2, at: null, runs_out_at: null } } },
+      { id: 'codex' }, { id: 'kimi' },
+    ] } });
+  });
+
+  it('keeps only checked estimate facts for all three bases and uses exact keys', () => {
+    const read = parseUsageAnswer(currentTokenmeterRun());
+    expect(read.state).toBe('ok');
+    if (read.state !== 'ok') return;
+    expect(read.estimates).toEqual({ rawKeyCount: 3, byKey: new Map([
+      [similar.key, { status: 'valid', estimate: { key: similar.key, subscription: 'claude', basis: 'similar', low_pct: 3, high_pct: 6 } }],
+      [wide.key, { status: 'valid', estimate: { key: wide.key, subscription: 'codex', basis: 'wide', low_pct: 3, high_pct: null } }],
+      [none.key, { status: 'valid', estimate: { key: none.key, subscription: 'claude', basis: 'none' } }],
+    ]) });
+    expect(read.estimates?.byKey.has('B-1')).toBe(false);
+    expect(read.estimates?.byKey.has('constructor')).toBe(false);
+  });
+
+  it.each([
+    ['an unknown subscription', { subscription: 'constructor' }],
+    ['a reversed range', { low_pct: 7 }],
+    ['an oversized percent', { high_pct: 1e6 + 1 }],
+    ['an unknown basis', { basis: 'other' }],
+  ])('marks a keyed row with %s invalid and keeps the other rows', (_name, patch) => {
+    const read = parseUsageAnswer(patchCurrent({ estimates: [{ ...similar, ...patch }, wide, none] }));
+    expect(read).toMatchObject({ state: 'ok', sourceQueue: expect.any(Map), limits: expect.any(Object) });
+    if (read.state !== 'ok') return;
+    expect(read.estimates?.rawKeyCount).toBe(3);
+    expect(read.estimates?.byKey.get(similar.key)).toEqual({ status: 'invalid' });
+    expect(read.estimates?.byKey.get(wide.key)?.status).toBe('valid');
+  });
+
+  it('marks a key duplicate even when one of its rows is malformed', () => {
+    const read = parseUsageAnswer(patchCurrent({ estimates: [{ key: similar.key }, wide, similar] }));
+    expect(read.state).toBe('ok');
+    if (read.state !== 'ok') return;
+    expect(read.estimates?.rawKeyCount).toBe(3);
+    expect(read.estimates?.byKey.get(similar.key)).toEqual({ status: 'duplicate' });
+  });
+
+  it('counts string keys before it checks their form and never retains an invalid key', () => {
+    const read = parseUsageAnswer(patchCurrent({ estimates: [{ ...similar, key: 'item\n' }, wide, null] }));
+    expect(read.state).toBe('ok');
+    if (read.state !== 'ok') return;
+    expect(read.estimates?.rawKeyCount).toBe(2);
+    expect([...read.estimates?.byKey.keys() ?? []]).toEqual([wide.key]);
+  });
+
+  it.each([500, 501])('applies the whole-list cap to %s estimate rows', (length) => {
+    const estimates = Array.from({ length }, (_, i) => ({ ...similar, key: `item-${i}` }));
+    const read = parseUsageAnswer(patchCurrent({ estimates }));
+    expect(read).toMatchObject({ state: 'ok', sourceQueue: expect.any(Map), limits: expect.any(Object) });
+    if (read.state !== 'ok') return;
+    expect(read.estimates?.rawKeyCount ?? null).toBe(length === 500 ? 500 : null);
+  });
+
+  const { source, ...queue } = sourceQueueRow;
+  const nullQueue = {
+    count: 2, expected_pct: null, low_pct: null, high_pct: null,
+    likely_low_pct: null, likely_high_pct: null, spent_pct: null,
+  };
+  it('keeps null totals in a source row and never uses the all-client queue', () => {
+    const read = parseUsageAnswer(patchCurrent({ queue_by_source: [sourceQueueRow, { ...nullQueue, source: 'other' }] }));
+    expect(read.state).toBe('ok');
+    if (read.state === 'ok') expect(read.sourceQueue).toEqual(new Map<string, UsageSourceQueueRow>([
+      [source, queue], ['other', nullQueue],
+    ]));
+  });
+
+  it('keeps the valid source rows and range when another row or range is malformed', () => {
+    const read = parseUsageAnswer(patchCurrent({ queue_by_source: [
+      { ...sourceQueueRow, source: 'bad', count: -1 },
+      { ...sourceQueueRow, likely_high_pct: 1 },
+      { ...sourceQueueRow, source: 'other', high_pct: 'unknown' },
+    ] }));
+    expect(read.state).toBe('ok');
+    if (read.state === 'ok') expect(read.sourceQueue).toEqual(new Map([
+      [source, { ...queue, likely_low_pct: null, likely_high_pct: null }],
+      ['other', { ...queue, low_pct: null, high_pct: null }],
+    ]));
+  });
+
+  it('drops a duplicate source even when one row has a bad count', () => {
+    const read = parseUsageAnswer(patchCurrent({ queue_by_source: [sourceQueueRow, { ...sourceQueueRow, count: -1 }] }));
+    expect(read).toMatchObject({ state: 'ok', sourceQueue: new Map() });
+  });
+
+  it.each([{}, null, Array.from({ length: 501 }, () => sourceQueueRow)])('keeps the other parts with an invalid source list', (queue_by_source) => {
+    expect(parseUsageAnswer(patchCurrent({ queue_by_source }))).toMatchObject({
+      state: 'ok', sourceQueue: null, estimates: { rawKeyCount: 3 }, limits: expect.any(Object),
+    });
+  });
+
+  it.each([
+    ['ok', 0, true], ['ok', 15 * 60_000, true], ['ok', 15 * 60_000 + 1, false],
+    ['ok', -1, false], ['ok', NaN, false], ['never', 0, false], ['stopped', 0, false],
+  ] as const)('checks freshness for %s at age %s ms', (state, age, fresh) => {
+    const read = parseUsageAnswer(patchCurrent({ collect: { ...current.collect, state } }));
+    expect(usageIsFresh(read, new Date(current.collect.at + age))).toBe(fresh);
+  });
+
+  it('does not treat a usage fault as fresh', () => {
+    const read = parseUsageAnswer(tokenmeterRun(() => tokenmeterError, 1));
+    expect(usageIsFresh(read, new Date(current.collect.at))).toBe(false);
   });
 });
 
