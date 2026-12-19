@@ -315,6 +315,8 @@ export const files = {
   watchRun: 'worker-watch-run',
   /** The run record of `refresh`, in the run-time folder. */
   refreshRun: 'refresh-run.json',
+  /** The tag for this home's meter keys, in the local run-time folder. */
+  homeTag: 'home-tag',
   /** The id of this machine, in the run-time folder: made once, and never shared. */
   machineId: 'machine-id',
   /** The exit code of the home trust step, in the run-time folder. */

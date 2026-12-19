@@ -7,6 +7,7 @@ import { absoluteEnv } from '../core/private-file.js';
 import { ok } from '../core/result.js';
 import { env, usageNames as names, usageOptionHints } from '../names.js';
 import { parseJsonText } from '../state/load.js';
+import { meterLabelSchema } from './usage-key.js';
 
 export interface UsageCall {
   readonly program: string;
@@ -139,7 +140,6 @@ const limits = boundedList(z.unknown(), names.maxProviders).transform((raw) => {
 });
 
 const openItemRows = boundedList(z.unknown(), names.maxOpenItems);
-const label = z.string().refine((value) => wholeMatch(names.meterLabel, value));
 const estimateKey = z.object({ key: z.string() });
 const estimateBase = z.object({
   subscription: z.custom<UsageProviderId>((value) => typeof value === 'string' && providerId(value)),
@@ -173,7 +173,7 @@ const readEstimates = (value: unknown): UsageEstimates | null => {
   }
   const byKey = new Map<string, UsageEstimateEntry>();
   for (const [key, raw] of rawByKey) {
-    if (!label.safeParse(key).success) continue;
+    if (!meterLabelSchema.safeParse(key).success) continue;
     if (raw.count > 1) {
       byKey.set(key, { status: 'duplicate' });
       continue;
@@ -184,7 +184,7 @@ const readEstimates = (value: unknown): UsageEstimates | null => {
   return { rawKeyCount, byKey };
 };
 
-const sourceKey = z.object({ source: label });
+const sourceKey = z.object({ source: meterLabelSchema });
 const nullablePct = pct.nullable().catch(null);
 const checkedRange = (low: number | null, high: number | null): readonly [number | null, number | null] =>
   low !== null && high !== null && low <= high ? [low, high] : [null, null];

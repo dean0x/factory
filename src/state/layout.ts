@@ -118,6 +118,9 @@ export const layoutOf = (home: string): Layout => {
   };
 };
 
+/** The tag for this home's meter keys. The state repo never holds it. */
+export const homeTagFileOf = (layout: Pick<Layout, 'runtimeDir'>): string => join(layout.runtimeDir, files.homeTag);
+
 /** The paths of one worker below the workers folder. */
 export interface WorkerPaths {
   /** The folder of the worker. */
