@@ -140,7 +140,7 @@ describe('board', () => {
         ? { ...limit, seven_day: { ...limit.seven_day, pct: 1e6 } } : limit),
     } }))) });
     const text = await boardCommand(deps, ['board', '--width', '40']);
-    expect(text.code).toBe(0);
+    expect(text).toMatchObject({ code: 0, stderr: 'warning: No usable folder tag. No token estimates match this factory folder.\n' });
     expect(text.stdout).toMatch(/│ Claude 7d \[##########\] 1000000% +│\n│   reset +│\n│   burn \? \| 5h 25% reset/);
     expect(text.stdout.split('\n').every((line) => line.length <= 40)).toBe(true);
     const result = await boardCommand(deps, ['board', '--json']);

@@ -1,6 +1,6 @@
 import type { TokenCell, TokenJoin } from '../board/token-join.js';
 import { createStyle, displayLine, tableLines, type OutLine } from '../cli/output.js';
-import { boardWords, roles, usageNames, workerListWords } from '../names.js';
+import { boardWords, itemWords, roles, usageNames, workerListWords } from '../names.js';
 import { sourceOf, type HomeTag } from '../workers/usage-key.js';
 import type { UsageSourceQueue } from '../workers/usage.js';
 import { durationText, formatNumber } from './usage.js';
@@ -88,7 +88,7 @@ export const boardQueueLines = (queue: UsageSourceQueue | null, homeTag: HomeTag
   if (row === undefined || row.count === 0) return [];
   const { likely_low_pct: low, likely_high_pct: high } = row;
   const range = low === null || high === null ? '?' : `${formatNumber(low, 'percent').slice(0, -1)}-${formatNumber(high, 'percent')}`;
-  const label = `Queue: ${row.count} items, likely`;
+  const label = `Queue: ${row.count} ${row.count === 1 ? itemWords.item : itemWords.items}, likely`;
   const tail = `${range} of 7d`;
   const line = `${label} ${tail}`;
   return line.length <= width ? [text(line)] : [text(label), text(`  ${tail}`)];

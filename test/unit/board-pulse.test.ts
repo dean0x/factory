@@ -106,6 +106,12 @@ describe('board layout and joined usage', () => {
     expect(workerRow(result.stdout)).toMatch(/unknown +0m +6%/);
   });
 
+  it('uses the singular queue label for one item', async () => {
+    const deps = await withMeter((data) => ({ ...data, queue_by_source: [{ ...sourceQueueRow, count: 1 }] }));
+    const result = await boardCommand(deps, ['board']);
+    expect(result.stdout.split('\n')).toContain('Queue: 1 item, likely 9-17% of 7d');
+  });
+
   it('shows the count even when the likely range is null', async () => {
     const deps = await withMeter((data) => ({ ...data, queue_by_source: [
       { ...sourceQueueRow, source: 'factory-11223344' }, { ...sourceQueueRow, likely_low_pct: null, likely_high_pct: null },
@@ -133,13 +139,13 @@ describe('board layout and joined usage', () => {
     expect([...deps.files]).toEqual(before);
   });
 
-  const malformed: readonly (readonly [string, ChangeMeter, RegExp, string | null, RegExp])[] = [
+  const malformed: readonly (readonly [string, ChangeMeter, RegExp, string | null, RegExp | null])[] = [
     ['estimate', withEstimate({ low_pct: -1 }), /0m +\? +web/, queueLine, /Claude.*burn 2%/],
     ['source row', (data) => ({ ...data, queue_by_source: [{ ...sourceQueueRow, count: -1 }] }), /0m +6% +web/, null, /Claude.*burn 2%/],
     ['forecast', (data) => ({ ...data, limits: data.limits.map((row) => row.id === 'claude' && 'forecast' in row
       ? { ...row, forecast: { ...row.forecast, seven_day: { ...row.forecast?.seven_day, burn_pct_per_h: 1e7 } } } : row) }), /0m +6% +web/, queueLine, /Claude.*burn \?/],
     ['limit row', (data) => ({ ...data, limits: data.limits.map((row) => row.id === 'claude'
-      ? { ...row, seven_day: 'bad quota' } : row) }), /0m +6% +web/, queueLine, /skipped|no limit data/],
+      ? { ...row, seven_day: 'bad quota' } : row) }), /0m +6% +web/, queueLine, null],
     ['too many estimates', (data) => ({ ...data, estimates: [data.estimates[0], ...Array.from({ length: 500 }, (_, index) => ({ ...data.estimates[0], key: `task-${index}` }))] }), /0m +\? +web/, queueLine, /Claude.*burn 2%/],
   ];
   it.each(malformed)('isolates a malformed %s', async (kind, change, token, queue, limit) => {
@@ -151,11 +157,15 @@ describe('board layout and joined usage', () => {
     expect(workerRow(result.stdout)).toMatch(token);
     expect(result.stdout.includes(queue ?? 'Queue: ')).toBe(queue !== null);
     const limits = boxOf(result.stdout, limitsMarker).join('\n');
-    expect(limits).toMatch(limit);
+    if (limit !== null) expect(limits).toMatch(limit);
     expect(limits).toMatch(/Codex.*burn 2%/);
-    if (kind === 'limit row') expect(limits).not.toContain('Claude 7d');
     expect(result.stdout.split('┌─ Requests ').at(-1)).toBe(valid.stdout.split('┌─ Requests ').at(-1));
-    expect((await boardCommand(deps, ['board', '--json'])).json).toHaveProperty('faults', []);
+    const { json } = await boardCommand(deps, ['board', '--json']);
+    expect(json).toHaveProperty('faults', []);
+    if (kind === 'limit row') {
+      expect(limits).not.toContain('Claude 7d');
+      expect(json).toHaveProperty('usage.limits', [expect.objectContaining({ id: 'codex' })]);
+    }
   });
 
   it.each([['never', now], ['stopped', now], ['ok', now - 15 * minute - 1]])('shows unknown Tokens when collect is %s at %s', async (state, at) => {
