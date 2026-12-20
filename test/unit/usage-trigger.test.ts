@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { failure } from '../../src/cli/errors.js';
 import { ok } from '../../src/core/result.js';
-import { guardIds, privateFile, stateLock } from '../../src/names.js';
+import { files, guardIds, privateFile, stateLock } from '../../src/names.js';
 import { LAYOUT } from '../helpers/board-repo.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
@@ -144,6 +144,26 @@ describe('usage sync effects on command output', () => {
     }
     if (outcome === 'failure' || outcome === 'late') expect(result.stderr.trim().split('\n')).toEqual([expect.stringMatching(/sync/i)]);
     else expect(result.stderr).toBe('');
+  });
+
+  it('keeps exit and stdout and warns once when HEAD has no board file after an edit', async () => {
+    const args = [...add, '--json'];
+    const baseline = await run(withUsageMeter((await boardNode()).deps, home).runtime, args);
+    const repo = await boardNode();
+    const meter = withUsageMeter(repo.deps, home);
+    const runtime: FakeDeps = { ...meter.runtime, run: async (command, argv, options) => {
+      if (repo.commits.length > 0 && command === 'git' && argv.includes('ls-tree') && argv.at(-1) === files.board) return exited(0);
+      return meter.runtime.run(command, argv, options);
+    } };
+
+    const result = await run(runtime, args);
+
+    expect(baseline.code).toBe(0);
+    expect(result).toEqual({
+      code: 0, stdout: baseline.stdout,
+      stderr: 'Cannot sync usage. Run factory usage refresh for details.\n',
+    });
+    expect(meter.calls).toEqual([]);
   });
 
   it.each([

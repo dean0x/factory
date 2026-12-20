@@ -62,10 +62,16 @@ const manifest = (version: string, change: Record<string, unknown> = {}) => JSON
 const dataDir = join('/', 'meter-data');
 const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOutput> | Promise<CliResult<RunOutput>>) => {
   let committed = '';
+  let hasCommittedBoard = true;
+  let processStart = exited(0, 'Wed Jan  2 03:04:05 2030\n');
   const deps = createFakeDeps({ os: 'darwin', links: { [meterLink]: meter }, run: (call) => {
     if (call.command === meter) return tokenmeterSyncRun();
-    if (call.command === 'ps') return exited(0, 'Wed Jan  2 03:04:05 2030\n');
-    if (call.args.includes('ls-tree')) return exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(committed)}\t${files.board}\0`);
+    if (call.command === 'ps') return processStart;
+    if (call.args.includes('ls-tree')) {
+      return hasCommittedBoard
+        ? exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(committed)}\t${files.board}\0`)
+        : exited(0);
+    }
     if (call.args.includes('cat-file')) return exited(0, committed);
     return missingProgram(call.command);
   } });
@@ -83,7 +89,9 @@ const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOut
   } };
   const sync = (home = deps.cwd) => syncUsage(runtime, home, usageSourceOf(config), { program: meter, dataDir });
   const meterCalls = () => deps.calls.filter(({ command }) => command === meter);
-  return { deps, sync, seedBoard, meterCalls };
+  const removeCommittedBoard = () => { hasCommittedBoard = false; };
+  const failProcessStart = () => { processStart = exited(1); };
+  return { deps, sync, seedBoard, meterCalls, removeCommittedBoard, failProcessStart };
 };
 
 describe('meter source payload', () => {
@@ -171,6 +179,37 @@ describe('syncUsage', () => {
 
     expect(result).toEqual({ ok: true, value: { kind: 'synced', notes: [] } });
     expect(meterCalls()).toHaveLength(1);
+  });
+
+  it('sends nothing when HEAD has no board file', async () => {
+    const { sync, meterCalls, removeCommittedBoard } = fixture();
+    removeCommittedBoard();
+
+    expect(await sync()).toMatchObject({ ok: false, error: {
+      message: 'Cannot read the committed board. No source was sent.',
+      hint: 'Check the board state. Then run "factory usage refresh".',
+    } });
+    expect(meterCalls()).toEqual([]);
+  });
+
+  it('sends nothing when the state path is a file', async () => {
+    const { deps, sync, meterCalls } = fixture();
+    deps.seed(layoutOf(deps.cwd).stateDir, '');
+
+    expect(await sync()).toMatchObject({ ok: false, error: {
+      message: 'Cannot use the state folder. No source was sent.',
+    } });
+    expect(meterCalls()).toEqual([]);
+  });
+
+  it('sends nothing when the process start read fails', async () => {
+    const { sync, meterCalls, failProcessStart } = fixture();
+    failProcessStart();
+
+    expect(await sync()).toMatchObject({ ok: false, error: {
+      message: 'Cannot check the sync process. No source was sent.',
+    } });
+    expect(meterCalls()).toEqual([]);
   });
 
   it('gets the project when the worker record appears after the assignment', async () => {
