@@ -25,6 +25,10 @@ const boardText = (items: readonly unknown[]) => JSON.stringify({ merge: [], ite
 const config = sampleConfigWithBoard();
 const minute = 60_000;
 const label = `factory:${tag}:B-1`;
+const finishedWindows = (length: number) => Array.from({ length }, (_, index) => ({
+  worker: 'alpha', project: 'web', stage: 'review', start: new Date(Date.UTC(2029, 11, 31, 0, index)).toISOString(),
+  end: new Date(Date.UTC(2029, 11, 31, 0, index + 1)).toISOString(),
+}));
 const deferred = <T>() => {
   let finish: (value: T) => void = () => undefined;
   const promise = new Promise<T>((resolve) => { finish = resolve; });
@@ -50,8 +54,8 @@ const lifecycle = async () => {
 
 const meterRoot = join('/', 'apps', 'meter');
 const meter = join(meterRoot, 'bin', 'tokenmeter.js');
-const manifest = (version: string) => JSON.stringify({
-  name: '@dean0x/tokenmeter', version, bin: { tokenmeter: 'bin/tokenmeter.js' },
+const manifest = (version: string, change: Record<string, unknown> = {}) => JSON.stringify({
+  name: '@dean0x/tokenmeter', version, bin: { tokenmeter: 'bin/tokenmeter.js' }, ...change,
 });
 const dataDir = join('/', 'meter-data');
 const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOutput> | Promise<CliResult<RunOutput>>) => {
@@ -73,7 +77,7 @@ const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOut
     const result = await deps.run(...args);
     return args[0] === meter && run !== undefined ? run() : result;
   } };
-  const sync = (home = deps.cwd) => syncUsage(runtime, home, usageSourceOf(config), { tokenmeter: meter, usageDataDir: dataDir });
+  const sync = (home = deps.cwd) => syncUsage(runtime, home, usageSourceOf(config), { program: meter, dataDir });
   const meterCalls = () => deps.calls.filter(({ command }) => command === meter);
   return { deps, sync, seedBoard, meterCalls };
 };
@@ -149,6 +153,20 @@ describe('syncUsage', () => {
     })]);
   });
 
+  it('gets the project when the worker record appears after the assignment', async () => {
+    const { deps, sync, seedBoard, meterCalls } = fixture();
+    seedBoard([itemRecord('B-1', { lane: 'alpha', task_assignment: { worker: 'alpha', start: '2030-01-01T00:00:00.000Z' } })]);
+    must(await sync());
+    must(await writeWorkerRecord(deps, deps.cwd, {
+      id: 'alpha', project: 'web', branch: branchOf('alpha'), workCopy: workCopyOf(deps.cwd, 'web', 'alpha'),
+    }));
+    must(await sync());
+    expect(meterCalls().map(({ input }) => JSON.parse(input ?? '{}'))).toEqual([
+      { windows: [], open: [{ key: label, tags: {} }] },
+      { windows: [], open: [{ key: label, tags: { project: 'web' } }] },
+    ]);
+  });
+
   it('keeps sources and joins apart for two homes with the same node and item ids', async () => {
     const { deps, sync, meterCalls } = fixture();
     const other = join(deps.cwd, 'other');
@@ -170,6 +188,16 @@ describe('syncUsage', () => {
 
   it.each(['0.10.0', '0.11.0-rc.1', 'bad', null])('does not write for an unproven version %s', async (version) => {
     const { deps, sync } = fixture(version);
+    expect(await sync()).toEqual({ ok: true, value: { kind: 'skipped', reason: 'unsupported' } });
+    expect(deps.calls).toEqual([]);
+  });
+
+  it.each([
+    { name: 'another-meter' },
+    { bin: { tokenmeter: 'bin/other.js' } },
+  ])('skips the program when the package identity differs: %j', async (change) => {
+    const { deps, sync } = fixture();
+    deps.seed(join(meterRoot, 'package.json'), manifest('0.11.0', change));
     expect(await sync()).toEqual({ ok: true, value: { kind: 'skipped', reason: 'unsupported' } });
     expect(deps.calls).toEqual([]);
   });
@@ -211,6 +239,7 @@ describe('syncUsage', () => {
     const windows = [
       { ...common, end: '2029-12-24T23:59:59.999Z' },
       { ...common, end: '2029-12-25T00:00:00.000Z' },
+      { ...common, end: '2030-02-01T00:00:00.000Z' },
     ];
     seedBoard([itemRecord('B-1', { status: 'done', task_windows: windows })]);
     must(await sync());
@@ -218,16 +247,38 @@ describe('syncUsage', () => {
     expect(JSON.parse(sent)).toMatchObject({ open: [], windows: [{ end: windows[1]?.end }] });
   });
 
+  it.each([
+    { task_windows: null },
+    { task_assignment: { worker: 'alpha', project: 'web', start: 'bad time' } },
+    { task_windows: [{ worker: 'alpha', project: '../web', stage: 'build', start: '2030-01-01T00:00:00.000Z', end: '2030-01-01T01:00:00.000Z' }] },
+  ])('does not replace a source if the task fields are invalid: %j', async (fields) => {
+    const { sync, seedBoard, meterCalls } = fixture();
+    seedBoard([itemRecord('B-1'), itemRecord('B-2', fields)]);
+    expect(await sync()).toMatchObject({ ok: false, error: {
+      message: 'The board has invalid task times.', hint: 'Check the task fields of the board item.',
+    } });
+    expect(meterCalls()).toEqual([]);
+  });
+
   it('refuses more than the window cap without any partial send', async () => {
     const { sync, seedBoard, meterCalls } = fixture();
-    const windows = Array.from({ length: usageNames.syncWindowCap + 1 }, (_, index) => ({
-      worker: 'alpha', project: 'web', stage: 'review', start: new Date(Date.UTC(2029, 11, 31, 0, index)).toISOString(),
-      end: new Date(Date.UTC(2029, 11, 31, 0, index + 1)).toISOString(),
-    }));
+    const windows = finishedWindows(usageNames.syncWindowCap + 1);
     seedBoard([itemRecord('B-1', { status: 'done', task_windows: windows })]);
     expect(await sync()).toMatchObject({ ok: false, error: {
       message: `There are more than ${usageNames.syncWindowCap} task windows. No source was sent.`,
       hint: 'Reduce the source size before you sync again.',
+    } });
+    expect(meterCalls()).toEqual([]);
+  });
+
+  it('refuses a whole payload above the byte cap even when its window count fits', async () => {
+    const { deps, sync, seedBoard, meterCalls } = fixture();
+    const home = join(deps.cwd, ...Array.from({ length: 24 }, () => 'a'.repeat(100)));
+    await deps.fs.mkdir(layoutOf(home).stateDir);
+    const windows = finishedWindows(usageNames.syncWindowCap);
+    seedBoard([itemRecord('B-1', { status: 'done', task_windows: windows })]);
+    expect(await sync(home)).toMatchObject({ ok: false, error: {
+      message: 'The meter source is too large. No source was sent.', hint: 'Reduce the source size before you sync again.',
     } });
     expect(meterCalls()).toEqual([]);
   });

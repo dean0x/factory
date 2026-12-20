@@ -62,13 +62,14 @@ import { parseReset, resetOutput, resetWorker } from '../workers/reset.js';
 import { requireRoleText } from '../workers/role-text.js';
 import { readWorkerPanes, summonWorker } from '../workers/slot.js';
 import { stopWorker, type StopOutcome } from '../workers/stop.js';
+import { resolveUsageTarget, type UsageCall, type UsageTargetOptions } from '../workers/usage-target.js';
 import { watchOutput, watchWorkers } from '../workers/watch.js';
 import { localBoardOf } from './board-open.js';
 import { prepareLaunch } from './launch-checks.js';
 import { syncUsageAfterChange } from './usage-trigger.js';
 import { runWorkerList } from './worker-list.js';
 
-export interface WorkerOptions {
+export interface WorkerOptions extends UsageTargetOptions {
   /** The words after the command: the subcommand, then its arguments. */
   readonly words: readonly string[];
   readonly home: string | undefined;
@@ -363,6 +364,7 @@ const runNew = async (
   options: WorkerOptions,
   args: readonly string[],
   registry: RecipeRegistry,
+  target: UsageCall,
 ): Promise<CliResult<CommandOutput>> => {
   const [id] = args;
   if (args.length !== 1 || id === undefined) {
@@ -408,7 +410,7 @@ const runNew = async (
 
   const made = await makeWorker(deps, home, config, plan.value, request.value, assignment.value, prepared.value.guards.values);
   if (!made.ok) return made;
-  await syncUsageAfterChange(deps, home, config);
+  await syncUsageAfterChange(deps, home, config, target);
   const { workCopy, branch, project } = plan.value;
   const copy = assignment.value === null ? null : assignmentFileOf(home, id);
   return ok({
@@ -493,6 +495,7 @@ const runStop = async (
   options: WorkerOptions,
   args: readonly string[],
   registry: RecipeRegistry,
+  target: UsageCall,
 ): Promise<CliResult<CommandOutput>> => {
   const [id] = args;
   if (args.length !== 1 || id === undefined) {
@@ -507,7 +510,7 @@ const runStop = async (
   if (!record.ok) return record;
   const stopped = await stopWorker(deps, { home, session: loaded.value.core.node.id, workerId: id });
   if (!stopped.ok) return stopped;
-  if (stopped.value.kind !== 'no-pane') await syncUsageAfterChange(deps, home, loaded.value);
+  if (stopped.value.kind !== 'no-pane') await syncUsageAfterChange(deps, home, loaded.value, target);
   return ok(stopOutput(id, stopped.value));
 };
 
@@ -846,8 +849,12 @@ const requireNoWatchFlags = (options: WorkerOptions): CliResult<void> => {
   return needsUsage(`${given.map(flagText).join(' and ')} ${given.length === 1 ? 'belongs' : 'belong'} to ${workerCommands.watch} only`);
 };
 
-/** The flags that belong to one subcommand only. Every other subcommand refuses them. */
+/** Reject flags that do not belong to this subcommand. */
 const requireOwnFlags = (subcommand: string, options: WorkerOptions): CliResult<void> => {
+  const syncs = subcommand === workerCommands.new || subcommand === workerCommands.stop;
+  if (!syncs && (options.tokenmeter !== undefined || options.usageDataDir !== undefined)) {
+    return needsUsage(`The usage options belong to ${workerCommands.new} and ${workerCommands.stop} only.`);
+  }
   const stray = subcommand === workerCommands.reset ? ok(undefined) : requireNoResetFlags(options);
   if (!stray.ok) return stray;
   const watchFlags = subcommand === workerCommands.watch ? ok(undefined) : requireNoWatchFlags(options);
@@ -874,9 +881,12 @@ export const runWorker = async (
     case undefined:
       return needsUsage(`${commandText(commands.worker)} needs a subcommand: ${SUBCOMMANDS}`);
     case workerCommands.new:
-      return runNew(deps, options, args, registry);
-    case workerCommands.stop:
-      return runStop(deps, options, args, registry);
+    case workerCommands.stop: {
+      const target = resolveUsageTarget(options);
+      if (!target.ok) return target;
+      const run = subcommand === workerCommands.new ? runNew : runStop;
+      return run(deps, options, args, registry, target.value);
+    }
     case workerCommands.resume:
       return runResume(deps, options, args, registry);
     case workerCommands.summon:

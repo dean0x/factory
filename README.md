@@ -586,7 +586,12 @@ factory usage refresh
 Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer. `factory status --usage` reads the last result with `tokenmeter status`. It takes no lock and loads no factory config.
 With tokenmeter 0.11.0 or newer, Pulse can refresh usage for you. Without the mod, run `factory usage refresh` in your factory folder.
 
-Both `factory status --usage` and `factory board` take the two usage options. The program defaults to `tokenmeter` on `PATH`. If you supply a path, use an absolute path to a regular file with an execute bit. Do not add arguments. Use an absolute path for a custom data folder. If you omit `--usage-data-dir`, tokenmeter uses its default. Do not use `--home` with `status --usage`.
+`factory status --usage`, `factory board` and `factory usage refresh` take `--tokenmeter PROGRAM` and `--usage-data-dir DIR`.
+For a custom target, give the same options to each command that sends the source.
+These commands are `item add`, `item update`, `item move`, `item record`, `item unassign`, `item close`, `worker new` and `worker stop`.
+The mod passes its options to both the board read and the refresh. It does not set defaults for other commands.
+
+The program defaults to `tokenmeter` on `PATH`. If you supply a path, use an absolute path to a regular file with an execute bit. Do not add arguments. Use an absolute path for a custom data folder. If you omit `--usage-data-dir`, tokenmeter uses its default. Do not use `--home` with `status --usage`.
 
 The panel shows seven-day limits, the hourly burn rate, five-hour limits when available, rolling token totals and tokens by model. An unknown burn rate shows `burn ?`. The `7d in`, `7d out`, `30d in` and `30d out` highlights compare the current totals with earlier full windows of the same length. Each comparison shows a bar from the lowest to the highest earlier total, with a mark at their average. The panel also shows 7-day cache hit rates for Claude and Codex.
 

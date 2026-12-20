@@ -10,14 +10,14 @@ import { boardAtHead } from '../state/head-board.js';
 import { layoutOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
 import { sourceOf, writeHomeTag, type HomeTag } from './usage-key.js';
-import { meterIsBusy, resolveUsageTarget, runMeter, supportedUsageTarget, type UsageCall, type UsageTargetOptions } from './usage-target.js';
+import { meterIsBusy, runMeter, supportedUsageTarget, type UsageCall } from './usage-target.js';
 
 interface BuiltSource {
   readonly payload: object;
   readonly notes: readonly string[];
 }
 
-type BuildSource = (tag: HomeTag, home: string, now: Date) => CliResult<BuiltSource>;
+type BuildSource = (deps: Deps, tag: HomeTag, home: string) => Promise<CliResult<BuiltSource>>;
 export type UsageSourceBuilder = (committed: string) => CliResult<BuildSource>;
 
 export type UsageSyncOutcome =
@@ -28,7 +28,14 @@ const syncLock = {
   ...userFileLock, attempts: 1, waitMs: 0,
   liveness: { startToleranceMs: 0 },
 };
-const syncAnswer = z.object({ schema: z.literal(names.schema), ok: z.literal(true), data: z.object({}) });
+const count = z.number().int().nonnegative();
+const syncAnswer = z.object({
+  schema: z.literal(names.schema), ok: z.literal(true),
+  data: z.object({
+    windows: count, open: count,
+    refused: z.object({ windows: z.literal(0), open: z.literal(0), features: z.literal(0) }).optional(),
+  }),
+});
 const syncDeadline = () => failure('Usage sync did not finish in time.');
 
 const sendSource = async (
@@ -46,7 +53,7 @@ const sendSource = async (
   if (!tag.ok) return tag;
   const source = sourceOf(tag.value);
   if (!source.ok) return failure('The meter source name is invalid. No source was sent.');
-  const built = build.value(tag.value, home, deps.now());
+  const built = await build.value(deps, tag.value, home);
   if (!built.ok) return built;
   const input = JSON.stringify(built.value.payload);
   if (Buffer.byteLength(input) > names.syncMaxBytes) {
@@ -63,12 +70,10 @@ const sendSource = async (
 
 /** Call after the board commit and outside its state lock. Never collect here. */
 export const syncUsage = async (
-  deps: Deps, home: string, readSource: UsageSourceBuilder, options: UsageTargetOptions = {}, signal?: AbortSignal,
+  deps: Deps, home: string, readSource: UsageSourceBuilder, target: UsageCall, signal?: AbortSignal,
 ): Promise<CliResult<UsageSyncOutcome>> => {
-  const call = resolveUsageTarget(options);
-  if (!call.ok) return call;
   try {
-    const supported = await supportedUsageTarget(deps, call.value);
+    const supported = await supportedUsageTarget(deps, target);
     if (supported === null) return ok({ kind: 'skipped', reason: 'unsupported' });
     const layout = layoutOf(home);
     const state = await deps.fs.lstat(layout.stateDir);

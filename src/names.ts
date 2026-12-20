@@ -2699,10 +2699,8 @@ export function capitalize(word: string): string {
 }
 
 export const usageOptionHints = {
-  program: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +
-    `set ${flagText(flags.tokenmeter)} to ${usageNames.program} or an absolute program path.`,
-  dataDir: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +
-    `set ${flagText(flags.usageDataDir)} to an absolute folder path.`,
+  program: `Set ${flagText(flags.tokenmeter)} to ${usageNames.program} or an absolute program path.`,
+  dataDir: `Set ${flagText(flags.usageDataDir)} to an absolute folder path.`,
 } as const;
 
 /**

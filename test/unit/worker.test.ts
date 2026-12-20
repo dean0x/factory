@@ -1679,6 +1679,16 @@ const stopOf = (made: Made) => run(made, { words: ['stop', 'alpha'] });
 const resumeOf = (made: Made) => run(made, { words: ['resume', 'alpha'] });
 
 describe('usage sync after worker changes', () => {
+  it('refuses a relative data folder before a worker launch', async () => {
+    const made = make();
+    const sink = captureSink();
+    const code = await runCli(['worker', 'new', 'alpha', '--home', HOME, '--project', 'web', '--yes', '--usage-data-dir', 'data'], made.deps, sink);
+    expect(code).toBe(2);
+    expect(sink.errors.join('')).toContain('Invalid usage option.');
+    expect(sink.errors.join('')).toContain('Set --usage-data-dir to an absolute folder path.');
+    expectNothingChanged(made);
+  });
+
   it.each(['new', 'stop'] as const)('sends the full source once after worker %s', async (action) => {
     const made = action === 'new' ? make() : await withWorkers({ tmux: { panes: [alphaPane()] } });
     const state = layoutOf(HOME).stateDir;
@@ -1694,11 +1704,15 @@ describe('usage sync after worker changes', () => {
       order.push(action === 'new' ? made.deps.files.has(RECORD) && indexOf(made, 'tmux split-window') >= 0 : killed(made).length === 1);
       return tokenmeterSyncRun();
     });
-    const result = await runWorker(meter.runtime, options(action === 'new' ? {} : { words: ['stop', 'alpha'] }));
+    const data = join('/', 'custom data');
+    const runtime = { ...meter.runtime, env: { ...meter.runtime.env, PATH: '/bin' } };
+    const result = await runWorker(runtime, options({
+      words: [action, 'alpha'], tokenmeter: meter.program, usageDataDir: data,
+    }));
     expect(result.ok).toBe(true);
     if (action === 'stop') expect(result).toMatchObject({ value: { json: { outcome: 'stopped' } } });
     expect(order, made.deps.warned.join('\n')).toEqual([true]);
-    expect(meter.calls.map(({ args }) => args)).toEqual([['tasks', 'sync-source', `factory-${meterTag}`]]);
+    expect(meter.calls.map(({ args }) => args)).toEqual([['tasks', 'sync-source', `factory-${meterTag}`, '--data-dir', data]]);
     expect(meter.calls[0]?.options?.input).toBe(JSON.stringify({ windows: [], open: [{ key: `factory:${meterTag}:B-1`, tags: {} }] }));
   });
 });

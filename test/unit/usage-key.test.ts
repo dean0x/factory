@@ -50,6 +50,40 @@ describe('writeHomeTag', () => {
     expect(deps.atomicWrites).toEqual([tagFileOf(deps.cwd)]);
   });
 
+  it('keeps a tag another sync stored before the file lock was taken', async () => {
+    const deps = createFakeDeps();
+    const file = tagFileOf(deps.cwd);
+    await deps.fs.mkdir(layoutOf(deps.cwd).runtimeDir);
+    const fs = { ...deps.fs, writeTextExclusive: async (...args: Parameters<typeof deps.fs.writeTextExclusive>) => {
+      deps.seed(file, tag);
+      return deps.fs.writeTextExclusive(...args);
+    } };
+    expect(await writeHomeTag({ ...deps, fs }, deps.cwd)).toEqual({ ok: true, value: tag });
+    expect(deps.files.get(file)).toBe(tag);
+    expect(deps.atomicWrites).toEqual([]);
+  });
+
+  it('does not store or return a tag when the atomic write fails', async () => {
+    const deps = createFakeDeps();
+    await deps.fs.mkdir(layoutOf(deps.cwd).stateDir);
+    const fs = { ...deps.fs, writeTextAtomic: async () => failure('No space left.') };
+    expect(await writeHomeTag({ ...deps, fs }, deps.cwd)).toEqual(failure('No space left.'));
+    expect(await readHomeTag(deps, deps.cwd)).toBeNull();
+    expect(await writeHomeTag(deps, deps.cwd)).toMatchObject({ ok: true });
+  });
+
+  it.each(['state', 'runtime', 'file'] as const)('does not write a tag through a link at the %s path', async (part) => {
+    const home = createFakeDeps().cwd;
+    const { stateDir, runtimeDir } = layoutOf(home);
+    const paths = { state: stateDir, runtime: runtimeDir, file: tagFileOf(home) };
+    const deps = createFakeDeps({ links: { [paths[part]]: join(home, 'other') } });
+    await deps.fs.mkdir(runtimeDir);
+    expect(await writeHomeTag(deps, home)).toMatchObject({ ok: false, error: {
+      message: 'The local meter tag is invalid.', hint: 'Check the home-tag file before you sync again.',
+    } });
+    expect(deps.atomicWrites).toEqual([]);
+  });
+
   it('refuses to replace an invalid existing tag', async () => {
     const deps = createFakeDeps();
     const file = tagFileOf(deps.cwd);

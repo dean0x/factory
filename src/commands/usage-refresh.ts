@@ -35,19 +35,24 @@ const collectAnswer = z.object({ schema: z.literal(names.schema), ok: z.literal(
   z.object({ at: z.number().int().positive(), state: z.enum(['ok', 'counting']), progress_pct: z.number().min(0).max(100) }),
 ]) });
 
+const collectFailed = () => failure('Tokenmeter did not complete collect.', refreshHint);
+
 const collect = async (deps: Deps, call: UsageCall, signal: AbortSignal): Promise<CliResult<RefreshState>> => {
-  const target = await supportedUsageTarget(deps, call);
-  if (target === null) return ok('unsupported');
-  const ran = await runMeter(deps, target, ['collect', '--min-age', String(names.collectMinAgeSeconds)], '', signal, names.collectTimeoutMs);
-  const json = ran.ok ? parseJsonText(ran.value.stdout) : null;
-  if (ran.ok && json?.ok === true) {
+  try {
+    const target = await supportedUsageTarget(deps, call);
+    if (target === null) return ok('unsupported');
+    const args = ['collect', '--min-age', String(names.collectMinAgeSeconds)];
+    const ran = await runMeter(deps, target, args, '', signal, names.collectTimeoutMs);
+    if (!ran.ok) return collectFailed();
+    const json = parseJsonText(ran.value.stdout);
+    if (!json.ok) return collectFailed();
     if (meterIsBusy(ran.value, json.value)) return ok('busy');
-    if (ran.value.exitCode === 0) {
-      const parsed = collectAnswer.safeParse(json.value);
-      if (parsed.success) return ok('skipped' in parsed.data.data ? 'not_due' : 'collected');
-    }
+    const parsed = collectAnswer.safeParse(json.value);
+    if (ran.value.exitCode !== 0 || !parsed.success) return collectFailed();
+    return ok('skipped' in parsed.data.data ? 'not_due' : 'collected');
+  } catch {
+    return collectFailed();
   }
-  return failure('Tokenmeter did not complete collect.', refreshHint);
 };
 
 const outputOf = (state: RefreshState, warnings: readonly string[] = []): CliResult<CommandOutput> => ok({
@@ -63,7 +68,7 @@ export const runUsageRefresh = async (deps: Deps, options: RefreshOptions, regis
     if (!node.ok) return node;
     const { home, config } = node.value;
     const synced = await withinUsageDeadline(deps, phaseLimit(deps, whole, names.syncTimeoutMs, 'Usage sync did not finish in time.'),
-      (stage, phaseSignal) => syncUsage(stage, home, usageSourceOf(config), options, phaseSignal), signal);
+      (stage, phaseSignal) => syncUsage(stage, home, usageSourceOf(config), call.value, phaseSignal), signal);
     if (!synced.ok) return synced;
     if (synced.value.kind === 'skipped') return outputOf(synced.value.reason);
     const counted = await withinUsageDeadline(deps, phaseLimit(deps, whole, names.collectTimeoutMs, 'Tokenmeter collect did not finish in time.'),

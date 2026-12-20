@@ -398,8 +398,8 @@ describe('the tokenmeter call', () => {
     expect(deps.calls[0]).toMatchObject({ command: tool, args: ['status', '--data-dir', folder] });
   });
 
-  const programHint = 'For "factory status --usage" or "factory board", set --tokenmeter to tokenmeter or an absolute program path.';
-  const dataDirHint = 'For "factory status --usage" or "factory board", set --usage-data-dir to an absolute folder path.';
+  const programHint = 'Set --tokenmeter to tokenmeter or an absolute program path.';
+  const dataDirHint = 'Set --usage-data-dir to an absolute folder path.';
   it.each([
     ['relative/tool', folder, programHint],
     ['another-tool', folder, programHint],

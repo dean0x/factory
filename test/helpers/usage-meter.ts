@@ -18,7 +18,7 @@ type MeterReply = (args: readonly string[], options?: RunOptions) => CliResult<R
 export const withUsageMeter = (
   deps: FakeDeps, home: string, reply: MeterReply = tokenmeterSyncRun, version = '0.11.0',
 ) => {
-  const calls: { args: readonly string[]; options?: RunOptions | undefined }[] = [];
+  const calls: { command: string; args: readonly string[]; options?: RunOptions | undefined }[] = [];
   deps.seed(join(root, usageNames.npmManifest), JSON.stringify({
     name: usageNames.npmPackage, version, bin: { [usageNames.program]: usageNames.npmEntry },
   }));
@@ -32,10 +32,10 @@ export const withUsageMeter = (
     fs: { ...deps.fs, realpath: (path) => path === link ? Promise.resolve(ok(entry)) : deps.fs.realpath(path) },
     run: async (command, args, options) => {
       if (command === 'ps' && args[1] === 'lstart=') return exited(0, 'Wed Jan  2 03:04:05 2030\n');
-      if (command !== entry && command !== usageNames.program) return deps.run(command, args, options);
-      calls.push({ args, options });
+      if (command !== entry && command !== link && command !== usageNames.program) return deps.run(command, args, options);
+      calls.push({ command, args, options });
       return reply(args, options);
     },
   };
-  return { runtime, calls };
+  return { runtime, calls, program: link, entry };
 };

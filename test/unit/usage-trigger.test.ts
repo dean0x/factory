@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { failure } from '../../src/cli/errors.js';
 import { ok } from '../../src/core/result.js';
-import { guardIds, stateLock } from '../../src/names.js';
+import { guardIds, privateFile, stateLock } from '../../src/names.js';
 import { LAYOUT } from '../helpers/board-repo.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
@@ -60,6 +60,44 @@ describe('usage sync after board edits', () => {
     expect(meter.calls[0]?.options?.input).toBe(JSON.stringify({ windows: [], open }));
   });
 
+  it('uses the same custom program and data folder for the edit and the board read', async () => {
+    const { deps } = await boardNode();
+    const meter = withUsageMeter(deps, home, (args) => args[0] === 'tasks' ? tokenmeterSyncRun() : ok(tokenmeterRun()));
+    const data = join('/', 'custom data');
+    const target = ['--tokenmeter', meter.program, '--usage-data-dir', data];
+    const runtime = { ...meter.runtime, env: { ...meter.runtime.env, PATH: '/bin' } };
+    expect((await run(runtime, [...add, ...target])).code).toBe(0);
+    expect((await run(runtime, ['board', ...target])).code).toBe(0);
+    expect(meter.calls.map(({ command, args }) => [command, ...args])).toEqual([
+      [meter.entry, ...syncArgs, '--data-dir', data], [meter.program, 'status', '--data-dir', data],
+    ]);
+  });
+
+  it.each([
+    ['--tokenmeter', 'relative/tool', 'Set --tokenmeter to tokenmeter or an absolute program path.'],
+    ['--usage-data-dir', 'relative/data', 'Set --usage-data-dir to an absolute folder path.'],
+  ] as const)('refuses an invalid %s before an item change', async (flag, value, hint) => {
+    const repo = await boardNode();
+    const result = await run(repo.deps, [...add, flag, value]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain('Invalid usage option.');
+    expect(result.stderr).toContain(hint);
+    expect(repo.commits).toHaveLength(0);
+  });
+
+  it.each([
+    ['item', 'the flag --tokenmeter is not for factory item list'],
+    ['worker', 'The usage options belong to new and stop only.'],
+  ])('refuses sync options on %s list', async (command, message) => {
+    const { deps } = await boardNode();
+    const meter = withUsageMeter(deps, home);
+    const result = await run(meter.runtime, [command, 'list', '--tokenmeter', meter.program]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(message);
+    expect(result.stderr).toContain(`Run "factory ${command} --help".`);
+    expect(meter.calls).toEqual([]);
+  });
+
   it.each([
     ['no-op move', ['item', 'move', 'B-1', '--state', 'open'], 0, 0],
     ['no-op close', ['item', 'close', 'B-2'], 0, 0],
@@ -75,6 +113,17 @@ describe('usage sync after board edits', () => {
 });
 
 describe('usage sync effects on command output', () => {
+  it('shows only one note for a failed sync after a stale lock', async () => {
+    const { deps } = await boardNode();
+    const meter = withUsageMeter(deps, home, () => failure('unused meter fault'));
+    deps.seed(join(LAYOUT.runtimeDir, `usage-sync${privateFile.lockSuffix}`), '');
+    deps.advance(privateFile.lockStaleMs + 1);
+    const result = await run(meter.runtime, add);
+    expect(result.code).toBe(0);
+    expect(meter.calls).toHaveLength(1);
+    expect(result.stderr.trim().split('\n')).toEqual([expect.stringContaining('Cannot sync usage. Run factory usage refresh for details.')]);
+  });
+
   it.each(['failure', 'late', 'busy', 'unsupported'] as const)('keeps exit and stdout if the sync is %s', async (outcome) => {
     const baseline = await run((await boardNode()).deps, [...add, '--json']);
     const { deps } = await boardNode();

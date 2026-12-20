@@ -128,6 +128,28 @@ describe('usage refresh', () => {
     expect(argsOf(calls)).toEqual([syncArgs]);
   });
 
+  it.each([
+    { windows: 0, open: -1 },
+    { windows: 'bad', open: 1 },
+    { windows: 0, open: 1, refused: { windows: 0, open: 1, features: 0 } },
+  ])('does not collect after an invalid sync report %j', async (report) => {
+    const { deps, calls } = await setup({ tasks: () => answer(report) });
+    const result = await boardCommand(deps, refresh);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('Tokenmeter did not accept the source.');
+    expect(result.stderr).toContain('Check the meter and its data folder before you sync again.');
+    expect(argsOf(calls)).toEqual([syncArgs]);
+  });
+
+  it('checks support again before collect if the meter changes after sync', async () => {
+    const { deps, calls, version } = await setup({ tasks: () => {
+      version('0.10.0');
+      return tokenmeterSyncRun();
+    } });
+    expect(await boardCommand(deps, refresh)).toMatchObject({ code: 0, stdout: 'Usage refresh skipped. Use tokenmeter 0.11.0 or newer.\n' });
+    expect(argsOf(calls)).toEqual([syncArgs]);
+  });
+
   it('skips while a sync of the same home holds its lock', async () => {
     const gate = hold();
     const { deps, calls } = await setup({ tasks: () => gate.pending });
@@ -152,8 +174,9 @@ describe('usage refresh', () => {
     expect(argsOf(calls)).toEqual([syncArgs, collectArgs]);
   });
 
-  it('reports a malformed collect answer without child text', async () => {
-    const { deps, calls } = await setup({ collect: () => answer({ skipped: 'private value' }) });
+  it.each(['malformed', 'rejected'])('reports a %s collect answer without child text', async (kind) => {
+    const { deps, calls } = await setup({ collect: () => kind === 'malformed'
+      ? answer({ skipped: 'private value' }) : Promise.reject(new Error('private value')) });
     const result = await boardCommand(deps, refresh);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('Tokenmeter did not complete collect.');
@@ -202,6 +225,37 @@ describe('usage refresh', () => {
     expect(await pending).toMatchObject({ code: 1, stderr: expect.stringContaining('Usage refresh did not finish in time.') });
     expect(calls.at(-1)?.options?.signal?.aborted).toBe(true);
     gate.release(collectOk(deps.now().getTime()));
+  });
+
+  it('joins the first refresh of a new home to its worker and queue', async () => {
+    let source = '';
+    let key = '';
+    const { deps, calls } = await setup({
+      tasks: ({ args }) => {
+        source = args[2] ?? '';
+        key = source.replace('factory-', 'factory:') + ':B-1';
+        return tokenmeterSyncRun();
+      },
+      status: () => ok(currentTokenmeterRun((meter) => ({ ...meter, data: {
+        ...meter.data, collect: { ...meter.data.collect, at: deps.now().getTime() },
+        estimates: [{ ...meter.data.estimates[0], key }],
+        queue_by_source: [{ ...meter.data.queue_by_source[0], source, count: 1 }],
+      } }))),
+    });
+    deps.files.delete(homeTagFileOf(layout));
+    deps.seed(boardPath, boardText([itemRecord('B-1', { title: 'New task', lane: 'alpha', stage: 'build' })]));
+    expect((await boardCommand(deps, refresh)).code).toBe(0);
+    const tag = deps.files.get(homeTagFileOf(layout))?.trim();
+    expect(tag).toMatch(/^[0-9a-f]{8}$/);
+    expect(source).toBe(`factory-${tag}`);
+    expect(key).toBe(`factory:${tag}:B-1`);
+    expect(JSON.parse(calls[0]?.options?.input ?? '{}')).toEqual({
+      windows: [], open: [{ key, tags: { stage: 'build', project: 'web' } }],
+    });
+    const shown = await boardCommand(deps, ['board', ...target]);
+    expect(shown.stdout).toMatch(/alpha +New task +unknown +\S+ +6%/);
+    expect(shown.stdout).toContain('Queue: 1 item, likely 9-17% of 7d');
+    expect(argsOf(calls)).toEqual([['tasks', 'sync-source', source, '--data-dir', data], collectArgs, statusArgs]);
   });
 
   it('shows fresh cells after a burst and 16 idle minutes without a board write', async () => {
