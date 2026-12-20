@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { keyOf, parseHomeTag, readHomeTag, sourceOf } from '../../src/workers/usage-key.js';
+import { keyOf, parseHomeTag, readHomeTag, sourceOf, writeHomeTag } from '../../src/workers/usage-key.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 
 const tag = '0a1b2c3d';
@@ -34,6 +34,31 @@ describe('meter names', () => {
 
   it('does not accept a file line ending as part of a tag', () => {
     expect(parseHomeTag(`${tag}\n`)).toEqual({ ok: false, error: 'invalid_home_tag' });
+  });
+});
+
+describe('writeHomeTag', () => {
+  it('stores a tag once with an atomic write and reuses it', async () => {
+    const deps = createFakeDeps();
+    const { stateDir } = layoutOf(deps.cwd);
+    await deps.fs.mkdir(stateDir);
+
+    const first = await writeHomeTag(deps, deps.cwd);
+    expect(first).toEqual({ ok: true, value: expect.stringMatching(/^[0-9a-f]{8}$/) });
+    expect(await writeHomeTag(deps, deps.cwd)).toEqual(first);
+    expect(await readHomeTag(deps, deps.cwd)).toBe(first.ok ? first.value : null);
+    expect(deps.atomicWrites).toEqual([tagFileOf(deps.cwd)]);
+  });
+
+  it('refuses to replace an invalid existing tag', async () => {
+    const deps = createFakeDeps();
+    const file = tagFileOf(deps.cwd);
+    deps.seed(file, tag.toUpperCase());
+
+    expect(await writeHomeTag(deps, deps.cwd)).toEqual({ ok: false, error: expect.objectContaining({
+      message: 'The local meter tag is invalid.', hint: 'Check the home-tag file before you sync again.',
+    }) });
+    expect(deps.files.get(file)).toBe(tag.toUpperCase());
   });
 });
 
