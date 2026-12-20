@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
+### Added
+
+- The optional `factory-board` mod pane is now Pulse. Pulse starts with the Limits box: the Claude and Codex 7-day limits, the reset times and the burn rates. The next line shows the count of open requests. (#122)
+- The Workers box shows the item title, the time in phase and a Tokens estimate for each worker. (#122)
+- A token meter line shows the open items of this home and the likely share of the 7-day limit that they use, for example `Queue: 3 items, likely 10-20% of 7d`. (#122, #124)
+- Add `factory usage refresh`. It sends the open tasks of this home to tokenmeter, then collects new usage data. It stops after 90 seconds. While Pulse is open, the mod runs it at most once in 5 minutes. (#124)
+- Factory sends the open tasks of this home to tokenmeter after an item change, `worker new`, `worker stop` and a PR merge record. `factory board`, `factory worker list` and `factory status` only read. (#124)
+- The item and worker commands that send tasks take `--tokenmeter PROGRAM` and `--usage-data-dir DIR`. Give them the same values as `factory board`. (#124)
+- `factory board --json` adds `workerEstimates`, and each usage limit row adds `forecast`. The other keys do not change. (#122)
+
+### Changed
+
+- The Tokens column, the token meter line and the refresh need tokenmeter 0.11.0 or newer. Install tokenmeter 0.11.0 or newer before you update factory. The Limits box still works with tokenmeter 0.7.0 or newer. If factory cannot confirm tokenmeter 0.11.0 or newer, it sends no tasks and collects no data. (#124)
+- The board text has new section markers. A tool that reads the old board text headings must use the new markers. (#122)
+- Tokens shows `-` until tokenmeter has enough finished tasks for an estimate. (#122)
+
 ## [0.3.0] - 2026-12-19
 
 ### Added
