@@ -197,18 +197,23 @@ describe('board layout and joined usage', () => {
     expect(result.stdout).not.toMatch(/factory:0a1b2c3d:B-[23]|queue_by_source|basis_name|unused|6%/);
   });
 
-  it.each([40, 100, 120])('fits width %s without losing a partial number or a stored marker', async (width) => {
+  it.each([
+    [40, undefined], [100, '1000000% Codex'], [120, '1000000% Codex'],
+  ] as const)('fits width %s with the expected Tokens cell and no extra markers', async (width, expectedTokens) => {
     const deps = await withMeter(withEstimate({ high_pct: 1e6, subscription: 'codex' }));
     seedItems(deps, [workerItem({ title: `${limitsMarker}\n${requestsMarker}\t${'🌳'.repeat(120)}`, stage_at: new Date(now - 125 * minute).toISOString() })]);
     const result = await boardCommand(deps, widthArgs(width));
     const workers = boxOf(result.stdout, workersMarker);
+    const row = workerRow(result.stdout);
     expect(result.stdout.split('\n').every((line) => line.length <= width)).toBe(true);
     expect(result.stdout.split('\n').filter((line) => line.startsWith(requestsMarker))).toEqual([requestsMarker]);
     expect(result.stdout.split('\n').filter((line) => line.startsWith(limitsMarker))).toHaveLength(1);
-    expect(workerRow(result.stdout)).toContain('…');
-    expect(workerRow(result.stdout)).toContain('2h5m');
-    if (workers[1]?.includes('TOKENS')) expect(workerRow(result.stdout)).toContain('1000000% Codex');
-    else expect(workerRow(result.stdout)).not.toMatch(/1000000|Codex/);
+    expect(row).toContain('…');
+    const cells = row.slice(2, -2).trimEnd().split(/ {2,}/);
+    const phase = cells.indexOf('2h5m');
+    expect(phase).toBeGreaterThanOrEqual(0);
+    expect(workers[1]?.includes('TOKENS')).toBe(expectedTokens !== undefined);
+    expect(cells[phase + 1]).toBe(expectedTokens);
   });
 
   it('drops the Tokens column as a whole when a wide worker id leaves no space', async () => {
