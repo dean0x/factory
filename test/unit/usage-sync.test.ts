@@ -41,15 +41,16 @@ const must = <T>(result: { ok: true; value: T } | { ok: false; error: unknown })
 const payload = (text: string, now: Date, home: string) =>
   buildUsageSync(must(parseHomeTag(tag)), must(parseBoard(text, 'merge')).items, 'done', home, now);
 
-const lifecycle = async () => {
-  const { deps, textOf } = await boardRepo({ board: boardText([]) });
+const lifecycle = async (items: readonly unknown[] = []) => {
+  const { deps, textOf, commits } = await boardRepo({ board: boardText(items) });
   const { home } = LAYOUT;
   const board = localBoardOf(deps, home, config, commands.item);
   for (const id of ['alpha', 'beta']) {
     must(await writeWorkerRecord(deps, home, { id, project: 'web', branch: branchOf(id), workCopy: workCopyOf(home, 'web', id) }));
   }
-  const read = () => must(payload(textOf(files.board) ?? '', deps.now(), home)).payload;
-  return { deps, home, board, read };
+  const stored = () => textOf(files.board) ?? '';
+  const read = () => must(payload(stored(), deps.now(), home)).payload;
+  return { deps, home, board, read, stored, commits };
 };
 
 const meterRoot = join('/', 'apps', 'meter');
@@ -131,6 +132,56 @@ describe('meter source payload', () => {
       expect.objectContaining({ end: transfer, match: { folders: [workCopyOf(home, 'web', 'alpha')] } }),
       expect.objectContaining({ start: transfer, match: { folders: [workCopyOf(home, 'web', 'beta')] } }),
     ]);
+  });
+
+  const assignment = { worker: 'alpha', project: 'web', start: '2030-01-01T00:00:00.000Z' };
+
+  it('prunes expired stored windows on unassign and keeps the horizon boundary', async () => {
+    const old = { ...assignment, stage: 'build', start: '2029-12-24T00:00:00.000Z' };
+    const expired = { ...old, end: '2029-12-24T23:59:59.999Z' };
+    const boundary = { ...old, end: '2029-12-25T00:00:00.000Z' };
+    const { deps, board, stored } = await lifecycle([itemRecord('B-1', {
+      lane: 'alpha', stage: 'review', task_assignment: assignment, task_windows: [expired, boundary],
+    })]);
+
+    must(await board.unassignItem('B-1'));
+
+    const saved: unknown = JSON.parse(stored());
+    expect(saved).toMatchObject({ items: [{ id: 'B-1', task_windows: [
+      boundary, { ...assignment, stage: 'review', end: deps.now().toISOString() },
+    ] }] });
+  });
+
+  it.each([
+    ['task_assignment', { ...assignment, start: 'bad time' }],
+    ['task_windows', null],
+  ] as const)('refuses to close an item with invalid stored %s', async (key, value) => {
+    const { board, stored, commits } = await lifecycle([itemRecord('B-1', {
+      lane: 'alpha', task_assignment: assignment, task_windows: [], [key]: value,
+    })]);
+    const before = stored();
+
+    const result = await board.closeItem('B-1');
+
+    expect(result).toMatchObject({ ok: false, error: {
+      message: 'The board has invalid task times.',
+      hint: 'Check the task fields of the board item. Then run "factory usage refresh".',
+    } });
+    expect(commits).toEqual([]);
+    expect(stored()).toBe(before);
+  });
+
+  it('closes an item without a window or note when no project is known', async () => {
+    const { board, stored } = await lifecycle([itemRecord('B-1', {
+      lane: 'gamma', task_assignment: { worker: 'gamma', start: assignment.start }, task_windows: [],
+    })]);
+
+    const closed = must(await board.closeItem('B-1'));
+
+    expect(closed.record).not.toHaveProperty('task_assignment');
+    expect(closed.record).not.toHaveProperty('notes');
+    const saved: unknown = JSON.parse(stored());
+    expect(saved).toMatchObject({ items: [{ id: 'B-1', status: 'done', task_windows: [] }] });
   });
 
   it('ends the window on record and keeps the stage before close', async () => {
