@@ -48,6 +48,7 @@ import { layoutOf } from '../state/layout.js';
 import { requireCoordinatorCaller } from '../workers/panes.js';
 import { openBoard, type OpenBoard } from './board-open.js';
 import { parseFieldWords, shown, usageFor } from './board-words.js';
+import { syncUsageAfterChange } from './usage-trigger.js';
 
 export interface ItemOptions {
   readonly home: string | undefined;
@@ -525,7 +526,7 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
 export const runItem = async (deps: Deps, options: ItemOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const action = parseAction(options);
   if (!action.ok) return action;
-  const board = await openBoard(deps, options.home, registry, commands.item);
+  const board = await openBoard(deps, options.home, registry, commands.item, syncUsageAfterChange);
   if (!board.ok) return board;
   return execute(deps, board.value, action.value);
 };

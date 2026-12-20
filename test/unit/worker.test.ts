@@ -9,6 +9,8 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { guardIds, launchConfirm, marker, maxFileBytes, maxSetupTextBytes, nodeSendReasons, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
+import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
+import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
 import { writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
@@ -1512,7 +1514,7 @@ describe('worker new: a failure after the work copy exists', () => {
     const made = make();
     const output = await succeeded(made);
     expect(plainText(output)).toContain(`It runs in the pane ${FIRST_NEW_PANE}`);
-    expect(made.deps.sleeps).toEqual([launchConfirm.intervalMs]);
+    expect(made.deps.sleeps.filter((ms) => ms === launchConfirm.intervalMs)).toEqual([launchConfirm.intervalMs]);
   });
 
   it('undoes nothing: it runs no remove call and no git call besides the first one', async () => {
@@ -1675,6 +1677,31 @@ const withWorkers = async (setup: Setup = {}, change: Seeded = {}): Promise<Made
 
 const stopOf = (made: Made) => run(made, { words: ['stop', 'alpha'] });
 const resumeOf = (made: Made) => run(made, { words: ['resume', 'alpha'] });
+
+describe('usage sync after worker changes', () => {
+  it.each(['new', 'stop'] as const)('sends the full source once after worker %s', async (action) => {
+    const made = action === 'new' ? make() : await withWorkers({ tmux: { panes: [alphaPane()] } });
+    const state = layoutOf(HOME).stateDir;
+    const board = '{"merge":[],"items":[{"id":"B-1","title":"Example item","status":"open"}]}';
+    const order: boolean[] = [];
+    const meter = withUsageMeter({ ...made.deps, run: (command, args, given) => {
+      if (args.includes(state) && args.includes('ls-tree') && args.includes('board.json')) {
+        return Promise.resolve(exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(board)}\tboard.json\0`));
+      }
+      if (args.includes(state) && args.includes('cat-file')) return Promise.resolve(exited(0, board));
+      return made.deps.run(command, args, given);
+    } }, HOME, () => {
+      order.push(action === 'new' ? made.deps.files.has(RECORD) && indexOf(made, 'tmux split-window') >= 0 : killed(made).length === 1);
+      return tokenmeterSyncRun();
+    });
+    const result = await runWorker(meter.runtime, options(action === 'new' ? {} : { words: ['stop', 'alpha'] }));
+    expect(result.ok).toBe(true);
+    if (action === 'stop') expect(result).toMatchObject({ value: { json: { outcome: 'stopped' } } });
+    expect(order, made.deps.warned.join('\n')).toEqual([true]);
+    expect(meter.calls.map(({ args }) => args)).toEqual([['tasks', 'sync-source', `factory-${meterTag}`]]);
+    expect(meter.calls[0]?.options?.input).toBe(JSON.stringify({ windows: [], open: [{ key: `factory:${meterTag}:B-1`, tags: {} }] }));
+  });
+});
 
 const stopped = async (made: Made) => {
   const result = await stopOf(made);

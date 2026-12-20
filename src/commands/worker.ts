@@ -65,6 +65,7 @@ import { stopWorker, type StopOutcome } from '../workers/stop.js';
 import { watchOutput, watchWorkers } from '../workers/watch.js';
 import { localBoardOf } from './board-open.js';
 import { prepareLaunch } from './launch-checks.js';
+import { syncUsageAfterChange } from './usage-trigger.js';
 import { runWorkerList } from './worker-list.js';
 
 export interface WorkerOptions {
@@ -407,6 +408,7 @@ const runNew = async (
 
   const made = await makeWorker(deps, home, config, plan.value, request.value, assignment.value, prepared.value.guards.values);
   if (!made.ok) return made;
+  await syncUsageAfterChange(deps, home, config);
   const { workCopy, branch, project } = plan.value;
   const copy = assignment.value === null ? null : assignmentFileOf(home, id);
   return ok({
@@ -504,7 +506,9 @@ const runStop = async (
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerStop));
   if (!record.ok) return record;
   const stopped = await stopWorker(deps, { home, session: loaded.value.core.node.id, workerId: id });
-  return stopped.ok ? ok(stopOutput(id, stopped.value)) : stopped;
+  if (!stopped.ok) return stopped;
+  if (stopped.value.kind !== 'no-pane') await syncUsageAfterChange(deps, home, loaded.value);
+  return ok(stopOutput(id, stopped.value));
 };
 
 /** The id of the session to resume, or the warning that says why the earlier conversation is not resumed. */

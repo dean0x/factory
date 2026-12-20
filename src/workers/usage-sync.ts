@@ -79,7 +79,7 @@ export const syncUsage = async (
     return await withFolderLock<UsageSyncOutcome>(deps, {
       parent: layout.stateDir, folder: layout.runtimeDir, name: 'usage-sync',
       mode: privateFile.fileMode, folderMode: privateFile.folderMode,
-    }, syncLock, () => sendSource(deps, home, readSource, supported), {
+    }, syncLock, () => sendSource(deps, home, readSource, supported, signal), {
       liveness: { ownStartMs: start.value }, onHeld: () => ok({ kind: 'skipped', reason: 'busy' }),
     });
   } catch {

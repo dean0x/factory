@@ -10,6 +10,7 @@ import { parseJsonText } from '../state/load.js';
 import { syncUsage } from '../workers/usage-sync.js';
 import { meterIsBusy, resolveUsageTarget, runMeter, supportedUsageTarget, type UsageCall, type UsageTargetOptions } from '../workers/usage-target.js';
 import { openNodeConfig } from './board-open.js';
+import { withinUsageDeadline, type UsageDeadline } from './usage-deadline.js';
 
 interface RefreshOptions extends UsageTargetOptions {
   readonly home: string | undefined;
@@ -24,42 +25,9 @@ const resultLines: Readonly<Record<RefreshState, string>> = {
 };
 const refreshHint = 'Check the meter and its data folder before you refresh again.';
 
-interface Deadline {
-  readonly at: number;
-  readonly message: string;
-}
-
-type TimedWork<T> = (deps: Deps, signal: AbortSignal) => Promise<CliResult<T>>;
-const within = async <T>(deps: Deps, limit: Deadline, work: TimedWork<T>, parent?: AbortSignal): Promise<CliResult<T>> => {
-  const controller = new AbortController();
-  const signal = parent === undefined ? controller.signal : AbortSignal.any([parent, controller.signal]);
-  const remaining = () => limit.at - deps.now().getTime();
-  const expired = () => signal.aborted || remaining() <= 0;
-  const late = () => failure(limit.message, refreshHint);
-  if (expired()) return late();
-  const timed: Deps = {
-    ...deps,
-    run: (program, args, options) => {
-      const left = remaining();
-      if (signal.aborted || left <= 0) return Promise.resolve(late());
-      return deps.run(program, args, {
-        ...options, timeoutMs: Math.min(left, options?.timeoutMs ?? left), processGroup: true, signal,
-      });
-    },
-  };
-  try {
-    return await Promise.race([
-      deps.sleep(remaining(), signal).then(late),
-      work(timed, signal).then((result) => expired() ? late() : result),
-    ]);
-  } finally {
-    controller.abort();
-  }
-};
-
-const phaseLimit = (deps: Deps, whole: Deadline, ms: number, message: string): Deadline => {
+const phaseLimit = (deps: Deps, whole: UsageDeadline, ms: number, message: string): UsageDeadline => {
   const at = deps.now().getTime() + ms;
-  return at < whole.at ? { at, message } : whole;
+  return at < whole.at ? { ...whole, at, message } : whole;
 };
 
 const collectAnswer = z.object({ schema: z.literal(names.schema), ok: z.literal(true), data: z.union([
@@ -89,16 +57,16 @@ const outputOf = (state: RefreshState, warnings: readonly string[] = []): CliRes
 export const runUsageRefresh = async (deps: Deps, options: RefreshOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const call = resolveUsageTarget(options);
   if (!call.ok) return call;
-  const whole = { at: deps.now().getTime() + names.refreshTimeoutMs, message: 'Usage refresh did not finish in time.' };
-  return within(deps, whole, async (timed, signal) => {
+  const whole = { at: deps.now().getTime() + names.refreshTimeoutMs, message: 'Usage refresh did not finish in time.', hint: refreshHint };
+  return withinUsageDeadline(deps, whole, async (timed, signal) => {
     const node = await openNodeConfig(timed, options.home, registry, commands.usage);
     if (!node.ok) return node;
     const { home, config } = node.value;
-    const synced = await within(deps, phaseLimit(deps, whole, names.syncTimeoutMs, 'Usage sync did not finish in time.'),
+    const synced = await withinUsageDeadline(deps, phaseLimit(deps, whole, names.syncTimeoutMs, 'Usage sync did not finish in time.'),
       (stage, phaseSignal) => syncUsage(stage, home, usageSourceOf(config), options, phaseSignal), signal);
     if (!synced.ok) return synced;
     if (synced.value.kind === 'skipped') return outputOf(synced.value.reason);
-    const counted = await within(deps, phaseLimit(deps, whole, names.collectTimeoutMs, 'Tokenmeter collect did not finish in time.'),
+    const counted = await withinUsageDeadline(deps, phaseLimit(deps, whole, names.collectTimeoutMs, 'Tokenmeter collect did not finish in time.'),
       (stage, phaseSignal) => collect(stage, call.value, phaseSignal), signal);
     return counted.ok ? outputOf(counted.value, synced.value.notes) : counted;
   });

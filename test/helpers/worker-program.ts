@@ -32,7 +32,8 @@ export const withProgram = (deps: FakeDeps, tmux: TmuxLog, program: Program): Fa
   let count = 0;
   const wrapped: FakeDeps = {
     ...deps,
-    sleep: async (ms) => {
+    sleep: async (ms, signal) => {
+      if (signal !== undefined) return deps.sleep(ms, signal);
       await deps.sleep(ms);
       count += 1;
       await program({ count, deps: wrapped, pane: tmux.panes().at(-1)?.id, resumeId: resumeIdOf(deps) });
