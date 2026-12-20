@@ -7,6 +7,7 @@ import { absoluteEnv } from '../core/private-file.js';
 import { ok } from '../core/result.js';
 import { env, usageNames as names, usageOptionHints } from '../names.js';
 import { parseJsonText } from '../state/load.js';
+import { meterLabelSchema } from './usage-key.js';
 
 export interface UsageCall {
   readonly program: string;
@@ -101,21 +102,134 @@ const readPeriods = (value: unknown, end: string | undefined): UsagePeriods | nu
 };
 const periodsError = z.string().nullish();
 const quota = z.object({ pct, resets_at: count, at: count }).nullable();
+const forecastRow = z.object({
+  burn_pct_per_h: z.number().max(names.maxBurnPctPerHour), runs_out_at: count.nullable(), at: count.nullable(),
+}).nullable();
+const forecastInput = z.object({ five_hour: z.unknown().optional(), seven_day: z.unknown().optional() });
+const forecastOf = (value: unknown): UsageForecast => {
+  const row = forecastRow.safeParse(value);
+  return row.success ? row.data : null;
+};
+const readForecast = (value: unknown) => {
+  const parts = forecastInput.safeParse(value);
+  return { five_hour: forecastOf(parts.data?.five_hour), seven_day: forecastOf(parts.data?.seven_day) };
+};
+const limitId = z.object({ id: z.string() });
 const limit = z.discriminatedUnion('has_limit', [
-  z.object({ id: z.string(), has_limit: z.literal(true), five_hour: quota, seven_day: quota }),
-  z.object({ id: z.string(), has_limit: z.literal(false) }),
+  limitId.extend({ has_limit: z.literal(true), five_hour: quota, seven_day: quota, forecast: z.unknown().optional() }),
+  limitId.extend({ has_limit: z.literal(false) }),
+]).transform((row) => row.has_limit ? { ...row, forecast: readForecast(row.forecast) } : row);
+const limits = boundedList(z.unknown(), names.maxProviders).transform((raw) => {
+  const ids = new Set<string>();
+  const rows: (z.output<typeof limit> & { id: UsageProviderId })[] = [];
+  let skippedProviders = 0;
+  for (const entry of raw) {
+    const key = limitId.safeParse(entry);
+    if (!key.success) continue;
+    const { id } = key.data;
+    if (ids.has(id)) return null;
+    ids.add(id);
+    if (!providerId(id)) {
+      skippedProviders += 1;
+      continue;
+    }
+    const row = limit.safeParse(entry);
+    if (row.success) rows.push({ ...row.data, id });
+  }
+  return { rows, skippedProviders };
+});
+
+const openItemRows = boundedList(z.unknown(), names.maxOpenItems);
+const estimateKey = z.object({ key: z.string() });
+const estimateBase = z.object({
+  subscription: z.custom<UsageProviderId>((value) => typeof value === 'string' && providerId(value)),
+});
+const estimateRow = z.discriminatedUnion('basis', [
+  estimateBase.extend({ basis: z.literal('none') }),
+  estimateBase.extend({ basis: z.enum(['similar', 'wide']), low_pct: pct, high_pct: pct.nullable() })
+    .refine(({ low_pct, high_pct }) => high_pct === null || low_pct <= high_pct),
 ]);
-const limits = boundedList(limit, names.maxProviders).refine((rows) => unique(rows.map((row) => row.id))).transform(knownProviders);
+export type UsageEstimate = Readonly<z.output<typeof estimateRow>> & { readonly key: string };
+export type UsageEstimateEntry =
+  | { readonly status: 'valid'; readonly estimate: UsageEstimate }
+  | { readonly status: 'invalid' }
+  | { readonly status: 'duplicate' };
+export interface UsageEstimates {
+  readonly rawKeyCount: number;
+  readonly byKey: ReadonlyMap<string, UsageEstimateEntry>;
+}
+
+const readEstimates = (value: unknown): UsageEstimates | null => {
+  const list = openItemRows.safeParse(value);
+  if (!list.success) return null;
+  const rawByKey = new Map<string, { count: number; entry: unknown }>();
+  let rawKeyCount = 0;
+  for (const entry of list.data) {
+    const raw = estimateKey.safeParse(entry);
+    if (!raw.success) continue;
+    rawKeyCount += 1;
+    const { key } = raw.data;
+    rawByKey.set(key, { count: (rawByKey.get(key)?.count ?? 0) + 1, entry });
+  }
+  const byKey = new Map<string, UsageEstimateEntry>();
+  for (const [key, raw] of rawByKey) {
+    if (!meterLabelSchema.safeParse(key).success) continue;
+    if (raw.count > 1) {
+      byKey.set(key, { status: 'duplicate' });
+      continue;
+    }
+    const row = estimateRow.safeParse(raw.entry);
+    byKey.set(key, row.success ? { status: 'valid', estimate: { ...row.data, key } } : { status: 'invalid' });
+  }
+  return { rawKeyCount, byKey };
+};
+
+const sourceKey = z.object({ source: meterLabelSchema });
+const nullablePct = pct.nullable().catch(null);
+const checkedRange = (low: number | null, high: number | null): readonly [number | null, number | null] =>
+  low !== null && high !== null && low <= high ? [low, high] : [null, null];
+const queueRow = z.object({
+  count: count.max(names.maxOpenItems), expected_pct: nullablePct, spent_pct: nullablePct,
+  low_pct: nullablePct, high_pct: nullablePct, likely_low_pct: nullablePct, likely_high_pct: nullablePct,
+}).transform(({ low_pct, high_pct, likely_low_pct, likely_high_pct, ...facts }) => {
+  const [low, high] = checkedRange(low_pct, high_pct);
+  const [likelyLow, likelyHigh] = checkedRange(likely_low_pct, likely_high_pct);
+  return { ...facts, low_pct: low, high_pct: high, likely_low_pct: likelyLow, likely_high_pct: likelyHigh };
+});
+export type UsageSourceQueueRow = z.output<typeof queueRow>;
+export type UsageSourceQueue = ReadonlyMap<string, UsageSourceQueueRow>;
+const readSourceQueue = (value: unknown): UsageSourceQueue | null => {
+  const list = openItemRows.safeParse(value);
+  if (!list.success) return null;
+  const sources = new Set<string>();
+  const rows = new Map<string, UsageSourceQueueRow>();
+  for (const entry of list.data) {
+    const raw = sourceKey.safeParse(entry);
+    if (!raw.success) continue;
+    const { source } = raw.data;
+    if (sources.has(source)) {
+      rows.delete(source);
+      continue;
+    }
+    sources.add(source);
+    const row = queueRow.safeParse(entry);
+    if (row.success) rows.set(source, row.data);
+  }
+  return rows;
+};
+
 const rollingError = z.enum(names.rollingErrors);
 const unchecked = z.unknown().optional();
 const body = z.object({
   collect: unchecked, rolling: unchecked, limits: unchecked, rolling_error: unchecked, periods: unchecked, periods_error: unchecked,
+  estimates: unchecked, queue_by_source: unchecked,
 });
 const errorBody = z.object({ code: z.custom<TokenmeterCode>((value) => typeof value === 'string' && Object.hasOwn(names.errorLines, value)) });
 const envelope = z.object({ schema: z.literal(names.schema), ok: z.boolean(), data: unchecked, error: unchecked });
 
 export type UsageWindow = z.output<typeof window>;
 export type UsageQuota = z.output<typeof quota>;
+export type UsageForecast = z.output<typeof forecastRow>;
 export type UsageRead =
   | {
     readonly state: typeof names.ok;
@@ -124,7 +238,9 @@ export type UsageRead =
     readonly rollingError: z.output<typeof rollingError> | null;
     readonly rollingEnds: z.output<typeof rollingEnds> | null;
     readonly periods: UsagePeriods | null;
-    readonly limits: z.output<typeof limits> | null;
+    readonly limits: z.output<typeof limits>;
+    readonly estimates: UsageEstimates | null;
+    readonly sourceQueue: UsageSourceQueue | null;
   }
   | { readonly state: UsageFaultState; readonly reason: UsageFaultState; readonly line: string };
 
@@ -155,7 +271,15 @@ const parseBody = (value: unknown): UsageRead => {
     rollingEnds: checkedEnds,
     periods: historyError.success && historyError.data == null ? readPeriods(data.periods, end) : null,
     limits: caps.success ? caps.data : null,
+    estimates: readEstimates(data.estimates),
+    sourceQueue: readSourceQueue(data.queue_by_source),
   };
+};
+
+export const usageIsFresh = (read: UsageRead, now: Date): boolean => {
+  if (read.state !== names.ok || read.collect.state === 'never' || read.collect.state === 'stopped') return false;
+  const age = now.getTime() - read.collect.at;
+  return age >= 0 && age <= names.staleAfterMs;
 };
 
 export type UsageHighlightHistory = null | { readonly n: 0 } | {

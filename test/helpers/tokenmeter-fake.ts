@@ -37,9 +37,47 @@ export const tokenmeterAnswer = {
       { id: 'cursor', has_limit: false, use_d30: providers[2] },
       { id: 'kimi', has_limit: false, use_d30: providers[3] },
     ],
-    endpoint: 'unused endpoint', tasks: ['unused task'], estimates: ['unused estimate'], periods: ['unused period'],
+    endpoint: 'unused endpoint', tasks: ['unused task'], periods: ['unused period'],
   },
 };
+
+export const forecastRow = {
+  burn_pct_per_h: 2, at_reset_pct: 44, runs_out_at: at + 1_800_000, at, basis: 'two samples',
+};
+const range = {
+  subscription: 'claude', low_pct: 3, high_pct: 6, raw_low: 100, raw_high: 200,
+  count: 5, typical_pct: 4, budget_pct: 5, basis_project: null, basis_name: 'unused basis name',
+};
+export const sourceQueueRow = {
+  source: 'factory-0a1b2c3d', count: 3, expected_pct: 13, low_pct: 6, high_pct: 20,
+  likely_low_pct: 9, likely_high_pct: 17, spent_pct: 2,
+};
+
+export const currentTokenmeterAnswer = {
+  ...tokenmeterAnswer,
+  data: {
+    ...tokenmeterAnswer.data,
+    limits: tokenmeterAnswer.data.limits.map((row) => {
+      if (row.id === 'claude') return { ...row, forecast: { five_hour: null, seven_day: forecastRow }, windows: [] };
+      if (row.id === 'codex') return { ...row, forecast: { five_hour: forecastRow, seven_day: forecastRow }, windows: [] };
+      if (row.id === 'cursor') return {
+        id: row.id, has_limit: true, state: 'known',
+        windows: [{ window: 'unused window label', unit: 'percent', pct: 20, at, resets_at: at + 3_600_000 }],
+      };
+      return row;
+    }),
+    estimates: [
+      { ...range, key: 'factory:0a1b2c3d:B-1', basis: 'similar' },
+      { ...range, key: 'factory:0a1b2c3d:B-2', subscription: 'codex', basis: 'wide', high_pct: null, raw_high: null, typical_pct: null, budget_pct: null },
+      { key: 'factory:0a1b2c3d:B-3', subscription: 'claude', basis: 'none', basis_name: null },
+    ] as const,
+    queue: { count: 30, expected_pct: 80, low_pct: 70, high_pct: 89, likely_low_pct: 75, likely_high_pct: 85, spent_pct: 7 },
+    queue_by_source: [sourceQueueRow],
+  },
+};
+
+export const currentTokenmeterRun = (patch: (answer: typeof currentTokenmeterAnswer) => unknown = (answer) => answer): RunOutput =>
+  tokenmeterRun(() => patch(currentTokenmeterAnswer));
 
 export const tokenmeterRun = (
   patch: (answer: typeof tokenmeterAnswer) => unknown = (answer) => answer,

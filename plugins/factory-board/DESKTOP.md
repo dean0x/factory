@@ -1,18 +1,28 @@
-# Factory board in Claude Desktop
+# Pulse in Claude Desktop
 
-The pane shows the full factory board. The Usage section comes last.
-The desktop widget shows the session header, the Usage section, then the open request count.
-If the board has no Usage section, the widget shows the header and the request count.
-If a refresh fails, the widget shows the fault and keeps the last good lines.
+The Pulse pane shows Limits, the open request count, Workers and the source queue line. The Requests, Queue, Machine and Board boxes follow.
+The Workers box shows item titles, time in phase and the Tokens column when space permits.
+The widget shows the session header, the Limits lines and the open request count.
+It reads the `┌─ Limits ` start, the `└…┘` end of that box and the next `── Requests open: <n>` line.
+If a marker is absent, the widget shows a fault. If the process fails, the widget shows the fault and keeps the last good lines.
 
 ## Requirements
 
-- Use a factory 0.2.0 build that shows `Usage` in `factory board`.
+- Use a factory build that shows the Limits box in `factory board`.
 - Use a Claude Desktop build with the early-access mod API from Claude Code 2.1.326.
-- Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer. Use Node 22 or newer.
+- Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer for Limits.
+- For Tokens and the source queue line, use a tokenmeter release with per-source queues.
+- Use Node 22 or newer for tokenmeter.
 - Set your own collect schedule. See [Keep the numbers fresh](https://github.com/dean0x/tokenmeter#keep-the-numbers-fresh).
 
-Factory never runs `tokenmeter collect`. It reads the last result with `tokenmeter status`.
+Factory reads the last result with `tokenmeter status`. Factory never runs `tokenmeter collect`.
+Neither the board nor the mod sends tasks to the meter.
+
+## Task estimates and source queue
+
+Tokens and the source queue line fill only when a producer sends this home's tasks to the meter.
+The task key is `factory:<home tag>:<item id>`. The queue source is `factory-<home tag>`, for example `factory-0a1b2c3d`.
+In Tokens, `-` means no estimate, `?` means unreadable, and `open` means no upper bound. A queue line with `?` has a count but no readable range.
 
 ## Install and set options
 
@@ -27,20 +37,19 @@ The desktop app's PATH can differ from your shell's PATH. Absolute program paths
 | Option | Value |
 | --- | --- |
 | `command` | Absolute path from `command -v factory`, for example `/Users/example/bin/factory`. |
-| `tokenmeter` | Absolute path from `command -v tokenmeter`, for example `/Users/example/bin/tokenmeter`. |
-| `usageDataDir` | Absolute path of your custom tokenmeter data folder, for example `/Users/example/usage-data`. Leave empty for the default folder. |
+| `tokenmeter` | Absolute path from `command -v tokenmeter`. |
+| `usageDataDir` | Absolute path of your custom tokenmeter data folder. Leave empty for the default folder. |
 | `home` | Factory folder. Leave empty to let factory find it from the session folder. |
 | `refreshSeconds` | Seconds between reads, from 5 to 300. The default is 10. Use a larger value for fewer reads. |
 | `open` | `asked` opens the pane on `/board`. `auto` requests the pane at session start. |
 
-Only set the two usage options on a factory build with the Usage section.
-The mod refreshes the widget only while it is visible. The early-access mod API can change in later builds.
+The mod reads board text only while the widget is visible. The early-access mod API can change in later builds.
 
 ## Read the two sets of limits
 
 The header shows the current Claude Code session's context and limits.
-The Usage section shows the limits and token counts that tokenmeter reports.
-The limits can differ because the header and the panel use different sources.
+The Limits box shows the quotas, burn rates and token counts from tokenmeter.
+The limits can differ because the header and the box use different sources.
 
 ## If the panel shows no numbers
 

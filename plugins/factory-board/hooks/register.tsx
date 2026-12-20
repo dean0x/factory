@@ -3,6 +3,7 @@ import type { Register, SessionUsage, Timer } from 'claude-code';
 import type { BoardLines } from '../types';
 
 const PANE = 'factory-board';
+const TITLE = 'Pulse';
 const MIN_WIDTH = 40;
 const MAX_WIDTH = 120;
 const MAX_LINES = 400;
@@ -55,18 +56,18 @@ const headerOf = (usage: SessionUsage, at: string | null): string => {
   const limit = (kind: string) => percentOf(usage.rateLimits.find(row => row.kind === kind)?.percentUsed);
   return `context ${percentOf(usage.context.percent)} · 5h ${limit('five_hour')} · 7d ${limit('seven_day')} · updated ${timeOf(at)}`;
 };
-const requestCount = (rows: BoardLines): string => {
-  const heading = rows.indexOf('Requests');
-  const summary = heading < 0 ? '' : rows[heading + 1] ?? '';
-  // Read the command's summary, not its table headings or its capped rows.
-  return /^(\d+) open requests?\.$/.exec(summary)?.[1] ?? (/^No open requests\.$/.test(summary) ? '0' : '?');
-};
-
-const usageRows = (rows: BoardLines): BoardLines => {
-  const heading = rows.lastIndexOf('Usage');
-  if (heading < 0) return [];
-  const end = rows.indexOf('', heading + 1);
-  return rows.slice(heading, end < 0 ? rows.length : end);
+const missingMarkers = { ok: false, error: 'Factory board markers are missing.' } as const;
+const widgetRows = (rows: BoardLines): BoardRead => {
+  const top = rows[0] ?? '';
+  if (top.length < MIN_WIDTH || !/^┌─ Limits ─+┐$/.test(top)) return missingMarkers;
+  // The top, body and end must all belong to the same frame.
+  const end = rows.findIndex((row, index) => index > 0
+    && (row.length !== top.length || !row.startsWith('│ ') || !row.endsWith(' │')));
+  if (end < 2 || rows[end] !== `└${'─'.repeat(top.length - 2)}┘`) return missingMarkers;
+  const count = /^── Requests open: ([0-9]+)$/.exec(rows[end + 1] ?? '')?.[1];
+  if (count === undefined) return missingMarkers;
+  const body = rows.slice(1, end).map(row => row.slice(2, -2).trimEnd());
+  return { ok: true, lines: ['Limits', ...body, `requests ${count}`] };
 };
 
 export const register: Register = (on, options) => {
@@ -84,7 +85,7 @@ export const register: Register = (on, options) => {
     const currentSession = ++session;
     await update($, running, () => false);
     await $.command.register({ name: 'board', description: 'Show the factory board in a pane' });
-    if (options.open === 'auto') await $.ui.open({ id: PANE, title: 'Factory board' });
+    if (options.open === 'auto') await $.ui.open({ id: PANE, title: TITLE });
     if (currentSession !== session) return next(e);
     timer = $.clock.every(interval, async () => {
       // Claim before the first await, so two timer callbacks cannot start a run.
@@ -142,7 +143,7 @@ export const register: Register = (on, options) => {
     return next(e);
   });
   on('command.run', { command: 'board' }, async $ => {
-    const opened = await $.ui.open({ id: PANE, title: 'Factory board' });
+    const opened = await $.ui.open({ id: PANE, title: TITLE });
     return { text: opened.isPlaced ? 'Factory board pane opened.' : 'Factory board pane waits for a surface.' };
   });
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -150,13 +151,13 @@ export const register: Register = (on, options) => {
     // A render cannot write state. The next tick saves the last observed width.
     bodyColumns = held(e.props.bodyColumns, MIN_WIDTH, MAX_WIDTH, 100);
     const [rows, error, at, usage] = await Promise.all([read($, lines), read($, fault), read($, ranAt), $.session.usage()]);
-    const header = headerOf(usage, at);
+    const shown = e.props.placement === 'widget' && at !== null ? widgetRows(rows) : { ok: true as const, lines: rows };
+    const shownError = error ?? (shown.ok ? null : shown.error);
     return <Box flexDirection="column" overflowX="scroll">
-      <Text>{header}</Text>
-      {error !== null && <Text>{error}</Text>}
-      {error !== null && at !== null && <Text>Last good · {timeOf(at)}</Text>}
-      {(e.props.placement === 'widget' ? usageRows(rows) : rows).map(row => <Text>{row}</Text>)}
-      {e.props.placement === 'widget' && <Text>requests {requestCount(rows)}</Text>}
+      <Text>{headerOf(usage, at)}</Text>
+      {shownError !== null && <Text>{shownError}</Text>}
+      {error !== null && at !== null && shown.ok && <Text>Last good · {timeOf(at)}</Text>}
+      {shown.ok && shown.lines.map(row => <Text>{row}</Text>)}
     </Box>;
   });
 };

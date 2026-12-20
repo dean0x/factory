@@ -315,6 +315,8 @@ export const files = {
   watchRun: 'worker-watch-run',
   /** The run record of `refresh`, in the run-time folder. */
   refreshRun: 'refresh-run.json',
+  /** The tag for this home's meter keys, in the local run-time folder. */
+  homeTag: 'home-tag',
   /** The id of this machine, in the run-time folder: made once, and never shared. */
   machineId: 'machine-id',
   /** The exit code of the home trust step, in the run-time folder. */
@@ -924,6 +926,7 @@ export const boardDocKeys = {
   requests: requestWords.requests,
   queue: 'queue',
   workers: 'workers',
+  workerEstimates: 'workerEstimates',
   items: 'items',
   itemsMore: 'itemsMore',
   machine: 'machine',
@@ -940,7 +943,15 @@ export const boardWords = {
   sectionTimeoutMs: 3_000,
   lateSection: 'Section read timed out.',
   widthPattern: /^[0-9]+$/,
-  headings: { requests: requestWords.requests, workers: 'Workers', items: 'Board', queue: 'Queue', machine: 'Machine', usage: 'Usage' },
+  headings: { requests: requestWords.requests, workers: 'Workers', items: 'Board', queue: 'Queue', machine: 'Machine', usage: 'Limits' },
+  requestsOpen: `── ${capitalize(requestWords.requests)} open:`,
+  workerColumns: { id: 'ID', title: 'TITLE', state: 'STATE', phase: 'PHASE', tokens: 'TOKENS', project: 'PROJECT', pane: 'PANE', mark: 'MARK' },
+  /** Column keys in display order. */
+  workerColumnKeys: { id: 'id', title: 'title', state: 'state', phase: 'phase', tokens: 'tokens', project: 'project', pane: 'pane', mark: 'mark' },
+  tokenNotes: {
+    tooManyWorkers: 'Too many workers for token estimates.',
+    noTag: 'No usable folder tag. No token estimates match this factory folder.',
+  },
   fault: 'Cannot read this section',
   summary: `Show the ${commands.request}s, ${roles.worker}s, board, queue, machine and token usage of one ${roles.node}.`,
   widthDescription: `Text width: a whole number from 40 to ${maxDisplayWidth}.`,
@@ -953,6 +964,7 @@ export const usageNames = {
   args: ['status'],
   dataDirFlag: '--data-dir',
   schema: 'tokenmeter.v1',
+  limitsKey: 'limits',
   callTimeoutMs: 10_000,
   lineCap: 20,
   modelChars: 24,
@@ -963,6 +975,9 @@ export const usageNames = {
   maxProviders: 7,
   maxTokens: 1e15,
   maxPct: 1e6,
+  maxBurnPctPerHour: 1e6,
+  maxOpenItems: 500,
+  meterLabel: /^[A-Za-z0-9._:-]{1,64}$/,
   modelId: /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}$/,
   runnerCode: /^[A-Z0-9_]{1,40}$/,
   unknownModel: '?',
@@ -2657,7 +2672,9 @@ export const defaultOwnerPrefix =
   `[From ${prefixPlaceholders.owner}, typed by ${prefixPlaceholders.node} ` +
   `at the ${roles.owner}'s explicit instruction, ${prefixPlaceholders.date}]`;
 
-export const capitalize = (word: string): string => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+export function capitalize(word: string): string {
+  return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+}
 
 export const usageOptionHints = {
   program: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +

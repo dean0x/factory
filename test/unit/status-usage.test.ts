@@ -11,7 +11,7 @@ import { reportKeys, schemaIds, usageNames as names, usageOptionHints } from '..
 import { createFakeDeps, withFsWatch, type FakeOptions } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
-import { tokenmeterAnswer, tokenmeterError, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
+import { currentTokenmeterRun, forecastRow, tokenmeterAnswer, tokenmeterError, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
 
 const home = '/Users/example';
 const session = `${home}/work`;
@@ -44,11 +44,32 @@ describe('status usage', () => {
     const result = await status(['--usage'], withFsWatch(deps, fs));
 
     expect(result).toMatchObject({ exit: 0, error: '', text: expect.stringContaining('counted 12:00 UTC') });
-    expect(result.text).toContain('Claude 5h 25%');
-    expect(result.text).toContain('Codex 5h 25%');
+    expect(result.text).toContain('Claude 7d [####......] 42% 1h burn ? | 5h 25% 1h');
+    expect(result.text).toContain('Codex 7d [########..] 81% 1h burn ? | 5h 25% 1h');
     expect(result.text).toContain('7d in 24k');
     expect(run.mock.calls).toStrictEqual([['tokenmeter', ['status'], { cwd: home, timeoutMs: 10_000, input: '', processGroup: true }]]);
     expect(fs.mock.calls).toEqual([['stat', home]]);
+  });
+
+  it('shows the weekly rate and time left, and omits an absent five-hour limit', async () => {
+    const run = currentTokenmeterRun((answer) => ({ ...answer, data: {
+      ...answer.data, limits: answer.data.limits.map((row) => row.id === 'claude' ? { ...row, five_hour: null } : row),
+    } }));
+    const result = await status(['--usage'], setup({ run: () => ok(run) }));
+    expect(result).toMatchObject({ exit: 0, error: '' });
+    expect(result.text).toContain('Claude 7d [####......] 42% 1h burn 2%/h, 30m left\n');
+    expect(result.text.match(/5h /g)).toHaveLength(1);
+    expect(result.text).toContain('Codex 7d [########..] 81% 1h burn 2%/h, 30m left | 5h 25% 1h\n');
+  });
+
+  it('shows zero for both a negative rate and a past run-out time', async () => {
+    const run = currentTokenmeterRun((answer) => ({ ...answer, data: {
+      ...answer.data, limits: answer.data.limits.map((row) => row.id === 'claude' ? {
+        ...row, forecast: { five_hour: null, seven_day: { ...forecastRow, burn_pct_per_h: -2, runs_out_at: data.collect.at - 1 } },
+      } : row),
+    } }));
+    const result = await status(['--usage'], setup({ run: () => ok(run) }));
+    expect(result.text).toContain('burn 0%/h, 0m left');
   });
 
   it('uses the same default program in a factory folder and does not write a report', async () => {
@@ -144,10 +165,11 @@ describe('status usage', () => {
 
 describe('the usage document', () => {
   it('prints one document with only checked fields', async () => {
-    const deps = setup({ run: () => ok(patchData({ extra: 'unused extra field' })) });
+    const deps = setup({ run: () => ok(currentTokenmeterRun()) });
     const result = await status(['--usage', '--json'], deps);
     const { d7, d30 } = data.rolling;
     const limit = { pct: 25, at: data.collect.at, resetsAt: data.collect.at + 3_600_000 };
+    const forecast = { burnPctPerHour: 2, runsOutAt: data.collect.at + 1_800_000, at: data.collect.at };
 
     expect(result).toMatchObject({ exit: 0, error: '' });
     expect(result.out).toHaveLength(1);
@@ -155,10 +177,10 @@ describe('the usage document', () => {
       schema: schemaIds.usage, state: 'ok', reason: null,
       collect: { at: data.collect.at, state: 'ok', progressPct: 100 },
       limits: [
-        { id: 'claude', fiveHour: limit, sevenDay: { ...limit, pct: 42 } },
-        { id: 'codex', fiveHour: limit, sevenDay: { ...limit, pct: 81 } },
+        { id: 'claude', fiveHour: limit, sevenDay: { ...limit, pct: 42 }, forecast: { fiveHour: null, sevenDay: forecast } },
+        { id: 'codex', fiveHour: limit, sevenDay: { ...limit, pct: 81 }, forecast: { fiveHour: forecast, sevenDay: forecast } },
       ],
-      noLimit: ['cursor', 'kimi'], skippedProviders: 0,
+      noLimit: ['kimi'], skippedProviders: 0,
       d7: { complete: true, in: 24_000, out: 6_000, models: d7.models, modelsOther: 3, skippedModels: 0, skippedProviders: 0 },
       d30: { complete: true, in: 48_000, out: 12_000, models: d30.models, modelsOther: 3, skippedModels: 0, skippedProviders: 0 },
       cache: { claude: { hitRate: 0.75 }, codex: { hitRate: 0.5 } },

@@ -4,7 +4,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { maxDisplayWidth, schemaIds, usageNames as names } from '../names.js';
 import {
-  readUsage, usageHistoryOf, type UsageCall, type UsageHighlightHistory,
+  readUsage, usageHistoryOf, type UsageCall, type UsageForecast, type UsageHighlightHistory,
   type UsageProviderId, type UsageQuota, type UsageRead, type UsageWindow,
 } from '../workers/usage.js';
 
@@ -17,6 +17,9 @@ const windowFactsOf = (window: UsageWindow) => ({
   modelsOther: window.models_other.count, skippedModels: window.skippedModels, skippedProviders: window.skippedProviders,
 });
 const quotaFactsOf = (quota: UsageQuota) => quota === null ? null : { pct: quota.pct, at: quota.at, resetsAt: quota.resets_at };
+const forecastFactsOf = (row: UsageForecast) => row === null ? null : {
+  burnPctPerHour: row.burn_pct_per_h, runsOutAt: row.runs_out_at, at: row.at,
+};
 const cacheFactOf = (window: UsageWindow, id: UsageProviderId) => {
   const row = window.providers.find((provider) => provider.id === id);
   return row === undefined || row.in + row.out === 0 ? null : { hitRate: row.cache_hit_rate };
@@ -27,7 +30,7 @@ const usageViewOf = (read: UsageRead) => {
     return {
       faultLine: read.line,
       facts: {
-        state: read.state, reason: read.reason, collect: null, limits: null, noLimit: null,
+        state: read.state, reason: read.reason, collect: null, [names.limitsKey]: null, noLimit: null,
         skippedProviders: null, d7: null, d30: null, cache: null,
       },
     } as const;
@@ -40,8 +43,10 @@ const usageViewOf = (read: UsageRead) => {
     facts: {
       state: read.state, reason: read.rollingError,
       collect: { at: collect.at, state: collect.state, progressPct: collect.progress_pct },
-      limits: rows?.flatMap((row) => row.has_limit
-        ? [{ id: row.id, fiveHour: quotaFactsOf(row.five_hour), sevenDay: quotaFactsOf(row.seven_day) }] : []) ?? null,
+      [names.limitsKey]: rows?.flatMap((row) => row.has_limit ? [{
+        id: row.id, fiveHour: quotaFactsOf(row.five_hour), sevenDay: quotaFactsOf(row.seven_day),
+        forecast: { fiveHour: forecastFactsOf(row.forecast.five_hour), sevenDay: forecastFactsOf(row.forecast.seven_day) },
+      }] : []) ?? null,
       noLimit: rows?.flatMap((row) => row.has_limit ? [] : [row.id]) ?? null,
       skippedProviders: limits?.skippedProviders ?? null,
       d7: rolling === null ? null : windowFactsOf(rolling.d7),
@@ -68,7 +73,7 @@ const barChars = 10;
 const unknown = '?';
 const tokenUnits = [[1e3, 'k'], [1e6, 'M'], [1e9, 'B']] as const;
 
-const formatNumber = (value: number | null, kind: 'tokens' | 'percent'): string => {
+export const formatNumber = (value: number | null, kind: 'tokens' | 'percent'): string => {
   if (value === null || !Number.isFinite(value) || value < 0) return unknown;
   if (kind === 'percent') return value > 0 && value < 0.5 ? '<1%' : `${Math.round(value)}%`;
   if (Math.round(value) < 1000) return String(Math.round(value));
@@ -102,9 +107,7 @@ const collectLines = (collect: NonNullable<UsageFacts['collect']>, width: number
     : header;
 };
 
-const resetText = (at: number, now: number): string => {
-  if (!Number.isFinite(now) || at <= now) return 'reset';
-  const minutes = Math.ceil((at - now) / minuteMs);
+export const durationText = (minutes: number): string => {
   const hours = Math.floor(minutes / hourMinutes);
   const days = Math.floor(hours / dayHours);
   if (days > 0) return hours % dayHours === 0 ? `${days}d` : `${days}d${hours % dayHours}h`;
@@ -112,7 +115,18 @@ const resetText = (at: number, now: number): string => {
   return `${minutes}m`;
 };
 
-const barOf = (pct: number): string => {
+export const resetText = (at: number, now: number): string =>
+  !Number.isFinite(now) || at <= now ? 'reset' : durationText(Math.ceil((at - now) / minuteMs));
+
+export const burnText = (forecast: ReturnType<typeof forecastFactsOf>, now: number): string => {
+  if (forecast === null) return `burn ${unknown}`;
+  const rate = formatNumber(Math.max(0, forecast.burnPctPerHour), 'percent');
+  if (forecast.runsOutAt === null || !Number.isFinite(now)) return `burn ${rate}/h`;
+  const minutes = Math.max(0, Math.ceil((forecast.runsOutAt - now) / minuteMs));
+  return `burn ${rate}/h, ${durationText(minutes)} left`;
+};
+
+export const barOf = (pct: number): string => {
   const safe = Number.isFinite(pct) ? Math.min(100, Math.max(0, pct)) : 0;
   const fill = Math.round(safe * barChars / 100);
   return `[${'#'.repeat(fill)}${'.'.repeat(barChars - fill)}]`;
@@ -137,15 +151,45 @@ const noLimitLines = (ids: readonly UsageProviderId[], width: number): readonly 
   return [...lines, line];
 };
 
-const limitLines = ({ limits, noLimit }: UsageFacts, width: number, now: number): readonly string[] => {
+type LimitFacts = NonNullable<UsageFacts[typeof names.limitsKey]>[number];
+
+const providerLines = ({ id, fiveHour, sevenDay, forecast }: LimitFacts, width: number, now: number): string[] => {
+  const label = names.providerLabels[id];
+  const bar = sevenDay === null ? '' : `${barOf(sevenDay.pct)} `;
+  const weekly = `${label} 7d ${bar}${quotaText(sevenDay, now)}`;
+  const burn = burnText(forecast.sevenDay, now);
+  const five = fiveHour === null ? null : `5h ${quotaText(fiveHour, now)}`;
+  const weeklyWithBurn = `${weekly} ${burn}`;
+  const whole = five === null ? weeklyWithBurn : `${weeklyWithBurn} | ${five}`;
+  if ((five === null || width >= names.oneLineWidth) && whole.length <= width) return [whole];
+
+  const shortWindow = five === null ? [] : [`  ${five}`];
+  if (weeklyWithBurn.length <= width) return [weeklyWithBurn, ...shortWindow];
+  const lines = weekly.length <= width || sevenDay === null ? [weekly] : [
+    `${label} 7d ${bar}${formatNumber(sevenDay.pct, 'percent')}`,
+    `  ${resetText(sevenDay.resetsAt, now)}`,
+  ];
+  const detail = five === null ? null : `  ${burn} | ${five}`;
+  if (detail !== null && detail.length <= width) return [...lines, detail];
+  return [...lines, burn.length + 2 <= width ? `  ${burn}` : burn, ...shortWindow];
+};
+
+const limitLines = ({ limits, noLimit }: UsageFacts, width: number, now: number, budget: number): readonly string[] => {
   if (limits === null) return ['limits ?'];
-  const lines = limits.flatMap(({ id, fiveHour, sevenDay }) => {
-    const five = `${displayLine(names.providerLabels[id])} 5h ${quotaText(fiveHour, now)}`;
-    const bar = sevenDay === null ? '' : `${displayLine(barOf(sevenDay.pct))} `;
-    const seven = `7d ${bar}${quotaText(sevenDay, now)}`;
-    return width < names.oneLineWidth ? [five, `  ${seven}`] : [`${five} | ${seven}`];
-  });
-  return [...lines, ...noLimitLines(noLimit ?? [], width)];
+  const notes = noLimitLines(noLimit ?? [], width);
+  const groups = limits.map((row) => providerLines(row, width, now));
+  const lines: string[] = [];
+  // Keep whole providers in priority order. A long forecast must not displace the current totals.
+  for (const [index, group] of groups.entries()) {
+    const reserve = index + 1 < groups.length ? 1 : 0;
+    if (lines.length + group.length + notes.length + reserve > budget) {
+      const more = groups.length - index;
+      lines.push(`${more} more limit${more === 1 ? '' : 's'}`);
+      break;
+    }
+    lines.push(...group);
+  }
+  return [...lines, ...notes];
 };
 
 const highlightBox = (label: '7d' | '30d', direction: 'in' | 'out', window: WindowFacts | null, history: UsageHighlightHistory) => {
@@ -186,18 +230,15 @@ const highlightGroup = (boxes: HighlightGroup, width: number) => {
   return [rowOf(0, highlightGap), rowOf(1, detailsGap)] as const;
 };
 
-const highlights = (read: UsageRead, { d7, d30 }: UsageFacts, width: number, budget: number): readonly string[] => {
+const highlightGroups = (read: UsageRead, { d7, d30 }: UsageFacts, width: number) => {
   const seven = usageHistoryOf(read, 'd7');
   const thirty = usageHistoryOf(read, 'd30');
   const boxes7 = [highlightBox('7d', 'in', d7, seven.in), highlightBox('7d', 'out', d7, seven.out)] as const;
   const boxes30 = [highlightBox('30d', 'in', d30, thirty.in), highlightBox('30d', 'out', d30, thirty.out)] as const;
   const boxes = [...boxes7, ...boxes30] as const;
-  const groups = width >= names.oneLineWidth && groupFits(boxes, width)
-    ? [highlightGroup(boxes, width)]
-    : [boxes7, boxes30].flatMap((pair) => groupFits(pair, width)
-      ? [highlightGroup(pair, width)] : pair.map((box) => highlightGroup([box], width)));
-  const historySlots = Math.max(0, budget - groups.length);
-  return groups.flatMap(([title, history], i) => (i < historySlots ? [title, history] : [title]));
+  if (width >= names.oneLineWidth && groupFits(boxes, width)) return [highlightGroup(boxes, width)];
+  return [boxes7, boxes30].flatMap((pair) => groupFits(pair, width)
+    ? [highlightGroup(pair, width)] : pair.map((box) => highlightGroup([box], width)));
 };
 
 const cacheLines = (cache: UsageFacts['cache']): readonly string[] => cacheProviders.map((id) => {
@@ -263,8 +304,13 @@ const textLine = (text: string): OutLine => ({ level: 'text', text });
 const renderUsage = (read: UsageRead, view: UsageView, width: number, now: number): readonly OutLine[] => {
   if (view.faultLine !== null) return [textLine(displayLine(view.faultLine, width))];
   const { facts } = view;
-  const header = [...collectLines(facts.collect, width, now), ...limitLines(facts, width, now)];
-  const fixed = [...header, ...highlights(read, facts, width, names.lineCap - header.length)];
+  const collect = collectLines(facts.collect, width, now);
+  const groups = highlightGroups(read, facts, width);
+  const available = names.lineCap - collect.length - groups.length;
+  const limits = limitLines(facts, width, now, available);
+  const historySlots = available - limits.length;
+  const highlights = groups.flatMap(([title, history], i) => i < historySlots ? [title, history] : [title]);
+  const fixed = [...collect, ...limits, ...highlights];
   const cache = cacheLines(facts.cache);
   const budget = Math.max(0, names.lineCap - fixed.length);
   const models = modelLines(facts, width, Math.max(0, budget - cache.length)).slice(0, budget);
