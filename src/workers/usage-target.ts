@@ -82,8 +82,7 @@ const findOnPath = async (deps: Deps): Promise<string | null> => {
   for (const entry of entries) {
     const candidate = resolve(cwd, entry, names.program);
     const stat = await deps.fs.statInfo(candidate);
-    if (!stat.ok) return null;
-    if (stat.value?.kind === 'file' && (stat.value.mode & 0o111) !== 0) return candidate;
+    if (stat.ok && stat.value?.kind === 'file' && (stat.value.mode & 0o111) !== 0) return candidate;
   }
   return null;
 };

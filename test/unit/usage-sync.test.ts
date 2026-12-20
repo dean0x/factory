@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBoard } from '../../src/board/files.js';
 import type { CliResult } from '../../src/cli/errors.js';
@@ -53,14 +53,16 @@ const lifecycle = async () => {
 };
 
 const meterRoot = join('/', 'apps', 'meter');
-const meter = join(meterRoot, 'bin', 'tokenmeter.js');
+const meterBin = join(meterRoot, 'bin');
+const meter = join(meterBin, 'tokenmeter.js');
+const meterLink = join(meterBin, usageNames.program);
 const manifest = (version: string, change: Record<string, unknown> = {}) => JSON.stringify({
   name: '@dean0x/tokenmeter', version, bin: { tokenmeter: 'bin/tokenmeter.js' }, ...change,
 });
 const dataDir = join('/', 'meter-data');
 const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOutput> | Promise<CliResult<RunOutput>>) => {
   let committed = '';
-  const deps = createFakeDeps({ os: 'darwin', run: (call) => {
+  const deps = createFakeDeps({ os: 'darwin', links: { [meterLink]: meter }, run: (call) => {
     if (call.command === meter) return tokenmeterSyncRun();
     if (call.command === 'ps') return exited(0, 'Wed Jan  2 03:04:05 2030\n');
     if (call.args.includes('ls-tree')) return exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(committed)}\t${files.board}\0`);
@@ -70,6 +72,8 @@ const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOut
   if (version !== null) deps.seed(join(meterRoot, 'package.json'), manifest(version));
   deps.seed(meter, '');
   deps.modes.set(meter, 0o755);
+  deps.seed(meterLink, '');
+  deps.modes.set(meterLink, 0o755);
   deps.seed(homeTagFileOf(layoutOf(deps.cwd)), tag);
   const seedBoard = (items: readonly unknown[]) => { committed = boardText(items); };
   seedBoard([itemRecord('B-1', { stage: 'planning', project: 'web' })]);
@@ -151,6 +155,22 @@ describe('syncUsage', () => {
       timeoutMs: usageNames.callTimeoutMs, processGroup: true,
       input: JSON.stringify({ windows: [], open: [{ key: label, tags: { stage: 'planning', project: 'web' } }] }),
     })]);
+  });
+
+  it.each(['EACCES', 'ENOTDIR', 'ELOOP'])('syncs with the meter after a PATH entry reports %s', async (code) => {
+    const { deps, meterCalls } = fixture();
+    const badBin = join('/', 'bad-bin');
+    const candidate = join(badBin, usageNames.program);
+    const statInfo: typeof deps.fs.statInfo = async (path) =>
+      path === candidate ? failure(`cannot stat ${path}: ${code}`) : deps.fs.statInfo(path);
+    const runtime = {
+      ...deps, env: { ...deps.env, PATH: [badBin, meterBin].join(delimiter) }, fs: { ...deps.fs, statInfo },
+    };
+
+    const result = await syncUsage(runtime, deps.cwd, usageSourceOf(config), { program: usageNames.program, dataDir });
+
+    expect(result).toEqual({ ok: true, value: { kind: 'synced', notes: [] } });
+    expect(meterCalls()).toHaveLength(1);
   });
 
   it('gets the project when the worker record appears after the assignment', async () => {
