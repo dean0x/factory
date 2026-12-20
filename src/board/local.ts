@@ -189,7 +189,7 @@ interface Applied<T> {
   readonly taskChanged?: boolean;
 }
 
-type TaskChange = 'item' | 'assignment';
+type TaskChange = 'task-edit' | 'worker-edit';
 
 /** The edit of the board and the board after it, which the connector reads the result from. */
 interface BoardEdited<T> {
@@ -314,7 +314,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!tracked.ok) return tracked;
       const final = tracked.value === written.value.read.top ? written : newText(files.board, tracked.value, (json) => parseBoard(json, queueKey));
       if (!final.ok) return final;
-      const taskChanged = taskChange === 'item' || (taskChange === 'assignment' && tracked.value !== written.value.read.top);
+      const taskChanged = taskChange === 'task-edit' || (taskChange === 'worker-edit' && tracked.value !== written.value.read.top);
       return ok({ texts: new Map([[files.board, final.value.text]]), value: { value: edited.value.value, doc: final.value.read }, taskChanged });
     };
 
@@ -577,7 +577,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   };
 
   const closePlainItem = (id: string, closed: string): Promise<CliResult<BoardItem>> =>
-    itemWrite(commitMessages.closeItem(id), (doc) => closeItemIn(doc, id, closed), 'item');
+    itemWrite(commitMessages.closeItem(id), (doc) => closeItemIn(doc, id, closed), 'task-edit');
 
   const closeItemWithReason = async (id: string, closed: string, reason: string): Promise<CliResult<BoardItem>> => {
     const again = `${commandText(commandLines.itemClose)} ${id} ${flagText(flags.reason)} TEXT`;
@@ -586,7 +586,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     const message = commitMessages.closeItem(id, checked.value);
     const line = checkMessageLine(message);
     if (!line.ok) return line;
-    return itemWrite(message, (doc) => closeItemIn(doc, id, closed, { text: checked.value, at: deps.now().toISOString() }), 'item');
+    return itemWrite(message, (doc) => closeItemIn(doc, id, closed, { text: checked.value, at: deps.now().toISOString() }), 'task-edit');
   };
 
   return {
@@ -597,7 +597,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
-      return itemWrite(commitMessages.addItem, (doc) => addItemIn(doc, checked.value, deps.now().toISOString()), 'item');
+      return itemWrite(commitMessages.addItem, (doc) => addItemIn(doc, checked.value, deps.now().toISOString()), 'task-edit');
     },
 
     async updateItem(id, patch) {
@@ -608,7 +608,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const changes = checkPatch(setup, patch);
       if (!changes.ok) return changes;
       const guards = await nodeGuards();
-      return itemWrite(commitMessages.updateItem(id), (doc) => changeItemIn(doc, id, changes.value, setup.config?.worker_field, guards), 'assignment');
+      return itemWrite(commitMessages.updateItem(id), (doc) => changeItemIn(doc, id, changes.value, setup.config?.worker_field, guards), 'worker-edit');
     },
 
     async checkApproval(id, approval, ref) {
@@ -644,7 +644,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!ready.ok) return ready;
       const place = await approvalPlaceOf(approval);
       if (!place.ok) return place;
-      const edit = boardChange((doc) => recordCheckedIn(doc, setup, id, checked, worker, deps.now().toISOString()), 'item');
+      const edit = boardChange((doc) => recordCheckedIn(doc, setup, id, checked, worker, deps.now().toISOString()), 'task-edit');
       const done = await commit(decisionFiles, recordMessage(id, checked), async (texts) => {
         const approved = await approvalOf(texts, id, approval, place.value, checked.ref, checked.head);
         return approved.ok ? edit(texts) : approved;
@@ -663,7 +663,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!field.ok) return field;
       return boardWrite<string, ItemUnassigned>({
         message: commitMessages.unassignItem(id),
-        taskChange: 'item',
+        taskChange: 'task-edit',
         edit: (doc) => unassignIn(doc, id, field.value),
         resultOf: (doc, worker) => {
           const found = itemIn(doc, id);
@@ -688,7 +688,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!checked.ok) return checked;
       return boardWrite<ItemMoved, ItemMoved>({
         message: pinned ? commitMessages.relayMove(id) : commitMessages.moveItem(id),
-        taskChange: 'item',
+        taskChange: 'task-edit',
         edit: (doc) => moveItemIn(doc, id, checked.value, deps.now().toISOString()),
         resultOf: (_doc, moved) => ok(moved),
       });
