@@ -13,7 +13,6 @@ If a marker is absent, the widget shows a fault. If the process fails, the widge
 - Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer for Limits.
 - For source sync, Tokens and the source queue line, use tokenmeter 0.11.0 or newer.
 - Use Node 22 or newer for tokenmeter.
-- Sign in to tokenmeter.
 
 ## Task estimates and source queue
 

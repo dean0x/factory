@@ -9,7 +9,7 @@ The desktop widget shows the header, the Limits lines and the open request count
 ## Meter data
 
 Use tokenmeter 0.7.0 or newer for Limits. For source sync, Tokens and the source queue line, use tokenmeter 0.11.0 or newer.
-Sign in to tokenmeter. Open Pulse to let the mod refresh usage apart from the board read.
+Install tokenmeter 0.11.0 or newer. Open Pulse to let the mod refresh usage apart from the board read.
 The mod runs collect at most once in 5 minutes. The values fill by themselves, with no schedule to set.
 Tokens needs enough finished tasks before it can show an estimate.
 Factory sends this home's task source after each change to the open set, a stage or an assignment.
