@@ -180,7 +180,7 @@ describe('usage refresh', () => {
     const result = await boardCommand(deps, refresh);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('Tokenmeter did not complete collect.');
-    expect(result.stderr).toContain('Check the meter and its data folder before you refresh again.');
+    expect(result.stderr).toContain('Check the meter and its data folder. Then run "factory usage refresh".');
     expect(result.stderr).not.toContain('private value');
     expect(argsOf(calls)).toEqual([syncArgs, collectArgs]);
   });

@@ -4,7 +4,7 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { commands, roles, schemaIds, usageNames as names } from '../names.js';
+import { commandLines, commandText, commands, roles, schemaIds, usageNames as names } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { parseJsonText } from '../state/load.js';
 import { syncUsage } from '../workers/usage-sync.js';
@@ -23,7 +23,7 @@ const resultLines: Readonly<Record<RefreshState, string>> = {
   unsupported: `Usage refresh skipped. Use ${names.program} 0.${names.syncMinMinor}.0 or newer.`,
   not_due: 'Usage refresh skipped. Usage is current.',
 };
-const refreshHint = 'Check the meter and its data folder before you refresh again.';
+const refreshHint = `Check the meter and its data folder. Then run "${commandText(commandLines.usageRefresh)}".`;
 
 const phaseLimit = (deps: Deps, whole: UsageDeadline, ms: number, message: string): UsageDeadline => {
   const at = deps.now().getTime() + ms;
@@ -62,7 +62,7 @@ const outputOf = (state: RefreshState, warnings: readonly string[] = []): CliRes
 export const runUsageRefresh = async (deps: Deps, options: RefreshOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const call = resolveUsageTarget(options);
   if (!call.ok) return call;
-  const whole = { at: deps.now().getTime() + names.refreshTimeoutMs, message: 'Usage refresh did not finish in time.', hint: refreshHint };
+  const whole = { at: deps.now().getTime() + names.refreshTimeoutMs, message: 'Usage refresh did not finish in time.' };
   return withinUsageDeadline(deps, whole, async (timed, signal) => {
     const node = await openNodeConfig(timed, options.home, registry, commands.usage);
     if (!node.ok) return node;
