@@ -11,16 +11,18 @@ If a marker is absent, the widget shows a fault. If the process fails, the widge
 - Use a factory build that shows the Limits box in `factory board`.
 - Use a Claude Desktop build with the early-access mod API from Claude Code 2.1.326.
 - Install [tokenmeter](https://github.com/dean0x/tokenmeter) 0.7.0 or newer for Limits.
-- For Tokens and the source queue line, use a tokenmeter release with per-source queues.
+- For source sync, Tokens and the source queue line, use tokenmeter 0.11.0 or newer.
 - Use Node 22 or newer for tokenmeter.
-- Set your own collect schedule. See [Keep the numbers fresh](https://github.com/dean0x/tokenmeter#keep-the-numbers-fresh).
-
-Factory reads the last result with `tokenmeter status`. Factory never runs `tokenmeter collect`.
-Neither the board nor the mod sends tasks to the meter.
+- Sign in to tokenmeter.
 
 ## Task estimates and source queue
 
-Tokens and the source queue line fill only when a producer sends this home's tasks to the meter.
+Open Pulse to let the mod refresh usage apart from the board read.
+The mod runs collect at most once in 5 minutes. The values fill by themselves, with no schedule to set.
+Tokens needs enough finished tasks before it can show an estimate.
+Factory sends this home's task source after each change to the open set, a stage or an assignment.
+It also sends the source after `worker new` or a worker stop that changes a pane.
+Other sync clients keep their data. `factory board` only reads.
 The task key is `factory:<home tag>:<item id>`. The queue source is `factory-<home tag>`, for example `factory-0a1b2c3d`.
 In Tokens, `-` means no estimate, `?` means unreadable, and `open` means no upper bound. A queue line with `?` has a count but no readable range.
 
@@ -36,7 +38,7 @@ The desktop app's PATH can differ from your shell's PATH. Absolute program paths
 
 | Option | Value |
 | --- | --- |
-| `command` | Absolute path from `command -v factory`, for example `/Users/example/bin/factory`. |
+| `command` | Absolute path from `command -v factory`. |
 | `tokenmeter` | Absolute path from `command -v tokenmeter`. |
 | `usageDataDir` | Absolute path of your custom tokenmeter data folder. Leave empty for the default folder. |
 | `home` | Factory folder. Leave empty to let factory find it from the session folder. |
@@ -56,7 +58,7 @@ The limits can differ because the header and the box use different sources.
 | Panel line | What to do |
 | --- | --- |
 | `Tokenmeter is not installed or cannot start. Check the program path.` | Install tokenmeter or correct the `tokenmeter` path. |
-| `No usage data. Factory never runs tokenmeter collect. Set your own collect schedule.` | Set your collect schedule. Set the same data folder in the mod if you use a custom one. |
+| `No usage data. Run factory usage refresh.` | Keep Pulse open for the next refresh. If the line stays, check the meter version and sign-in. |
 | `Use tokenmeter 0.7.0 or newer.` | Update tokenmeter. Confirm that the option points to the new program. |
 | `Use Node 22 or newer for tokenmeter.` | Install Node 22 or newer. Make sure the desktop session can start that version. |
 | `Tokenmeter refused the call. Check the usage options.` | Check the program and data folder options. |

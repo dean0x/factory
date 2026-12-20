@@ -13,12 +13,19 @@ it('lists exactly the plugin option keys in the desktop guide', () => {
   expect(options.sort()).toEqual(Object.keys(manifest.userConfig).sort());
 });
 
-it('tells desktop users that factory never collects usage', () => {
-  expect(desktop).toContain('Factory never runs `tokenmeter collect`.');
+it.each([
+  ['the factory README', join(MOD, '../../README.md')],
+  ['the Pulse README', join(MOD, 'README.md')],
+  ['the desktop guide', join(MOD, 'DESKTOP.md')],
+])('explains how Pulse updates usage in %s', (_label, path) => {
+  const text = readFileSync(path, 'utf8');
+  expect(text).toMatch(/tokenmeter.*0\.11\.0 or newer/i);
+  expect(text).toContain("Factory sends this home's task source after each change to the open set, a stage or an assignment.");
+  expect(text).toContain('Other sync clients keep their data.');
+  expect(text).toContain('The mod runs collect at most once in 5 minutes.');
+  expect(text).toContain('The values fill by themselves, with no schedule to set.');
 });
 
-it('uses only the example user for absolute home paths in the desktop guide', () => {
-  expect(desktop).toContain('/Users/example/');
-  const withoutExamples = desktop.replaceAll('/Users/example/', '');
-  expect(/[\\/](?:Users|home)[\\/]|-Users-/i.test(withoutExamples)).toBe(false);
+it('uses no absolute home paths in the desktop guide', () => {
+  expect(/[\\/](?:Users|home)[\\/]|-Users-/i.test(desktop)).toBe(false);
 });
