@@ -1,26 +1,12 @@
-import { isAbsolute } from 'node:path';
 import { z } from 'zod';
-import { usageError, type CliResult } from '../cli/errors.js';
 import type { Deps, RunOutput } from '../core/deps.js';
 import { GROUP_OUTPUT_TOO_LARGE, GROUP_STOP_SIGNAL, MAX_RUN_OUTPUT_BYTES, OUTPUT_TOO_LARGE, RUN_NOT_FOUND, TIME_LIMIT_SIGNAL } from '../core/node-deps.js';
-import { absoluteEnv } from '../core/private-file.js';
-import { ok } from '../core/result.js';
-import { env, usageNames as names, usageOptionHints } from '../names.js';
+import { usageNames as names } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import { meterLabelSchema } from './usage-key.js';
+import { isUsageExecutable, runMeter, type UsageCall } from './usage-target.js';
 
-export interface UsageCall {
-  readonly program: string;
-  readonly argv: readonly string[];
-}
-
-const absolutePath = (value: string): boolean => isAbsolute(value) && !value.includes('\0');
-
-export const usageCallOf = (program: string = names.program, dataDir?: string): CliResult<UsageCall> => {
-  if (program !== names.program && !absolutePath(program)) return usageError(names.invalidOption, usageOptionHints.program);
-  if (dataDir !== undefined && !absolutePath(dataDir)) return usageError(names.invalidOption, usageOptionHints.dataDir);
-  return ok({ program, argv: dataDir === undefined ? names.args : [...names.args, names.dataDirFlag, dataDir] });
-};
+export { usageCallOf, type UsageCall } from './usage-target.js';
 
 export type UsageProviderId = keyof typeof names.providerLabels;
 type TokenmeterCode = keyof typeof names.errorLines;
@@ -360,34 +346,11 @@ const runnerFault = (program: string, message: string): UsageRead => {
   }
 };
 
-const isExecutable = async (deps: Deps, path: string): Promise<boolean> => {
-  try {
-    const stat = await deps.fs.statInfo(path);
-    return stat.ok && stat.value?.kind === 'file' && (stat.value.mode & 0o111) !== 0;
-  } catch {
-    return false;
-  }
-};
-
-const usageFolder = async (deps: Deps): Promise<string> => {
-  const home = absoluteEnv(deps.env, env.userHome);
-  if (home === undefined) return '/';
-  const folder = await deps.fs.stat(home);
-  return folder.ok && folder.value === 'dir' ? home : '/';
-};
-
 /** Run the status call once, with no shell. */
 export const readUsage = async (deps: Deps, call: UsageCall, signal?: AbortSignal): Promise<UsageRead> => {
-  if (call.program !== names.program && !(await isExecutable(deps, call.program))) return fault('not_installed');
+  if (call.program !== names.program && !(await isUsageExecutable(deps, call.program))) return fault('not_installed');
   try {
-    const cwd = await usageFolder(deps);
-    const run = await deps.run(call.program, call.argv, {
-      cwd,
-      timeoutMs: names.callTimeoutMs,
-      input: '',
-      processGroup: true,
-      ...(signal === undefined ? {} : { signal }),
-    });
+    const run = await runMeter(deps, call, names.args, '', signal);
     return run.ok ? parseUsageAnswer(run.value) : runnerFault(call.program, run.error.message);
   } catch {
     return fault('cannot_run');

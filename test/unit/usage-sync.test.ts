@@ -1,0 +1,242 @@
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parseBoard } from '../../src/board/files.js';
+import type { CliResult } from '../../src/cli/errors.js';
+import type { RunOutput } from '../../src/core/deps.js';
+import { localBoardOf } from '../../src/commands/board-open.js';
+import { failure } from '../../src/cli/errors.js';
+import { commands, files, usageNames } from '../../src/names.js';
+import type { CheckedRecord } from '../../src/recipes/entry.js';
+import { joinTokens } from '../../src/board/token-join.js';
+import { parseUsageAnswer } from '../../src/workers/usage.js';
+import { homeTagFileOf, layoutOf } from '../../src/state/layout.js';
+import { branchOf, removeWorkerRecord, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
+import { keyOf, parseHomeTag, readHomeTag, sourceOf } from '../../src/workers/usage-key.js';
+import { buildUsageSync, syncUsage } from '../../src/workers/usage-sync.js';
+import { itemRecord } from '../helpers/board-node.js';
+import { boardRepo, LAYOUT } from '../helpers/board-repo.js';
+import { createFakeDeps, exited, missingProgram } from '../helpers/fake-deps.js';
+import { sampleConfigWithBoard } from '../helpers/sample-config.js';
+import { currentTokenmeterRun, tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
+
+const tag = '0a1b2c3d';
+const boardText = (items: readonly unknown[]) => JSON.stringify({ merge: [], items });
+const config = sampleConfigWithBoard();
+const minute = 60_000;
+const label = `factory:${tag}:B-1`;
+const deferred = <T>() => {
+  let finish: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => { finish = resolve; });
+  return { promise, resolve: finish };
+};
+const must = <T>(result: { ok: true; value: T } | { ok: false; error: unknown }): T => {
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  return result.value;
+};
+const payload = (text: string, now: Date, home: string) =>
+  buildUsageSync(must(parseHomeTag(tag)), must(parseBoard(text, 'merge')).items, 'done', home, now);
+
+const lifecycle = async () => {
+  const { deps, textOf } = await boardRepo({ board: boardText([]) });
+  const { home } = LAYOUT;
+  const board = localBoardOf(deps, home, config, commands.item);
+  for (const id of ['alpha', 'beta']) {
+    must(await writeWorkerRecord(deps, home, { id, project: 'web', branch: branchOf(id), workCopy: workCopyOf(home, 'web', id) }));
+  }
+  const read = () => must(payload(textOf(files.board) ?? '', deps.now(), home)).payload;
+  return { deps, home, board, read };
+};
+
+const meterRoot = join('/', 'apps', 'meter');
+const meter = join(meterRoot, 'bin', 'tokenmeter.js');
+const manifest = (version: string) => JSON.stringify({
+  name: '@dean0x/tokenmeter', version, bin: { tokenmeter: 'bin/tokenmeter.js' },
+});
+const dataDir = join('/', 'meter-data');
+const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOutput> | Promise<CliResult<RunOutput>>) => {
+  let committed = '';
+  const deps = createFakeDeps({ os: 'darwin', run: (call) => {
+    if (call.command === meter) return tokenmeterSyncRun();
+    if (call.command === 'ps') return exited(0, 'Wed Jan  2 03:04:05 2030\n');
+    if (call.args.includes('ls-tree')) return exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(committed)}\t${files.board}\0`);
+    if (call.args.includes('cat-file')) return exited(0, committed);
+    return missingProgram(call.command);
+  } });
+  if (version !== null) deps.seed(join(meterRoot, 'package.json'), manifest(version));
+  deps.seed(meter, '');
+  deps.modes.set(meter, 0o755);
+  deps.seed(homeTagFileOf(layoutOf(deps.cwd)), tag);
+  const seedBoard = (items: readonly unknown[]) => { committed = boardText(items); };
+  seedBoard([itemRecord('B-1', { stage: 'planning', project: 'web' })]);
+  const runtime = { ...deps, run: async (...args: Parameters<typeof deps.run>) => {
+    const result = await deps.run(...args);
+    return args[0] === meter && run !== undefined ? run() : result;
+  } };
+  const sync = (home = deps.cwd) => syncUsage(runtime, home, config, { tokenmeter: meter, usageDataDir: dataDir });
+  const meterCalls = () => deps.calls.filter(({ command }) => command === meter);
+  return { deps, sync, seedBoard, meterCalls };
+};
+
+describe('meter source payload', () => {
+  it('skips an invalid item key and emits one note without using an alternate key', () => {
+    const { cwd: home } = createFakeDeps();
+    const items = must(parseBoard(boardText([itemRecord('B-1'), itemRecord('B-2')]), 'merge')).items;
+    const result = buildUsageSync(must(parseHomeTag(tag)), items.map((item) => item.id === 'B-1' ? { ...item, id: 'B/1' } : item),
+      'done', home, new Date('2030-01-02T03:04:05.678Z'));
+    expect(result).toEqual({ ok: true, value: {
+      payload: { windows: [], open: [{ key: `factory:${tag}:B-2`, tags: {} }] },
+      notes: ['Some item keys are invalid. Tokenmeter did not get those items.'],
+    } });
+  });
+
+  it('sends an added item without its title, and closes its assigned window on close', async () => {
+    const { deps, home, board, read } = await lifecycle();
+    const start = deps.now().toISOString();
+    must(await board.addItem({ title: 'Do not send this title', fields: { priority: 'P1', lane: 'alpha' } }));
+    expect(read()).toEqual({ windows: [], open: [{ key: label, tags: { stage: 'ticket', project: 'web' } }] });
+    deps.advance(minute);
+    must(await board.closeItem('B-1'));
+    expect(read()).toEqual({ open: [], windows: [{ label, start, end: deps.now().toISOString(),
+      match: { folders: [workCopyOf(home, 'web', 'alpha')] }, tags: { stage: 'ticket', project: 'web' },
+    }] });
+  });
+
+  it('ends the first window on unassign and keeps both windows after a transfer', async () => {
+    const { deps, home, board, read } = await lifecycle();
+    must(await board.addItem({ title: 'Work', fields: { priority: 'P1', lane: 'alpha' } }));
+    deps.advance(minute);
+    const transfer = deps.now().toISOString();
+    must(await board.unassignItem('B-1'));
+    must(await board.updateItem('B-1', { fields: { lane: 'beta' } }));
+    deps.advance(minute);
+    must(await board.closeItem('B-1'));
+    expect(read().windows).toEqual([
+      expect.objectContaining({ end: transfer, match: { folders: [workCopyOf(home, 'web', 'alpha')] } }),
+      expect.objectContaining({ start: transfer, match: { folders: [workCopyOf(home, 'web', 'beta')] } }),
+    ]);
+  });
+
+  it('ends the window on record and keeps the stage before close', async () => {
+    const { deps, board, read } = await lifecycle();
+    must(await board.addItem({ title: 'Work', fields: { priority: 'P1', lane: 'alpha' } }));
+    deps.advance(minute);
+    const checked = { stage: 'merged', ref: '12', head: 'a'.repeat(40), summary: 'Check passed' } as CheckedRecord;
+    const recorded = await board.recordChecked('B-1', checked, 'alpha', { mode: 'delegated', point: 'merge' });
+    expect(recorded).toMatchObject({ ok: true });
+    expect(read().windows).toEqual([expect.objectContaining({ end: deps.now().toISOString(), tags: { stage: 'ticket', project: 'web' } })]);
+  });
+
+  it('keeps a window after its worker stops and its registry record is removed', async () => {
+    const { deps, home, board, read } = await lifecycle();
+    must(await board.addItem({ title: 'Work', fields: { priority: 'P1', lane: 'alpha' } }));
+    deps.advance(minute);
+    must(await removeWorkerRecord(deps, home, 'alpha'));
+    expect(read().windows).toEqual([]);
+    must(await board.closeItem('B-1'));
+    expect(read().windows).toEqual([expect.objectContaining({ match: { folders: [workCopyOf(home, 'web', 'alpha')] } })]);
+  });
+});
+
+describe('syncUsage', () => {
+  it('uses the custom target and sends only a full source payload on stdin', async () => {
+    const { sync, meterCalls } = fixture();
+    expect(await sync()).toEqual({ ok: true, value: { kind: 'synced', notes: [] } });
+    expect(meterCalls()).toEqual([expect.objectContaining({
+      command: meter, args: ['tasks', 'sync-source', `factory-${tag}`, '--data-dir', dataDir],
+      timeoutMs: usageNames.callTimeoutMs, processGroup: true,
+      input: JSON.stringify({ windows: [], open: [{ key: label, tags: { stage: 'planning', project: 'web' } }] }),
+    })]);
+  });
+
+  it('keeps sources and joins apart for two homes with the same node and item ids', async () => {
+    const { deps, sync, meterCalls } = fixture();
+    const other = join(deps.cwd, 'other');
+    await deps.fs.mkdir(layoutOf(other).stateDir);
+    must(await sync());
+    must(await sync(other));
+    const otherTag = await readHomeTag(deps, other);
+    if (otherTag === null) throw new Error('The other source needs a tag.');
+    expect(otherTag).not.toBe(tag);
+    expect(meterCalls()[1]?.args[2]).toBe(must(sourceOf(otherTag)));
+    expect(meterCalls()[1]?.input).toContain(must(keyOf(otherTag, 'B-1')));
+    const status = parseUsageAnswer(currentTokenmeterRun());
+    if (status.state !== 'ok') throw new Error('The meter needs a valid answer.');
+    const workers = [{ id: 'alpha', itemId: 'B-1' }];
+    const input = { workers, estimates: status.estimates, fresh: true };
+    expect(joinTokens({ ...input, homeTag: must(parseHomeTag(tag)) }).cells.get('alpha')?.state).toBe('range');
+    expect(joinTokens({ ...input, homeTag: otherTag }).cells.get('alpha')?.state).toBe('none');
+  });
+
+  it.each(['0.10.0', '0.11.0-rc.1', 'bad', null])('does not write for an unproven version %s', async (version) => {
+    const { deps, sync } = fixture(version);
+    expect(await sync()).toEqual({ ok: true, value: { kind: 'skipped', reason: 'unsupported' } });
+    expect(deps.calls).toEqual([]);
+  });
+
+  it('does not try another command after the meter refuses sync', async () => {
+    const { sync, meterCalls } = fixture('0.11.0', () => failure('untrusted output'));
+    expect(await sync()).toMatchObject({ ok: false, error: { message: 'Tokenmeter did not accept the source.' } });
+    expect(meterCalls()).toHaveLength(1);
+  });
+
+  it('skips a busy home and reads the current whole board on the next sync', async () => {
+    const held = deferred<ReturnType<typeof exited>>();
+    const entered = deferred<void>();
+    let first = true;
+    const { sync, seedBoard, meterCalls } = fixture('0.11.0', () => {
+      if (!first) return tokenmeterSyncRun();
+      first = false;
+      entered.resolve();
+      return held.promise;
+    });
+    const pending = sync();
+    await Promise.race([entered.promise, pending]);
+    try {
+      seedBoard([itemRecord('B-2')]);
+      expect(await sync()).toEqual({ ok: true, value: { kind: 'skipped', reason: 'busy' } });
+    } finally {
+      held.resolve(tokenmeterSyncRun());
+      await pending;
+    }
+    expect(await sync()).toMatchObject({ ok: true });
+    expect(meterCalls().map(({ input }) => input)).toEqual([
+      expect.stringContaining(`${tag}:B-1`), expect.stringContaining(`${tag}:B-2`),
+    ]);
+  });
+
+  it('includes the seven days before this UTC month and excludes older windows', async () => {
+    const { sync, seedBoard, meterCalls } = fixture();
+    const common = { worker: 'alpha', project: 'web', stage: 'review', start: '2029-12-24T00:00:00.000Z' };
+    const windows = [
+      { ...common, end: '2029-12-24T23:59:59.999Z' },
+      { ...common, end: '2029-12-25T00:00:00.000Z' },
+    ];
+    seedBoard([itemRecord('B-1', { status: 'done', task_windows: windows })]);
+    must(await sync());
+    const sent = meterCalls()[0]?.input ?? '{}';
+    expect(JSON.parse(sent)).toMatchObject({ open: [], windows: [{ end: windows[1]?.end }] });
+  });
+
+  it('refuses more than the window cap without any partial send', async () => {
+    const { sync, seedBoard, meterCalls } = fixture();
+    const windows = Array.from({ length: usageNames.syncWindowCap + 1 }, (_, index) => ({
+      worker: 'alpha', project: 'web', stage: 'review', start: new Date(Date.UTC(2029, 11, 31, 0, index)).toISOString(),
+      end: new Date(Date.UTC(2029, 11, 31, 0, index + 1)).toISOString(),
+    }));
+    seedBoard([itemRecord('B-1', { status: 'done', task_windows: windows })]);
+    expect(await sync()).toMatchObject({ ok: false, error: {
+      message: `There are more than ${usageNames.syncWindowCap} task windows. No source was sent.`,
+      hint: 'Reduce the source size before you sync again.',
+    } });
+    expect(meterCalls()).toEqual([]);
+  });
+
+  it('refuses more than 200 open items without any partial send', async () => {
+    const { sync, seedBoard, meterCalls } = fixture();
+    seedBoard(Array.from({ length: 201 }, (_, index) => itemRecord(`B-${index + 1}`)));
+    expect(await sync()).toMatchObject({ ok: false, error: {
+      message: 'There are more than 200 open items. No source was sent.', hint: 'Reduce the source size before you sync again.',
+    } });
+    expect(meterCalls()).toEqual([]);
+  });
+});

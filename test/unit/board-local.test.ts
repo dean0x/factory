@@ -879,7 +879,9 @@ describe('the local connector: the text of the board file', () => {
     const repo = await repoWith(SAMPLE);
     const added = valueOf(await connectorOf(repo).addItem({ title: 'Brand new', text: 'Words', track: 'docs', fields: { priority: 'P1', type: 'bug', lane: 'w-1' } }));
     expect(added.id).toBe('B-17');
-    expect(Object.keys(added.record)).toEqual(['id', 'title', 'status', 'stage', boardKeys.stageAt, boardKeys.stages, 'track', 'text', 'priority', 'type', 'lane']);
+    expect(Object.keys(added.record)).toEqual([
+      'id', 'title', 'status', 'stage', boardKeys.stageAt, boardKeys.stages, 'track', 'text', 'priority', 'type', 'lane', boardKeys.taskAssignment,
+    ]);
     expect(added.record['priority']).toBe('P1');
   });
 

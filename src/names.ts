@@ -707,6 +707,8 @@ export const boardKeys = {
    * and no other write does. It is a reserved field name. A stored value of any other form reads as no time.
    */
   stageAt: 'stage_at',
+  taskAssignment: 'task_assignment',
+  taskWindows: 'task_windows',
   /** The epic of an item: one line of text that a view groups items by. */
   epic: 'epic',
   /** The copy of the stage list of the recipe, stored on an item when it is added. An item from before this key has none. */
@@ -977,6 +979,16 @@ export const usageNames = {
   maxPct: 1e6,
   maxBurnPctPerHour: 1e6,
   maxOpenItems: 500,
+  syncOpenCap: 200,
+  syncWindowCap: 500,
+  syncHorizonDays: 7,
+  syncMaxBytes: 1024 * 1024,
+  syncMinMinor: 11,
+  npmPackage: '@dean0x/tokenmeter',
+  npmEntry: 'bin/tokenmeter.js',
+  maxManifestBytes: 64 * 1024,
+  maxSearchPathChars: 32 * 1024,
+  maxSearchPathEntries: 256,
   meterLabel: /^[A-Za-z0-9._:-]{1,64}$/,
   modelId: /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}$/,
   runnerCode: /^[A-Z0-9_]{1,40}$/,
@@ -1118,6 +1130,8 @@ export const reservedFieldNames: readonly string[] = [
   boardKeys.mergedPrHead,
   boardKeys.unassignedFrom,
   boardKeys.stageAt,
+  boardKeys.taskAssignment,
+  boardKeys.taskWindows,
   boardKeys.epic,
   boardKeys.stages,
   boardKeys.releaseGroup,

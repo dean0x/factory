@@ -2,7 +2,7 @@ import { basename, join } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { commands, commandText, places } from '../names.js';
 import type { Deps } from './deps.js';
-import { freeLock, takeLock, type LockPolicy } from './file-lock.js';
+import { freeLock, takeLock, type LivenessInput, type LockPolicy } from './file-lock.js';
 import { comparable, isSameOrInside, realPathOf } from './paths.js';
 import { ok } from './result.js';
 
@@ -163,16 +163,17 @@ export const withFolderLock = async <T>(
   target: FolderTarget,
   lock: FolderLock,
   work: () => Promise<CliResult<T>>,
+  options: { readonly liveness?: LivenessInput; readonly onHeld?: () => CliResult<T> } = {},
 ): Promise<CliResult<T>> => {
   if (!isPlainName(target.name)) return notPlainName(target);
   const folder = await realFolderOf(deps, target, 'withParents');
   if (!folder.ok) return folder;
   const lockPath = join(folder.value, `${target.name}${lock.suffix}`);
-  const taken = await takeLock(deps, lockPath, lock);
+  const taken = await takeLock(deps, lockPath, lock, options.liveness);
   if (!taken.ok) return failure(taken.error);
   if (taken.value.kind === 'link') return safetyRefusal(`cannot write ${lockPath}: it is a link`, LINK_REMEDY);
   if (taken.value.kind === 'held') {
-    return failure(`cannot write ${join(folder.value, target.name)}: another process holds the lock ${lockPath}`);
+    return options.onHeld?.() ?? failure(`cannot write ${join(folder.value, target.name)}: another process holds the lock ${lockPath}`);
   }
   const { token } = taken.value;
   try {

@@ -102,6 +102,7 @@ import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, typ
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
 import { requestsOf, type RequestLinkRules } from './requests.js';
+import { trackTaskWindows } from './task-windows.js';
 
 /**
  * The local board connector (design 4.10): the board is the files of the state folder. Every write is one `commitBoardChange` call:
@@ -288,7 +289,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   /** The change of `board.json`: read it, edit it, and give the new text. An edit with no top object leaves the text as it is. */
   const boardChange =
     <T>(edit: (doc: BoardDoc) => CliResult<Edit<T>>) =>
-    (texts: BoardTexts): CliResult<Applied<BoardEdited<T>>> => {
+    async (texts: BoardTexts): Promise<CliResult<Applied<BoardEdited<T>>>> => {
       const text = textIn(texts, files.board);
       if (!text.ok) return text;
       const doc = parseBoard(text.value, queueKey);
@@ -300,7 +301,14 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       }
       const written = newText(files.board, edited.value.top, (json) => parseBoard(json, queueKey));
       if (!written.ok) return written;
-      return ok({ texts: new Map([[files.board, written.value.text]]), value: { value: edited.value.value, doc: written.value.read } });
+      const config = setup.config;
+      const tracked = config?.worker_field === undefined
+        ? ok(written.value.read.top)
+        : await trackTaskWindows(deps, layout.home, config, doc.value, written.value.read);
+      if (!tracked.ok) return tracked;
+      const final = tracked.value === written.value.read.top ? written : newText(files.board, tracked.value, (json) => parseBoard(json, queueKey));
+      if (!final.ok) return final;
+      return ok({ texts: new Map([[files.board, final.value.text]]), value: { value: edited.value.value, doc: final.value.read } });
     };
 
   /** A write of `board.json`: commit, and find the result in the board after the edit. */
