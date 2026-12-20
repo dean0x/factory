@@ -46,13 +46,21 @@ const usageFolder = async (deps: Deps): Promise<string> => {
 
 export const runMeter = async (
   deps: Deps, call: UsageCall, command: readonly string[], input = '', signal?: AbortSignal,
+  timeoutMs: number = names.callTimeoutMs,
 ): Promise<CliResult<RunOutput>> => {
   const argv = call.dataDir === undefined ? command : [...command, names.dataDirFlag, call.dataDir];
   return deps.run(call.program, argv, {
-    cwd: await usageFolder(deps), timeoutMs: names.callTimeoutMs, input, processGroup: true,
+    cwd: await usageFolder(deps), timeoutMs, input, processGroup: true,
     ...(signal === undefined ? {} : { signal }),
   });
 };
+
+const busyMeter = z.object({
+  schema: z.literal(names.schema), ok: z.literal(false), error: z.object({ code: z.literal('lock_held') }),
+});
+
+export const meterIsBusy = (run: RunOutput, json: unknown): boolean =>
+  run.exitCode === 1 && busyMeter.safeParse(json).success;
 
 const manifestOfMeter = z.object({
   name: z.literal(names.npmPackage), version: z.string().max(80),

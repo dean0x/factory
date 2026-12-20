@@ -16,7 +16,7 @@ import { parseJsonText } from '../state/load.js';
 import { withFolderLock } from '../core/safe-write.js';
 import { workCopyOf } from './registry.js';
 import { keyOf, meterLabelSchema, sourceOf, writeHomeTag, type HomeTag } from './usage-key.js';
-import { resolveUsageTarget, runMeter, supportedUsageTarget, type UsageCall, type UsageTargetOptions } from './usage-target.js';
+import { meterIsBusy, resolveUsageTarget, runMeter, supportedUsageTarget, type UsageCall, type UsageTargetOptions } from './usage-target.js';
 
 interface Tags {
   readonly stage?: string;
@@ -99,6 +99,7 @@ const syncLock = {
   liveness: { startToleranceMs: 0 },
 };
 const syncAnswer = z.object({ schema: z.literal(names.schema), ok: z.literal(true), data: z.object({}) });
+const syncDeadline = () => failure('Usage sync did not finish in time.');
 
 const committedBoard = async (deps: Deps, stateDir: string, config: FactoryConfig): Promise<CliResult<BoardDoc>> => {
   const board = await boardAtHead(deps, stateDir, true);
@@ -109,10 +110,12 @@ const committedBoard = async (deps: Deps, stateDir: string, config: FactoryConfi
 };
 
 const sendSource = async (
-  deps: Deps, home: string, config: FactoryConfig, target: UsageCall,
+  deps: Deps, home: string, config: FactoryConfig, target: UsageCall, signal?: AbortSignal,
 ): Promise<CliResult<UsageSyncOutcome>> => {
+  if (signal?.aborted === true) return syncDeadline();
   const board = await committedBoard(deps, layoutOf(home).stateDir, config);
   if (!board.ok) return board;
+  if (signal?.aborted) return syncDeadline();
   const tag = await writeHomeTag(deps, home);
   if (!tag.ok) return tag;
   const source = sourceOf(tag.value);
@@ -123,9 +126,10 @@ const sendSource = async (
   if (Buffer.byteLength(input) > names.syncMaxBytes) {
     return failure('The meter source is too large. No source was sent.', 'Reduce the source size before you sync again.');
   }
-  const ran = await runMeter(deps, target, ['tasks', 'sync-source', source.value], input);
-  const json = ran.ok && ran.value.exitCode === 0 ? parseJsonText(ran.value.stdout) : null;
-  if (json?.ok !== true || !syncAnswer.safeParse(json.value).success) {
+  const ran = await runMeter(deps, target, ['tasks', 'sync-source', source.value], input, signal, names.syncTimeoutMs);
+  const json = ran.ok ? parseJsonText(ran.value.stdout) : null;
+  if (ran.ok && json?.ok === true && meterIsBusy(ran.value, json.value)) return ok({ kind: 'skipped', reason: 'busy' });
+  if (!ran.ok || ran.value.exitCode !== 0 || json?.ok !== true || !syncAnswer.safeParse(json.value).success) {
     return failure('Tokenmeter did not accept the source.', 'Check the meter and its data folder before you sync again.');
   }
   return ok({ kind: 'synced', notes: built.value.notes });
@@ -133,7 +137,7 @@ const sendSource = async (
 
 /** Call after the board commit and outside its state lock. Never collect here. */
 export const syncUsage = async (
-  deps: Deps, home: string, config: FactoryConfig, options: UsageTargetOptions = {},
+  deps: Deps, home: string, config: FactoryConfig, options: UsageTargetOptions = {}, signal?: AbortSignal,
 ): Promise<CliResult<UsageSyncOutcome>> => {
   const call = resolveUsageTarget(options);
   if (!call.ok) return call;
@@ -145,6 +149,7 @@ export const syncUsage = async (
     if (!state.ok || state.value !== 'dir') return failure('Cannot use the state folder. No source was sent.');
     const start = await processStartOf(deps, deps.pid);
     if (!start.ok) return failure('Cannot check the sync process. No source was sent.');
+    if (signal?.aborted) return syncDeadline();
     return await withFolderLock<UsageSyncOutcome>(deps, {
       parent: layout.stateDir, folder: layout.runtimeDir, name: 'usage-sync',
       mode: privateFile.fileMode, folderMode: privateFile.folderMode,

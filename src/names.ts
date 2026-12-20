@@ -58,6 +58,7 @@ export const commands = {
   doctor: 'doctor',
   machine: 'machine',
   board: 'board',
+  usage: 'usage',
   worker: 'worker',
   item: 'item',
   track: 'track',
@@ -177,6 +178,7 @@ export const guardCommands = { list: 'list', set: 'set', confirm: 'confirm' } as
 
 /** The commands with a subcommand that a remedy line names, without the program name. */
 export const commandLines = {
+  usageRefresh: `${commands.usage} ${commands.refresh}`,
   nodeSend: `${commands.node} ${nodeCommands.send}`,
   workerNew: `${commands.worker} ${workerCommands.new}`,
   workerList: `${commands.worker} ${workerCommands.list}`,
@@ -968,6 +970,10 @@ export const usageNames = {
   schema: 'tokenmeter.v1',
   limitsKey: 'limits',
   callTimeoutMs: 10_000,
+  syncTimeoutMs: 10_000,
+  collectTimeoutMs: 75_000,
+  refreshTimeoutMs: 90_000,
+  collectMinAgeSeconds: 300,
   lineCap: 20,
   modelChars: 24,
   staleAfterMs: 15 * 60_000,
@@ -1007,7 +1013,7 @@ export const usageNames = {
     usage_error: 'Tokenmeter refused the call. Check the usage options.',
     internal_error: 'Tokenmeter could not read usage. Check tokenmeter status.',
     not_installed: tokenmeterNotInstalled,
-    not_collected: 'No usage data. Factory never runs tokenmeter collect. Set your own collect schedule.',
+    not_collected: `No usage data. Run ${program} ${commandLines.usageRefresh}.`,
     store_corrupt: 'Tokenmeter could not read its store. Check the usage data.',
     store_newer: 'The usage store needs a newer tokenmeter. Update tokenmeter.',
     store_too_large: 'The tokenmeter store is too large. Check the usage data.',
@@ -2633,6 +2639,7 @@ export const schemaIds = {
   refreshRun: `${program}.${commands.refresh}-run/v1`,
   status: `${program}.status/v1`,
   usage: `${program}.usage/v1`,
+  usageRefresh: `${program}.usage-refresh/v1`,
   report: `${program}.report/v1`,
   dismiss: `${program}.dismiss/v1`,
   nodeChildren: `${program}.node-children/v1`,

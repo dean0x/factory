@@ -26,6 +26,7 @@ import { runState } from '../commands/state.js';
 import { runStatus } from '../commands/status.js';
 import { runTrack } from '../commands/track.js';
 import { runUpgrade } from '../commands/upgrade.js';
+import { runUsageRefresh } from '../commands/usage-refresh.js';
 import { runUsage } from '../commands/usage.js';
 import { runVersion } from '../commands/version.js';
 import { runWorker } from '../commands/worker.js';
@@ -345,6 +346,27 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       if (meter !== undefined) return usageError(usageNames.invalidOption, `Run "${usageCommand} ${flagText(flags.tokenmeter)} PROGRAM".`);
       if (dataDir !== undefined) return usageError(usageNames.invalidOption, `Run "${usageCommand} ${flagText(flags.usageDataDir)} DIR".`);
       return runStatus(deps, { home }, registry, boardWorkItems(registry));
+    },
+  },
+  {
+    name: commands.usage,
+    summary: `Sync the tasks of this ${roles.node} with ${usageNames.program}. Collect usage if it is due.`,
+    usage: `${commandText(commandLines.usageRefresh)} [${flagText(flags.home)} DIR] ` +
+      `[${flagText(flags.tokenmeter)} PROGRAM] [${flagText(flags.usageDataDir)} DIR]`,
+    positionals: true,
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.tokenmeter]: { type: 'string', placeholder: 'PROGRAM', description: `${usageNames.program} or an absolute program path.` },
+      [flags.usageDataDir]: { type: 'string', placeholder: 'DIR', description: 'An absolute usage data folder path.' },
+    },
+    run: (given, deps) => {
+      const words = given.positionals();
+      if (words.length !== 1 || words[0] !== commands.refresh) {
+        return Promise.resolve(usageError(`Use ${commandText(commandLines.usageRefresh)}.`));
+      }
+      return runUsageRefresh(deps, {
+        home: given.string(flags.home), tokenmeter: given.string(flags.tokenmeter), usageDataDir: given.string(flags.usageDataDir),
+      }, registry);
     },
   },
   {
