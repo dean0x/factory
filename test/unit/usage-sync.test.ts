@@ -255,7 +255,7 @@ describe('syncUsage', () => {
     const { sync, seedBoard, meterCalls } = fixture();
     seedBoard([itemRecord('B-1'), itemRecord('B-2', fields)]);
     expect(await sync()).toMatchObject({ ok: false, error: {
-      message: 'The board has invalid task times.', hint: 'Check the task fields of the board item.',
+      message: 'The board has invalid task times.', hint: 'Check the task fields of the board item. Then run "factory usage refresh".',
     } });
     expect(meterCalls()).toEqual([]);
   });
@@ -266,7 +266,7 @@ describe('syncUsage', () => {
     seedBoard([itemRecord('B-1', { status: 'done', task_windows: windows })]);
     expect(await sync()).toMatchObject({ ok: false, error: {
       message: `There are more than ${usageNames.syncWindowCap} task windows. No source was sent.`,
-      hint: 'Reduce the source size before you sync again.',
+      hint: 'Reduce the source size. Then run "factory usage refresh".',
     } });
     expect(meterCalls()).toEqual([]);
   });
@@ -278,7 +278,7 @@ describe('syncUsage', () => {
     const windows = finishedWindows(usageNames.syncWindowCap);
     seedBoard([itemRecord('B-1', { status: 'done', task_windows: windows })]);
     expect(await sync(home)).toMatchObject({ ok: false, error: {
-      message: 'The meter source is too large. No source was sent.', hint: 'Reduce the source size before you sync again.',
+      message: 'The meter source is too large. No source was sent.', hint: 'Reduce the source size. Then run "factory usage refresh".',
     } });
     expect(meterCalls()).toEqual([]);
   });
@@ -287,7 +287,7 @@ describe('syncUsage', () => {
     const { sync, seedBoard, meterCalls } = fixture();
     seedBoard(Array.from({ length: 201 }, (_, index) => itemRecord(`B-${index + 1}`)));
     expect(await sync()).toMatchObject({ ok: false, error: {
-      message: 'There are more than 200 open items. No source was sent.', hint: 'Reduce the source size before you sync again.',
+      message: 'There are more than 200 open items. No source was sent.', hint: 'Reduce the source size. Then run "factory usage refresh".',
     } });
     expect(meterCalls()).toEqual([]);
   });

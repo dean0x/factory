@@ -124,7 +124,7 @@ describe('usage refresh', () => {
     const result = await boardCommand(deps, refresh);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('Tokenmeter did not accept the source.');
-    expect(result.stderr).toContain('Check the meter and its data folder before you sync again.');
+    expect(result.stderr).toContain('Check the meter and its data folder. Then run "factory usage refresh".');
     expect(argsOf(calls)).toEqual([syncArgs]);
   });
 
@@ -137,7 +137,7 @@ describe('usage refresh', () => {
     const result = await boardCommand(deps, refresh);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('Tokenmeter did not accept the source.');
-    expect(result.stderr).toContain('Check the meter and its data folder before you sync again.');
+    expect(result.stderr).toContain('Check the meter and its data folder. Then run "factory usage refresh".');
     expect(argsOf(calls)).toEqual([syncArgs]);
   });
 

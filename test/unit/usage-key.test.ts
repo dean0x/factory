@@ -79,7 +79,7 @@ describe('writeHomeTag', () => {
     const deps = createFakeDeps({ links: { [paths[part]]: join(home, 'other') } });
     await deps.fs.mkdir(runtimeDir);
     expect(await writeHomeTag(deps, home)).toMatchObject({ ok: false, error: {
-      message: 'The local meter tag is invalid.', hint: 'Check the home-tag file before you sync again.',
+      message: 'The local meter tag is invalid.', hint: 'Check the home-tag file. Then run "factory usage refresh".',
     } });
     expect(deps.atomicWrites).toEqual([]);
   });
@@ -90,7 +90,7 @@ describe('writeHomeTag', () => {
     deps.seed(file, tag.toUpperCase());
 
     expect(await writeHomeTag(deps, deps.cwd)).toEqual({ ok: false, error: expect.objectContaining({
-      message: 'The local meter tag is invalid.', hint: 'Check the home-tag file before you sync again.',
+      message: 'The local meter tag is invalid.', hint: 'Check the home-tag file. Then run "factory usage refresh".',
     }) });
     expect(deps.files.get(file)).toBe(tag.toUpperCase());
   });

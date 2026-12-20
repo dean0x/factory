@@ -2,7 +2,7 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { BoardConfig, FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { usageNames as names } from '../names.js';
+import { commandLines, commandText, usageNames as names } from '../names.js';
 import { queueKeyOf } from '../recipes/index.js';
 import { workCopyOf } from '../workers/registry.js';
 import { keyOf, meterLabelSchema, type HomeTag } from '../workers/usage-key.js';
@@ -36,8 +36,10 @@ const tagsOf = (stage: unknown, project: unknown): Tags => ({
   ...(meterLabelSchema.safeParse(project).success && typeof project === 'string' ? { project } : {}),
 });
 
-const overCap = (cap: number, kind: string) =>
-  failure(`There are more than ${cap} ${kind}. No source was sent.`, 'Reduce the source size before you sync again.');
+const overCap = (cap: number, kind: string) => failure(
+  `There are more than ${cap} ${kind}. No source was sent.`,
+  `Reduce the source size. Then run "${commandText(commandLines.usageRefresh)}".`,
+);
 
 /** The full source or a refusal. An invalid key has no other form. */
 export const buildUsageSync = (

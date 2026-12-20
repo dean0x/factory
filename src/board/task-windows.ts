@@ -4,7 +4,7 @@ import { slug } from '../config/primitives.js';
 import type { BoardConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { boardKeys, usageNames } from '../names.js';
+import { boardKeys, commandLines, commandText, usageNames } from '../names.js';
 import { readWorkerRecord } from '../workers/registry.js';
 import type { BoardItem } from './contract.js';
 import type { BoardDoc } from './files.js';
@@ -18,7 +18,10 @@ const windows = z.array(window).default([]);
 type StoredAssignment = z.output<typeof assignment>;
 export type StoredTaskWindow = z.output<typeof window>;
 
-const invalidTask = () => failure('The board has invalid task times.', 'Check the task fields of the board item.');
+const invalidTask = () => failure(
+  'The board has invalid task times.',
+  `Check the task fields of the board item. Then run "${commandText(commandLines.usageRefresh)}".`,
+);
 
 export const readTaskWindows = (item: BoardItem): CliResult<readonly StoredTaskWindow[]> => {
   const parsed = windows.safeParse(item.record[boardKeys.taskWindows]);

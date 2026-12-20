@@ -4,7 +4,7 @@ import type { Deps } from '../core/deps.js';
 import { userFileLock } from '../core/private-file.js';
 import { err, ok, type Result } from '../core/result.js';
 import { withFolderLock } from '../core/safe-write.js';
-import { files, privateFile, program, usageNames } from '../names.js';
+import { commandLines, commandText, files, privateFile, program, usageNames } from '../names.js';
 import { homeTagFileOf, layoutOf } from '../state/layout.js';
 import { readCheckedFile } from './registry.js';
 
@@ -29,7 +29,10 @@ export const sourceOf = (homeTag: HomeTag): Result<string, 'invalid_meter_label'
 export const keyOf = (homeTag: HomeTag, itemId: string): Result<string, 'invalid_meter_label'> =>
   labelOf(`${program}:${homeTag}:${itemId}`);
 
-const invalidTag = () => failure('The local meter tag is invalid.', `Check the ${files.homeTag} file before you sync again.`);
+const invalidTag = () => failure(
+  'The local meter tag is invalid.',
+  `Check the ${files.homeTag} file. Then run "${commandText(commandLines.usageRefresh)}".`,
+);
 
 const storedHomeTag = async (deps: Deps, layout: ReturnType<typeof layoutOf>): Promise<CliResult<HomeTag | null>> => {
   const found = await readCheckedFile(deps, [

@@ -5,7 +5,7 @@ import { userFileLock } from '../core/private-file.js';
 import { processStartOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
 import { withFolderLock } from '../core/safe-write.js';
-import { privateFile, usageNames as names } from '../names.js';
+import { commandLines, commandText, privateFile, usageNames as names } from '../names.js';
 import { boardAtHead } from '../state/head-board.js';
 import { layoutOf } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
@@ -44,7 +44,10 @@ const sendSource = async (
   if (signal?.aborted === true) return syncDeadline();
   const board = await boardAtHead(deps, layoutOf(home).stateDir, true);
   if (!board.ok || board.value.kind !== 'text') {
-    return failure('Cannot read the committed board. No source was sent.', 'Check the board state before you sync again.');
+    return failure(
+      'Cannot read the committed board. No source was sent.',
+      `Check the board state. Then run "${commandText(commandLines.usageRefresh)}".`,
+    );
   }
   const build = readSource(board.value.text);
   if (!build.ok) return build;
@@ -57,13 +60,19 @@ const sendSource = async (
   if (!built.ok) return built;
   const input = JSON.stringify(built.value.payload);
   if (Buffer.byteLength(input) > names.syncMaxBytes) {
-    return failure('The meter source is too large. No source was sent.', 'Reduce the source size before you sync again.');
+    return failure(
+      'The meter source is too large. No source was sent.',
+      `Reduce the source size. Then run "${commandText(commandLines.usageRefresh)}".`,
+    );
   }
   const ran = await runMeter(deps, target, ['tasks', 'sync-source', source.value], input, signal, names.syncTimeoutMs);
   const json = ran.ok ? parseJsonText(ran.value.stdout) : null;
   if (ran.ok && json?.ok === true && meterIsBusy(ran.value, json.value)) return ok({ kind: 'skipped', reason: 'busy' });
   if (!ran.ok || ran.value.exitCode !== 0 || json?.ok !== true || !syncAnswer.safeParse(json.value).success) {
-    return failure('Tokenmeter did not accept the source.', 'Check the meter and its data folder before you sync again.');
+    return failure(
+      'Tokenmeter did not accept the source.',
+      `Check the meter and its data folder. Then run "${commandText(commandLines.usageRefresh)}".`,
+    );
   }
   return ok({ kind: 'synced', notes: built.value.notes });
 };
@@ -88,6 +97,9 @@ export const syncUsage = async (
       liveness: { ownStartMs: start.value }, onHeld: () => ok({ kind: 'skipped', reason: 'busy' }),
     });
   } catch {
-    return failure('Cannot finish the meter sync.', 'Check the board and the meter before you sync again.');
+    return failure(
+      'Cannot finish the meter sync.',
+      `Check the board and the meter. Then run "${commandText(commandLines.usageRefresh)}".`,
+    );
   }
 };
