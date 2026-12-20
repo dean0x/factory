@@ -1689,11 +1689,10 @@ describe('usage sync after worker changes', () => {
     expectNothingChanged(made);
   });
 
-  it.each(['new', 'stop'] as const)('sends the full source once after worker %s', async (action) => {
-    const made = action === 'new' ? make() : await withWorkers({ tmux: { panes: [alphaPane()] } });
+  const data = join('/', 'custom data');
+  const meterFor = (made: Made, onSync?: () => void) => {
     const state = layoutOf(HOME).stateDir;
     const board = '{"merge":[],"items":[{"id":"B-1","title":"Example item","status":"open"}]}';
-    const order: boolean[] = [];
     const meter = withUsageMeter({ ...made.deps, run: (command, args, given) => {
       if (args.includes(state) && args.includes('ls-tree') && args.includes('board.json')) {
         return Promise.resolve(exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(board)}\tboard.json\0`));
@@ -1701,12 +1700,19 @@ describe('usage sync after worker changes', () => {
       if (args.includes(state) && args.includes('cat-file')) return Promise.resolve(exited(0, board));
       return made.deps.run(command, args, given);
     } }, HOME, () => {
-      order.push(action === 'new' ? made.deps.files.has(RECORD) && indexOf(made, 'tmux split-window') >= 0 : killed(made).length === 1);
+      onSync?.();
       return tokenmeterSyncRun();
     });
-    const data = join('/', 'custom data');
-    const runtime = { ...meter.runtime, env: { ...meter.runtime.env, PATH: '/bin' } };
-    const result = await runWorker(runtime, options({
+    return { ...meter, runtime: { ...meter.runtime, env: { ...meter.runtime.env, PATH: '/bin' } } };
+  };
+
+  it.each(['new', 'stop'] as const)('sends the full source once after worker %s', async (action) => {
+    const made = action === 'new' ? make() : await withWorkers({ tmux: { panes: [alphaPane()] } });
+    const order: boolean[] = [];
+    const meter = meterFor(made, () => {
+      order.push(action === 'new' ? made.deps.files.has(RECORD) && indexOf(made, 'tmux split-window') >= 0 : killed(made).length === 1);
+    });
+    const result = await runWorker(meter.runtime, options({
       words: [action, 'alpha'], tokenmeter: meter.program, usageDataDir: data,
     }));
     expect(result.ok).toBe(true);
@@ -1714,6 +1720,16 @@ describe('usage sync after worker changes', () => {
     expect(order, made.deps.warned.join('\n')).toEqual([true]);
     expect(meter.calls.map(({ args }) => args)).toEqual([['tasks', 'sync-source', `factory-${meterTag}`, '--data-dir', data]]);
     expect(meter.calls[0]?.options?.input).toBe(JSON.stringify({ windows: [], open: [{ key: `factory:${meterTag}:B-1`, tags: {} }] }));
+  });
+
+  it('does not sync when the worker has no pane to stop', async () => {
+    const made = await withWorkers({ tmux: { panes: [] } });
+    const meter = meterFor(made);
+    const result = await runWorker(meter.runtime, options({
+      words: ['stop', 'alpha'], tokenmeter: meter.program, usageDataDir: data,
+    }));
+    expect(result).toMatchObject({ ok: true, value: { json: { outcome: 'no-pane' } } });
+    expect(meter.calls).toEqual([]);
   });
 });
 
