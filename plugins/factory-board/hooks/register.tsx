@@ -8,6 +8,10 @@ const MIN_WIDTH = 40;
 const MAX_WIDTH = 120;
 const MAX_LINES = 400;
 const MAX_OUTPUT = 4194304;
+const USAGE_INTERVAL_MS = 300000;
+// Give the CLI time to enforce its own 90 second limit after it starts.
+const USAGE_TIMEOUT_MS = 95000;
+const usageStartedAt = atom({ plugin: 'factory-board', key: 'usageStartedAt' } as const, null);
 const lines = atom({ plugin: 'factory-board', key: 'lines' } as const, [] as BoardLines, { shape: 'board-lines-1' });
 const fault = atom({ plugin: 'factory-board', key: 'fault' } as const, null);
 const ranAt = atom({ plugin: 'factory-board', key: 'ranAt' } as const, null);
@@ -75,6 +79,11 @@ export const register: Register = (on, options) => {
   const command = typeof options.command === 'string' && options.command.trim() !== '' ? options.command : 'factory';
   const home = typeof options.home === 'string' ? options.home : '';
   const { tokenmeter = '', usageDataDir = '' } = options;
+  const targetArgs = [
+    ...(home === '' ? [] : ['--home', home]),
+    ...(tokenmeter === '' ? [] : ['--tokenmeter', tokenmeter]),
+    ...(usageDataDir === '' ? [] : ['--usage-data-dir', usageDataDir]),
+  ];
   let timer: Timer | undefined;
   let busy = false;
   let session = 0;
@@ -110,12 +119,19 @@ export const register: Register = (on, options) => {
           await update($, fault, () => 'Set the usageDataDir option to an absolute folder path.');
           return;
         }
+        const now = await $.clock.now();
+        const last = await read($, usageStartedAt);
+        if (currentSession !== session) return;
+        if (last === null || now - last >= USAGE_INTERVAL_MS) {
+          await update($, usageStartedAt, () => now);
+          if (currentSession !== session) return;
+          // A failure here must not replace valid board text or delay the next read.
+          void $.process.run([command, 'usage', 'refresh', ...targetArgs], { timeoutMs: USAGE_TIMEOUT_MS }).catch(() => undefined);
+        }
         let result: BoardRead;
         try {
           const output: unknown = await $.process.run([
-            command, 'board', '--width', String(width), ...(home === '' ? [] : ['--home', home]),
-            ...(tokenmeter === '' ? [] : ['--tokenmeter', tokenmeter]),
-            ...(usageDataDir === '' ? [] : ['--usage-data-dir', usageDataDir]),
+            command, 'board', '--width', String(width), ...targetArgs,
           ], { timeoutMs: Math.min(interval, 30000) });
           result = parseOutput(output, width);
         } catch (error: unknown) {

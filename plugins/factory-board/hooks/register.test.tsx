@@ -1,4 +1,4 @@
-import type { On, ProcessRunResult, RenderSurface, UiPane } from 'claude-code';
+import type { Hook, On, ProcessRunResult, RenderSurface, UiPane } from 'claude-code';
 import { expect, mock, test } from 'claude-code/testing';
 import type { Engine } from 'claude-code/testing';
 import { boardTextFixture } from '../test/board';
@@ -17,6 +17,8 @@ const OPEN = {
 const success = (stdout = boardTextFixture): ProcessRunResult => ({
   exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false,
 });
+const onBoardRun = (on: On, run: Hook<'process.run'>) =>
+  on('process.run', ($, e, next) => e.argv[1] === 'board' ? run($, e, next) : { value: success('') });
 
 const setup = (on: On, placed = true, beforeRegister?: () => Promise<void>) => {
   const clock = mock.clock(on, { now: Date.parse('2030-01-02T03:04:00Z') });
@@ -48,7 +50,7 @@ const start = ($: Engine, surface: RenderSurface) => $.session.start({ cwd: '/de
 for (const surface of ['terminal', 'desktop'] as const) {
   test(`board opens and draws the shared text on ${surface}`, async ($, on) => {
     const host = setup(on);
-    on('process.run', () => ({ value: success() }));
+    onBoardRun(on, () => ({ value: success() }));
     await start($, surface);
     expect(host.registrations()).toBe(1);
     expect(host.panes()).toHaveLength(0);
@@ -83,7 +85,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`hidden and unplaced panes do not run on ${surface}`, async ($, on) => {
     const host = setup(on);
     let runs = 0;
-    on('process.run', () => { runs += 1; return { value: success() }; });
+    onBoardRun(on, () => { runs += 1; return { value: success() }; });
     await start($, surface);
     await host.clock.advance(10000);
     expect(runs).toBe(0);
@@ -101,7 +103,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`one run stays open at a time on ${surface}`, async ($, on) => {
     const host = setup(on);
     let runs = 0;
-    on('process.run', async () => {
+    onBoardRun(on, async () => {
       runs += 1;
       await host.clock.sleep(25000);
       return { value: success() };
@@ -118,7 +120,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
   test(`a missing program gives an option hint on ${surface}`, async ($, on) => {
     const host = setup(on);
-    on('process.run', () => ({ deny: 'spawn factory ENOENT' }));
+    onBoardRun(on, () => ({ deny: 'spawn factory ENOENT' }));
     await start($, surface);
     await $.command.run(OPEN);
     const ui = await $.ui.mount({ ...PANE, surface });
@@ -130,7 +132,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`an exit fault keeps the last good text and its time on ${surface}`, async ($, on) => {
     const host = setup(on);
     let runs = 0;
-    on('process.run', () => ({ value: ++runs === 1 ? success() : {
+    onBoardRun(on, () => ({ value: ++runs === 1 ? success() : {
       ...success(), exitCode: 1, stderr: '\u001b[31mRead failed\u001b[0m\nprivate second line',
     } }));
     await start($, surface);
@@ -150,7 +152,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`a timeout recovers at the next tick on ${surface}`, async ($, on) => {
     const host = setup(on);
     let runs = 0;
-    on('process.run', () => {
+    onBoardRun(on, () => {
       if (++runs === 1) return { deny: 'process timed out' };
       return { value: success() };
     });
@@ -169,7 +171,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     test(`command ${JSON.stringify(command)} uses a program name on ${surface}`, { options: { command } }, async ($, on) => {
       const host = setup(on);
       const programs: string[] = [];
-      on('process.run', (_, e) => { programs.push(e.argv[0] ?? ''); return { value: success() }; });
+      onBoardRun(on, (_, e) => { programs.push(e.argv[0] ?? ''); return { value: success() }; });
       await start($, surface);
       await $.command.run(OPEN);
       await host.clock.advance(10000);
@@ -181,7 +183,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     test(`relative command ${command} shows an option hint without a run on ${surface}`, { options: { command } }, async ($, on) => {
       const host = setup(on);
       let runs = 0;
-      on('process.run', () => { runs += 1; return { value: success() }; });
+      onBoardRun(on, () => { runs += 1; return { value: success() }; });
       await start($, surface);
       await $.command.run(OPEN);
       const ui = await $.ui.mount({ ...PANE, surface });
@@ -198,7 +200,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   }, async ($, on) => {
     const host = setup(on);
     const calls: unknown[] = [];
-    on('process.run', (_, e) => { calls.push(e); return { value: success() }; });
+    onBoardRun(on, (_, e) => { calls.push(e); return { value: success() }; });
     await start($, surface);
     await $.command.run(OPEN);
     const ui = await $.ui.mount({ ...PANE, surface });
@@ -212,7 +214,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
   test(`output has at most 400 plain lines on ${surface}`, async ($, on) => {
     const host = setup(on);
-    on('process.run', () => ({ value: success('\u001b]8;;https://example.com\u0007\u001b[31mfirst\u001b[0m\u0000\r\n' + 'row\n'.repeat(450)) }));
+    onBoardRun(on, () => ({ value: success('\u001b]8;;https://example.com\u0007\u001b[31mfirst\u001b[0m\u0000\r\n' + 'row\n'.repeat(450)) }));
     await start($, surface);
     await $.command.run(OPEN);
     const ui = await $.ui.mount({ ...PANE, surface });
@@ -241,7 +243,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     for (const stream of ['stdout', 'stderr'] as const) {
       test(`${stream} draws exact plain text for ${name} on ${surface}`, async ($, on) => {
         const host = setup(on);
-        on('process.run', () => ({ value: stream === 'stdout'
+        onBoardRun(on, () => ({ value: stream === 'stdout'
           ? success(input)
           : { ...success(), exitCode: 1, stderr: input + '\nsecond line' } }));
         await start($, surface);
@@ -258,7 +260,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     test(`refresh and width stay in range at ${seconds}s on ${surface}`, { options: { refreshSeconds: seconds } }, async ($, on) => {
       const host = setup(on);
       const calls: unknown[] = [];
-      on('process.run', (_, e) => { calls.push(e); return { value: success() }; });
+      onBoardRun(on, (_, e) => { calls.push(e); return { value: success() }; });
       await start($, surface);
       await $.command.run(OPEN);
       const ui = await $.ui.mount({ ...PANE, surface, props: { ...PANE.props, bodyColumns: columns } });
@@ -276,7 +278,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`truncated output does not replace good text on ${surface}`, async ($, on) => {
     const host = setup(on);
     let runs = 0;
-    on('process.run', () => ({ value: ++runs === 1 ? success() : {
+    onBoardRun(on, () => ({ value: ++runs === 1 ? success() : {
       ...success('partial'), isStdoutTruncated: true,
     } }));
     await start($, surface);
@@ -291,7 +293,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
   test(`invalid process output does not become board text on ${surface}`, async ($, on) => {
     const host = setup(on);
-    on('process.run', () => ({ value: { ...success(), exitCode: -1 } }));
+    onBoardRun(on, () => ({ value: { ...success(), exitCode: -1 } }));
     await start($, surface);
     await $.command.run(OPEN);
     const ui = await $.ui.mount({ ...PANE, surface });
@@ -303,7 +305,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
 
   test(`an exit without stderr shows its code on ${surface}`, async ($, on) => {
     const host = setup(on);
-    on('process.run', () => ({ value: { ...success(), exitCode: 4 } }));
+    onBoardRun(on, () => ({ value: { ...success(), exitCode: 4 } }));
     await start($, surface);
     await $.command.run(OPEN);
     const ui = await $.ui.mount({ ...PANE, surface });
@@ -315,7 +317,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`a resize changes the next run width on ${surface}`, async ($, on) => {
     const host = setup(on);
     const widths: string[] = [];
-    on('process.run', (_, e) => { widths.push(e.argv[3] ?? ''); return { value: success() }; });
+    onBoardRun(on, (_, e) => { widths.push(e.argv[3] ?? ''); return { value: success() }; });
     await start($, surface);
     await $.command.run(OPEN);
     const ui = await $.ui.mount({ ...PANE, surface });
@@ -338,7 +340,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     test(`an old run cannot publish after session end (restart ${restart}) on ${surface}`, async ($, on) => {
       const host = setup(on);
       let runs = 0;
-      on('process.run', async () => {
+      onBoardRun(on, async () => {
         if (++runs === 1) {
           await host.clock.sleep(25000);
           return { value: success('Previous board') };
@@ -371,7 +373,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
     test(`${name} keeps good text and shows a fault on ${surface}`, async ($, on) => {
       const host = setup(on);
       let runs = 0;
-      on('process.run', () => ({ value: ++runs === 1 ? success() : output as unknown as ProcessRunResult }));
+      onBoardRun(on, () => ({ value: ++runs === 1 ? success() : output as unknown as ProcessRunResult }));
       await start($, surface);
       await $.command.run(OPEN);
       const ui = await $.ui.mount({ ...PANE, surface });
@@ -401,7 +403,7 @@ for (const surface of ['terminal', 'desktop'] as const) {
   test(`session end stops refresh on ${surface}`, async ($, on) => {
     const host = setup(on);
     let runs = 0;
-    on('process.run', () => { runs += 1; return { value: success() }; });
+    onBoardRun(on, () => { runs += 1; return { value: success() }; });
     await start($, surface);
     await $.command.run(OPEN);
     await host.clock.advance(10000);
@@ -423,7 +425,7 @@ for (const [name, options, args] of [
   test(`board passes ${name} as separate argv values`, { options }, async ($, on) => {
     const host = setup(on);
     const calls: unknown[] = [];
-    on('process.run', (_, e) => { calls.push(e.argv); return { value: success() }; });
+    onBoardRun(on, (_, e) => { calls.push(e.argv); return { value: success() }; });
     await start($, 'desktop');
     await $.command.run(OPEN);
     await host.clock.advance(10000);
@@ -443,7 +445,7 @@ for (const [key, name, value, hint] of [
   }, async ($, on) => {
     const host = setup(on);
     let runs = 0;
-    on('process.run', () => { runs += 1; return { value: success() }; });
+    onBoardRun(on, () => { runs += 1; return { value: success() }; });
     await start($, 'desktop');
     await $.command.run(OPEN);
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' });
@@ -454,6 +456,39 @@ for (const [key, name, value, hint] of [
   });
 }
 
+test('usage refresh has its own process and cannot delay a board read', {
+  options: { tokenmeter: METER_PATH, usageDataDir: DATA_PATH },
+}, async ($, on) => {
+  const host = setup(on);
+  const refreshes: (readonly string[])[] = [];
+  let boards = 0;
+  on('process.run', async (_, e) => {
+    if (e.argv[1] === 'board') { boards += 1; return { value: success() }; }
+    expect(e.init?.timeoutMs).toBe(95000);
+    refreshes.push(e.argv);
+    await host.clock.sleep(75000);
+    return { deny: 'process timed out' };
+  });
+  await start($, 'desktop');
+  await host.clock.advance(10000);
+  expect(refreshes).toHaveLength(0);
+  await $.command.run(OPEN);
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' });
+  await host.clock.advance(10000);
+  expect(refreshes).toEqual([['factory', 'usage', 'refresh', '--tokenmeter', METER_PATH, '--usage-data-dir', DATA_PATH]]);
+  await host.clock.advance(20000);
+  expect(boards).toBe(3);
+  expect(await ui.find({ type: 'Text', text: /^┌─ Workers / })).toBeDefined();
+  await host.clock.advance(279999);
+  expect(refreshes).toHaveLength(1);
+  await host.clock.advance(1);
+  expect(refreshes).toHaveLength(2);
+  await $.session.end({ reason: 'clear', sessionId: 'demo', resume: { id: 'demo' } });
+  await host.clock.advance(300000);
+  expect(refreshes).toHaveLength(2);
+  await ui.unmount();
+});
+
 const WIDGET = { ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } } as const;
 const WIDGET_HEADER = expect.stringMatching(/^context 23% · 5h 42% · 7d 17% · updated \d{2}:\d{2}:\d{2}$/);
 const LIMITS_OUTPUT = boardTextFixture.split('\n── Requests open: 1\n', 1)[0] ?? '';
@@ -462,7 +497,7 @@ const LIMITS_ROWS = ['Limits', ...LIMITS_OUTPUT.split('\n').slice(1, -1).map(row
 test('a desktop widget keeps the last good limits and count on a failed refresh', async ($, on) => {
   const host = setup(on);
   let runs = 0;
-  on('process.run', () => ({ value: ++runs === 2
+  onBoardRun(on, () => ({ value: ++runs === 2
     ? { ...success('Unusable text\n'), exitCode: 1, stderr: 'Read failed' }
     : success() }));
   await start($, 'desktop');
@@ -490,7 +525,7 @@ for (const [name, stdout, expected] of [
 ] as const) {
   test(`a desktop widget ${name}`, async ($, on) => {
     const host = setup(on);
-    on('process.run', () => ({ value: success(stdout) }));
+    onBoardRun(on, () => ({ value: success(stdout) }));
     await start($, 'desktop');
     await $.command.run(OPEN);
     const ui = await $.ui.mount(WIDGET);
@@ -517,7 +552,7 @@ const NARROW_BOARD = [...NARROW_TOP, ...box40('Board', MAX_ITEMS)].join('\n');
 test('a desktop widget keeps the summary before 256 workers and ignores a title that matches a marker', async ($, on) => {
   const host = setup(on);
   const calls: (readonly string[])[] = [];
-  on('process.run', (_, e) => { calls.push(e.argv); return { value: success(NARROW_BOARD) }; });
+  onBoardRun(on, (_, e) => { calls.push(e.argv); return { value: success(NARROW_BOARD) }; });
   await start($, 'desktop');
   await $.command.run(OPEN);
   const ui = await $.ui.mount({ ...WIDGET, props: { ...WIDGET.props, bodyColumns: 40 } });
@@ -529,7 +564,7 @@ test('a desktop widget keeps the summary before 256 workers and ignores a title 
 
 test('the dock keeps both top boxes within 400 lines at width 40 with 500 items', async ($, on) => {
   const host = setup(on);
-  on('process.run', () => ({ value: success(NARROW_BOARD) }));
+  onBoardRun(on, () => ({ value: success(NARROW_BOARD) }));
   await start($, 'desktop');
   await $.command.run(OPEN);
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 40 } });
