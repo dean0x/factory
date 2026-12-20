@@ -992,6 +992,7 @@ export const usageNames = {
   syncMinMinor: 11,
   npmPackage: '@dean0x/tokenmeter',
   npmEntry: 'bin/tokenmeter.js',
+  npmManifest: 'package.json',
   maxManifestBytes: 64 * 1024,
   maxSearchPathChars: 32 * 1024,
   maxSearchPathEntries: 256,

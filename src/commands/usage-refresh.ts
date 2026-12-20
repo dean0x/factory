@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { usageSourceOf } from '../board/usage-source.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
@@ -94,7 +95,7 @@ export const runUsageRefresh = async (deps: Deps, options: RefreshOptions, regis
     if (!node.ok) return node;
     const { home, config } = node.value;
     const synced = await within(deps, phaseLimit(deps, whole, names.syncTimeoutMs, 'Usage sync did not finish in time.'),
-      (stage, phaseSignal) => syncUsage(stage, home, config, options, phaseSignal), signal);
+      (stage, phaseSignal) => syncUsage(stage, home, usageSourceOf(config), options, phaseSignal), signal);
     if (!synced.ok) return synced;
     if (synced.value.kind === 'skipped') return outputOf(synced.value.reason);
     const counted = await within(deps, phaseLimit(deps, whole, names.collectTimeoutMs, 'Tokenmeter collect did not finish in time.'),

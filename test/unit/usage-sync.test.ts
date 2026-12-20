@@ -12,7 +12,8 @@ import { parseUsageAnswer } from '../../src/workers/usage.js';
 import { homeTagFileOf, layoutOf } from '../../src/state/layout.js';
 import { branchOf, removeWorkerRecord, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
 import { keyOf, parseHomeTag, readHomeTag, sourceOf } from '../../src/workers/usage-key.js';
-import { buildUsageSync, syncUsage } from '../../src/workers/usage-sync.js';
+import { buildUsageSync, usageSourceOf } from '../../src/board/usage-source.js';
+import { syncUsage } from '../../src/workers/usage-sync.js';
 import { itemRecord } from '../helpers/board-node.js';
 import { boardRepo, LAYOUT } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, missingProgram } from '../helpers/fake-deps.js';
@@ -72,7 +73,7 @@ const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOut
     const result = await deps.run(...args);
     return args[0] === meter && run !== undefined ? run() : result;
   } };
-  const sync = (home = deps.cwd) => syncUsage(runtime, home, config, { tokenmeter: meter, usageDataDir: dataDir });
+  const sync = (home = deps.cwd) => syncUsage(runtime, home, usageSourceOf(config), { tokenmeter: meter, usageDataDir: dataDir });
   const meterCalls = () => deps.calls.filter(({ command }) => command === meter);
   return { deps, sync, seedBoard, meterCalls };
 };

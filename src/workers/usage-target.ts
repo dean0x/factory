@@ -96,7 +96,7 @@ export const supportedUsageTarget = async (deps: Deps, call: UsageCall): Promise
   if (!real.ok) return null;
   const packageDir = dirname(dirname(real.value));
   if (real.value !== join(packageDir, names.npmEntry)) return null;
-  const file = await deps.fs.openChecked(join(packageDir, 'package.json'), {
+  const file = await deps.fs.openChecked(join(packageDir, names.npmManifest), {
     uid: null, maxBytes: names.maxManifestBytes, access: 'content',
   });
   if (!file.ok || file.value.state !== 'opened' || file.value.text === null) return null;
