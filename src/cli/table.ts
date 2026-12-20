@@ -26,6 +26,7 @@ import { runState } from '../commands/state.js';
 import { runStatus } from '../commands/status.js';
 import { runTrack } from '../commands/track.js';
 import { runUpgrade } from '../commands/upgrade.js';
+import { runUsageRefresh } from '../commands/usage-refresh.js';
 import { runUsage } from '../commands/usage.js';
 import { runVersion } from '../commands/version.js';
 import { runWorker } from '../commands/worker.js';
@@ -122,6 +123,15 @@ export interface Command {
   readonly usageMessage?: (message: string) => string;
   run(given: Given, deps: Deps): Promise<CliResult<CommandOutput>>;
 }
+
+const meterOptions = (prefix = '') => ({
+  [flags.tokenmeter]: { type: 'string', placeholder: 'PROGRAM', description: `${prefix}${usageNames.program} or an absolute program path.` },
+  [flags.usageDataDir]: { type: 'string', placeholder: 'DIR', description: `${prefix}An absolute usage data folder path.` },
+} as const);
+
+const meterTarget = (given: Given) => ({
+  tokenmeter: given.string(flags.tokenmeter), usageDataDir: given.string(flags.usageDataDir),
+});
 
 export const globalOptions: Readonly<Record<string, FlagOption>> = {
   [flags.json]: { type: 'boolean', description: 'Print one JSON document.' },
@@ -348,6 +358,26 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     },
   },
   {
+    name: commands.usage,
+    summary: `Sync the tasks of this ${roles.node} with ${usageNames.program}. Collect usage if it is due.`,
+    usage: `${commandText(commandLines.usageRefresh)} [${flagText(flags.home)} DIR] ` +
+      `[${flagText(flags.tokenmeter)} PROGRAM] [${flagText(flags.usageDataDir)} DIR]`,
+    positionals: true,
+    options: {
+      [flags.home]: foundHomeOption,
+      ...meterOptions(),
+    },
+    run: (given, deps) => {
+      const words = given.positionals();
+      if (words.length !== 1 || words[0] !== commands.refresh) {
+        return Promise.resolve(usageError(`Use ${commandText(commandLines.usageRefresh)}.`));
+      }
+      return runUsageRefresh(deps, {
+        home: given.string(flags.home), ...meterTarget(given),
+      }, registry);
+    },
+  },
+  {
     name: commands.report,
     summary:
       `Show the report of the ${roles.node}: its ${roles.worker}s, its board counts, its ${requestWords.requests} and its children. ` +
@@ -483,6 +513,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,
+      ...meterOptions(`With ${workerCommands.new} and ${workerCommands.stop}: `),
       [flags.project]: {
         type: 'string',
         placeholder: 'PROJECT',
@@ -547,6 +578,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       runWorker(
         deps,
         {
+          ...meterTarget(given),
           home: given.string(flags.home),
           words: given.positionals(),
           project: given.string(flags.project),
@@ -604,12 +636,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     options: {
       [flags.home]: foundHomeOption,
       [flags.width]: { type: 'string', placeholder: 'N', description: boardWords.widthDescription },
-      [flags.tokenmeter]: { type: 'string', placeholder: 'PROGRAM', description: `${usageNames.program} or an absolute program path.` },
-      [flags.usageDataDir]: { type: 'string', placeholder: 'DIR', description: 'An absolute usage data folder path.' },
+      ...meterOptions(),
     },
     run: (given, deps) => runBoard(deps, {
       home: given.string(flags.home), width: given.string(flags.width), json: given.bool(flags.json),
-      tokenmeter: given.string(flags.tokenmeter), usageDataDir: given.string(flags.usageDataDir),
+      ...meterTarget(given),
     }, registry, boardWorkItems(registry)),
   },
   {
@@ -671,6 +702,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,
+      ...meterOptions(`With ${[itemCommands.add, itemCommands.update, itemCommands.move, itemCommands.record, itemCommands.unassign, itemCommands.close].join(', ')}: `),
       [flags.title]: {
         type: 'string',
         placeholder: 'TEXT',
@@ -767,6 +799,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       runItem(
         deps,
         {
+          ...meterTarget(given),
           home: given.string(flags.home),
           words: given.positionals(),
           title: given.string(flags.title),

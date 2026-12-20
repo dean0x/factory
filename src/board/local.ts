@@ -102,6 +102,7 @@ import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, typ
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
 import { requestsOf, type RequestLinkRules } from './requests.js';
+import { trackTaskWindows } from './task-windows.js';
 
 /**
  * The local board connector (design 4.10): the board is the files of the state folder. Every write is one `commitBoardChange` call:
@@ -132,6 +133,7 @@ export interface LocalBoardOptions {
   /** The id of the node: `core.node.id` of the config. The owner decision file keeps the node id of each answer. */
   readonly node: string;
   readonly requestLinkRules?: RequestLinkRules | undefined;
+  readonly afterTaskCommit?: (() => Promise<void>) | undefined;
 }
 
 const commitMessages = {
@@ -184,7 +186,10 @@ const newText = <T>(file: string, top: unknown, reread: (text: string) => CliRes
 interface Applied<T> {
   readonly texts: BoardTexts;
   readonly value: T;
+  readonly taskChanged?: boolean;
 }
+
+type TaskChange = 'task-edit' | 'worker-edit';
 
 /** The edit of the board and the board after it, which the connector reads the result from. */
 interface BoardEdited<T> {
@@ -268,7 +273,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     apply: (texts: BoardTexts) => CliResult<Applied<T>> | Promise<CliResult<Applied<T>>>,
     beforeWrite?: (updates: BoardTexts) => Promise<CliResult<void>>,
   ): Promise<Result<T, BoardCommitError>> => {
-    const outcome: { current: { readonly value: T } | undefined } = { current: undefined };
+    const outcome: { current: Applied<T> | undefined } = { current: undefined };
     const done = await commitBoardChange(deps, layout, {
       touched,
       command: options.command,
@@ -276,19 +281,21 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       change: async (texts) => {
         const applied = await apply(texts);
         if (!applied.ok) return applied;
-        outcome.current = { value: applied.value.value };
+        outcome.current = applied.value;
         return ok(applied.value.texts);
       },
       ...(beforeWrite === undefined ? {} : { beforeWrite }),
     });
     if (!done.ok) return done;
-    return outcome.current === undefined ? failure('the board change did not run') : ok(outcome.current.value);
+    if (outcome.current === undefined) return failure('the board change did not run');
+    if (done.value.committed && outcome.current.taskChanged === true) await options.afterTaskCommit?.();
+    return ok(outcome.current.value);
   };
 
   /** The change of `board.json`: read it, edit it, and give the new text. An edit with no top object leaves the text as it is. */
   const boardChange =
-    <T>(edit: (doc: BoardDoc) => CliResult<Edit<T>>) =>
-    (texts: BoardTexts): CliResult<Applied<BoardEdited<T>>> => {
+    <T>(edit: (doc: BoardDoc) => CliResult<Edit<T>>, taskChange?: TaskChange) =>
+    async (texts: BoardTexts): Promise<CliResult<Applied<BoardEdited<T>>>> => {
       const text = textIn(texts, files.board);
       if (!text.ok) return text;
       const doc = parseBoard(text.value, queueKey);
@@ -300,7 +307,15 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       }
       const written = newText(files.board, edited.value.top, (json) => parseBoard(json, queueKey));
       if (!written.ok) return written;
-      return ok({ texts: new Map([[files.board, written.value.text]]), value: { value: edited.value.value, doc: written.value.read } });
+      const config = setup.config;
+      const tracked = config?.worker_field === undefined
+        ? ok(written.value.read.top)
+        : await trackTaskWindows(deps, layout.home, config, doc.value, written.value.read);
+      if (!tracked.ok) return tracked;
+      const final = tracked.value === written.value.read.top ? written : newText(files.board, tracked.value, (json) => parseBoard(json, queueKey));
+      if (!final.ok) return final;
+      const taskChanged = taskChange === 'task-edit' || (taskChange === 'worker-edit' && tracked.value !== written.value.read.top);
+      return ok({ texts: new Map([[files.board, final.value.text]]), value: { value: edited.value.value, doc: final.value.read }, taskChanged });
     };
 
   /** A write of `board.json`: commit, and find the result in the board after the edit. */
@@ -308,8 +323,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     readonly message: string;
     readonly edit: (doc: BoardDoc) => CliResult<Edit<T>>;
     readonly resultOf: (doc: BoardDoc, value: T) => CliResult<R>;
+    readonly taskChange?: TaskChange | undefined;
   }): Promise<CliResult<R>> => {
-    const done = await commit([files.board], spec.message, boardChange(spec.edit));
+    const done = await commit([files.board], spec.message, boardChange(spec.edit, spec.taskChange));
     return done.ok ? spec.resultOf(done.value.doc, done.value.value) : done;
   };
 
@@ -549,8 +565,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   };
 
   /** A write that gives back one item. */
-  const itemWrite = (message: string, edit: (doc: BoardDoc) => CliResult<Edit<string>>): Promise<CliResult<BoardItem>> =>
-    boardWrite({ message, edit, resultOf: itemIn });
+  const itemWrite = (
+    message: string, edit: (doc: BoardDoc) => CliResult<Edit<string>>, taskChange: TaskChange,
+  ): Promise<CliResult<BoardItem>> => boardWrite({ message, edit, resultOf: itemIn, taskChange });
 
   const checkedNoteText = async (what: string, text: string, again: string): Promise<CliResult<string>> => {
     const checked = checkNoteText(what, text);
@@ -560,7 +577,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   };
 
   const closePlainItem = (id: string, closed: string): Promise<CliResult<BoardItem>> =>
-    itemWrite(commitMessages.closeItem(id), (doc) => closeItemIn(doc, id, closed));
+    itemWrite(commitMessages.closeItem(id), (doc) => closeItemIn(doc, id, closed), 'task-edit');
 
   const closeItemWithReason = async (id: string, closed: string, reason: string): Promise<CliResult<BoardItem>> => {
     const again = `${commandText(commandLines.itemClose)} ${id} ${flagText(flags.reason)} TEXT`;
@@ -569,7 +586,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     const message = commitMessages.closeItem(id, checked.value);
     const line = checkMessageLine(message);
     if (!line.ok) return line;
-    return itemWrite(message, (doc) => closeItemIn(doc, id, closed, { text: checked.value, at: deps.now().toISOString() }));
+    return itemWrite(message, (doc) => closeItemIn(doc, id, closed, { text: checked.value, at: deps.now().toISOString() }), 'task-edit');
   };
 
   return {
@@ -580,7 +597,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
-      return itemWrite(commitMessages.addItem, (doc) => addItemIn(doc, checked.value, deps.now().toISOString()));
+      return itemWrite(commitMessages.addItem, (doc) => addItemIn(doc, checked.value, deps.now().toISOString()), 'task-edit');
     },
 
     async updateItem(id, patch) {
@@ -591,7 +608,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const changes = checkPatch(setup, patch);
       if (!changes.ok) return changes;
       const guards = await nodeGuards();
-      return itemWrite(commitMessages.updateItem(id), (doc) => changeItemIn(doc, id, changes.value, setup.config?.worker_field, guards));
+      return itemWrite(commitMessages.updateItem(id), (doc) => changeItemIn(doc, id, changes.value, setup.config?.worker_field, guards), 'worker-edit');
     },
 
     async checkApproval(id, approval, ref) {
@@ -627,7 +644,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!ready.ok) return ready;
       const place = await approvalPlaceOf(approval);
       if (!place.ok) return place;
-      const edit = boardChange((doc) => recordCheckedIn(doc, setup, id, checked, worker, deps.now().toISOString()));
+      const edit = boardChange((doc) => recordCheckedIn(doc, setup, id, checked, worker, deps.now().toISOString()), 'task-edit');
       const done = await commit(decisionFiles, recordMessage(id, checked), async (texts) => {
         const approved = await approvalOf(texts, id, approval, place.value, checked.ref, checked.head);
         return approved.ok ? edit(texts) : approved;
@@ -646,6 +663,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!field.ok) return field;
       return boardWrite<string, ItemUnassigned>({
         message: commitMessages.unassignItem(id),
+        taskChange: 'task-edit',
         edit: (doc) => unassignIn(doc, id, field.value),
         resultOf: (doc, worker) => {
           const found = itemIn(doc, id);
@@ -670,6 +688,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!checked.ok) return checked;
       return boardWrite<ItemMoved, ItemMoved>({
         message: pinned ? commitMessages.relayMove(id) : commitMessages.moveItem(id),
+        taskChange: 'task-edit',
         edit: (doc) => moveItemIn(doc, id, checked.value, deps.now().toISOString()),
         resultOf: (_doc, moved) => ok(moved),
       });

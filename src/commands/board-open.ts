@@ -39,7 +39,9 @@ export const requestLinkRulesOf = (config: FactoryConfig): RequestLinkRules | un
  * connector tells the person to run again. The tracker kind of the config decides whether a write is allowed: only the kind `local`
  * writes.
  */
-export const localBoardOf = (deps: Deps, home: string, config: FactoryConfig, command: CommandName): LocalBoard => {
+export const localBoardOf = (
+  deps: Deps, home: string, config: FactoryConfig, command: CommandName, afterTaskCommit?: () => Promise<void>,
+): LocalBoard => {
   return createLocalBoard(deps, layoutOf(home), {
     queueKey: queueKeyOf(config.entry),
     recipe: config.entry.board,
@@ -48,6 +50,7 @@ export const localBoardOf = (deps: Deps, home: string, config: FactoryConfig, co
     tracker: config.core.tracker.kind,
     node: config.core.node.id,
     requestLinkRules: requestLinkRulesOf(config),
+    afterTaskCommit,
   });
 };
 
@@ -77,11 +80,13 @@ export const openBoard = async (
   homeFlag: string | undefined,
   registry: RecipeRegistry,
   command: CommandName,
+  onTaskCommit?: (deps: Deps, home: string, config: FactoryConfig) => Promise<void>,
 ): Promise<CliResult<OpenBoard>> => {
   const opened = await openNodeConfig(deps, homeFlag, registry, command);
   if (!opened.ok) return opened;
   const { home, config } = opened.value;
-  return ok({ home, config, connector: localBoardOf(deps, home, config, command) });
+  const afterTaskCommit = onTaskCommit === undefined ? undefined : () => onTaskCommit(deps, home, config);
+  return ok({ home, config, connector: localBoardOf(deps, home, config, command, afterTaskCommit) });
 };
 
 /**

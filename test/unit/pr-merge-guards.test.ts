@@ -1,19 +1,23 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { recordDelegation } from '../../src/core/owner-record.js';
 import { launchArgv } from '../../src/launch/argv.js';
-import { files, guardIds, program } from '../../src/names.js';
+import { files, guardIds, program, stateLock } from '../../src/names.js';
 import { mergeCheck } from '../../src/recipes/software/github-pr.js';
 import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
 import { APPROVAL_LINK, approvalAnswer, approvalRelay } from '../helpers/approval-go.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
+import { LAYOUT } from '../helpers/board-repo.js';
 import { exited, type RunCall } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { guardStoreText, GUARD_STORE, withGuardsOff } from '../helpers/guarded-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
+import { meterTag, withUsageMeter } from '../helpers/usage-meter.js';
 
 const { item, point, ref, head } = APPROVAL_LINK;
 const worker = 'alpha';
@@ -32,6 +36,7 @@ interface Setup {
   readonly recordHead?: string;
   readonly hosted?: boolean;
   readonly noClosedState?: boolean;
+  readonly meterReply?: Parameters<typeof withUsageMeter>[2];
 }
 
 const ghForMerge = (recordHead: string) => {
@@ -54,7 +59,9 @@ const ghForMerge = (recordHead: string) => {
   return { run, calls, merges: () => calls.filter(({ args }) => args[1] === 'merge') };
 };
 
-const setup = async ({ off = [], proof, caller, delegated = false, recordHead = head, hosted = false, noClosedState = false }: Setup = {}) => {
+const setup = async ({
+  off = [], proof, caller, delegated = false, recordHead = head, hosted = false, noClosedState = false, meterReply,
+}: Setup = {}) => {
   const sample = sampleConfigWithBoard();
   const base = noClosedState ? { ...sample, core: { ...sample.core, board: { ...sample.core.board, closed: undefined } } } : sample;
   const approval = delegated ? { ...base.core.approval, [point]: 'delegated' as const } : base.core.approval;
@@ -83,12 +90,15 @@ const setup = async ({ off = [], proof, caller, delegated = false, recordHead = 
       return repo.deps.run(name, args, options);
     },
   } satisfies typeof repo.deps;
+  const meter = meterReply === undefined ? undefined : withUsageMeter(deps, HOME, meterReply);
   const run = async (...flags: string[]) => {
     const sink = captureSink();
-    const code = await runCli([...command, ...flags], deps, sink);
+    const code = await runCli([...command, ...flags], {
+      ...(meter?.runtime ?? deps), warn: (message) => { sink.errors.push(`${message}\n`); },
+    }, sink);
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
-  return { run, gh, commits: repo.commits, files: repo.deps.files };
+  return { run, gh, commits: repo.commits, files: repo.deps.files, meterCalls: meter?.calls ?? [] };
 };
 
 const ownerGo = guardIds.ownerGo;
@@ -99,6 +109,23 @@ const needRecord = 'The PR and head need an owner store decision to go.';
 const merged = /^MERGED AND RECORDED\n/;
 const coordinator = { FACTORY_SESSION: node, TMUX_PANE: coordinatorPane };
 const workerInNode = { ...coordinator, TMUX_PANE: workerPane };
+
+it('sends the committed source once outside the state lock and keeps the merge result if sync fails', async () => {
+  const baseline = await (await setup({ proof: 'owner' })).run('--json');
+  const lock = join(LAYOUT.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+  const atSync: { commits: number; locked: boolean }[] = [];
+  const world = await setup({ proof: 'owner', meterReply: () => {
+    atSync.push({ commits: world.commits.length, locked: world.files.has(lock) });
+    return failure('The meter did not accept the source.');
+  } });
+
+  const result = await world.run('--json');
+
+  expect(result).toEqual({ code: 0, out: baseline.out, err: 'Cannot sync usage. Run factory usage refresh for details.\n' });
+  expect(atSync).toEqual([{ commits: 1, locked: false }]);
+  expect(world.meterCalls.map(({ args }) => args)).toEqual([['tasks', 'sync-source', `factory-${meterTag}`]]);
+  expect(world.meterCalls[0]?.options).toMatchObject({ input: '{"windows":[],"open":[]}', timeoutMs: 10_000 });
+});
 
 describe('pr merge guard values', () => {
   it('checks the tracker before any external read even when proof is not required', async () => {

@@ -4,6 +4,7 @@ import { requireLocalKind } from '../board/local.js';
 import { branchesOf, checkInputOf, findWorkItem, openRequestsOf, recordWork, workerOf } from '../board/record-flow.js';
 import type { RequestLinkRules } from '../board/requests.js';
 import { localBoardOf, openNodeConfig, requestLinkRulesOf, type OpenBoard } from '../commands/board-open.js';
+import { syncUsageAfterChange } from '../commands/usage-trigger.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { guardReadOf } from '../core/guard-source.js';
@@ -16,6 +17,7 @@ import type { RecipeHost, RecipeProject, RecipeRegistry, WorkHost } from '../rec
 import { writeEventFile } from '../report/event-file.js';
 import { layoutOf } from '../state/layout.js';
 import { requireNodeCaller } from '../workers/panes.js';
+import { resolveUsageTarget } from '../workers/usage-target.js';
 import { failure, safetyRefusal, usageError, type CliResult } from './errors.js';
 
 const listedIds = (projects: readonly RecipeProject[]): string => projects.map((project) => project.id).join(', ');
@@ -127,7 +129,9 @@ export const recipeHostFor = (registry: RecipeRegistry): RecipeHost => {
         const closed = checkClose({ recipe: config.entry.board, config: config.core.board });
         if (!closed.ok) return closed;
       }
-      const board = { home, config, connector: localBoardOf(read.deps, home, config, command) };
+      const target = access === 'record' ? resolveUsageTarget() : undefined;
+      const afterTaskCommit = target?.ok ? () => syncUsageAfterChange(read.deps, home, config, target.value) : undefined;
+      const board = { home, config, connector: localBoardOf(read.deps, home, config, command, afterTaskCommit) };
       return ok(workHostOf(read.deps, board, rules, read.state.values, command));
     },
   };

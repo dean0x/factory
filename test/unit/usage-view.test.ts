@@ -6,7 +6,15 @@ import { ok } from '../../src/core/result.js';
 import { maxDisplayWidth, usageNames as names } from '../../src/names.js';
 import { parseUsageAnswer, usageCallOf, usageHistoryOf, type UsageHighlightHistory } from '../../src/workers/usage.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
-import { tokenmeterAnswer, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
+import { forecastRow, tokenmeterAnswer, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
+
+it('shows the exact hourly burn line when no end time is known', () => {
+  const limits = data.limits.map((row) => row.id === 'claude'
+    ? { ...row, forecast: { five_hour: null, seven_day: { ...forecastRow, runs_out_at: null } } }
+    : row);
+  const claude = linesOf(answerOf({ limits })).find((line) => line.startsWith('Claude 7d '));
+  expect(claude).toBe('Claude 7d [####......] 42% 1h burn 2%/h | 5h 25% 1h');
+});
 
 const { data } = tokenmeterAnswer;
 const { d7, d30 } = data.rolling;

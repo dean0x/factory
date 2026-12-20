@@ -12,7 +12,8 @@ import { gatherMachine } from '../workers/machine.js';
 import { readPower } from '../workers/power.js';
 import { readStatus } from '../workers/status-read.js';
 import { readHomeTag } from '../workers/usage-key.js';
-import { readUsage, usageCallOf, usageIsFresh, type UsageCall } from '../workers/usage.js';
+import { resolveUsageTarget, type UsageCall } from '../workers/usage-target.js';
+import { readUsage, usageIsFresh } from '../workers/usage.js';
 import type { WorkItemPort } from '../workers/work-items.js';
 import { openBoard, type OpenBoard } from './board-open.js';
 import { boardBox, boardQueueLines, boardWorkersView, boxInnerWidth } from './board-view.js';
@@ -132,7 +133,7 @@ export const runBoard = async (
 ): Promise<CliResult<CommandOutput>> => {
   const width = widthOf(options);
   if (!width.ok) return width;
-  const usageCall = usageCallOf(options.tokenmeter, options.usageDataDir);
+  const usageCall = resolveUsageTarget(options);
   if (!usageCall.ok) return usageCall;
   const opened = await openBoard(deps, options.home, registry, commands.board);
   if (!opened.ok) return opened;

@@ -46,10 +46,12 @@ import type { RecipeRegistry } from '../recipes/index.js';
 import { hasOwnerPrefix } from '../safety/owner-prefix.js';
 import { layoutOf } from '../state/layout.js';
 import { requireCoordinatorCaller } from '../workers/panes.js';
+import { resolveUsageTarget, type UsageTargetOptions } from '../workers/usage-target.js';
 import { openBoard, type OpenBoard } from './board-open.js';
 import { parseFieldWords, shown, usageFor } from './board-words.js';
+import { syncUsageAfterChange } from './usage-trigger.js';
 
-export interface ItemOptions {
+export interface ItemOptions extends UsageTargetOptions {
   readonly home: string | undefined;
   /** The words after the command: the subcommand, then its argument. */
   readonly words: readonly string[];
@@ -98,15 +100,17 @@ type Action =
 
 const SUBCOMMANDS = Object.values(itemCommands).join(', ');
 
+const syncFlags = [flags.tokenmeter, flags.usageDataDir] as const;
+
 /** The flags that each subcommand takes, besides the flags that every command takes. A flag of another subcommand is a usage error. */
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
-  [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.field],
-  [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.field],
-  [itemCommands.move]: [flags.state, flags.stage, flags.since],
-  [itemCommands.close]: [flags.reason],
+  [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.field, ...syncFlags],
+  [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.field, ...syncFlags],
+  [itemCommands.move]: [flags.state, flags.stage, flags.since, ...syncFlags],
+  [itemCommands.close]: [flags.reason, ...syncFlags],
   [itemCommands.list]: [flags.all, flags.track, flags.follow],
-  [itemCommands.record]: [flags.ref, flags.project],
-  [itemCommands.unassign]: [],
+  [itemCommands.record]: [flags.ref, flags.project, ...syncFlags],
+  [itemCommands.unassign]: syncFlags,
   [itemCommands.doc]: [],
   [itemCommands.note]: [],
   [itemCommands.rank]: [flags.after, flags.first, flags.last],
@@ -134,6 +138,8 @@ const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResu
     [flags.after, options.after !== undefined],
     [flags.first, options.first === true],
     [flags.last, options.last === true],
+    [flags.tokenmeter, options.tokenmeter !== undefined],
+    [flags.usageDataDir, options.usageDataDir !== undefined],
   ];
   const stray = given.find(([flag, present]) => present && !TAKES[subcommand].includes(flag));
   return stray === undefined ? ok(undefined) : needsUsage(`the flag ${flagText(stray[0])} is not for ${commandText(`${commands.item} ${subcommand}`)}`);
@@ -525,7 +531,10 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
 export const runItem = async (deps: Deps, options: ItemOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const action = parseAction(options);
   if (!action.ok) return action;
-  const board = await openBoard(deps, options.home, registry, commands.item);
+  const target = resolveUsageTarget(options);
+  if (!target.ok) return target;
+  const board = await openBoard(deps, options.home, registry, commands.item,
+    (runtime, home, config) => syncUsageAfterChange(runtime, home, config, target.value));
   if (!board.ok) return board;
   return execute(deps, board.value, action.value);
 };

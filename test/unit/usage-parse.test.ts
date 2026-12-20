@@ -19,7 +19,7 @@ const patchD7 = (patch: Record<string, unknown>) => patchData({ rolling: { ...da
 const bad = { state: 'bad_answer', reason: 'bad_answer', line: 'No usable answer from tokenmeter.' };
 const old = { state: 'too_old', reason: 'too_old', line: 'Use tokenmeter 0.7.0 or newer.' };
 const notInstalled = { state: 'not_installed', reason: 'not_installed', line: 'Tokenmeter is not installed or cannot start. Check the program path.' };
-const notCollected = { state: 'not_collected', reason: 'not_collected', line: 'No usage data. Factory never runs tokenmeter collect. Set your own collect schedule.' };
+const notCollected = { state: 'not_collected', reason: 'not_collected', line: 'No usage data. Run factory usage refresh.' };
 
 const knownErrors = [
   ['node_too_old', 'Use Node 22 or newer for tokenmeter.'],
@@ -398,8 +398,8 @@ describe('the tokenmeter call', () => {
     expect(deps.calls[0]).toMatchObject({ command: tool, args: ['status', '--data-dir', folder] });
   });
 
-  const programHint = 'For "factory status --usage" or "factory board", set --tokenmeter to tokenmeter or an absolute program path.';
-  const dataDirHint = 'For "factory status --usage" or "factory board", set --usage-data-dir to an absolute folder path.';
+  const programHint = 'Set --tokenmeter to tokenmeter or an absolute program path.';
+  const dataDirHint = 'Set --usage-data-dir to an absolute folder path.';
   it.each([
     ['relative/tool', folder, programHint],
     ['another-tool', folder, programHint],

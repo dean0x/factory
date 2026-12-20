@@ -58,6 +58,7 @@ export const commands = {
   doctor: 'doctor',
   machine: 'machine',
   board: 'board',
+  usage: 'usage',
   worker: 'worker',
   item: 'item',
   track: 'track',
@@ -177,6 +178,7 @@ export const guardCommands = { list: 'list', set: 'set', confirm: 'confirm' } as
 
 /** The commands with a subcommand that a remedy line names, without the program name. */
 export const commandLines = {
+  usageRefresh: `${commands.usage} ${commands.refresh}`,
   nodeSend: `${commands.node} ${nodeCommands.send}`,
   workerNew: `${commands.worker} ${workerCommands.new}`,
   workerList: `${commands.worker} ${workerCommands.list}`,
@@ -707,6 +709,8 @@ export const boardKeys = {
    * and no other write does. It is a reserved field name. A stored value of any other form reads as no time.
    */
   stageAt: 'stage_at',
+  taskAssignment: 'task_assignment',
+  taskWindows: 'task_windows',
   /** The epic of an item: one line of text that a view groups items by. */
   epic: 'epic',
   /** The copy of the stage list of the recipe, stored on an item when it is added. An item from before this key has none. */
@@ -966,6 +970,10 @@ export const usageNames = {
   schema: 'tokenmeter.v1',
   limitsKey: 'limits',
   callTimeoutMs: 10_000,
+  syncTimeoutMs: 10_000,
+  collectTimeoutMs: 75_000,
+  refreshTimeoutMs: 90_000,
+  collectMinAgeSeconds: 300,
   lineCap: 20,
   modelChars: 24,
   staleAfterMs: 15 * 60_000,
@@ -977,6 +985,17 @@ export const usageNames = {
   maxPct: 1e6,
   maxBurnPctPerHour: 1e6,
   maxOpenItems: 500,
+  syncOpenCap: 200,
+  syncWindowCap: 500,
+  syncHorizonDays: 7,
+  syncMaxBytes: 1024 * 1024,
+  syncMinMinor: 11,
+  npmPackage: '@dean0x/tokenmeter',
+  npmEntry: 'bin/tokenmeter.js',
+  npmManifest: 'package.json',
+  maxManifestBytes: 64 * 1024,
+  maxSearchPathChars: 32 * 1024,
+  maxSearchPathEntries: 256,
   meterLabel: /^[A-Za-z0-9._:-]{1,64}$/,
   modelId: /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}$/,
   runnerCode: /^[A-Z0-9_]{1,40}$/,
@@ -995,7 +1014,7 @@ export const usageNames = {
     usage_error: 'Tokenmeter refused the call. Check the usage options.',
     internal_error: 'Tokenmeter could not read usage. Check tokenmeter status.',
     not_installed: tokenmeterNotInstalled,
-    not_collected: 'No usage data. Factory never runs tokenmeter collect. Set your own collect schedule.',
+    not_collected: `No usage data. Run ${program} ${commandLines.usageRefresh}.`,
     store_corrupt: 'Tokenmeter could not read its store. Check the usage data.',
     store_newer: 'The usage store needs a newer tokenmeter. Update tokenmeter.',
     store_too_large: 'The tokenmeter store is too large. Check the usage data.',
@@ -1118,6 +1137,8 @@ export const reservedFieldNames: readonly string[] = [
   boardKeys.mergedPrHead,
   boardKeys.unassignedFrom,
   boardKeys.stageAt,
+  boardKeys.taskAssignment,
+  boardKeys.taskWindows,
   boardKeys.epic,
   boardKeys.stages,
   boardKeys.releaseGroup,
@@ -2619,6 +2640,7 @@ export const schemaIds = {
   refreshRun: `${program}.${commands.refresh}-run/v1`,
   status: `${program}.status/v1`,
   usage: `${program}.usage/v1`,
+  usageRefresh: `${program}.usage-refresh/v1`,
   report: `${program}.report/v1`,
   dismiss: `${program}.dismiss/v1`,
   nodeChildren: `${program}.node-children/v1`,
@@ -2677,10 +2699,8 @@ export function capitalize(word: string): string {
 }
 
 export const usageOptionHints = {
-  program: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +
-    `set ${flagText(flags.tokenmeter)} to ${usageNames.program} or an absolute program path.`,
-  dataDir: `For "${commandText(commands.status)} ${flagText(flags.usage)}" or "${commandText(commands.board)}", ` +
-    `set ${flagText(flags.usageDataDir)} to an absolute folder path.`,
+  program: `Set ${flagText(flags.tokenmeter)} to ${usageNames.program} or an absolute program path.`,
+  dataDir: `Set ${flagText(flags.usageDataDir)} to an absolute folder path.`,
 } as const;
 
 /**

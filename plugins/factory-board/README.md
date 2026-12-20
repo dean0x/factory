@@ -8,8 +8,13 @@ The desktop widget shows the header, the Limits lines and the open request count
 
 ## Meter data
 
-Use tokenmeter 0.7.0 or newer for Limits. For Tokens and the source queue line, use a meter release with per-source queues.
-Tokens and the source queue line fill only when a producer sends this home's tasks to the meter. The mod and `factory board` only read. Set your own collect schedule.
+Use tokenmeter 0.7.0 or newer for Limits. For source sync, Tokens and the source queue line, use tokenmeter 0.11.0 or newer.
+Install tokenmeter 0.11.0 or newer. Open Pulse to let the mod refresh usage apart from the board read.
+The mod runs collect at most once in 5 minutes. The values fill by themselves, with no schedule to set.
+Tokens needs enough finished tasks before it can show an estimate.
+Factory sends this home's task source after each change to the open set, a stage or an assignment.
+It also sends the source after `worker new` or a worker stop that changes a pane.
+Other sync clients keep their data. `factory board` only reads.
 The task key is `factory:<home tag>:<item id>`. The queue source is `factory-<home tag>`, for example `factory-0a1b2c3d`.
 In Tokens, `-` means no estimate, `?` means unreadable, and `open` means no upper bound. A queue line with `?` has a count but no readable range.
 
@@ -58,7 +63,8 @@ The mod keeps at most 400 plain text lines. It removes terminal controls from pr
 The Limits box and request count come before the worker rows, within this cap.
 If the board lacks a marker, the widget shows a fault instead of part of the result.
 A process failure shows one fault line and keeps the last good text with its UTC time.
-A later valid read clears the fault. The mod runs no meter writer and reads no shared board file or JSON.
+A later valid read clears the fault. The mod reads no shared board file or JSON.
+The mod runs `factory usage refresh` as a separate process. It uses the same usage options as the board read.
 
 ## Update
 

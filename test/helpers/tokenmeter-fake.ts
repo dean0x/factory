@@ -1,4 +1,5 @@
 import type { RunOutput } from '../../src/core/deps.js';
+import { ok } from '../../src/core/result.js';
 
 const at = Date.UTC(2026, 0, 2, 12);
 const quota = { pct: 25, resets_at: at + 3_600_000, at, source: 'record' };
@@ -83,6 +84,10 @@ export const tokenmeterRun = (
   patch: (answer: typeof tokenmeterAnswer) => unknown = (answer) => answer,
   exitCode = 0,
 ): RunOutput => ({ exitCode, stdout: JSON.stringify(patch(tokenmeterAnswer)), stderr: 'unused child error' });
+
+export const tokenmeterSyncRun = () => ok(tokenmeterRun(() => ({
+  schema: 'tokenmeter.v1', ok: true, data: { windows: 0, open: 1 },
+})));
 
 export const tokenmeterError = {
   schema: 'tokenmeter.v1', ok: false, error: { code: 'not_collected', hint: 'unused child hint' },
