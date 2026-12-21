@@ -16,7 +16,7 @@ import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settin
 import { setStateConfig, stateConfigValue, unsetStateConfig } from '../../src/core/git.js';
 import {
   boardKeys, commands, commandText, env, files, guardConfigWords, guardIds, guardRecordWords, hookNames, roleText, setupBlockNames, stateGuard,
-  stateLock,
+  maxFileBytes, stateLock,
 } from '../../src/names.js';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
@@ -695,6 +695,37 @@ describe('upgrade: effective guard values', () => {
       expect(result.err).toContain(guardRecordWords.caseMismatch);
       expect(text(deps, STORE)).toBe(store);
     });
+  });
+});
+
+describe('upgrade: file limits', () => {
+  it.each([CONFIG, LOCAL])('refuses invalid UTF-8 in a comment of %s, even without migrations', async (path) => {
+    const { deps, gitSince } = await makeNode({ newLocalGuards: true });
+    deps.seed(path, `${text(deps, path)}\n# Owner note: \uFFFD\n`);
+    deps.invalidUtf8.add(path);
+    const before = snapshot(deps);
+    const result = await upgrade(deps);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(`cannot read ${path}: the bytes are not valid UTF-8`) } });
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitWrites(gitSince())).toEqual([]);
+  });
+
+  it.each([true, false])('refuses a block replacement that exceeds the file limit (dry run: %s)', async (dryRun) => {
+    const { deps, gitSince } = await makeNode();
+    const parsed = parseBlocks(text(deps, CLAUDE));
+    expect(parsed.ok).toBe(true);
+    const block = parsed.ok ? parsed.value.find((entry) => entry.name === 'coordinator') : undefined;
+    expect(block).toBeDefined();
+    if (block === undefined) return;
+    const short = renderBlock({ name: block.name, version: 1, body: '' });
+    if (!short.ok) throw new Error(short.error.message);
+    const base = replaceBlock(text(deps, CLAUDE), block, short.value);
+    deps.seed(CLAUDE, `${base}${'x'.repeat(maxFileBytes - Buffer.byteLength(base))}`);
+    const before = snapshot(deps);
+    const result = await upgrade(deps, currentSpec, { dryRun });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(`coordinator/CLAUDE.md would be larger than ${maxFileBytes} bytes`) } });
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitWrites(gitSince())).toEqual([]);
   });
 });
 
@@ -1722,7 +1753,8 @@ describe('upgrade: the queue key of the board', () => {
       },
     };
     success(await upgrade(watching));
-    expect(lockHeld).toEqual([false, true]);
+    expect(lockHeld.slice(0, 2)).toEqual([false, true]);
+    expect(lockHeld.slice(1)).not.toContain(false);
     expect(text(deps, BOARD)).toBe(boardWith(softwareQueueKey, ['B-1', 'B-2']));
   });
 

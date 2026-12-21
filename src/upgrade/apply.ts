@@ -1,6 +1,6 @@
 import { dirname, join, relative } from 'node:path';
 import { fileOfTarget, renamedFromOf } from '../blocks/status.js';
-import { appendBlocks, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, type ParsedBlock } from '../blocks/managed.js';
+import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, type ParsedBlock } from '../blocks/managed.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, initRootRepo } from '../core/git.js';
@@ -14,6 +14,7 @@ import {
   dirs,
   files,
   localFileModes,
+  maxFileBytes,
   program,
   rootRepo,
   setupBlockNames,
@@ -39,7 +40,7 @@ export const inStateRepo = (layout: Layout, paths: readonly string[]): readonly 
 const readIfFile = async (deps: Deps, path: string): Promise<CliResult<string | null>> => {
   const kind = await deps.fs.stat(path);
   if (!kind.ok) return kind;
-  return kind.value === 'file' ? deps.fs.readText(path) : ok(null);
+  return kind.value === 'file' ? deps.fs.readTextLimited(path, maxFileBytes, 'fatal') : ok(null);
 };
 
 /** The new text of a file that holds managed blocks. A block that the run adds goes before the setup block of the file. */
@@ -365,18 +366,22 @@ export const blockFileTexts = async (
   deps: Deps,
   home: string,
   changes: readonly BlockPlan[],
+  moves: readonly MovePlan[] = [],
 ): Promise<CliResult<readonly NewFile[]>> => {
   const layout = layoutOf(home);
   const paths = [...new Set(changes.map((change) => fileOfTarget(layout, change.template.target)))];
   const result: NewFile[] = [];
   for (const path of paths) {
-    const text = await readIfFile(deps, path);
+    const source = moves.find((move) => move.toPath === path)?.fromPath ?? path;
+    const text = await readIfFile(deps, source);
     if (!text.ok) return text;
     const edited = editBlockFile(
       text.value ?? '',
       changes.filter((change) => fileOfTarget(layout, change.template.target) === path),
     );
     if (!edited.ok) return failure(`${relative(home, path)}: ${edited.error.message}`);
+    const size = checkBlockFileSize(relative(home, path), edited.value);
+    if (!size.ok) return size;
     result.push({ path, text: edited.value });
   }
   return ok(result);

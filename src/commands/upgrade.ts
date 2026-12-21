@@ -464,6 +464,8 @@ const upgradeAt = async (
   if (!guard.ok) return guard;
 
   const changes = blocks.filter(isChange);
+  const preview = await blockFileTexts(deps, home, changes, files.moves);
+  if (!preview.ok) return preview;
   const stateChanges =
     config.value.kind === 'migrate' ||
     local.value.kind !== 'current' ||

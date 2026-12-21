@@ -10,7 +10,12 @@ import {
 } from '../../src/blocks/managed.js';
 import { inspectBlocks, isAddedAsNewBlock, safetyStateOf, type BlockStatus } from '../../src/blocks/status.js';
 import { allOn } from '../../src/guards/effective.js';
-import { blockNames } from '../../src/names.js';
+import { checkBlocks } from '../../src/commands/doctor.js';
+import { requireSafetyBlock } from '../../src/commands/launch-checks.js';
+import { unprovedState } from '../../src/core/guard-records.js';
+import { blockNames, maxFileBytes } from '../../src/names.js';
+import { blockFileTexts } from '../../src/upgrade/apply.js';
+import { planBlock, refusalOf } from '../../src/upgrade/plan.js';
 import { blockInputOf, safetyTemplateFor } from '../../src/templates/index.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
 import { noSetupTexts, softwareOwnerModes } from '../helpers/blocks.js';
@@ -188,6 +193,48 @@ describe('insertBlocksBefore', () => {
 
   it('keeps the blank line that is already there, and adds no other', () => {
     expect(insertBeforeSetup(`${b}\n\n${setup}\n\nMore of mine.\n`, [a])).toBe(`${b}\n\n${a}\n\n${setup}\n\nMore of mine.\n`);
+  });
+});
+
+describe('block file limits', () => {
+  const home = '/w/node';
+  const path = `${home}/coordinator/CLAUDE.md`;
+  const template: BlockTemplate = { target: 'claudeFile', name: blockNames.coordinator, version: 1, body: 'Old text.' };
+  const block = rendered(template.name, template.version, template.body);
+  const atLimit = `${block}\n${'x'.repeat(maxFileBytes - Buffer.byteLength(block) - 1)}`;
+
+  it.each([
+    ['too large', `${atLimit}x`, false, `larger than ${maxFileBytes} bytes`],
+    ['not UTF-8', `${block}\n# Comment \uFFFD\n`, true, 'not valid UTF-8'],
+  ])('reports a file that is %s and leaves it intact', async (_label, text, invalid, reason) => {
+    const deps = createFakeDeps();
+    deps.seed(path, text);
+    if (invalid) deps.invalidUtf8.add(path);
+    const statuses = await inspectBlocks(deps, home, [template]);
+    expect(statuses).toEqual([expect.objectContaining({ kind: 'malformed', file: path, message: expect.stringContaining(reason) })]);
+    expect(refusalOf(statuses.map((status) => planBlock(status, true)))).toMatchObject({
+      ok: false, error: { message: expect.stringContaining(path) },
+    });
+    expect(checkBlocks(statuses)).toMatchObject({ level: 'warn', text: expect.stringContaining(`coordinator (malformed, in ${path})`) });
+    const launch = await requireSafetyBlock(deps, home, sampleConfig(), unprovedState(''), true);
+    expect(launch).toMatchObject({ ok: false, error: { message: expect.stringContaining(reason), hint: expect.stringContaining('factory doctor') } });
+    expect(deps.files.get(path)).toBe(text);
+  });
+
+  it('parses a file at the byte limit', async () => {
+    const deps = createFakeDeps();
+    deps.seed(path, atLimit);
+    expect(await inspectBlocks(deps, home, [template])).toEqual([expect.objectContaining({ kind: 'intact' })]);
+  });
+
+  it('refuses a replacement when the composed file exceeds the byte limit', async () => {
+    const deps = createFakeDeps();
+    deps.seed(path, atLimit);
+    const next = { ...template, body: 'Old text.é' };
+    const statuses = await inspectBlocks(deps, home, [next]);
+    const result = await blockFileTexts(deps, home, statuses.map((status) => planBlock(status, false)));
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(`coordinator/CLAUDE.md`) } });
+    expect(deps.files.get(path)).toBe(atLimit);
   });
 });
 

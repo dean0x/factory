@@ -17,7 +17,7 @@ import { expectShortOutput } from '../helpers/short-output.js';
 import { ok } from '../../src/core/result.js';
 import { acceptanceState, manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
 import { stripScript } from '../../src/launch/argv.js';
-import { blockNames, commands, env, files as fileNames, guardIds, guardRecordWords, homeTrustWords, hookNames, setupAcceptance, stateGuard, values } from '../../src/names.js';
+import { blockNames, commands, env, files as fileNames, guardIds, guardRecordWords, homeTrustWords, hookNames, maxFileBytes, setupAcceptance, stateGuard, values } from '../../src/names.js';
 import { SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { loadState } from '../../src/state/load.js';
@@ -592,6 +592,49 @@ describe('init: the files', () => {
     const { deps } = setup();
     expect((await runInit(deps, options({ home: undefined }))).ok).toBe(true);
     expect(deps.files.has('/w/factory.yaml')).toBe(true);
+  });
+});
+
+describe('init: block file limits', () => {
+  const path = `${HOME}/coordinator/CLAUDE.md`;
+  const ownerText = 'Owner note: \uFFFD\n';
+  const faults = [
+    ['too many bytes', (deps: FakeDeps) => deps.seed(path, 'x'.repeat(maxFileBytes + 1)), `larger than ${maxFileBytes} bytes`],
+    ['invalid UTF-8', (deps: FakeDeps) => deps.invalidUtf8.add(path), 'not valid UTF-8'],
+  ] as const;
+
+  it.each(faults)('refuses %s in the plan and leaves the file intact', async (_label, fault, reason) => {
+    const { deps } = setup();
+    deps.seed(path, ownerText);
+    fault(deps);
+    const before = snapshot(deps);
+    const result = await planInit(deps, options());
+    expect(messageOf(result)).toContain(`cannot read ${path}:`);
+    expect(messageOf(result)).toContain(reason);
+    expect(snapshot(deps)).toBe(before);
+  });
+
+  it.each(faults)('refuses %s after the plan and leaves the file intact', async (_label, fault, reason) => {
+    const { deps } = setup();
+    deps.seed(path, ownerText);
+    const plan = await planInit(deps, options());
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    fault(deps);
+    const before = snapshot(deps);
+    const result = await applyInit(deps, plan.value);
+    expect(messageOf(result)).toContain(`cannot read ${path}:`);
+    expect(messageOf(result)).toContain(reason);
+    expect(snapshot(deps)).toBe(before);
+  });
+
+  it('refuses to append blocks to a file at the byte limit', async () => {
+    const { deps } = setup();
+    deps.seed(path, 'é'.repeat(maxFileBytes / 2));
+    const before = snapshot(deps);
+    const result = await runInit(deps, options());
+    expect(messageOf(result)).toContain(`coordinator/CLAUDE.md would be larger than ${maxFileBytes} bytes`);
+    expect(snapshot(deps)).toBe(before);
   });
 });
 

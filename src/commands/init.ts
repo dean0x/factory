@@ -1,5 +1,5 @@
 import { basename, dirname, join, resolve } from 'node:path';
-import { appendBlocks, parseBlocks, renderBlock } from '../blocks/managed.js';
+import { appendBlocks, checkBlockFileSize, parseBlocks, renderBlock } from '../blocks/managed.js';
 import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
 import { isGithubLogin, slugify } from '../config/primitives.js';
@@ -344,6 +344,10 @@ export const stateFilesOf = (
     [stateKeys.blocks]: Object.fromEntries(templates.map((template) => [template.name, template.version])),
   });
   if (!state.success) return failure(`the ${roles.node} state is invalid: ${describeIssues(state.error)}`);
+  if (workerText !== null) {
+    const size = checkBlockFileSize(join(dirs.state, stateRel.worker), workerText);
+    if (!size.ok) return size;
+  }
   return ok([
     { rel: stateRel.nodeJson, text: jsonText(state.data) },
     ...(workerText === null ? [] : [{ rel: stateRel.worker, text: workerText }]),
@@ -396,7 +400,7 @@ export const blockTexts = async (
   if (kind.value !== null && kind.value !== 'file') return failure(`${files.claudeMd} is not a file`);
   let original: string | null = null;
   if (kind.value === 'file') {
-    const read = await deps.fs.readText(claudePath);
+    const read = await deps.fs.readTextLimited(claudePath, maxFileBytes, 'fatal');
     if (!read.ok) return read;
     original = read.value;
     const existing = parseBlocks(original);
@@ -408,9 +412,12 @@ export const blockTexts = async (
   const rendered = renderedBlocks(templates);
   if (!rendered.ok) return rendered;
   const { claudeBlocks, workerBlocks } = rendered.value;
+  const claudeText = appendBlocks(original ?? '', claudeBlocks);
+  const size = checkBlockFileSize(claudePath, claudeText);
+  if (!size.ok) return size;
   return ok({
     original,
-    claudeText: appendBlocks(original ?? '', claudeBlocks),
+    claudeText,
     workerText: workerBlocks.length === 0 ? null : appendBlocks('', workerBlocks),
   });
 };
@@ -778,6 +785,8 @@ const SHARED_FILE_MODE = 0o644;
  */
 export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<InitResult>> => {
   const layout = layoutOf(plan.home);
+  const size = checkBlockFileSize(layout.claudeMd, plan.claudeText);
+  if (!size.ok) return size;
   const staging = stagingDirOf(plan.home, deps.pid);
   const touched = {
     state: false,
@@ -819,7 +828,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
     if (!kind.ok) return kind;
     let unchanged = kind.value === null && planned === null;
     if (kind.value === 'file' && planned !== null) {
-      const read = await deps.fs.readTextLimited(path, maxFileBytes);
+      const read = await deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
       if (!read.ok) return read;
       unchanged = read.value === planned;
     }

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { failure, type CliResult } from '../cli/errors.js';
 import { ok } from '../core/result.js';
-import { marker } from '../names.js';
+import { marker, maxFileBytes } from '../names.js';
 import { BLOCK_NAME_PATTERN } from '../state/schema.js';
 
 export interface BlockSpec {
@@ -20,6 +20,12 @@ export interface ParsedBlock extends BlockSpec {
 }
 
 export type BlockIntegrity = 'intact' | 'edited';
+
+/** Refuse a composed file that the block reader cannot read back. */
+export const checkBlockFileSize = (path: string, text: string): CliResult<void> =>
+  Buffer.byteLength(text, 'utf8') > maxFileBytes
+    ? failure(`${path} would be larger than ${maxFileBytes} bytes`)
+    : ok(undefined);
 
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

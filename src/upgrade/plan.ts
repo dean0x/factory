@@ -25,6 +25,7 @@ import {
   flagText,
   guardIds,
   helpTopics,
+  maxFileBytes,
   overwriteCommand,
   places,
   program,
@@ -223,7 +224,7 @@ export const planRootMoves = async (
     const source = await deps.fs.stat(fromPath);
     if (!source.ok) return source;
     if (source.value !== 'file') continue;
-    const text = await deps.fs.readText(fromPath);
+    const text = await deps.fs.readTextLimited(fromPath, maxFileBytes, 'fatal');
     if (!text.ok) return text;
     const blocks = parseBlocks(text.value);
     if (blocks.ok && blocks.value.length === 0) continue;
