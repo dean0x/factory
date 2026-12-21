@@ -6,7 +6,7 @@ import { join, relative, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { boardKeys, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
+import { boardKeys, defaultOwnerPrefix, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, withoutHookNotice, withoutTmux, type RunResult, type Sandbox } from './harness.js';
@@ -111,6 +111,52 @@ describe('factory upgrade (built binary)', () => {
     const history = await box.git(state, ['log', '--format=', '--name-only', '--all', '--', 'merge']);
     expect(history.code).toBe(0);
     expect(history.stdout).toBe('');
+  });
+
+  it('keeps the owner prefix out of tracked state at init and through a clean merge', async () => {
+    await initNode();
+    const state = join(box.node, '.factory');
+    const search = ['grep', '-q', '-F', '-e', defaultOwnerPrefix];
+    const claude = join(box.node, ...COORDINATOR_FILE);
+    const text = await box.read(claude);
+    expect(text).toContain(defaultOwnerPrefix);
+    expect((await box.git(state, [...search, '--'])).code).toBe(1);
+
+    const end = '<!-- factory:end coordinator -->';
+    const ownerLine = 'Use the team notes.';
+    expect(text).toContain(end);
+    await writeFile(claude, text.replace(end, `${ownerLine}\n${end}`));
+    const source = await box.read(DIST);
+    const packageLine = 'Coordinate the work. Do not produce.';
+    const next = source.replace('Coordinate. Do not produce.', packageLine);
+    expect(next).not.toBe(source);
+    const copy = join(box.root, 'factory-next.js');
+    await writeFile(copy, next);
+
+    // Give upgrade a state change to commit in the same run as the merge.
+    const ignore = join(state, '.gitignore');
+    await writeFile(ignore, (await box.read(ignore)).replace('merge/\n', ''));
+    expect((await box.git(state, ['add', '--', '.gitignore'])).code).toBe(0);
+    expect((await box.git(state, ['commit', '-q', '-m', 'Use the old ignore rules'])).code).toBe(0);
+
+    const result = await run('node', [copy, 'upgrade', '--home', box.node, '--json'], box.root, withoutTmux(box.env));
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ committed: true, blocks: expect.arrayContaining([
+      expect.objectContaining({ name: 'coordinator', action: 'merge' }),
+    ]) });
+    const updated = await box.read(claude);
+    expect(updated).toContain(packageLine);
+    expect(updated).toContain(ownerLine);
+    expect(updated).toContain(defaultOwnerPrefix);
+    expect((await box.git(state, [...search, '--'])).code).toBe(1);
+    const history = await box.git(state, ['rev-list', '--all']);
+    expect(history.code).toBe(0);
+    const commits = history.stdout.trim().split('\n');
+    expect(commits).toHaveLength(3);
+    expect((await box.git(state, [...search, ...commits, '--'])).code).toBe(1);
+    const messages = await box.git(state, ['log', '--all', '--format=%B']);
+    expect(messages.code).toBe(0);
+    expect(messages.stdout).not.toContain(defaultOwnerPrefix);
   });
 
   describe('the delete guard of the state repo', () => {
