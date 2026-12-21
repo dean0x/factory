@@ -331,6 +331,28 @@ describe('upgrade merge', () => {
     expect(report).not.toMatch(/Local note|after update|packets|fullDiff/);
   });
 
+  it('reports the share-list drop count without its lines in tree mode', async () => {
+    const deps = await makeTree();
+    const child = layoutOf(LEAF);
+    const original = read(deps, child.gitignoreFile);
+    deps.seed(child.gitignoreFile, original.replace('/*\n', '/*\nowner-only-share-rule\n'));
+
+    const result = valueOf(await runUpgrade(deps, { home: ROOT, tree: true, dryRun: true, overwrite: [], yes: true }, specWith(incoming, child)));
+    expect(result.lines).toContainEqual(expect.objectContaining({ level: 'warn', text: expect.stringContaining('drop 1 line') }));
+    expect(result.json).toMatchObject({ nodes: expect.arrayContaining([expect.objectContaining({
+      id: 'leaf', result: expect.objectContaining({ droppedShareLines: 1 }),
+    })]) });
+    expect(JSON.stringify(result)).not.toContain('owner-only-share-rule');
+    let stderr = '';
+    const reportDeps: Deps = { ...deps, cwd: LEAF, run: async (command, args, options) =>
+      command === 'tmux' && args.includes('has-session') ? exited(1) : deps.run(command, args, options) };
+    const exit = await runCli(['report', '--home', LEAF, '--json'], reportDeps, {
+      isTTY: false, stdout: async () => undefined, stderr: async (text) => { stderr += text; },
+    });
+    expect(exit, stderr).toBe(0);
+    expect(read(deps, child.reportFile)).not.toContain('owner-only-share-rule');
+  });
+
   it('writes and checks the new state ignore rule under the lock before a base or the block', async () => {
     const deps = await editedNode();
     deps.seed(layout.stateGitignoreFile, read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, ''));

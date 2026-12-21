@@ -524,7 +524,7 @@ const upgradeAt = async (
   const lines: OutLine[] = [
     ...(options.dryRun && noGuardKey ? [{ level: 'ok' as const, text: guardDoctorWords.noKey }] : []),
     ...recordLines,
-    ...planLines(config.value, local.value, state.value, files, stateGitignore.value, boardKey.value, guard.value, root.value, blocks, upgrade),
+    ...planLines(config.value, local.value, state.value, files, stateGitignore.value, boardKey.value, guard.value, root.value, blocks, upgrade, !tree),
     ...resumeLines(changes),
     ...[...localNotices, ...configNotices].map((text): OutLine => ({ level: 'ok', text })),
     ...modeNotes.value.map((text): OutLine => ({ level: 'warn', text })),
@@ -545,6 +545,7 @@ const upgradeAt = async (
     boardQueueKey: boardKey.value.action,
     stateGuard: guard.value.action,
     gitignore: root.value.gitignore.action,
+    ...(root.value.gitignore.dropped.length === 0 ? {} : { droppedShareLines: root.value.gitignore.dropped.length }),
     rootRepo: root.value.repo,
     blocks: blocks.map((plan) => ({
       name: plan.template.name,

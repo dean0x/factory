@@ -69,7 +69,7 @@ import {
   sharedRootPaths,
   STATE_GITIGNORE,
 } from '../state/files.js';
-import { rootGitignoreOf } from '../state/gitignore.js';
+import { rootGitignoreOf, shareDropWarning } from '../state/gitignore.js';
 import { layoutOf, stagingDirOf, stateRel, type Layout } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { writeAll } from '../upgrade/apply.js';
@@ -449,6 +449,7 @@ interface CheckedOptions extends CheckedValues {
 interface RootTexts {
   readonly gitignoreOriginal: string | null;
   readonly gitignoreText: string;
+  readonly shareWarning: string | null;
   /** The text init writes to `setup/coordinator.md`, or null when the file is there already. */
   readonly setupCoordinatorText: string | null;
   /** The text init writes to `setup/roles/worker.md`, or null when the file is there already. */
@@ -510,6 +511,7 @@ const rootTextsOf = async (deps: Deps, layout: Layout): Promise<CliResult<RootTe
   return ok({
     gitignoreOriginal: gitignore.value.original,
     gitignoreText: gitignore.value.text,
+    shareWarning: shareDropWarning(gitignore.value.dropped, true),
     setupCoordinatorText: coordinator.value.write,
     setupWorkerText: worker.value.write,
     setup: { coordinator: coordinator.value.use, worker: worker.value.use },
@@ -755,6 +757,7 @@ const planChecked = async (
         ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks.`]
         : []),
       ...leftover.value.map(tempFolderWarning),
+      ...(root.shareWarning === null ? [] : [root.shareWarning]),
       ...projects.value.warnings,
       ...own.warnings,
     ],

@@ -865,6 +865,22 @@ describe('upgrade: the root .gitignore', () => {
     expect(snapshot(deps)).toEqual(before);
   });
 
+  it.each([false, true])('warns once about escaped and clipped dropped lines (dry run: %s)', async (dryRun) => {
+    const { deps } = await makeNode();
+    const long = 'x'.repeat(200);
+    const dropped = ['!local\t\x1b.md', long, 'extra-1', 'extra-2', 'extra-3', 'extra-4'];
+    deps.seed(GITIGNORE, OLD_PART.replace(SHARE_LIST_END, `${dropped.join('\n')}\n${SHARE_LIST_END}`));
+
+    const output = success(await upgrade(deps, currentSpec, { dryRun }));
+    const warnings = output.lines.filter(({ level, text }) => level === 'warn' && text.startsWith('.gitignore:'));
+    expect(warnings).toEqual([{ level: 'warn', text: expect.stringMatching(/drop 6 lines.*!local\\t\\x1b\.md.*x+….*1 more.*after the end marker/) }]);
+    expect(warnings[0]?.text).not.toMatch(/[\t\x1b]|extra-4/);
+    expect(warnings[0]?.text).not.toContain(long);
+    expect(lineTexts(output).join('\n')).not.toContain('Your lines stay as they are');
+    expect(output.json).toMatchObject({ schema: 'factory.upgrade/v1', droppedShareLines: 6 });
+    expect(JSON.stringify(output.json)).not.toMatch(/!local|extra-4|xxx/);
+  });
+
   it('exits 1 for a marker line with no pair, names the fix, and writes nothing, also in a dry run', async () => {
     const { deps } = await makeNode();
     deps.files.set(GITIGNORE, `${MINE}${SHARE_LIST_BEGIN}\n/*\n`);

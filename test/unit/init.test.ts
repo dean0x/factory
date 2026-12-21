@@ -3238,7 +3238,10 @@ describe('init: the root .gitignore and the setup text', () => {
   it('puts a changed share list right in its place, and keeps the lines around it', async () => {
     const { deps } = setup();
     deps.seed(GITIGNORE, `# top\n${SHARE_LIST_BEGIN}\n/old\n${SHARE_LIST_END}\n!/notes.md\n`);
-    expect((await runInit(deps, options())).ok).toBe(true);
+    const result = await runInit(deps, options());
+    expect(result).toMatchObject({ ok: true, value: { warnings: expect.arrayContaining([
+      '.gitignore: render the share list again and drop 1 line: "/old". Put your lines after the end marker.',
+    ]) } });
     expect(deps.files.get(GITIGNORE)).toBe(`# top\n${SHARE_LIST_PART.trimEnd()}\n!/notes.md\n`);
   });
 

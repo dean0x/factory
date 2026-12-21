@@ -150,6 +150,15 @@ export const locateShareList = (text: string): ShareListAt => {
   return { kind: 'found', first, last, current };
 };
 
+/** The lines that a render removes, in their order inside the markers. */
+export const droppedShareLines = (existing: string | null): readonly string[] => {
+  if (existing === null) return [];
+  const at = locateShareList(existing);
+  return at.kind === 'found'
+    ? existing.split('\n').slice(at.first + 1, at.last).filter((line) => !SHARE_LIST_LINES.includes(line))
+    : [];
+};
+
 /**
  * The text of the root `.gitignore` with the current share list. The part goes first, so the lines of a person that
  * follow it can allow more paths. A part that is there is replaced in its place, and every other line stays as it is.

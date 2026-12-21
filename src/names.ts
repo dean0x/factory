@@ -413,6 +413,11 @@ export const reservedRootNames = [
 
 /** The label of the two marker lines around the part of the root `.gitignore` that the tool writes. */
 export const shareListLabel = 'share list';
+export const shareListWarning = {
+  maxLines: 5,
+  maxWidth: 80,
+  remedy: 'Put your lines after the end marker.',
+} as const;
 
 /** The settings files of Claude Code in a project: `<prefix>*<suffix>` inside the `.claude` folder. */
 export const claudeSettings = { prefix: 'settings', suffix: '.json' } as const;

@@ -148,6 +148,9 @@ export const visibleTextCore = (value: string): string => value.replace(HIDDEN_C
 /** The text with each control character shown as an escape, so that the screen shows the text of the bytes. */
 export const visibleText = (value: string): string => visibleTextCore(value);
 
+/** Show a value on one line without treating its tabs or line breaks as layout. */
+export const visibleLine = (value: string): string => visibleText(value).replaceAll('\n', '\\n').replaceAll('\t', '\\t');
+
 const LINE_BREAKS_AND_TABS = /[\n\r\t]/g;
 
 /**
