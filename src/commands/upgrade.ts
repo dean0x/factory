@@ -62,7 +62,7 @@ import {
 } from '../names.js';
 import { requireNoLostIds } from '../state/board-commit.js';
 import { readGitignore } from '../state/gitignore.js';
-import { guardFolderLabel, installGuard } from '../state/guard.js';
+import { guardFolderLabel, guardPlanWarnings, installGuard } from '../state/guard.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { workerFileTemplatesFor } from '../templates/index.js';
@@ -215,8 +215,7 @@ interface Applied {
   readonly stateChanged: boolean;
   /** The root repo that this run made, or null. */
   readonly rootMade: MadeRootRepo | null;
-  /** The line for the delete guard that the run wrote, or none. */
-  readonly guardLines: readonly OutLine[];
+  readonly guardWrite: GuardWrite;
   readonly pruneLines: readonly OutLine[];
 }
 
@@ -264,16 +263,30 @@ const rootRepoLine = (made: MadeRootRepo): OutLine =>
 const requireGuardWritable = async (deps: Deps, stateDir: string, plan: StateGuardPlan): Promise<CliResult<void>> =>
   plan.action === 'install' ? requireStateConfigSafe(deps, stateDir, commands.upgrade) : ok(undefined);
 
-/** Write the delete guard when the plan says so, and give the line for it. */
-const writeGuard = async (deps: Deps, stateDir: string, plan: StateGuardPlan): Promise<CliResult<readonly OutLine[]>> => {
-  if (plan.action !== 'install') return ok([]);
-  const installed = await installGuard(deps, stateDir, stateDir);
-  return installed.ok ? ok([{ level: 'ok', text: `Wrote the delete guard in ${guardFolderLabel}.` }]) : installed;
+interface GuardWrite {
+  readonly action: StateGuardPlan['action'];
+  readonly lines: readonly OutLine[];
+}
+
+/** Report a write only when the folder still matches the plan. */
+const writeGuard = async (deps: Deps, stateDir: string, plan: StateGuardPlan): Promise<CliResult<GuardWrite>> => {
+  if (plan.action !== 'install') return ok({ action: plan.action, lines: [] });
+  const installed = await installGuard(deps, stateDir, stateDir, { expected: plan.expected, command: commands.upgrade });
+  if (!installed.ok) return installed;
+  const outcome = installed.value ?? plan;
+  const lines = guardPlanWarnings(outcome).map((text): OutLine => ({ level: 'warn', text }));
+  if (outcome.action === 'install') lines.push({ level: 'ok', text: `Wrote the delete guard in ${guardFolderLabel}.` });
+  return ok({ action: outcome.action, lines });
 };
 
-/** The guard lines as one text for a failure, which says that the guard stays. It is empty when the run wrote no guard. */
-const guardStays = (guardLines: readonly OutLine[]): string =>
-  guardLines.length === 0 ? '' : ` ${guardLines.map((line) => line.text).join(' ')} It stays.`;
+/** State the guard outcome when a later write fails. */
+const guardFailureLines = ({ action, lines }: GuardWrite): readonly OutLine[] => action !== 'install' ? lines :
+  lines.map((line) => line.level === 'ok' ? { ...line, text: `${line.text} It stays.` } : line);
+
+const guardStays = (write: GuardWrite): string => {
+  const line = guardFailureLines(write).find(({ level }) => level === (write.action === 'install' ? 'ok' : 'warn'));
+  return line === undefined ? '' : ` ${line.text}`;
+};
 
 /**
  * The new text of the board file for the queue key, read again inside the state lock: the file may have changed since the plan, and
@@ -491,8 +504,8 @@ const upgradeAt = async (
     root.value.repo ||
     changes.length > 0;
   // The guard is written inside the git folder, so it is no change of the saved state: it needs no backup and no commit.
-  const guardChange = guard.value.action === 'install';
-  const changed = stateChanges || hooks.value.length > 0 || guardChange || recordLines.length > 0 || (tree && modeNotes.value.length > 0);
+  const otherChanges = stateChanges || hooks.value.length > 0 || recordLines.length > 0 || (tree && modeNotes.value.length > 0);
+  const changed = otherChanges || guard.value.action === 'install';
 
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
   const stateText = stateFileText(state.value, upgrade, changes);
@@ -533,7 +546,7 @@ const upgradeAt = async (
   const lines: OutLine[] = [
     ...(options.dryRun && noGuardKey ? [{ level: 'ok' as const, text: guardDoctorWords.noKey }] : []),
     ...recordLines,
-    ...planLines(config.value, local.value, state.value, files, stateGitignore.value, boardKey.value, guard.value, root.value, blocks, upgrade, !tree),
+    ...planLines(config.value, local.value, state.value, files, stateGitignore.value, boardKey.value, guard.value, root.value, blocks, upgrade, !tree, options.dryRun),
     ...resumeLines(changes),
     ...[...localNotices, ...configNotices].map((text): OutLine => ({ level: 'ok', text })),
     ...modeNotes.value.map((text): OutLine => ({ level: 'warn', text })),
@@ -552,7 +565,6 @@ const upgradeAt = async (
     replaces: files.replaces.map((replace) => ({ path: replace.path, action: replace.action })),
     stateGitignore: stateGitignore.value.action,
     boardQueueKey: boardKey.value.action,
-    stateGuard: guard.value.action,
     gitignore: root.value.gitignore.action,
     ...(root.value.gitignore.dropped.length === 0 ? {} : { droppedShareLines: root.value.gitignore.dropped.length }),
     rootRepo: root.value.repo,
@@ -571,6 +583,7 @@ const upgradeAt = async (
     blockBackups: readonly BlockBackup[] = [],
     hookSettings: readonly string[] = [],
     hookFailure?: CliError,
+    guardAction = guard.value.action,
   ): CliResult<UpgradeOutput> =>
     ok({
       lines: [...(tree ? lines.filter((line) => line.level === 'warn') : lines), ...extra],
@@ -578,8 +591,9 @@ const upgradeAt = async (
         schema: schemaIds.upgrade,
         home,
         dryRun: options.dryRun,
-        changed,
+        changed: otherChanges || guardAction === 'install',
         ...summary,
+        stateGuard: guardAction,
         backup: backupPath,
         blockBackups: blockBackups.map((saved) => saved.path),
         committed,
@@ -607,14 +621,13 @@ const upgradeAt = async (
     if (!guarded.ok) return guarded;
     const applied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
     if (!applied.ok) {
-      const stays = guardStays(guarded.value);
       if (tree) {
-        const facts: OutLine[] = stays === '' ? [] : [{ level: 'ok', text: stays.trim() }];
-        return done(facts, null, false, [], writtenSettings, applied.error);
+        return done(guardFailureLines(guarded.value), null, false, [], writtenSettings, applied.error, guarded.value.action);
       }
+      const stays = guardStays(guarded.value);
       return stays === '' ? applied : err({ ...applied.error, message: `${applied.error.message}${stays}` });
     }
-    return done([...guarded.value, ...applied.value.lines], null, false, [], applied.value.changed);
+    return done([...guarded.value.lines, ...applied.value.lines], null, false, [], applied.value.changed, undefined, guarded.value.action);
   }
 
   const replacements = files.replaces.filter((replace) => replace.action === 'replace');
@@ -682,8 +695,8 @@ const upgradeAt = async (
     // leaves the guard as written, and the failure text says so.
     const guarded = await writeGuard(deps, layout.stateDir, guard.value);
     if (!guarded.ok) return guarded;
-    const guardLines = guarded.value;
-    const stays = guardStays(guardLines);
+    const guardWrite = guarded.value;
+    const stays = guardStays(guardWrite);
 
     const written: Written[] = [];
     const moved: Moved[] = [];
@@ -788,13 +801,14 @@ const upgradeAt = async (
       count: written.filter(({ path }) => !isSameOrInside(layout.mergeDir, path)).length + moved.length,
       stateChanged,
       rootMade,
-      guardLines,
+      guardWrite,
       pruneLines: pruned.ok ? [] : [{ level: 'warn', text: `Old merge bases could not be removed: ${printable(pruned.error.message)}.` }],
     });
   };
   const applied = needsLock ? await withStateLock(deps, layout, applyChanges) : await applyChanges();
   if (!applied.ok) return applied;
-  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, guardLines, pruneLines } = applied.value;
+  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, guardWrite, pruneLines } = applied.value;
+  const guardLines = guardWrite.lines;
 
   const pruned = [...(await pruneBackups(deps, home, backupDir)), ...(await pruneBlockBackups(deps, home))];
   const indexed = await indexUpgraded(deps, home, origin, registry, tree);
@@ -807,11 +821,9 @@ const upgradeAt = async (
   if (!hookApplied.ok) {
     const stateFact = `The state upgrade is done${stateChanged ? ' and committed' : ''}. The backup is in ${backupPath}.`;
     if (tree) {
-      const stays = guardStays(guardLines);
-      const facts: OutLine[] = [{ level: 'ok', text: stateFact }];
-      if (stays !== '') facts.push({ level: 'ok', text: stays.trim() });
+      const facts: OutLine[] = [{ level: 'ok', text: stateFact }, ...guardFailureLines(guardWrite)];
       facts.push(...valueLines(backupPath), ...keptLines, ...pruneLines, ...indexed);
-      return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
+      return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error, guardWrite.action);
     }
     // Keep the error kind and include only the facts of this upgrade after its message.
     const facts = [stateFact, ...[...valueLines(backupPath), ...guardLines, ...keptLines, ...pruneLines].map((line) => line.text)];
@@ -835,6 +847,8 @@ const upgradeAt = async (
     stateChanged,
     savedBlocks,
     hookApplied.value.changed,
+    undefined,
+    guardWrite.action,
   );
 };
 

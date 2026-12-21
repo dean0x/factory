@@ -310,7 +310,7 @@ describe('the plan to write the guard', () => {
 
   it('is install for a state repo that has no guard', async () => {
     const { deps } = make();
-    expect(await guardPlanOf(deps, STATE)).toEqual({ ok: true, value: { action: 'install', stops: [] } });
+    expect(await guardPlanOf(deps, STATE)).toEqual({ ok: true, value: { action: 'install', stops: [], replaces: [], expected: null } });
   });
 
   it.each(OFF_CASES.filter(([, kind]) => !HAND_KINDS.has(kind) && kind !== 'extra-entry'))('is install for %s', async (_name, _kind, mutate) => {
@@ -440,13 +440,27 @@ describe('the hooks that stop running when the guard is written', () => {
 });
 
 describe('the warnings of a plan to write the guard', () => {
+  it('warns once for changed hook bytes and extra files, with escaped names and a count', async () => {
+    const { deps } = await installed();
+    deps.files.set(HOOK, 'owner hook');
+    deps.seed(`${GUARD}/extra\t\x1b`, 'x');
+    for (let n = 1; n <= stateGuard.maxShownStops; n += 1) deps.seed(`${GUARD}/extra-${n}`, 'x');
+    const plan = await guardPlanOf(deps, STATE);
+    if (!plan.ok) throw new Error(plan.error.message);
+    const warnings = guardPlanWarnings(plan.value);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('pre-commit');
+    expect(warnings[0]).toContain('extra\\t\\x1b');
+    expect(warnings[0]).toContain('and 2 more');
+    expect(warnings[0]).not.toMatch(/[\t\x1b]|extra-5|owner hook/);
+  });
   it('is none for a guard that is on and none for an install that stops no hook', () => {
     expect(guardPlanWarnings({ action: 'current' })).toEqual([]);
-    expect(guardPlanWarnings({ action: 'install', stops: [] })).toEqual([]);
+    expect(guardPlanWarnings({ action: 'install', stops: [], replaces: [], expected: null })).toEqual([]);
   });
 
   it('is one line that names each hook that stops, and the folder that git runs instead', () => {
-    expect(guardPlanWarnings({ action: 'install', stops: ['.factory/.git/hooks/pre-push', '.factory/.git/hooks/commit-msg'] })).toEqual([
+    expect(guardPlanWarnings({ action: 'install', stops: ['.factory/.git/hooks/pre-push', '.factory/.git/hooks/commit-msg'], replaces: [], expected: null })).toEqual([
       'These hooks of .factory stop running when factory writes the delete guard: .factory/.git/hooks/pre-push, .factory/.git/hooks/commit-msg. ' +
         'Git runs only the hooks of .factory/.git/factory-guard, and factory runs no other hook.',
     ]);
@@ -454,7 +468,7 @@ describe('the warnings of a plan to write the guard', () => {
 
   it('counts the hooks past the five that it names', () => {
     const stops = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
-    const [line] = guardPlanWarnings({ action: 'install', stops });
+    const [line] = guardPlanWarnings({ action: 'install', stops, replaces: [], expected: null });
     expect(line).toContain('a, b, c, d, e and 2 more.');
   });
 

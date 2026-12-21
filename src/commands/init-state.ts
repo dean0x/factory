@@ -61,9 +61,11 @@ export const makeStateFolder = async (
   if (!safe.ok) return safe.error.kind === 'safety' ? safetyRefusal(safe.error.message, TEMPLATE_REMEDY) : safe;
   const guard = await guardPlanOf(deps, staging);
   if (!guard.ok) return guard;
-  if (guard.value.action === 'install') {
-    const guarded = await installGuard(deps, staging, layout.stateDir);
+  let outcome = guard.value;
+  if (outcome.action === 'install') {
+    const guarded = await installGuard(deps, staging, layout.stateDir, { expected: outcome.expected, command: commands.init });
     if (!guarded.ok) return guarded;
+    outcome = guarded.value ?? outcome;
   }
   const committed = await hasIdentity(deps, staging);
   if (committed) {
@@ -75,5 +77,5 @@ export const makeStateFolder = async (
   if (!target.ok) return target;
   if (target.value !== null) return failure(`${dirs.state} was made by another program during the run`);
   const moved = await deps.fs.rename(staging, layout.stateDir);
-  return moved.ok ? ok({ committed, warnings: guardPlanWarnings(guard.value) }) : moved;
+  return moved.ok ? ok({ committed, warnings: guardPlanWarnings(outcome) }) : moved;
 };

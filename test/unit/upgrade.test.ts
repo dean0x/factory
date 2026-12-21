@@ -1170,6 +1170,27 @@ describe('upgrade: the delete guard of the state repo', () => {
       expect(text(deps, DEFAULT_HOOK)).toBe('#!/bin/sh\n');
     });
 
+    it.each(['new entry', 'changed hook'] as const)('does not install the guard after a late %s', async (change) => {
+      let current: FakeDeps | undefined;
+      const { deps, gitSince } = await makeNode({ run: (inner) => (call) => {
+        if (call.args.includes('--show-scope')) {
+          if (change === 'new entry') current?.seed(`${GUARD}/late`, 'new entry');
+          else current?.files.set(HOOK, 'new hook body');
+        }
+        return inner(call);
+      } });
+      current = deps;
+      deps.seed(`${GUARD}/old`, 'old entry');
+      const output = success(await upgrade(deps));
+      expect(output.warnings).toEqual([expect.stringMatching(/guard folder changed.*factory upgrade/)]);
+      expect(output.json).toMatchObject({ changed: false, stateGuard: 'unsupported', committed: false });
+      expect(lineTexts(output)).not.toContain(GUARD_LINE);
+      expect(deps.files.get(`${GUARD}/old`)).toBe('old entry');
+      const late = change === 'new entry' ? `${GUARD}/late` : HOOK;
+      expect(deps.files.get(late)).toBe(change === 'new entry' ? 'new entry' : 'new hook body');
+      expect(settingWrites(gitSince())).toEqual([]);
+    });
+
     it('names the entry of the guard folder that the install removes, and the entry is gone after the run', async () => {
       const { deps } = await makeNode();
       deps.seed(`${GUARD}/post-commit`, 'x');

@@ -1559,6 +1559,41 @@ describe('init: the delete guard of a state repo that exists', () => {
     expect(linesOf(result)).not.toContain('factory-guard');
   });
 
+  it('keeps a late change to the guard folder and warns without an install', async () => {
+    let current: FakeDeps | undefined;
+    const { handler, log } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, hooksPath: { [STATE]: GUARD } });
+    const { deps } = existing({ state: 'valid' }, { run: (call) => {
+      if (call.args.includes('--show-scope')) current?.seed(`${GUARD}/late`, 'new entry');
+      return handler(call);
+    } });
+    current = deps;
+    repo(deps);
+    deps.seed(`${GUARD}/old`, 'old entry');
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result.ok).toBe(true);
+    expect(warningsOf(result)).toContainEqual(expect.stringMatching(/guard folder changed.*factory init/));
+    expect(deps.files.get(`${GUARD}/late`)).toBe('new entry');
+    expect(deps.files.get(`${GUARD}/old`)).toBe('old entry');
+    expect(deps.atomicWrites.filter((file) => HOOKS.includes(file))).toEqual([]);
+    expect(setting(log)).toEqual([]);
+  });
+
+  it('leaves changed hooks and extra files alone without a warning when the guard is off', async () => {
+    const { deps, log } = existing({ state: 'valid', fixture: { hooksPath: { [STATE]: GUARD } } });
+    const off = [guardIds.deleteGuard];
+    seedConfig(deps, ROOT, withGuardsOff(configOf({}), off));
+    deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, off, deps.now()));
+    repo(deps);
+    deps.seed(HOOK, 'owner hook');
+    deps.seed(`${GUARD}/extra`, 'extra file');
+    const sink = captureSink();
+    expect(await runCli(['init', '--home', ROOT, '--yes'], deps, sink), sink.errors.join('')).toBe(0);
+    expect(sink.errors.join('')).not.toContain('delete guard');
+    expect(deps.files.get(HOOK)).toBe('owner hook');
+    expect(deps.files.get(`${GUARD}/extra`)).toBe('extra file');
+    expect(setting(log)).toEqual([]);
+  });
+
   it('repairs a guard whose hook text differs from the text of the package', async () => {
     const { deps } = existing({ state: 'valid', fixture: { hooksPath: { [STATE]: GUARD } } });
     repo(deps);

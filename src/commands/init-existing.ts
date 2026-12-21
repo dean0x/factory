@@ -117,8 +117,8 @@ interface Checked {
   readonly guards: GuardValues;
   readonly standing: Standing;
   readonly repair: Repair;
-  /** True when the state folder is a repo that the run writes the delete guard into. A folder that the run makes gets it from `makeStateFolder`. */
-  readonly guardDue: boolean;
+  /** A new state folder gets its guard from `makeStateFolder`. */
+  readonly guard: GuardPlan;
   readonly points: readonly ApprovalPoint[];
   readonly registry: RecipeRegistry;
   readonly warnings: readonly string[];
@@ -225,7 +225,7 @@ const checkExisting = async (
     guards: (await guardReadOf(deps, home, config.value, 'when-off')).state.values,
     standing: standing.value,
     repair: repair.value,
-    guardDue,
+    guard: guard.value,
     points: config.value.entry.approvalPoints,
     registry,
     warnings: [
@@ -233,7 +233,7 @@ const checkExisting = async (
       ...(await sameIdWarnings(deps, indexPath, home, config.value.core.node.id)),
       ...leftover.value.map(tempFolderWarning),
       // A guard that only a person can repair is a warning: the run goes on with its other work. So are the hooks that the guard stops.
-      ...guardPlanWarnings(guard.value),
+      ...(guard.value.action === 'unsupported' ? guardPlanWarnings(guard.value) : []),
     ],
   });
 };
@@ -488,6 +488,7 @@ const commitMarker = async (deps: Deps, layout: Layout): Promise<MarkerCommit> =
 /** What the writes of `init` up to the marker commit made: whether the state repo holds a commit of it, and the warnings. */
 interface Written {
   readonly committed: boolean;
+  readonly guarded: boolean;
   readonly warnings: readonly string[];
 }
 
@@ -546,17 +547,23 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     if (!made.ok) return rollback(made.error);
     undo.push(() => deps.fs.remove(layout.stateDir));
     committed = made.value.committed;
+    warnings.push(...made.value.warnings);
     if (!committed) {
       warnings.push(`No git identity: the first commit of ${dirs.state} was not made. Set user.name and user.email, then commit there.`);
     }
   }
 
   let guard: GuardChange | null = null;
-  if (checked.guardDue) {
-    const installed = await installGuardWithUndo(deps, layout.stateDir);
+  if (checked.guard.action === 'install') {
+    const installed = await installGuardWithUndo(deps, layout.stateDir, checked.guard.expected);
     if (!installed.ok) return rollback(installed.error);
-    guard = installed.value;
-    undo.push(installed.value.undo);
+    if ('action' in installed.value) {
+      warnings.push(...guardPlanWarnings(installed.value));
+    } else {
+      guard = installed.value;
+      undo.push(guard.undo);
+      warnings.push(...guardPlanWarnings(checked.guard));
+    }
   }
 
   const recorded = await recordNode(deps, indexPath, {
@@ -583,7 +590,7 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     committed = marker.committed;
     warnings.push(...marker.warnings);
   }
-  return ok({ committed, warnings });
+  return ok({ committed, guarded: guard !== null, warnings });
 };
 
 /**
@@ -607,7 +614,7 @@ const applyExisting = async (
       ? await withStateLock(deps, layout, () => applyWrites(deps, checked, plan, indexPath))
       : await applyWrites(deps, checked, plan, indexPath);
   if (!wrote.ok) return wrote;
-  const { committed, warnings } = wrote.value;
+  const { committed, guarded, warnings } = wrote.value;
   // The text of the coordinator follows a changed mode, and it fails closed. The first render comes before any record is
   // written, and it counts each changed point as `owner`. The second render comes after the records and follows the modes
   // that count, so a point whose record failed stays `owner`. A run that changes no mode renders nothing.
@@ -628,7 +635,7 @@ const applyExisting = async (
   const renders = tightened !== null && settled !== null ? { tightened, settled } : null;
   return ok({
     committed,
-    guarded: checked.guardDue,
+    guarded,
     accepted: accepted.accepted,
     approval,
     text:
