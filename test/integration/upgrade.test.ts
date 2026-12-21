@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { chmod, cp, lstat, mkdir, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -947,11 +947,18 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
 
     const stale = (await box.read(path)).replace('!/factory.yaml', '!/old-name.yaml');
     expect(stale).not.toBe(await box.read(path));
-    await writeFile(path, `${stale}!/notes.md\n`);
-    const again = await box.run(['upgrade', '--home', box.node]);
-    expect(again.code).toBe(0);
-    expect(again.stdout).toContain('.gitignore: render the share list again. Your lines stay as they are.');
-    expect(await box.read(path)).toBe(`${part}\n${mine}!/notes.md\n`);
+    const old = Buffer.from(`${stale}# café\r\n!/notes.md`, 'utf8');
+    await writeFile(path, old);
+    const dry = await box.run(['upgrade', '--home', box.node, '--dry-run']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stderr).toContain('.gitignore: render the share list again and drop 1 line: "!/old-name.yaml".');
+    const again = await box.run(['upgrade', '--home', box.node, '--json']);
+    expect(again.code, again.stderr).toBe(0);
+    expect(again.stdout).not.toContain('old-name.yaml');
+    const result = JSON.parse(again.stdout);
+    expect(result).toMatchObject({ droppedShareLines: 1, committed: false });
+    expect(await readFile(join(box.node, result.backup, '.gitignore'))).toEqual(old);
+    expect(await box.read(path)).toBe(`${part}\n${mine}# café\r\n!/notes.md`);
     expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
   });
 
@@ -965,7 +972,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
 
     const upgraded = await box.run(['upgrade', '--home', box.node, '--yes']);
     expect(upgraded.code).toBe(0);
-    expect(upgraded.stderr).toBe('');
+    expect(upgraded.stderr).toMatch(/^warning: factory\.yaml: The value rewrite does not keep comments or key order\. The backup is in \.factory\/backups\/.+\.\n$/);
 
     expect(await oldWordsByFile(box.node)).toEqual({});
     const fresh = await freshNode();
