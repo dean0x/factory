@@ -1385,7 +1385,7 @@ When `upgrade` writes an existing config from its parsed values, it warns that c
 
 `upgrade` uses the package share list between the two markers in the root `.gitignore`. It does not merge the list. Your lines outside the markers stay. If the file has no markers, the list goes above the old lines. If the markers do not form a pair, `upgrade` exits with code 1 and changes nothing.
 
-If your lines inside the markers are not in the package list, `upgrade` drops them. The local text shows the count and lists dropped lines with escapes and length limits. Put your rules after the end marker. A dry run shows the same warning. Tree output and upgrade JSON show the drop count, not the lines. The report in the outbox holds no upgrade result.
+If your lines inside the markers are not in the package list, `upgrade` drops them. The local text shows the count and lists dropped lines with escapes and length limits. Put your rules after the end marker. A dry run shows the same warning. Tree output and upgrade JSON show the drop count, not the lines. The report file holds no upgrade result.
 
 When the factory folder holds no `.git`, `upgrade` also makes it a git repo, the config repo, with one commit of the shared files: `.gitignore`, `factory.yaml`, and `setup/` when it exists. If git has no identity, `upgrade` makes the repo and no commit, and it prints a warning. A factory folder that holds a `.git` keeps its repo, and `upgrade` makes no commit there. If a step fails, `upgrade` removes the repo that it made. `upgrade` writes no file in `setup/`: a node of version 0.1.0 has no setup text, so it needs no acceptance. To add setup text, write `setup/coordinator.md` or `setup/roles/worker.md` yourself, then run `factory init` in a terminal window to accept it.
 

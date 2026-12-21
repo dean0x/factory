@@ -39,7 +39,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **registered factory** (was: registered root): A registered factory is a factory folder that has an entry in the factory list.
 - **factory marker** (was: state marker): The factory marker is the file `.factory/node.json`. It shows that `init` made this factory folder.
 - **registration check** (was: root rule): The registration check stops a command when the factory folder has no matching entry in the factory list.
-- **share list** (was: allow list): The share list says which files of the factory folder you share with other people. `upgrade` keeps the lines that you add.
+- **share list** (was: allow list): The share list says which files of the factory folder you share with other people. `upgrade` keeps your lines outside the markers.
 - **received factory**: A received factory is a factory folder that you cloned from the shared config of another machine or person.
 - **moved factory**: A moved factory is a factory folder that is now at another path on this machine.
 - **setup acceptance** (was: trust step): Setup acceptance is your yes to the setup text and, on a received factory, to its other tracked files, for one hash.
@@ -72,6 +72,10 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **release**: A release is a version of a project that you publish. The approval point `release` guards it.
 - **release check** (was: ship): The release check tests that a release is ready and works after it is out. It never publishes. Not built yet.
 - **release scope**: A release scope lists the items and the version that the owner approved for a release. A delegated release check needs one.
+
+## Words of `factory upgrade`
+
+- **merge base**: A merge base is the text that factory saved for a role block before your edits. `upgrade` compares both your text and the new package text with this copy.
 
 ## Plain words
 
