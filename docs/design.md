@@ -362,7 +362,7 @@ The factory folder is a git repo of its own, the config repo. It holds the confi
     state/coordinator-last-session  # the id of the newest session of the coordinator, written by its hook (§4.6); ignored with state/
     state/machine-id                # the random id of this machine, made once; ignored with state/, so a copy of the folder does not carry it
     state/  locks/                  # ignored: last-seen files, board cache, pane map, locks; locks/state.lock covers every commit of the state repo (§6)
-    .gitignore                      # ignores state/, locks/, backups/, workers/, inbox/, outbox/ and reviews/
+    .gitignore                      # ignores state/, locks/, backups/, workers/, inbox/, outbox/, reviews/ and merge/
 ```
 
 Why this layout: Claude Code loads every instruction file from the session folder up to the top of the file system. A worker runs in a work copy. The coordinator text is in `coordinator/`, and that folder is not above any work copy. The top of the factory folder holds no instruction file. So a worker loads the project instructions and the worker role text, and never the coordinator text. The coordinator reads the projects through `--add-dir`.

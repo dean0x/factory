@@ -1381,7 +1381,7 @@ factory upgrade
 
 `upgrade --dry-run` makes the new text of each file and checks it, so it reports the errors that the real run reports.
 
-`upgrade` also adds the lines `workers/`, `inbox/`, `outbox/` and `reviews/` to the `.gitignore` of the state repo when the file lacks a line. The dry run lists each added line. Every other line of the file stays. A child node needs the line `inbox/` before `node send` can write to it. A link at the path stops `upgrade` with exit code 4.
+`upgrade` also adds the lines `workers/`, `inbox/`, `outbox/`, `reviews/` and `merge/` to the `.gitignore` of the state repo when the file lacks a line. The dry run lists each added line. Every other line of the file stays. A child node needs the line `inbox/` before `node send` can write to it. A link at the path stops `upgrade` with exit code 4.
 
 `upgrade` also updates the session settings of the coordinator and each recorded work copy whose file holds a hook entry of factory. It adds the hook events that are missing (`Notification` and `PreToolUse`) and sets `idleCompaction` from `session.idle_compaction`. It prints the change and asks first, with the same consent rule as `start`. Give a yes in a terminal window, or use `--yes` outside a factory session. Each session file needs consent. A dry run lists the change and writes nothing.
 

@@ -10,6 +10,7 @@ import {
   initialWaitingText,
   jsonText,
   locateShareList,
+  negatesLineByName,
   SHARE_LIST_BEGIN,
   SHARE_LIST_END,
   SHARE_LIST_PART,
@@ -151,6 +152,8 @@ describe('layout', () => {
       stateGitignoreFile: '/h/node/.factory/.gitignore',
       workerMd: '/h/node/.factory/roles/worker.md',
       backupsDir: '/h/node/.factory/backups',
+      mergeDir: '/h/node/.factory/merge',
+      mergeBasesDir: '/h/node/.factory/merge/bases',
       workersDir: '/h/node/.factory/workers',
       inboxDir: '/h/node/.factory/inbox',
       reviewsDir: '/h/node/.factory/reviews',
@@ -296,16 +299,30 @@ describe('ignoresLine: when git ignores the inbox by the state .gitignore', () =
   });
 });
 
-describe('the .gitignore of the state repo: the reviews folder', () => {
-  const BEFORE_REVIEWS = 'state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\n';
+describe('the .gitignore of the state repo: the merge folder', () => {
+  const BEFORE_MERGE = 'state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\n';
 
-  it('ignores the reviews folder from the start', () => {
-    expect(STATE_GITIGNORE).toBe(`${BEFORE_REVIEWS}reviews/\n`);
-    expect(ignoresLine(STATE_GITIGNORE, 'reviews/')).toBe(true);
+  it('ignores the merge folder from the start', () => {
+    expect(STATE_GITIGNORE).toBe(`${BEFORE_MERGE}merge/\n`);
+    expect(ignoresLine(STATE_GITIGNORE, 'merge/')).toBe(true);
   });
 
-  it('adds the reviews line to a text from before, and no other line', () => {
-    expect(withAddedLines(BEFORE_REVIEWS)).toEqual({ text: `${BEFORE_REVIEWS}reviews/\n`, added: ['reviews/'] });
+  it('adds only the missing merge line', () => {
+    expect(withAddedLines(BEFORE_MERGE)).toEqual({ text: `${BEFORE_MERGE}merge/\n`, added: ['merge/'] });
+  });
+
+  it('puts the merge line after a wildcard negation', () => {
+    const next = withAddedLines(`${BEFORE_MERGE}!*\n`);
+    expect(ignoresLine(next.text, 'merge/')).toBe(true);
+    expect(negatesLineByName(next.text, 'merge/')).toBe(false);
+  });
+
+  it.each(['!merge', '!/merge/ \r', '!**/merge/**'])('finds %s even before the ignore line', (line) => {
+    expect(negatesLineByName(`${BEFORE_MERGE}${line}\nmerge/\n`, 'merge/')).toBe(true);
+  });
+
+  it.each(['#!merge/', '\\!merge/', '!unrelated/', '!m*', '!merger/'])('does not count %s as a negation by name', (line) => {
+    expect(negatesLineByName(`${BEFORE_MERGE}${line}\nmerge/\n`, 'merge/')).toBe(false);
   });
 
   it('adds nothing to a text that has the line', () => {

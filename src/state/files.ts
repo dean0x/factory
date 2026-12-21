@@ -22,7 +22,7 @@ export const OUTBOX_GITIGNORE_LINE = `${dirs.outbox}/`;
 
 /**
  * The lines that a later version added to `STATE_GITIGNORE`: the registry of the workers, the inbox of the messages from a parent
- * node, the outbox that holds the report file, and the folder of the review results. A state repo from before lacks them, and
+ * node, the outbox, the review results and the merge store. An old state repo can lack these lines, and
  * `upgrade` adds each one that is missing. A later version adds its line to this list.
  */
 export const ADDED_GITIGNORE_LINES: readonly string[] = [
@@ -30,9 +30,10 @@ export const ADDED_GITIGNORE_LINES: readonly string[] = [
   INBOX_GITIGNORE_LINE,
   OUTBOX_GITIGNORE_LINE,
   `${dirs.reviews}/`,
+  `${dirs.merge}/`,
 ];
 
-/** The runtime folders, the backups, the registry of the workers, the inbox, the outbox and the reviews are not part of the state repository. */
+/** Machine data, such as backups and merge bases, is not part of the state repository. */
 export const STATE_GITIGNORE: string = [...FIRST_IGNORED_DIRS.map((dir) => `${dir}/`), ...ADDED_GITIGNORE_LINES]
   .map((line) => `${line}\n`)
   .join('');
@@ -46,6 +47,17 @@ const gitLineOf = (candidate: string): string => {
   return candidate.slice(0, end);
 };
 
+const folderNameOf = (line: string): string => (line.endsWith('/') ? line.slice(0, -1) : line);
+
+/** True when any negation names the folder as a path component, even if a later line ignores it again. */
+export const negatesLineByName = (text: string, line: string): boolean => {
+  const name = folderNameOf(line);
+  return text.split('\n').some((candidate) => {
+    const pattern = gitLineOf(candidate);
+    return pattern.startsWith('!') && pattern.slice(1).split('/').includes(name);
+  });
+};
+
 /**
  * True when git ignores the path of `line` by this text: the last line that is `line`, or a negation that can match its name,
  * decides. A comment, a longer name and the name inside another line do not count. As in git, the CR of a CRLF line end and the
@@ -55,7 +67,7 @@ const gitLineOf = (candidate: string): string => {
  * the path back into the repo, so it counts as a negation. A `!` line that is for another name does not.
  */
 export const ignoresLine = (text: string, line: string): boolean => {
-  const name = line.endsWith('/') ? line.slice(0, -1) : line;
+  const name = folderNameOf(line);
   let ignored = false;
   for (const candidate of text.split('\n')) {
     const trimmed = gitLineOf(candidate);

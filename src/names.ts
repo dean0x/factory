@@ -373,6 +373,8 @@ export const dirs = {
   /** The folder of the resume notes of the coordinator in the state folder: one file for each node, named by the node id. */
   resume: 'resume',
   backups: 'backups',
+  merge: 'merge',
+  mergeBases: 'bases',
   runtime: 'state',
   /** The folder of the last-seen files, inside the run-time folder: one file for each session. */
   heartbeat: 'heartbeat',
@@ -2510,6 +2512,21 @@ export const setupFileOf = (block: string): string =>
 
 /** The most bytes of a setup text that `init` and `upgrade` render into a session instruction file. A larger file is refused. */
 export const maxSetupTextBytes = 65_536;
+
+/** Only these coordinator blocks can take part in a merge. */
+export const mergeBlockNames: readonly string[] = [
+  blockNames.coordinator,
+  blockNames.manager,
+  blockNames.workRules,
+  blockNames.context,
+];
+
+export const mergeLimits = {
+  maxBytes: maxSetupTextBytes,
+  maxLines: 2_048,
+  maxLineBytes: 4_096,
+  maxEdits: 256,
+} as const;
 
 /** The unit of the size that a refusal of a role text that is too large names. */
 export type RoleSizeUnit = 'bytes' | 'characters';
