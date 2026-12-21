@@ -2037,15 +2037,17 @@ describe('upgrade: managed blocks', () => {
     deps.files.set(CLAUDE, `${claude.slice(0, safetyStart)}${claude.slice(safetyStart).replace(/\n([^<\n][^\n]*)\n/, '\nEdited safety line.\n')}`);
   };
 
-  it('stops for an edited safety block with a short diff and the remedy command, and changes nothing', async () => {
+  it('refuses an edited safety block without block text and gives the remedy command', async () => {
     const { deps, gitSince } = await makeNode();
     editSafety(deps);
     const before = snapshot(deps);
-    const error = refusal(await upgrade(deps));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toContain('block safety was edited');
-    expect(error.message).toMatch(/^    file:     Edited safety line\./m);
-    expect(error.hint).toContain('Run "factory upgrade --overwrite safety"');
+    const sink = captureSink();
+
+    expect(await runCli(['upgrade', '--home', HOME], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toBe(
+      'error: block safety was edited. factory did not change it.\n' +
+      'Run "factory upgrade --overwrite safety" to replace the text with the template. Make a copy of your edits first.\n',
+    );
     expect(snapshot(deps)).toEqual(before);
     expect(gitSince()).toEqual([]);
   });

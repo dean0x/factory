@@ -42,9 +42,6 @@ import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
 import type { BlockSet, GuardsOf, ModesOf, UpgradeFile, UpgradeSpec } from './spec.js';
 
-const MAX_DIFF_LINES = 3;
-const MAX_DIFF_WIDTH = 100;
-
 export type FilePlan =
   | { readonly kind: 'current'; readonly version: number; readonly raw: unknown }
   | {
@@ -484,18 +481,6 @@ export const settleSetupBlocks = (plans: readonly BlockPlan[]): readonly BlockPl
     return waiting && fileComes ? { ...plan, action: 'add' } : plan;
   });
 
-const clip = (line: string): string =>
-  line.length > MAX_DIFF_WIDTH ? `${line.slice(0, MAX_DIFF_WIDTH)}...` : line;
-
-/** The first lines that differ between the text in the file and the template. */
-const shortDiff = (found: string, wanted: string): string[] => {
-  const foundLines = found.split('\n');
-  const wantedLines = wanted.split('\n');
-  const removed = foundLines.filter((line) => !wantedLines.includes(line)).slice(0, MAX_DIFF_LINES);
-  const added = wantedLines.filter((line) => !foundLines.includes(line)).slice(0, MAX_DIFF_LINES);
-  return [...removed.map((line) => `    file:     ${clip(line)}`), ...added.map((line) => `    template: ${clip(line)}`)];
-};
-
 /** The name that the file holds for the block: the old name, when the block is about to get a new name. */
 const labelOf = (plan: BlockPlan): string => renamedFromOf(plan.status) ?? plan.template.name;
 
@@ -505,10 +490,7 @@ export const refusalOf = (blocks: readonly BlockPlan[]): CliResult<void> => {
 
   const edited = blocks.filter((plan) => plan.action === 'refuse-edited');
   if (edited.length === 0) return ok(undefined);
-  const lines = edited.flatMap((plan) => [
-    `block ${labelOf(plan)} was edited. ${program} did not change it.`,
-    ...(plan.status.kind === 'edited' ? shortDiff(plan.status.block.body, plan.template.body) : []),
-  ]);
+  const lines = edited.map((plan) => `block ${labelOf(plan)} was edited. ${program} did not change it.`);
   return safetyRefusal(
     lines.join('\n'),
     `Run "${commandText(commands.upgrade)} ${flagText(flags.overwrite)} ${blockNames.safety}" to replace the text with the template. ` +
