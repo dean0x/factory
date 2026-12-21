@@ -1,6 +1,6 @@
 import { dirname, join, relative } from 'node:path';
 import { fileOfTarget, renamedFromOf } from '../blocks/status.js';
-import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, type ParsedBlock } from '../blocks/managed.js';
+import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, initRootRepo } from '../core/git.js';
@@ -34,7 +34,8 @@ export interface Written {
 
 /** The paths of `paths` that are in the state repo, relative to it, each one once. */
 export const inStateRepo = (layout: Layout, paths: readonly string[]): readonly string[] => [
-  ...new Set(paths.filter((path) => isSameOrInside(layout.stateDir, path)).map((path) => relative(layout.stateDir, path))),
+  ...new Set(paths.filter((path) => isSameOrInside(layout.stateDir, path) && !isSameOrInside(layout.mergeDir, path))
+    .map((path) => relative(layout.stateDir, path))),
 ];
 
 const readIfFile = async (deps: Deps, path: string): Promise<CliResult<string | null>> => {
@@ -43,13 +44,29 @@ const readIfFile = async (deps: Deps, path: string): Promise<CliResult<string | 
   return kind.value === 'file' ? deps.fs.readTextLimited(path, maxFileBytes, 'fatal') : ok(null);
 };
 
+/** The marker and body must still match the plan. A block that the run adds must still be absent. */
+const matchesPlan = (blocks: readonly ParsedBlock[], plan: BlockPlan): boolean => {
+  const oldName = renamedFromOf(plan.status);
+  const matches = blocks.filter(({ name }) => name === plan.template.name || name === oldName);
+  if (plan.action === 'add') return matches.length === 0;
+  const [found] = matches;
+  const { status } = plan;
+  if (matches.length !== 1 || found === undefined || (status.kind !== 'intact' && status.kind !== 'edited')) return false;
+  const { block } = status;
+  return found.name === block.name && found.version === block.version && found.sha === block.sha && found.body === block.body;
+};
+
+const changedDuringRun = (path: string, command: CommandName): CliResult<never> =>
+  failure(`${path} changed during the run. Run "${commandText(command)}" again`);
+
 /** The new text of a file that holds managed blocks. A block that the run adds goes before the setup block of the file. */
-const editBlockFile = (text: string, changes: readonly BlockPlan[]): CliResult<string> => {
+const editBlockFile = (text: string, changes: readonly BlockPlan[], path: string, command: CommandName): CliResult<string> => {
   const parsed = parseBlocks(text);
-  if (!parsed.ok) return parsed;
+  if (!parsed.ok || changes.some((plan) => !matchesPlan(parsed.value, plan))) return changedDuringRun(path, command);
   const rendered = new Map<string, string>();
   for (const change of changes) {
-    const block = renderBlock(change.template);
+    const { template, merged } = change;
+    const block = merged === undefined ? renderBlock(template) : renderBlock({ ...template, body: merged }, sha256Hex(template.body));
     if (!block.ok) return block;
     rendered.set(change.template.name, block.value);
   }
@@ -293,6 +310,8 @@ export interface NewFile {
   readonly text: string;
   /** The mode of a file that the write makes. Else the file keeps the mode of the file it replaces. */
   readonly mode?: number;
+  /** Require this full text before a write, or null when the file must be absent. */
+  readonly expected?: string | null;
 }
 
 /**
@@ -317,16 +336,20 @@ export const writeAll = async (
           `Move it away, then run "${commandText(command)}" again`,
       );
     }
+    if (file.expected === null && entry.value !== null) return changedDuringRun(relative(home, file.path), command);
     const previous = await readIfFile(deps, file.path);
     if (!previous.ok) return previous;
+    if (file.expected !== undefined && previous.value !== file.expected) return changedDuringRun(relative(home, file.path), command);
     if (previous.value === file.text) continue;
     if (previous.value === null) {
       const folder = await deps.fs.mkdir(dirname(file.path));
       if (!folder.ok) return folder;
     }
-    written.push({ path: file.path, previous: previous.value });
+    const entryToRestore = { path: file.path, previous: previous.value };
+    if (file.expected === undefined) written.push(entryToRestore);
     const result = await deps.fs.writeTextAtomic(file.path, file.text, home, file.mode);
     if (!result.ok) return result;
+    if (file.expected !== undefined) written.push(entryToRestore);
   }
   return ok(undefined);
 };
@@ -367,6 +390,7 @@ export const blockFileTexts = async (
   home: string,
   changes: readonly BlockPlan[],
   moves: readonly MovePlan[] = [],
+  command: CommandName = commands.upgrade,
 ): Promise<CliResult<readonly NewFile[]>> => {
   const layout = layoutOf(home);
   const paths = [...new Set(changes.map((change) => fileOfTarget(layout, change.template.target)))];
@@ -375,14 +399,17 @@ export const blockFileTexts = async (
     const source = moves.find((move) => move.toPath === path)?.fromPath ?? path;
     const text = await readIfFile(deps, source);
     if (!text.ok) return text;
+    const label = relative(home, path);
     const edited = editBlockFile(
       text.value ?? '',
       changes.filter((change) => fileOfTarget(layout, change.template.target) === path),
+      label,
+      command,
     );
-    if (!edited.ok) return failure(`${relative(home, path)}: ${edited.error.message}`);
-    const size = checkBlockFileSize(relative(home, path), edited.value);
+    if (!edited.ok) return edited;
+    const size = checkBlockFileSize(label, edited.value);
     if (!size.ok) return size;
-    result.push({ path, text: edited.value });
+    result.push({ path, text: edited.value, expected: text.value });
   }
   return ok(result);
 };

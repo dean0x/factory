@@ -1,0 +1,115 @@
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
+import { inspectBlocks } from '../../src/blocks/status.js';
+import { blockNames, commands, maxFileBytes, stateLock } from '../../src/names.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
+import { layoutOf } from '../../src/state/layout.js';
+import type { BlockTemplate } from '../../src/templates/types.js';
+import { readBase } from '../../src/upgrade/merge-store.js';
+import { planBlock } from '../../src/upgrade/plan.js';
+import { writeBlockPlans } from '../../src/upgrade/render.js';
+import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
+
+const HOME = '/node';
+const layout = layoutOf(HOME);
+const entry: BlockTemplate = { name: blockNames.coordinator, version: 1, target: 'claudeFile', body: 'New role text.' };
+const basePath = join(layout.mergeBasesDir, sha256Hex(entry.body));
+const lockPath = join(layout.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+
+const make = async (deps = createFakeDeps(), templates: readonly BlockTemplate[] = [entry]) => {
+  const blocks = templates.map((template) => renderBlock({ ...template, body: 'Old text.' }));
+  deps.seed(layout.claudeMd, blocks.map((block) => block.ok ? block.value : '').join('\n\n'));
+  deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE);
+  const changes = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false));
+  return { changes, deps, before: deps.files.get(layout.claudeMd) };
+};
+
+const startWrites = (deps: FakeDeps, changes: Awaited<ReturnType<typeof make>>['changes']) =>
+  writeBlockPlans(deps, HOME, changes, commands.start);
+
+describe('the private merge store', () => {
+  it('stores the rendered body by marker hash and keeps node state unchanged', async () => {
+    const { deps, changes } = await make();
+    deps.seed(layout.nodeJson, '{}');
+    expect(await startWrites(deps, changes)).toEqual({ ok: true, value: true });
+    expect(deps.files.get(basePath)).toBe(entry.body);
+    expect(deps.modes.get(layout.mergeDir)).toBe(0o700);
+    expect(deps.modes.get(layout.mergeBasesDir)).toBe(0o700);
+    expect(deps.modes.get(basePath)).toBe(0o600);
+    expect(deps.files.get(layout.nodeJson)).toBe('{}');
+  });
+
+  it('uses only readable bases whose text matches the marker hash', async () => {
+    const { deps } = await make();
+    const hash = sha256Hex(entry.body);
+    expect(await readBase(deps, layout, hash)).toBeNull();
+    deps.seed(basePath, 'Different body.');
+    expect(await readBase(deps, layout, hash)).toBeNull();
+    deps.seed(basePath, entry.body);
+    expect(await readBase(deps, layout, hash)).toBe(entry.body);
+    deps.invalidUtf8.add(basePath);
+    expect(await readBase(deps, layout, hash)).toBeNull();
+  });
+
+  it('refuses a role render when the state ignore file negates the merge folder', async () => {
+    const { deps, changes, before } = await make();
+    deps.seed(layout.stateGitignoreFile, `${STATE_GITIGNORE}!/merge/\n`);
+    const snapshot = new Map(deps.files);
+    const result = await startWrites(deps, changes);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('.gitignore'), hint: expect.stringContaining('factory upgrade') } });
+    expect(deps.files.get(layout.claudeMd)).toBe(before);
+    expect(deps.files).toEqual(snapshot);
+    expect(deps.dirs.has(layout.mergeDir)).toBe(false);
+  });
+
+  it.each(['link', 'other owner', 'group write', 'other write'])('refuses a store folder with %s', async (fault) => {
+    const deps = fault === 'link' ? createFakeDeps({ links: { [layout.mergeDir]: '/elsewhere' } }) : createFakeDeps();
+    const { changes, before } = await make(deps);
+    await deps.fs.mkdir(layout.mergeDir);
+    if (fault === 'other owner') deps.owners.set(layout.mergeDir, (deps.uid ?? 0) + 1);
+    if (fault === 'group write') deps.modes.set(layout.mergeDir, 0o720);
+    if (fault === 'other write') deps.modes.set(layout.mergeDir, 0o702);
+    expect(await startWrites(deps, changes)).toMatchObject({ ok: false, error: { message: expect.stringContaining(layout.mergeDir) } });
+    expect(deps.files.get(layout.claudeMd)).toBe(before);
+    expect(deps.files.has(basePath)).toBe(false);
+  });
+
+  it('keeps a change to the planned block when the state lock is taken', async () => {
+    const { changes, deps, before } = await make();
+    const owner = (before ?? '').replace('Old text.', 'Owner text.');
+    const wrapped = { ...deps, fs: { ...deps.fs, writeTextExclusive: async (path: string, text: string, mode: number) => {
+      if (path === lockPath) deps.seed(layout.claudeMd, owner);
+      return deps.fs.writeTextExclusive(path, text, mode);
+    } } };
+    const result = await startWrites(wrapped, changes);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('factory start') } });
+    expect(deps.files.get(layout.claudeMd)).toBe(owner);
+    expect(deps.files.has(basePath)).toBe(false);
+  });
+
+  it('refuses a render that makes the coordinator file too large', async () => {
+    const { changes, deps, before } = await make();
+    const original = before ?? '';
+    const padded = `${original}\n${'x'.repeat(maxFileBytes - Buffer.byteLength(original) - 1)}`;
+    deps.seed(layout.claudeMd, padded);
+    const result = await startWrites(deps, changes);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(`larger than ${maxFileBytes} bytes`) } });
+    expect(deps.files.get(layout.claudeMd)).toBe(padded);
+    expect(deps.files.has(basePath)).toBe(false);
+  });
+
+  it('keeps an owner edit between the locked parse and the write', async () => {
+    const { changes, deps, before } = await make();
+    const owner = `${before}\nOwner text.\n`;
+    const wrapped = { ...deps, fs: { ...deps.fs, readTextLimited: async (...args: Parameters<typeof deps.fs.readTextLimited>) => {
+      const result = await deps.fs.readTextLimited(...args);
+      if (args[0] === layout.claudeMd) deps.seed(layout.claudeMd, owner);
+      return result;
+    } } };
+    const result = await startWrites(wrapped, changes);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('factory start') } });
+    expect(deps.files.get(layout.claudeMd)).toBe(owner);
+    expect(deps.files.has(basePath)).toBe(false);
+  });
+});

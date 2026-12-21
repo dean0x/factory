@@ -18,6 +18,7 @@ import {
   trackedFiles,
 } from '../../src/names.js';
 import { guardHookText } from '../../src/state/guard.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { allOn } from '../../src/guards/effective.js';
 import { readGuardState } from '../../src/core/guard-records.js';
@@ -223,6 +224,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
   if (setup.homeTrustDone !== false) deps.seed(homeTrustRecord, '0\n');
   const config = setup.config ?? sampleConfig();
   seedConfig(deps, HOME, config);
+  deps.seed(layoutOf(HOME).stateGitignoreFile, STATE_GITIGNORE);
   deps.seed(layoutOf(HOME).workerMd, workerFileText(config, noSetupTexts));
   if (setup.coordinatorFolder !== false) deps.seedDir(COORDINATOR);
   if (setup.coordinatorFolder !== false && setup.claudeFile !== false) {

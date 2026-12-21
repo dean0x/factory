@@ -10,7 +10,7 @@ import {
   initialWaitingText,
   jsonText,
   locateShareList,
-  negatesLineByName,
+  negatedLineByName,
   SHARE_LIST_BEGIN,
   SHARE_LIST_END,
   SHARE_LIST_PART,
@@ -22,6 +22,7 @@ import {
 import { layoutOf, stagingDirOf } from '../../src/state/layout.js';
 import { inspectState, loadState, parseJsonText } from '../../src/state/load.js';
 import { nodeStateSchema, STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
+import { planStateGitignore } from '../../src/upgrade/plan.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 
@@ -311,18 +312,35 @@ describe('the .gitignore of the state repo: the merge folder', () => {
     expect(withAddedLines(BEFORE_MERGE)).toEqual({ text: `${BEFORE_MERGE}merge/\n`, added: ['merge/'] });
   });
 
-  it('puts the merge line after a wildcard negation', () => {
-    const next = withAddedLines(`${BEFORE_MERGE}!*\n`);
-    expect(ignoresLine(next.text, 'merge/')).toBe(true);
-    expect(negatesLineByName(next.text, 'merge/')).toBe(false);
+  it('plans the merge line after a wildcard negation', async () => {
+    const layout = layoutOf('/node');
+    const deps = createFakeDeps();
+    const original = `${BEFORE_MERGE}!*\n`;
+    deps.seed(layout.stateGitignoreFile, original);
+    const plan = await planStateGitignore(deps, layout);
+    expect(plan).toMatchObject({ ok: true, value: { action: 'add', added: expect.arrayContaining(['merge/']) } });
+    expect(plan.ok && ignoresLine(plan.value.text ?? '', 'merge/')).toBe(true);
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
   });
 
-  it.each(['!merge', '!/merge/ \r', '!**/merge/**'])('finds %s even before the ignore line', (line) => {
-    expect(negatesLineByName(`${BEFORE_MERGE}${line}\nmerge/\n`, 'merge/')).toBe(true);
+  it('refuses a named merge negation without a write', async () => {
+    const layout = layoutOf('/node');
+    const deps = createFakeDeps();
+    const original = `${BEFORE_MERGE}!/merge/\nmerge/\n`;
+    deps.seed(layout.stateGitignoreFile, original);
+    expect(await planStateGitignore(deps, layout)).toMatchObject({
+      ok: false,
+      error: { kind: 'safety', message: expect.stringContaining('!/merge/'), hint: expect.stringContaining('factory upgrade') },
+    });
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
+  });
+
+  it.each(['!merge', '!/merge/', '!**/merge/**', '!/MERGE/', '!/m\\erge/'])('finds %s even before the ignore line', (line) => {
+    expect(negatedLineByName(`${BEFORE_MERGE}${line} \r\nmerge/\n`, 'merge/')).toBe(line);
   });
 
   it.each(['#!merge/', '\\!merge/', '!unrelated/', '!m*', '!merger/'])('does not count %s as a negation by name', (line) => {
-    expect(negatesLineByName(`${BEFORE_MERGE}${line}\nmerge/\n`, 'merge/')).toBe(false);
+    expect(negatedLineByName(`${BEFORE_MERGE}${line}\nmerge/\n`, 'merge/')).toBeUndefined();
   });
 
   it('adds nothing to a text that has the line', () => {

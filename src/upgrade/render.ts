@@ -1,4 +1,4 @@
-import { fileOfTarget, inspectBlocks } from '../blocks/status.js';
+import { inspectBlocks } from '../blocks/status.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -13,6 +13,7 @@ import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { blockFileTexts, inStateRepo, restore, writeAll, type Written } from './apply.js';
+import { baseFilesFor } from './merge-store.js';
 import { planBlock, type BlockPlan } from './plan.js';
 
 /** The blocks of the coordinator file leave out the setup texts: a render of the modes never carries a text that is not accepted. */
@@ -30,8 +31,7 @@ const SETUP_WRITES: readonly BlockPlan['action'][] = ['render', 'add'];
 const COMMIT_MESSAGE = 'chore: render the state text';
 
 /**
- * The steps of `writeBlockPlans` that run inside the state lock when a file of the state repo changes: the texts, the ready check,
- * the writes and the commit. The texts are read under the lock, so they are made from the files as they are when the commit runs.
+ * Read and write the texts under the state lock. Only changes to tracked state need a ready check and a commit.
  */
 const writeAndCommit = async (
   deps: Deps,
@@ -40,7 +40,7 @@ const writeAndCommit = async (
   changes: readonly BlockPlan[],
   command: CommandName,
 ): Promise<CliResult<boolean>> => {
-  const texts = await blockFileTexts(deps, home, changes);
+  const texts = await blockFileTexts(deps, home, changes, [], command);
   if (!texts.ok) return texts;
   const touched = inStateRepo(layout, texts.value.map((file) => file.path));
   if (touched.length > 0) {
@@ -48,8 +48,10 @@ const writeAndCommit = async (
     if (!ready.ok) return ready;
   }
 
+  const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), command);
+  if (!bases.ok) return bases;
   const written: Written[] = [];
-  const wrote = await writeAll(deps, home, texts.value, written, command);
+  const wrote = await writeAll(deps, home, [...bases.value, ...texts.value], written, command);
   const paths: RepoPaths = { present: inStateRepo(layout, written.map((entry) => entry.path)), gone: [] };
   const committed = wrote.ok && paths.present.length > 0 ? await commitPaths(deps, layout.stateDir, paths, COMMIT_MESSAGE) : wrote;
   if (committed.ok) return ok(written.length > 0);
@@ -62,9 +64,9 @@ const writeAndCommit = async (
 
 /**
  * Write the new text of each file that holds one of these planned blocks: the same edit and the same atomic write as
- * `upgrade`. A file in the state repo is committed with the same steps as `upgrade`, inside the state lock; a file outside it is
- * not, and needs no lock. A lock that another writer holds for the whole wait is a failure (exit 1) that names the lock file, and
- * nothing is written. A failed write or commit puts every file back as it was. `command` is the command that the person runs
+ * `upgrade`. Every write takes the state lock, even when there is no commit. If another writer holds the lock for the whole wait,
+ * the failure names the lock file, and nothing is written. A failed write or commit puts every file back as it was.
+ * `command` is the command that the person runs
  * again after a stop. The value is true when a file was written.
  */
 export const writeBlockPlans = (
@@ -73,10 +75,9 @@ export const writeBlockPlans = (
   changes: readonly BlockPlan[],
   command: CommandName,
 ): Promise<CliResult<boolean>> => {
+  if (changes.length === 0) return Promise.resolve(ok(false));
   const layout = layoutOf(home);
-  const inRepo = inStateRepo(layout, changes.map((change) => fileOfTarget(layout, change.template.target)));
-  const render = (): Promise<CliResult<boolean>> => writeAndCommit(deps, home, layout, changes, command);
-  return inRepo.length > 0 ? withStateLock(deps, layout, render) : render();
+  return withStateLock(deps, layout, () => writeAndCommit(deps, home, layout, changes, command));
 };
 
 export interface CoordinatorRender {

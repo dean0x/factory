@@ -33,6 +33,7 @@ import { requireConfirmedPrefix } from './launch-checks.js';
 import { isRecord } from '../migrate/inspect.js';
 import { allGuardsOn, allOn } from '../guards/effective.js';
 import { err, ok } from '../core/result.js';
+import { isSameOrInside } from '../core/paths.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
@@ -84,6 +85,7 @@ import {
   type NewFile,
   type Written,
 } from '../upgrade/apply.js';
+import { baseFilesFor, checkBaseFolders } from '../upgrade/merge-store.js';
 import {
   isChange,
   migratedFile,
@@ -622,6 +624,19 @@ const upgradeAt = async (
     // The board is read again here, inside the lock. A refusal of the board comes before the backup, so it changes no file.
     const boardText = await lockedBoardText(deps, layout, boardKey.value);
     if (!boardText.ok) return boardText;
+    const ignore = stateGitignore.value;
+    if (ignore.text !== null || changes.length > 0) {
+      const current = await planStateGitignore(deps, layout);
+      if (!current.ok) return current;
+      if (current.value.original !== ignore.original) {
+        return failure(`${relative(home, ignore.filePath)} changed during the run. Run "${commandText(commands.upgrade)}" again`);
+      }
+    }
+    // Read move sources before the backup. Compare the same text at the destination before each write.
+    const blockTexts = await blockFileTexts(deps, home, changes, files.moves);
+    if (!blockTexts.ok) return blockTexts;
+    const folders = await checkBaseFolders(deps, layout);
+    if (!folders.ok) return folders;
     const backupDir = await backup(deps, home);
     if (!backupDir.ok) return backupDir;
     const backupPath = relative(home, backupDir.value);
@@ -642,7 +657,7 @@ const upgradeAt = async (
     let commit: CommitAttempt | null = null;
     // The root repo that this run made, which a later failure removes.
     let rootMade: MadeRootRepo | null = null;
-    const abort = async (error: string): Promise<CliResult<never>> => {
+    const abort = async (error: string, cause?: CliError): Promise<CliResult<never>> => {
       const attempt = commit;
       if (attempt !== null) {
         // The commit may have landed although git reported an error, for example when the time limit stopped git.
@@ -680,23 +695,27 @@ const upgradeAt = async (
       if (!unstaged.ok) {
         notes.push(`${unstaged.error.message}. Run "git reset" in ${dirs.state} to clear the staged files.`);
       }
-      return failure(
-        notes.length === 0
-          ? `${error}. The files are as they were. The backup is in ${backupPath}.${stays}`
-          : `${error}. ${notes.join(' ')}${stays}`,
-      );
+      const message = notes.length === 0
+        ? `${error}. The files are as they were. The backup is in ${backupPath}.${stays}`
+        : `${error}. ${notes.join(' ')}${stays}`;
+      return cause === undefined ? failure(message) : err({ ...cause, message });
     };
+
+    if (ignore.text !== null) {
+      const saved = await writeAll(deps, home, [{ path: ignore.filePath, text: ignore.text, expected: ignore.original }], written, commands.upgrade);
+      if (!saved.ok) return abort(saved.error.message, saved.error);
+    }
+    const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), commands.upgrade);
+    if (!bases.ok) return abort(bases.error.message, bases.error);
 
     const movedFiles = await applyMoves(deps, files.moves, moved);
     if (!movedFiles.ok) return abort(movedFiles.error.message);
-    const blockTexts = await blockFileTexts(deps, home, changes);
-    if (!blockTexts.ok) return abort(blockTexts.error.message);
 
     const newFiles: NewFile[] = [
+      ...bases.value,
       ...blockTexts.value,
       ...replacements.map((replace) => ({ path: replace.filePath, text: replace.text })),
       ...(stateText.value === null ? [] : [{ path: layout.nodeJson, text: stateText.value }]),
-      ...(stateGitignore.value.text === null ? [] : [{ path: stateGitignore.value.filePath, text: stateGitignore.value.text }]),
       ...(boardText.value === null ? [] : [{ path: boardKey.value.filePath, text: boardText.value }]),
       ...(root.value.gitignore.text === null ? [] : [{ path: root.value.gitignore.filePath, text: root.value.gitignore.text }]),
       // The local file comes before the shared file, which is the last to change. A run that stops between the two leaves
@@ -732,13 +751,15 @@ const upgradeAt = async (
       backupDir: backupDir.value,
       backupPath,
       savedBlocks: savedBlocks.value,
-      count: written.length + moved.length,
+      count: written.filter(({ path }) => !isSameOrInside(layout.mergeDir, path)).length + moved.length,
       stateChanged,
       rootMade,
       guardLines,
     });
   };
-  const applied = touched.length > 0 ? await withStateLock(deps, layout, applyChanges) : await applyChanges();
+  const applied = touched.length > 0 || changes.length > 0
+    ? await withStateLock(deps, layout, applyChanges)
+    : await applyChanges();
   if (!applied.ok) return applied;
   const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, guardLines } = applied.value;
 

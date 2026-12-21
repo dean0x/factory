@@ -1289,15 +1289,17 @@ describe('upgrade: the state lock', () => {
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
-  it('block render commit: takes no lock for a file outside the state repo', async () => {
+  it('block render takes the state lock for a file outside the state repo', async () => {
     const { deps } = await makeNode();
     const statuses = await inspectBlocks(deps, HOME, withBlock('coordinator', 'New coordinator text.'));
     const changes = statuses.map((status) => planBlock(status, false)).filter(isChange);
     expect(changes).toHaveLength(1);
     deps.seed(LOCK_FILE, '1\n');
-    expect(await writeBlockPlans(deps, HOME, changes, commands.start)).toEqual({ ok: true, value: true });
-    expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-    expect(deps.sleeps).toEqual([]);
+    const before = snapshot(deps);
+    expect(await writeBlockPlans(deps, HOME, changes, commands.start)).toMatchObject({
+      ok: false, error: { message: expect.stringContaining(LOCK_FILE) },
+    });
+    expect(snapshot(deps)).toEqual(before);
   });
 });
 
@@ -1309,6 +1311,43 @@ describe('upgrade: the .gitignore of the state repo', () => {
   /** The lines that upgrade adds to a state repo that holds none of them. */
   const LINE = 'workers/\ninbox/\noutbox/\nreviews/\nmerge/\n';
   const COMMIT = '-c commit.gpgsign=false commit -q -m chore: upgrade the state';
+
+  it('writes the ignore rule before saving bases on an old node', async () => {
+    const { deps, gitSince } = await makeNode();
+    const layout = layoutOf(HOME);
+    deps.seed(STATE_IGNORE, BEFORE_WORKERS);
+    const atBaseWrite: { ignore: string | undefined; locked: boolean }[] = [];
+    const wrapped = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args: Parameters<typeof deps.fs.writeTextAtomic>) => {
+      if (args[0].startsWith(`${layout.mergeBasesDir}/`)) {
+        const lock = join(layout.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+        atBaseWrite.push({ ignore: deps.files.get(STATE_IGNORE), locked: deps.files.has(lock) });
+      }
+      return deps.fs.writeTextAtomic(...args);
+    } } };
+    const body = 'New coordinator text.';
+    const spec = { ...currentSpec, ...fixedBlocks(withBlock('coordinator', body)) };
+    expect(success(await upgrade(wrapped, spec)).json).toMatchObject({ committed: true });
+    expect(atBaseWrite).toEqual([{ ignore: `${BEFORE_WORKERS}${LINE}`, locked: true }]);
+    expect(gitWrites(gitSince()).join('\n')).not.toContain('merge/');
+  });
+
+  it('restores the old ignore file when the written file fails the store check', async () => {
+    const { deps, gitSince } = await makeNode();
+    deps.seed(STATE_IGNORE, BEFORE_WORKERS);
+    const before = text(deps, CLAUDE);
+    const base = join(layoutOf(HOME).mergeBasesDir, sha256Hex('New coordinator text.'));
+    const wrapped = { ...deps, fs: { ...deps.fs, openChecked: async (...args: Parameters<typeof deps.fs.openChecked>) =>
+      args[0] === STATE_IGNORE ? ok({ state: 'absent' as const }) : deps.fs.openChecked(...args),
+    } };
+    const spec = { ...currentSpec, ...fixedBlocks(withBlock('coordinator', 'New coordinator text.')) };
+    const error = refusal(await upgrade(wrapped, spec));
+    expect(error.hint).toContain('factory upgrade');
+    expect(error.message).toContain('.factory/.gitignore');
+    expect(text(deps, STATE_IGNORE)).toBe(BEFORE_WORKERS);
+    expect(text(deps, CLAUDE)).toBe(before);
+    expect(deps.files.has(base)).toBe(false);
+    expect(gitWrites(gitSince())).toEqual([]);
+  });
 
   it('adds the inbox, outbox, reviews and merge lines to a state repo that has the workers line, and lists each one', async () => {
     const { deps } = await makeNode();
@@ -2392,7 +2431,8 @@ describe('upgrade: migrations', () => {
       ...fixedBlocks(withBlock('coordinator', 'New coordinator text.')),
     };
     success(await upgrade(deps, spec));
-    expect(deps.atomicWrites.slice(first)).toEqual([CLAUDE, NODE_JSON, CONFIG]);
+    const base = join(layoutOf(HOME).mergeBasesDir, sha256Hex('New coordinator text.'));
+    expect(deps.atomicWrites.slice(first)).toEqual([base, CLAUDE, NODE_JSON, CONFIG]);
   });
 
   it('fails on a gap in the chain, before it makes a backup', async () => {
@@ -2674,7 +2714,9 @@ describe('upgrade: when a step fails after the backup', () => {
     });
     const first = deps.atomicWrites.length;
     refusal(await upgrade(deps, newer));
-    expect(deps.atomicWrites.slice(first)).toEqual([CLAUDE, NODE_JSON, NODE_JSON, CLAUDE]);
+    const base = join(layoutOf(HOME).mergeBasesDir, sha256Hex('New coordinator text.'));
+    expect(deps.atomicWrites.slice(first)).toEqual([base, CLAUDE, NODE_JSON, NODE_JSON, CLAUDE]);
+    expect(deps.files.has(base)).toBe(false);
   });
 
   it('names the number of files and the backup folder when a file cannot be put back', async () => {
@@ -3181,7 +3223,7 @@ describe('upgrade: a node of schema 1', () => {
       'add -- .gitignore factory.yaml',
       '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
       'rm -r -q --cached --ignore-unmatch -- protocol.md briefs',
-      'add -A -- roles/worker.md roadmaps/README.md node.json .gitignore orders',
+      'add -A -- .gitignore roles/worker.md roadmaps/README.md node.json orders',
       '-c commit.gpgsign=false commit -q -m chore: upgrade the state',
     ]);
     expect(text(deps, `${BACKUP}/.factory/protocol.md`)).toContain('factory:begin protocol');
@@ -3380,7 +3422,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(output.warnings).toEqual([note?.text]);
       expect(output.lines.at(-1)?.text).toBe('Changed 10 files. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
       expect(gitWrites(gitSince()).find((command) => command.startsWith('add -A'))).toBe(
-        'add -A -- roles/worker.md node.json .gitignore orders',
+        'add -A -- .gitignore roles/worker.md node.json orders',
       );
     });
 

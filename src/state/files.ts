@@ -20,6 +20,9 @@ export const INBOX_GITIGNORE_LINE = `${dirs.inbox}/`;
 /** The line that keeps the report file of a node out of its state repo. */
 export const OUTBOX_GITIGNORE_LINE = `${dirs.outbox}/`;
 
+/** The line that keeps machine-local merge data out of the state repo. */
+export const MERGE_GITIGNORE_LINE = `${dirs.merge}/`;
+
 /**
  * The lines that a later version added to `STATE_GITIGNORE`: the registry of the workers, the inbox of the messages from a parent
  * node, the outbox, the review results and the merge store. An old state repo can lack these lines, and
@@ -30,7 +33,7 @@ export const ADDED_GITIGNORE_LINES: readonly string[] = [
   INBOX_GITIGNORE_LINE,
   OUTBOX_GITIGNORE_LINE,
   `${dirs.reviews}/`,
-  `${dirs.merge}/`,
+  MERGE_GITIGNORE_LINE,
 ];
 
 /** Machine data, such as backups and merge bases, is not part of the state repository. */
@@ -49,13 +52,12 @@ const gitLineOf = (candidate: string): string => {
 
 const folderNameOf = (line: string): string => (line.endsWith('/') ? line.slice(0, -1) : line);
 
-/** True when any negation names the folder as a path component, even if a later line ignores it again. */
-export const negatesLineByName = (text: string, line: string): boolean => {
+/** The first negation that names the folder, even if a later line ignores it again. */
+export const negatedLineByName = (text: string, line: string): string | undefined => {
   const name = folderNameOf(line);
-  return text.split('\n').some((candidate) => {
-    const pattern = gitLineOf(candidate);
-    return pattern.startsWith('!') && pattern.slice(1).split('/').includes(name);
-  });
+  return text.split('\n').map(gitLineOf).find((pattern) =>
+    pattern.startsWith('!') && pattern.slice(1).replace(/\\(.)/g, '$1').toLowerCase().split('/').includes(name),
+  );
 };
 
 /**

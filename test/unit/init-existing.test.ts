@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { appendBlocks, renderBlock } from '../../src/blocks/managed.js';
+import { appendBlocks, parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { exitCodeOf, failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { InitOptions } from '../../src/commands/init.js';
@@ -12,8 +12,9 @@ import { locateHome } from '../../src/core/home.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { commands, env, guardIds, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { inspectState } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
@@ -158,6 +159,7 @@ const stateFor = (deps: FakeDeps, state: StateKind): void => {
   if (state === 'file') return deps.seed(STATE, 'not a folder');
   deps.seedDir(STATE);
   deps.seed(`${STATE}/board.json`, '{"items":[]}\n');
+  deps.seed(`${STATE}/.gitignore`, STATE_GITIGNORE);
   if (state === 'valid') deps.seed(MARKER, NODE_MARKER);
   if (state === 'older') deps.seed(MARKER, NODE_MARKER.replace(`${STATE_SCHEMA_VERSION}`, `${STATE_SCHEMA_VERSION - 1}`));
   if (state === 'newer') deps.seed(MARKER, NODE_MARKER.replace(`${STATE_SCHEMA_VERSION}`, `${STATE_SCHEMA_VERSION + 1}`));
@@ -840,6 +842,26 @@ describe('init: the text of the coordinator follows a changed mode of a register
     expect(linesOf(result)).not.toContain('still names');
     expect(linesOf(result)).toContain('coordinator/CLAUDE.md');
     expect(result.ok && result.value.json['files']).toContain('coordinator/CLAUDE.md');
+  });
+
+  it('saves a rendered role base under the state lock during a mode change', async () => {
+    const old = textFor(OWNER);
+    const parsed = parseBlocks(old);
+    const role = parsed.ok ? parsed.value.find(({ name }) => name === blockNames.coordinator) : undefined;
+    if (role === undefined) throw new Error('coordinator block is absent');
+    const stale = renderBlock({ ...role, body: 'Earlier package text.' });
+    if (!stale.ok) throw new Error(stale.error.message);
+    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) }, replaceBlock(old, role, stale.value));
+    const lock = `${STATE}/locks/${stateLock.name}${stateLock.lock.suffix}`;
+    const base = `${STATE}/merge/bases/${role.sha}`;
+    const wroteUnderLock: boolean[] = [];
+    const wrapped = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args: Parameters<typeof deps.fs.writeTextAtomic>) => {
+      if (args[0] === base) wroteUnderLock.push(deps.files.has(lock));
+      return deps.fs.writeTextAtomic(...args);
+    } } };
+    expect((await runInit(wrapped, options())).ok).toBe(true);
+    expect(deps.files.get(base)).toBe(role.body);
+    expect(wroteUnderLock).toEqual([true]);
   });
 
   it('writes the text again when the owner ends a delegation, and the text names the owner', async () => {

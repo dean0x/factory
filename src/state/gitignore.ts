@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
-import type { Deps } from '../core/deps.js';
+import type { Deps, TextDecode } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commandText, dirs, files, maxFileBytes, type CommandName } from '../names.js';
 import { withAddedLines, withShareList } from './files.js';
@@ -28,13 +28,14 @@ export const readGitignore = async (
   path: string,
   label: string,
   command: CommandName,
+  decode?: TextDecode,
 ): Promise<CliResult<string | null>> => {
   const kind = await deps.fs.stat(path);
   if (!kind.ok) return kind;
   if (kind.value !== null && kind.value !== 'file') {
     return failure(`${label} is not a file`, `Move it away, then run "${commandText(command)}" again.`);
   }
-  return kind.value === 'file' ? deps.fs.readTextLimited(path, maxFileBytes) : ok(null);
+  return kind.value === 'file' ? deps.fs.readTextLimited(path, maxFileBytes, decode) : ok(null);
 };
 
 /**
@@ -66,7 +67,7 @@ export const stateGitignoreOf = async (
   layout: Layout,
   command: CommandName,
 ): Promise<CliResult<StateGitignoreTexts>> => {
-  const original = await readGitignore(deps, layout.stateGitignoreFile, join(dirs.state, files.gitignore), command);
+  const original = await readGitignore(deps, layout.stateGitignoreFile, join(dirs.state, files.gitignore), command, 'fatal');
   if (!original.ok) return original;
   return ok({ original: original.value, ...withAddedLines(original.value) });
 };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { renderBlock } from '../../src/blocks/managed.js';
+import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { exitCodeFor, failure, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
@@ -11,6 +11,7 @@ import { allOn } from '../../src/guards/effective.js';
 import { guardsFor } from '../../src/guards/registry.js';
 import type { GuardValues } from '../../src/guards/types.js';
 import { blockNames, env, files, guardDenyWords, guardIds, guardValues } from '../../src/names.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { writeLastSeen } from '../../src/workers/last-seen.js';
@@ -76,6 +77,7 @@ const make = async (origin: (typeof origins)[number], config = sampleConfig(), r
   for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
   seedConfig(deps, HOME, config);
   seedBlocks(deps, config);
+  deps.seed(layoutOf(HOME).stateGitignoreFile, STATE_GITIGNORE);
   deps.seedDir(`${HOME}/.factory/.git`);
   deps.seedDir(`${HOME}/web/.git`);
   deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify(ownSettingsEntries));
@@ -247,6 +249,37 @@ for (const origin of origins) {
         expect(paneStarts(tmux)).toEqual([]);
       });
     }
+    it(`start names upgrade when the state ignore rule is absent in the ${origin} folder`, async () => {
+      const { deps, tmux, config } = await make(origin, sampleConfig(), false);
+      const changed = { ...config, core: { ...config.core, guards: { 'approval-merge': 'off' as const } } };
+      seedConfig(deps, HOME, changed);
+      must(await recordValues(deps, changed));
+      const layout = layoutOf(HOME);
+      deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE.replace('merge/\n', ''));
+      const before = fileSnapshot(deps);
+      expectRefusal(await launch(deps, 'start'), 'factory upgrade');
+      expect(fileSnapshot(deps)).toEqual(before);
+      expect(deps.dirs.has(layout.mergeDir)).toBe(false);
+      expect(paneStarts(tmux)).toEqual([]);
+    });
+
+    it(`start renders role text without a base read in the ${origin} folder`, async () => {
+      const { deps, config } = await make(origin, sampleConfig(), false);
+      const effective = { ...allOn, 'approval-merge': 'off' as const };
+      const changed = { ...config, core: { ...config.core, guards: { 'approval-merge': 'off' as const } } };
+      seedConfig(deps, HOME, changed);
+      must(await recordValues(deps, changed));
+      const { mergeBasesDir } = layoutOf(HOME);
+      const role = templates(changed, effective).find(({ name }) => name === blockNames.coordinator);
+      if (role === undefined) throw new Error('role block is absent');
+      const base = `${mergeBasesDir}/${sha256Hex(role.body)}`;
+      deps.seed(base, role.body);
+      const counted = countReadsOf(deps, base);
+      expect(must(await launch(counted.deps, 'start')).failed).toBe(false);
+      expect(deps.files.get(layoutOf(HOME).claudeMd)).toContain(must(renderBlock(role)));
+      expect(counted.count()).toBe(0);
+    });
+
     it(`start dry run refuses a changed prefix before a block read in the ${origin} folder`, async () => {
       const { deps, config } = await make(origin);
       await confirm(deps, config);

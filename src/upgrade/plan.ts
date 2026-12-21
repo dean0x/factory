@@ -34,7 +34,7 @@ import {
   stateGuard,
 } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
-import { locateShareList } from '../state/files.js';
+import { locateShareList, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
 import { rootGitignoreOf, stateGitignoreOf } from '../state/gitignore.js';
 import { guardFolderLabel, guardPlanOf, guardPlanWarnings, type GuardPlan } from '../state/guard.js';
 import type { Layout } from '../state/layout.js';
@@ -297,6 +297,7 @@ export interface StateGitignorePlan {
   readonly text: string | null;
   /** The lines that the run adds to an existing file, in the order of the list. Empty for the other actions. */
   readonly added: readonly string[];
+  readonly original: string | null;
 }
 
 const stateGitignoreActionOf = (original: string | null, text: string): StateGitignoreAction => {
@@ -315,8 +316,13 @@ export const planStateGitignore = async (deps: Deps, layout: Layout): Promise<Cl
   const current = await stateGitignoreOf(deps, layout, commands.upgrade);
   if (!current.ok) return current;
   const { original, text, added } = current.value;
+  const negation = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
+  if (negation !== undefined) {
+    const file = join(dirs.state, files.gitignore);
+    return safetyRefusal(`${file} has the merge folder negation ${JSON.stringify(negation)}`, `Remove that line, then run "${commandText(commands.upgrade)}" again.`);
+  }
   const action = stateGitignoreActionOf(original, text);
-  return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added });
+  return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added, original });
 };
 
 /** What the run does to the queue key of the board file: rename it to the key of the recipe (`rename`), or nothing (`current`). */
