@@ -33,6 +33,7 @@ import {
   setupBlockNames,
   setupFileOf,
   stateGuard,
+  workerFileWarning,
 } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
 import { locateShareList, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
@@ -640,6 +641,7 @@ export const planLines = (
         return {
           level: 'warn',
           text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
+            plan.template.target === 'workerFile' ? workerFileWarning() : undefined,
             `Run "${overwriteCommand(old ?? name)}" to replace it.`].filter((part) => part !== undefined).join(' '),
         };
       case 'skip-merge':

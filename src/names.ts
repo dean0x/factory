@@ -415,6 +415,9 @@ export const reservedRootNames = [
 export const shareListLabel = 'share list';
 export const configValueWarning = 'The value rewrite does not keep comments or key order.';
 
+export const workerFileWarning = (): string =>
+  `No session reads ${inState(dirs.roles, files.worker)}. Put your text in ${setupFileOf(blockNames.setupWorker)}.`;
+
 export const shareListWarning = {
   maxLines: 5,
   maxWidth: 80,

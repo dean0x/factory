@@ -2186,8 +2186,14 @@ describe('upgrade: managed blocks', () => {
     const output = success(await upgrade(deps));
 
     expect(output.warnings).toEqual([
-      'block worker-context was edited, so factory keeps it. Run "factory upgrade --overwrite worker-context" to replace it.',
+      'block worker-context was edited, so factory keeps it. No session reads .factory/roles/worker.md. ' +
+        'Put your text in setup/roles/worker.md. Run "factory upgrade --overwrite worker-context" to replace it.',
     ]);
+    expect(output.failed).toBe(false);
+    expect(output.json).toMatchObject({ changed: false, blocks: expect.arrayContaining([
+      { name: 'worker-context', action: 'skip-edited', from: versionOf('worker-context'), to: versionOf('worker-context'), renamedFrom: null },
+    ]) });
+    expect(JSON.stringify(output.json)).not.toContain('No session reads');
     expect(snapshot(deps)).toEqual(before);
   });
 
@@ -4044,7 +4050,8 @@ describe('upgrade: a node of schema 1', () => {
     const dry = success(await upgrade(deps, currentSpec, { dryRun: true }));
     expect(dry.lines).toContainEqual({
       level: 'warn',
-      text: 'block protocol was edited, so factory keeps it. Run "factory upgrade --overwrite protocol" to replace it.',
+      text: 'block protocol was edited, so factory keeps it. No session reads .factory/roles/worker.md. ' +
+        'Put your text in setup/roles/worker.md. Run "factory upgrade --overwrite protocol" to replace it.',
     });
     success(await upgrade(deps));
     expect(text(deps, WORKER)).toContain('My own rule for the workers.');
@@ -4061,7 +4068,8 @@ describe('upgrade: a node of schema 1', () => {
   });
 
   describe('a protocol block that the first run kept because a person edited it', () => {
-    const keepWarning = 'block protocol was edited, so factory keeps it. Run "factory upgrade --overwrite protocol" to replace it.';
+    const keepWarning = 'block protocol was edited, so factory keeps it. No session reads .factory/roles/worker.md. ' +
+        'Put your text in setup/roles/worker.md. Run "factory upgrade --overwrite protocol" to replace it.';
 
     const keptNode = async (): Promise<Node> => {
       const node = makeOldNode();
