@@ -765,18 +765,60 @@ describe('upgrade: when nothing changes', () => {
 });
 
 describe('upgrade: the root .gitignore', () => {
+  const STATE_DIR = `${HOME}/.factory`;
   const OLD_PART = `${SHARE_LIST_BEGIN}\n/*\n!/.gitignore\n${SHARE_LIST_END}\n`;
   const MINE = '# mine\n!/notes.md\nnode_modules/\n';
   const newer = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
 
-  it('renders the factory part again and keeps every line of the person byte-equal', async () => {
+  it('renders the factory part and keeps the exact old root file in the full backup', async () => {
     const { deps, gitSince } = await makeNode();
-    deps.files.set(GITIGNORE, `# top\n${OLD_PART}${MINE}`);
+    const old = `# top\r\n${OLD_PART}${MINE}# café`;
+    deps.files.set(GITIGNORE, old);
     const output = success(await upgrade(deps));
-    expect(text(deps, GITIGNORE)).toBe(`# top\n${SHARE_LIST_PART}${MINE}`);
+    expect(text(deps, GITIGNORE)).toBe(`# top\r\n${SHARE_LIST_PART}${MINE}# café`);
+    expect(text(deps, `${BACKUP}/.gitignore`)).toBe(old);
+    expect(text(deps, `${BACKUP}/.factory/.gitignore`)).toBe(text(deps, `${STATE_DIR}/.gitignore`));
     expect(output.json).toMatchObject({ changed: true, gitignore: 'render', rootRepo: false, committed: false });
     expect(output.lines.at(-1)?.text).toMatch(/^Changed 1 file\./);
     expect(gitWrites(gitSince())).toEqual([]);
+  });
+
+  it.each(['edit', 'create'] as const)('stops a root-only upgrade before backup when another writer makes an %s', async (change) => {
+    const { deps, gitSince } = await makeNode();
+    const lock = `${STATE_DIR}/locks/${stateLock.name}${stateLock.lock.suffix}`;
+    if (change === 'edit') deps.seed(GITIGNORE, OLD_PART);
+    else deps.files.delete(GITIGNORE);
+    deps.seed(lock, '1\n');
+    const before = snapshot(deps);
+    before.delete(lock);
+    before.set(GITIGNORE, MINE);
+    const sleep = async (ms: number): Promise<void> => {
+      await deps.sleep(ms);
+      deps.seed(GITIGNORE, MINE);
+      deps.files.delete(lock);
+    };
+
+    const result = await upgrade({ ...deps, sleep });
+
+    expect(result).toMatchObject({ ok: false, error: { message: '.gitignore changed during the run. Run "factory upgrade" again' } });
+    expect(deps.sleeps).toEqual([stateLock.lock.waitMs]);
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitWrites(gitSince())).toEqual([]);
+  });
+
+  it('keeps an edit made after the backup and before the write', async () => {
+    const { deps } = await makeNode();
+    deps.seed(GITIGNORE, OLD_PART);
+    const fs = { ...deps.fs, copyTree: async (...args: Parameters<FakeDeps['fs']['copyTree']>) => {
+      const copied = await deps.fs.copyTree(...args);
+      if (args[0] === STATE_DIR) deps.seed(GITIGNORE, MINE);
+      return copied;
+    } };
+
+    expect(await upgrade({ ...deps, fs })).toMatchObject({
+      ok: false, error: { message: expect.stringContaining('.gitignore changed during the run. Run "factory upgrade" again') },
+    });
+    expect(text(deps, GITIGNORE)).toBe(MINE);
   });
 
   it('puts the factory part at the top of a file with no marker lines, and keeps the old lines below it', async () => {

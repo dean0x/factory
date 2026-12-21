@@ -142,6 +142,7 @@ const copyIntoBackup = async (deps: Deps, layout: Layout, target: string): Promi
   const copies: readonly (readonly [string, string, readonly string[]])[] = [
     [layout.configFile, join(target, files.config), []],
     [layout.localConfigFile, join(target, files.localConfig), []],
+    [layout.gitignoreFile, join(target, files.gitignore), []],
     // The file of the old layout, which a move can take to the coordinator folder.
     [join(layout.home, files.claudeMd), join(target, files.claudeMd), []],
     [layout.claudeMd, join(target, dirs.coordinator, files.claudeMd), []],

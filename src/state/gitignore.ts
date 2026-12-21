@@ -48,7 +48,7 @@ export const rootGitignoreOf = async (
   layout: Layout,
   command: CommandName,
 ): Promise<CliResult<GitignoreTexts>> => {
-  const original = await readGitignore(deps, layout.gitignoreFile, files.gitignore, command);
+  const original = await readGitignore(deps, layout.gitignoreFile, files.gitignore, command, 'fatal');
   if (!original.ok) return original;
   const withList = withShareList(original.value);
   if (!withList.ok) {

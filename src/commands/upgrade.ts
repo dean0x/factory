@@ -60,6 +60,7 @@ import {
   treeReasons,
 } from '../names.js';
 import { requireNoLostIds } from '../state/board-commit.js';
+import { readGitignore } from '../state/gitignore.js';
 import { guardFolderLabel, installGuard } from '../state/guard.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
@@ -619,8 +620,9 @@ const upgradeAt = async (
     ...changes.map((change) => fileOfTarget(layout, change.template.target)),
   ]);
 
-  // Block and base writes need the lock even when the state commit has no paths.
-  const needsLock = touched.length > 0 || preview.value.length > 0;
+  const rootIgnore = root.value.gitignore;
+  // Block, base and root ignore writes need the lock even when the state commit has no paths.
+  const needsLock = touched.length > 0 || preview.value.length > 0 || rootIgnore.text !== null;
   const applyChanges = async (): Promise<CliResult<Applied>> => {
     // The ready check of the state repo includes the check of its git config. A run that does not use that check makes the one of the guard.
     const ready = touchesState
@@ -631,6 +633,12 @@ const upgradeAt = async (
     // The paths are checked once more before the first write, because a path can change while the command plans.
     const stillPlain = await requireNoRootLinks(deps, layout);
     if (!stillPlain.ok) return stillPlain;
+    if (rootIgnore.text !== null) {
+      const label = relative(home, rootIgnore.filePath);
+      const current = await readGitignore(deps, rootIgnore.filePath, label, commands.upgrade, 'fatal');
+      if (!current.ok) return current;
+      if (current.value !== rootIgnore.original) return failure(`${label} changed during the run. Run "${commandText(commands.upgrade)}" again`);
+    }
     // The board is read again here, inside the lock. A refusal of the board comes before the backup, so it changes no file.
     const boardText = await lockedBoardText(deps, layout, boardKey.value);
     if (!boardText.ok) return boardText;
@@ -732,7 +740,7 @@ const upgradeAt = async (
       ...replacements.map((replace) => ({ path: replace.filePath, text: replace.text })),
       ...(stateText.value === null ? [] : [{ path: layout.nodeJson, text: stateText.value }]),
       ...(boardText.value === null ? [] : [{ path: boardKey.value.filePath, text: boardText.value }]),
-      ...(root.value.gitignore.text === null ? [] : [{ path: root.value.gitignore.filePath, text: root.value.gitignore.text }]),
+      ...(rootIgnore.text === null ? [] : [{ path: rootIgnore.filePath, text: rootIgnore.text, expected: rootIgnore.original }]),
       // The local file comes before the shared file, which is the last to change. A run that stops between the two leaves
       // the old shared file with all its keys.
       ...(localText.value === null

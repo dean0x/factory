@@ -252,6 +252,7 @@ export type GitignoreAction = 'create' | 'add' | 'render' | 'current';
 export interface GitignorePlan {
   readonly action: GitignoreAction;
   readonly filePath: string;
+  readonly original: string | null;
   /** The text to write. It is null when the file holds the current share list. */
   readonly text: string | null;
 }
@@ -282,7 +283,7 @@ export const planRoot = async (deps: Deps, layout: Layout): Promise<CliResult<Ro
   const entry = await deps.fs.lstat(join(layout.home, GIT_ENTRY));
   if (!entry.ok) return entry;
   return ok({
-    gitignore: { action, filePath: layout.gitignoreFile, text: action === 'current' ? null : text },
+    gitignore: { action, filePath: layout.gitignoreFile, original, text: action === 'current' ? null : text },
     repo: entry.value === null,
   });
 };
