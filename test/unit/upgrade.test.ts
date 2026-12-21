@@ -570,7 +570,15 @@ describe('upgrade: effective guard values', () => {
         return finished.ok ? ok(finished.value.replace('schema: 1', 'schema: 2')) : finished;
       },
     } };
+    const dry = success(await upgrade(deps, spec, { dryRun: true }));
+    const valueWarning = 'factory.local.yaml: The value rewrite does not keep comments or key order.';
+    expect(dry.warnings.filter((line) => line.includes('key order'))).toEqual([valueWarning]);
+    expect(deps.files.has(`${BACKUP}/factory.local.yaml`)).toBe(false);
     const output = success(await upgrade(deps, spec));
+    expect(output.warnings.filter((line) => line.includes('key order'))).toEqual([
+      `${valueWarning} The backup is in .factory/backups/2030-01-02T03-04-05-678Z.`,
+    ]);
+    expect(deps.files.has(`${BACKUP}/factory.local.yaml`)).toBe(true);
     expect(lineTexts(output).filter((line) => line.includes('Removed retired guard ids:'))).toEqual([
       'Removed retired guard ids: retired-fixture-guard.',
     ]);
@@ -594,6 +602,7 @@ describe('upgrade: effective guard values', () => {
       deps.seed(path, `${before}${line}\n`);
       const output = success(await upgrade(deps));
       expect(lineTexts(output).filter((entry) => entry === notice)).toHaveLength(1);
+      expect(output.warnings).not.toContainEqual(expect.stringContaining('key order'));
       expect(notice).toBe(path === LOCAL
         ? `factory.local.yaml: remove guards.${id}, because a fixed guard has no setting.`
         : `factory.yaml: remove shared_guards.${id}, because a fixed guard has no setting.`);
@@ -3223,6 +3232,8 @@ describe('upgrade: a node of schema 1', () => {
   const ROLES = `${HOME}/.factory/roles`;
   const ORDERS_KEEP = `${HOME}/.factory/orders/.gitkeep`;
   const BACKUPS_DIR = `${HOME}/.factory/backups/`;
+  const migrationWarning = 'factory.yaml: The value rewrite does not keep comments or key order.';
+  const savedMigrationWarning = `${migrationWarning} The backup is in .factory/backups/2030-01-02T03-04-05-678Z.`;
   /** A root of schema 1 has no setup folder, so it holds the core blocks only. */
   const coreBlocks = layer1Blocks.filter((template) => !setupBlockNames.includes(template.name));
   const workerBody = layer1Blocks.find((template) => template.name === 'worker')?.body ?? '';
@@ -3290,6 +3301,17 @@ describe('upgrade: a node of schema 1', () => {
       ],
     });
     expect(snapshot(deps)).toEqual(before);
+  });
+
+  it.each([false, true])('warns for a shared value rewrite but not a new local file (dry run: %s)', async (dryRun) => {
+    const { deps } = makeOldNode();
+    deps.seed(CONFIG, OWNER_CONFIG);
+    const output = success(await upgrade(deps, currentSpec, { dryRun }));
+    expect(output.warnings.filter((line) => line.includes('key order'))).toEqual([
+      dryRun ? migrationWarning : savedMigrationWarning,
+    ]);
+    expect(deps.files.has(`${BACKUP}/factory.yaml`)).toBe(!dryRun);
+    expect(deps.files.has(`${BACKUP}/factory.local.yaml`)).toBe(false);
   });
 
   it('moves the files, migrates the config and the state, renames the block, and commits once', async () => {
@@ -3373,7 +3395,9 @@ describe('upgrade: a node of schema 1', () => {
       const output = success(await upgrade(deps));
       expect(text(deps, GITIGNORE)).toBe(SHARE_LIST_PART);
       expect(output.json).toMatchObject({ gitignore: 'create', rootRepo: true });
-      expect(output.warnings).toEqual([]);
+      expect(output.warnings).toEqual([
+        'factory.yaml: The value rewrite does not keep comments or key order. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.',
+      ]);
       expect(output.lines.map((line) => line.text)).toContain(
         'Made the factory folder a git repo. Its first commit holds .gitignore, factory.yaml.',
       );
@@ -3528,7 +3552,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(text(deps, OLD.roadmaps)).toBe(fileTemplates.roadmapsReadme);
       expect(oldWordsIn(text(deps, OLD.roadmaps))).toEqual([]);
       expect(output.json).toMatchObject({ replaces: [{ path: '.factory/roadmaps/README.md', action: 'replace' }] });
-      expect(output.warnings).toEqual([]);
+      expect(output.warnings).toEqual([savedMigrationWarning]);
       expect(gitWrites(gitSince()).find((command) => command.startsWith('add -A'))).toContain('roadmaps/README.md');
       expect(text(deps, `${BACKUP}/.factory/roadmaps/README.md`)).toBe(OLD_ROADMAPS_README);
     });
@@ -3542,7 +3566,7 @@ describe('upgrade: a node of schema 1', () => {
       const note = output.lines.find((line) => line.text.includes('roadmaps/README.md was edited'));
       expect(note?.level).toBe('warn');
       expect(note?.text).toContain('factory help words');
-      expect(output.warnings).toEqual([note?.text]);
+      expect(output.warnings).toEqual([note?.text, savedMigrationWarning]);
       expect(output.lines.at(-1)?.text).toBe('Changed 10 files. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
       expect(gitWrites(gitSince()).find((command) => command.startsWith('add -A'))).toBe(
         'add -A -- .gitignore roles/worker.md node.json orders',
@@ -3572,7 +3596,7 @@ describe('upgrade: a node of schema 1', () => {
       const output = success(await upgrade(deps));
       expect(deps.files.has(OLD.roadmaps)).toBe(false);
       expect(output.json).toMatchObject({ replaces: [] });
-      expect(output.warnings).toEqual([]);
+      expect(output.warnings).toEqual([savedMigrationWarning]);
     });
 
     it('refuses before any change when git reports a change in the file that the upgrade replaces', async () => {
@@ -3628,7 +3652,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(deps.files.has(INDEX)).toBe(false);
       const output = success(await upgrade(deps));
       expect(indexed(deps)).toEqual([{ home: HOME, id: 'demo', projects: [], origin: 'own' }]);
-      expect(output.warnings).toEqual([]);
+      expect(output.warnings).toEqual([savedMigrationWarning]);
     });
 
     describe('the origin of the root', () => {
@@ -3697,10 +3721,11 @@ describe('upgrade: a node of schema 1', () => {
       const failing = withFailingWrites(deps, (path) => path === INDEX);
       const output = success(await upgrade(failing));
       expect(output.json).toMatchObject({ changed: true, committed: true });
-      expect(output.warnings).toHaveLength(1);
-      expect(output.warnings[0]).toContain(`The factory list ${INDEX} was not updated`);
-      expect(output.warnings[0]).toContain('disk full');
-      expect(output.lines.some((line) => line.level === 'warn' && line.text === output.warnings[0])).toBe(true);
+      const warnings = output.warnings.filter((line) => line !== savedMigrationWarning);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`The factory list ${INDEX} was not updated`);
+      expect(warnings[0]).toContain('disk full');
+      expect(output.lines.some((line) => line.level === 'warn' && line.text === warnings[0])).toBe(true);
     });
 
     it('counts the index as saved when only its lock file stays: a warning that names the lock file, and no advice to run init', async () => {
@@ -3939,7 +3964,7 @@ describe('upgrade: a node of schema 1', () => {
 
   describe('the placement of the home', () => {
     const homeWarnings = async (deps: FakeDeps, dryRun: boolean): Promise<readonly string[]> =>
-      success(await upgrade(deps, currentSpec, { dryRun })).warnings;
+      success(await upgrade(deps, currentSpec, { dryRun })).warnings.filter((line) => !line.startsWith(migrationWarning));
 
     it('gives no warning when the home follows the rules', async () => {
       const { deps } = makeOldNode();
@@ -4118,6 +4143,7 @@ describe('upgrade: a node of schema 1', () => {
     expect(output.warnings).toEqual([
       'block worker is missing. Run "factory upgrade --overwrite worker" to add it.',
       'block worker-context is missing. Run "factory upgrade --overwrite worker-context" to add it.',
+      savedMigrationWarning,
     ]);
     expect(output.json).toMatchObject({
       moves: [

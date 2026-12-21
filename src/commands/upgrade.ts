@@ -41,6 +41,7 @@ import {
   blockNames,
   commands,
   commandText,
+  configValueWarning,
   dirs,
   flags,
   flagText,
@@ -500,6 +501,14 @@ const upgradeAt = async (
   if (!configText.ok) return configText;
   const localText = localFileText(config.value, local.value, upgrade);
   if (!localText.ok) return localText;
+  const valueFiles = [
+    ...(configText.value?.path === 'value' ? [upgrade.config.spec.file] : []),
+    ...(localText.value?.path === 'value' && local.value.kind === 'migrate' ? [upgrade.local.spec.file] : []),
+  ];
+  const valueLines = (backupPath?: string): OutLine[] => valueFiles.map((file) => ({
+    level: 'warn',
+    text: `${file}: ${configValueWarning}${backupPath === undefined ? '' : ` The backup is in ${backupPath}.`}`,
+  }));
   let localNotices: readonly string[] = [];
   if (localText.value !== null && upgrade.local.notices !== undefined) {
     const raw = local.value.kind === 'create'
@@ -586,7 +595,7 @@ const upgradeAt = async (
 
   if (!changed) return done(tree ? [] : [{ level: 'text', text: 'Nothing to upgrade.' }], null, false);
   if (options.dryRun) {
-    const dryLines = [...hookPlanLines(hooks.value, { yes: options.yes, tree }), { level: 'text' as const, text: 'Dry run: no file was changed.' }];
+    const dryLines = [...valueLines(), ...hookPlanLines(hooks.value, { yes: options.yes, tree }), { level: 'text' as const, text: 'Dry run: no file was changed.' }];
     return done(dryLines, null, false, [], hooks.value.map((change) => change.file));
   }
 
@@ -746,8 +755,8 @@ const upgradeAt = async (
       // the old shared file with all its keys.
       ...(localText.value === null
         ? []
-        : [{ path: layout.localConfigFile, text: localText.value, mode: localFileModes.private }]),
-      ...(configText.value === null ? [] : [{ path: layout.configFile, text: configText.value }]),
+        : [{ path: layout.localConfigFile, text: localText.value.text, mode: localFileModes.private }]),
+      ...(configText.value === null ? [] : [{ path: layout.configFile, text: configText.value.text }]),
     ];
     const wrote = await writeAll(deps, home, newFiles, written, commands.upgrade);
     if (!wrote.ok) return abort(wrote.error.message);
@@ -801,15 +810,16 @@ const upgradeAt = async (
       const stays = guardStays(guardLines);
       const facts: OutLine[] = [{ level: 'ok', text: stateFact }];
       if (stays !== '') facts.push({ level: 'ok', text: stays.trim() });
-      facts.push(...keptLines, ...pruneLines, ...indexed);
+      facts.push(...valueLines(backupPath), ...keptLines, ...pruneLines, ...indexed);
       return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
     }
     // Keep the error kind and include only the facts of this upgrade after its message.
-    const facts = [stateFact, ...[...guardLines, ...keptLines, ...pruneLines].map((line) => line.text)];
+    const facts = [stateFact, ...[...valueLines(backupPath), ...guardLines, ...keptLines, ...pruneLines].map((line) => line.text)];
     return err({ ...hookApplied.error, message: `${hookApplied.error.message} ${facts.join(' ')}` });
   }
   return done(
     [
+      ...valueLines(backupPath),
       ...guardLines,
       ...keptLines,
       ...(rootMade === null ? [] : [rootRepoLine(rootMade)]),

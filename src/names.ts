@@ -413,6 +413,8 @@ export const reservedRootNames = [
 
 /** The label of the two marker lines around the part of the root `.gitignore` that the tool writes. */
 export const shareListLabel = 'share list';
+export const configValueWarning = 'The value rewrite does not keep comments or key order.';
+
 export const shareListWarning = {
   maxLines: 5,
   maxWidth: 80,

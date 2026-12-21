@@ -457,16 +457,22 @@ const editedText = (text: string, steps: readonly TextMigration[], file: Upgrade
 };
 
 /**
- * The new text of the config file. When every step can work on the text, the steps edit the text of the owner, so that
- * the comments and the order of the keys stay. Else the steps migrate the value and the file is written from it.
- * Either way, the new text is checked before the caller writes it.
+ * The new config text and the path that produced it. The text path keeps comments and key order.
  */
+interface ConfigFileText {
+  readonly text: string;
+  readonly path: 'text' | 'value';
+}
+
+const taggedText = (result: CliResult<string>, path: ConfigFileText['path']): CliResult<ConfigFileText> =>
+  result.ok ? ok({ text: result.value, path }) : result;
+
 export const configFileText = async (
   deps: Deps,
   path: string,
   config: FilePlan,
   upgrade: UpgradeSpec,
-): Promise<CliResult<string | null>> => {
+): Promise<CliResult<ConfigFileText | null>> => {
   if (config.kind === 'current') return ok(null);
   const file = upgrade.config;
   const label = file.spec.file;
@@ -476,13 +482,13 @@ export const configFileText = async (
     const migrated = runMigrations(config.raw, config.steps);
     if (!migrated.ok) return failure(`${label}: ${migrated.error.message}`);
     const text = file.finish(migrated.value);
-    return text.ok ? ok(text.value) : failure(`${label}: ${text.error.message}`);
+    return text.ok ? ok({ text: text.value, path: 'value' }) : failure(`${label}: ${text.error.message}`);
   }
 
   const original = await readIfFile(deps, path);
   if (!original.ok) return original;
   if (original.value === null) return failure(`${label} not found`);
-  return editedText(original.value, textSteps, file);
+  return taggedText(editedText(original.value, textSteps, file), 'text');
 };
 
 /**
@@ -491,7 +497,7 @@ export const configFileText = async (
  * When every step can work on the text and the finisher has a text step, the steps edit the text that the plan read after
  * the checks of the private file, so that a comment of the owner stays. Else the file is written from its migrated value.
  */
-export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: UpgradeSpec): CliResult<string | null> => {
+export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: UpgradeSpec): CliResult<ConfigFileText | null> => {
   const file = upgrade.local;
   const label = file.spec.file;
   switch (local.kind) {
@@ -502,17 +508,17 @@ export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: Upgra
       const migrated = runMigrations(config.raw, config.steps);
       if (!migrated.ok) return failure(`${upgrade.config.spec.file}: ${migrated.error.message}`);
       const text = file.finish(upgrade.localPartOf(migrated.value));
-      return text.ok ? ok(text.value) : failure(`${label}: ${text.error.message}`);
+      return text.ok ? ok({ text: text.value, path: 'value' }) : failure(`${label}: ${text.error.message}`);
     }
     case 'migrate': {
       const textSteps = local.steps.filter(isTextMigration);
       if (file.finishText !== undefined && local.text !== null && textSteps.length === local.steps.length) {
-        return editedText(local.text, textSteps, file);
+        return taggedText(editedText(local.text, textSteps, file), 'text');
       }
       const migrated = runMigrations(local.raw, local.steps);
       if (!migrated.ok) return failure(`${label}: ${migrated.error.message}`);
       const text = file.finish(migrated.value);
-      return text.ok ? ok(text.value) : failure(`${label}: ${text.error.message}`);
+      return text.ok ? ok({ text: text.value, path: 'value' }) : failure(`${label}: ${text.error.message}`);
     }
     default: {
       const unreachable: never = local;
