@@ -1,6 +1,6 @@
 import { join } from 'node:path';
-import { sha256Hex, type BlockSpec } from '../blocks/managed.js';
-import { safetyRefusal, type CliResult } from '../cli/errors.js';
+import { parseBlocks, sha256Hex, type BlockSpec } from '../blocks/managed.js';
+import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { accessFaultOf } from '../core/access.js';
 import type { Deps, PathInfo } from '../core/deps.js';
 import { preparePrivateFolder } from '../core/private-file.js';
@@ -43,29 +43,63 @@ const checkedFolder = async (deps: Deps, folder: string): Promise<CliResult<Path
 
 const storeFolders = (layout: Layout): readonly string[] => [layout.mergeDir, layout.mergeBasesDir];
 
-/** A full backup must not read a store folder that the base reader would refuse. */
-export const checkBaseFolders = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
+/** Check both folders before a read, a full backup or a prune. The value is false if the base folder is absent. */
+export const checkBaseFolders = async (deps: Deps, layout: Layout): Promise<CliResult<boolean>> => {
   for (const folder of storeFolders(layout)) {
     const checked = await checkedFolder(deps, folder);
     if (!checked.ok) return checked;
-    if (checked.value === null) break;
+    if (checked.value === null) return ok(false);
   }
-  return ok(undefined);
+  return ok(true);
 };
+
+const isBaseName = (name: string): boolean => name.length === 64 && /^[0-9a-f]{64}$/.test(name);
 
 const openBase = (deps: Deps, path: string) =>
   deps.fs.openChecked(path, { uid: deps.uid, maxBytes: mergeLimits.maxBytes, decode: 'fatal' });
 
 /** A missing, unreadable or mismatched base is not a merge input. */
 export const readBase = async (deps: Deps, layout: Layout, hash: string): Promise<string | null> => {
-  if (!/^[0-9a-f]{64}$/.test(hash) || hash.length !== 64) return null;
-  for (const folder of storeFolders(layout)) {
-    const checked = await checkedFolder(deps, folder);
-    if (!checked.ok || checked.value === null) return null;
-  }
+  if (!isBaseName(hash)) return null;
+  const folders = await checkBaseFolders(deps, layout);
+  if (!folders.ok || !folders.value) return null;
   const read = await openBase(deps, join(layout.mergeBasesDir, hash));
   if (!read.ok || read.value.state !== 'opened' || read.value.text === null) return null;
   return sha256Hex(read.value.text) === hash ? read.value.text : null;
+};
+
+/** Re-read the files after the write and commit, under the state lock. If a read fails, keep every base. */
+export const pruneBases = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
+  const folders = await checkBaseFolders(deps, layout);
+  if (!folders.ok) return folders;
+  if (!folders.value) return ok(undefined);
+  const names = await deps.fs.listLimited(layout.mergeBasesDir, mergeLimits.maxPruneEntries + 1);
+  if (!names.ok) return names;
+  if (names.value.length > mergeLimits.maxPruneEntries) {
+    return failure(`the base folder exceeds the prune limit of ${mergeLimits.maxPruneEntries} entries`);
+  }
+
+  const current = new Set<string>();
+  for (const path of [layout.claudeMd, layout.workerMd]) {
+    const read = await deps.fs.openChecked(path, { uid: null, maxBytes: maxFileBytes, access: 'content', decode: 'fatal' });
+    if (!read.ok) return read;
+    if (read.value.state === 'absent') continue;
+    if (read.value.state !== 'opened' || read.value.text === null) return failure(`cannot read ${path} as plain text`);
+    const parsed = parseBlocks(read.value.text);
+    if (!parsed.ok) return failure(`cannot read the block markers in ${path}`);
+    for (const { sha } of parsed.value) current.add(sha);
+  }
+
+  for (const name of names.value) {
+    if (!isBaseName(name) || current.has(name)) continue;
+    const path = join(layout.mergeBasesDir, name);
+    const kind = await deps.fs.lstat(path);
+    if (!kind.ok) return kind;
+    if (kind.value !== 'file') continue;
+    const removed = await deps.fs.removeFile(path);
+    if (!removed.ok) return removed;
+  }
+  return ok(undefined);
 };
 
 /** Prepare writes of rendered bodies under the state lock. The caller writes them before the blocks and rolls them back on failure. */

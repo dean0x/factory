@@ -24,12 +24,12 @@ import {
   type RepoPaths,
 } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
-import type { RecipeRegistry } from '../recipes/index.js';
+import type { ApprovalModes, RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { recordExactRoot } from '../core/guard-records.js';
 import { guardReadOf, guardSourceFor, type GuardRead } from '../core/guard-source.js';
-import { requireConfirmedPrefix } from './launch-checks.js';
+import { conflictingRoleGuard, requireConfirmedPrefix } from './launch-checks.js';
 import { isRecord } from '../migrate/inspect.js';
 import { allGuardsOn, allOn } from '../guards/effective.js';
 import { err, ok } from '../core/result.js';
@@ -85,7 +85,8 @@ import {
   type NewFile,
   type Written,
 } from '../upgrade/apply.js';
-import { baseFilesFor, checkBaseFolders } from '../upgrade/merge-store.js';
+import { planMerge, planMerges, type CheckMergedRole } from '../upgrade/merge-plan.js';
+import { baseFilesFor, checkBaseFolders, pruneBases } from '../upgrade/merge-store.js';
 import {
   isChange,
   migratedFile,
@@ -214,6 +215,7 @@ interface Applied {
   readonly rootMade: MadeRootRepo | null;
   /** The line for the delete guard that the run wrote, or none. */
   readonly guardLines: readonly OutLine[];
+  readonly pruneLines: readonly OutLine[];
 }
 
 /**
@@ -404,13 +406,19 @@ const upgradeAt = async (
   const guardReadFor = async (parsed: FactoryConfig): Promise<GuardRead> =>
     (guardRead.value ??= await upgradeGuardRead(base, home, parsed, options.dryRun)).read;
   const prefix: { result: CliResult<void> | null } = { result: null };
+  const role: { modes?: ApprovalModes; check?: CheckMergedRole } = {};
   const blockSet = await planBlockSet(
     config.value, local.value, upgrade, setupPlan.value.texts,
-    async (parsed) => effectiveModes((await guardReadFor(parsed)).deps, home, parsed),
+    async (parsed) => {
+      const modes = await effectiveModes((await guardReadFor(parsed)).deps, home, parsed);
+      role.modes = modes;
+      return modes;
+    },
     async (parsed) => {
       allOnPackage = workerFileTemplatesFor(parsed, null, allOn);
       const guards = (await guardReadFor(parsed)).state;
       prefix.result = requireConfirmedPrefix(parsed, guards);
+      role.check = (name, body) => conflictingRoleGuard(parsed, role.modes ?? parsed.core.approval, guards, name, body);
       return guards.values;
     },
   );
@@ -442,14 +450,16 @@ const upgradeAt = async (
   const migratedState = migratedFile(state.value, upgrade.state);
   const recorded = migratedState.ok ? recordedBlockNames(migratedState.value, renames) : null;
   const guards = guardRead.value?.read.state.values ?? allOn;
-  const blocks = settleSetupBlocks(
+  const blockPlans = settleSetupBlocks(
     (await inspectBlocks(deps, home, blockSet.value.templates, pending)).map((status) =>
       planBlock(status, named(status), isBlockRecorded(recorded, status.template.name), guards),
     ),
   );
 
-  const refused = refusalOf(blocks);
+  const refused = refusalOf(blockPlans);
   if (!refused.ok) return refused;
+  const checkRole = role.check ?? null;
+  const blocks = await planMerges(deps, layout, blockPlans, checkRole, tree);
 
   // The board is read with no lock. A board with both keys, or one that can not be read, stops the run before any file changes.
   const boardKey = await planBoardQueueKey(deps, layout, blockSet.value.queueKey);
@@ -609,8 +619,8 @@ const upgradeAt = async (
     ...changes.map((change) => fileOfTarget(layout, change.template.target)),
   ]);
 
-  // The steps from the ready check of the state repo to its commit. A run that can change a file of the state repo makes them
-  // inside the state lock, so no other writer takes its change or loses its own.
+  // Block and base writes need the lock even when the state commit has no paths.
+  const needsLock = touched.length > 0 || preview.value.length > 0;
   const applyChanges = async (): Promise<CliResult<Applied>> => {
     // The ready check of the state repo includes the check of its git config. A run that does not use that check makes the one of the guard.
     const ready = touchesState
@@ -633,7 +643,12 @@ const upgradeAt = async (
       }
     }
     // Read move sources before the backup. Compare the same text at the destination before each write.
-    const blockTexts = await blockFileTexts(deps, home, changes, files.moves);
+    const blockTexts = await blockFileTexts(deps, home, changes, files.moves, commands.upgrade, async (plan, block) => {
+      const { status } = plan;
+      if (status.kind !== 'edited') return undefined;
+      const locked = await planMerge(deps, layout, { ...plan, action: 'skip-edited', status: { ...status, block } }, checkRole);
+      return locked.action === 'merge' ? locked.merged : undefined;
+    });
     if (!blockTexts.ok) return blockTexts;
     const folders = await checkBaseFolders(deps, layout);
     if (!folders.ok) return folders;
@@ -747,6 +762,7 @@ const upgradeAt = async (
       const committed = await commitPaths(deps, layout.stateDir, paths, COMMIT_MESSAGE);
       if (!committed.ok) return abort(committed.error.message);
     }
+    const pruned = needsLock ? await pruneBases(deps, layout) : ok(undefined);
     return ok({
       backupDir: backupDir.value,
       backupPath,
@@ -755,13 +771,12 @@ const upgradeAt = async (
       stateChanged,
       rootMade,
       guardLines,
+      pruneLines: pruned.ok ? [] : [{ level: 'warn', text: `Old merge bases could not be removed: ${printable(pruned.error.message)}.` }],
     });
   };
-  const applied = touched.length > 0 || changes.length > 0
-    ? await withStateLock(deps, layout, applyChanges)
-    : await applyChanges();
+  const applied = needsLock ? await withStateLock(deps, layout, applyChanges) : await applyChanges();
   if (!applied.ok) return applied;
-  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, guardLines } = applied.value;
+  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, guardLines, pruneLines } = applied.value;
 
   const pruned = [...(await pruneBackups(deps, home, backupDir)), ...(await pruneBlockBackups(deps, home))];
   const indexed = await indexUpgraded(deps, home, origin, registry, tree);
@@ -777,11 +792,11 @@ const upgradeAt = async (
       const stays = guardStays(guardLines);
       const facts: OutLine[] = [{ level: 'ok', text: stateFact }];
       if (stays !== '') facts.push({ level: 'ok', text: stays.trim() });
-      facts.push(...keptLines, ...indexed);
+      facts.push(...keptLines, ...pruneLines, ...indexed);
       return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
     }
     // Keep the error kind and include only the facts of this upgrade after its message.
-    const facts = [stateFact, ...guardLines.map((line) => line.text), ...keptLines.map((line) => line.text)];
+    const facts = [stateFact, ...[...guardLines, ...keptLines, ...pruneLines].map((line) => line.text)];
     return err({ ...hookApplied.error, message: `${hookApplied.error.message} ${facts.join(' ')}` });
   }
   return done(
@@ -793,6 +808,7 @@ const upgradeAt = async (
       ...(pruned.length === 0
         ? []
         : [{ level: 'warn' as const, text: `Old ${dirs.backups} could not be removed: ${pruned.join('; ')}.` }]),
+      ...pruneLines,
       ...indexed,
       ...hookApplied.value.lines,
     ],

@@ -631,7 +631,8 @@ export const planLines = (
       case 'skip-edited':
         return {
           level: 'warn',
-          text: `block ${old ?? name} was edited, so ${program} keeps it. Run "${overwriteCommand(old ?? name)}" to replace it.`,
+          text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
+            `Run "${overwriteCommand(old ?? name)}" to replace it.`].filter((part) => part !== undefined).join(' '),
         };
       case 'skip-merge':
         return {

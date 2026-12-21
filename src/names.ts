@@ -2526,6 +2526,7 @@ export const mergeLimits = {
   maxLines: 2_048,
   maxLineBytes: 4_096,
   maxEdits: 256,
+  maxPruneEntries: 256,
 } as const;
 
 /** The unit of the size that a refusal of a role text that is too large names. */

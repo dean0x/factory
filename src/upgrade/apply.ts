@@ -60,12 +60,21 @@ const changedDuringRun = (path: string, command: CommandName): CliResult<never> 
   failure(`${path} changed during the run. Run "${commandText(command)}" again`);
 
 /** The new text of a file that holds managed blocks. A block that the run adds goes before the setup block of the file. */
-const editBlockFile = (text: string, changes: readonly BlockPlan[], path: string, command: CommandName): CliResult<string> => {
+const editBlockFile = async (
+  text: string, changes: readonly BlockPlan[], path: string, command: CommandName, remerge?: Remerge,
+): Promise<CliResult<string>> => {
   const parsed = parseBlocks(text);
   if (!parsed.ok || changes.some((plan) => !matchesPlan(parsed.value, plan))) return changedDuringRun(path, command);
   const rendered = new Map<string, string>();
   for (const change of changes) {
-    const { template, merged } = change;
+    const { template } = change;
+    let merged = change.merged;
+    if (change.action === 'merge' && remerge !== undefined) {
+      const block = parsed.value.find(({ name }) => name === (renamedFromOf(change.status) ?? template.name));
+      if (block === undefined) return changedDuringRun(path, command);
+      merged = await remerge(change, block);
+      if (merged === undefined || merged !== change.merged) return changedDuringRun(path, command);
+    }
     const block = merged === undefined ? renderBlock(template) : renderBlock({ ...template, body: merged }, sha256Hex(template.body));
     if (!block.ok) return block;
     rendered.set(change.template.name, block.value);
@@ -211,7 +220,7 @@ export const backupBlocks = async (
   const stamp = timestampOf(deps);
   const saved: BlockBackup[] = [];
   for (const plan of plans) {
-    if (plan.action !== 'replace' || plan.status.kind !== 'edited') continue;
+    if ((plan.action !== 'replace' && plan.action !== 'merge') || plan.status.kind !== 'edited') continue;
     const block = renamedFromOf(plan.status) ?? plan.template.name;
     const path = join(backupsDir, `${stamp}-block-${block}.md`);
     const folder = await deps.fs.mkdir(backupsDir);
@@ -385,12 +394,15 @@ export const makeRootRepo = async (deps: Deps, home: string): Promise<CliResult<
     : failure(`${made.error.message}. ${removed.error.message}`, `Remove ${GIT_ENTRY} in ${home}, then run "${commandText(commands.upgrade)}" again.`);
 };
 
+type Remerge = (plan: BlockPlan, block: ParsedBlock) => Promise<string | undefined>;
+
 export const blockFileTexts = async (
   deps: Deps,
   home: string,
   changes: readonly BlockPlan[],
   moves: readonly MovePlan[] = [],
   command: CommandName = commands.upgrade,
+  remerge?: Remerge,
 ): Promise<CliResult<readonly NewFile[]>> => {
   const layout = layoutOf(home);
   const paths = [...new Set(changes.map((change) => fileOfTarget(layout, change.template.target)))];
@@ -400,11 +412,12 @@ export const blockFileTexts = async (
     const text = await readIfFile(deps, source);
     if (!text.ok) return text;
     const label = relative(home, path);
-    const edited = editBlockFile(
+    const edited = await editBlockFile(
       text.value ?? '',
       changes.filter((change) => fileOfTarget(layout, change.template.target) === path),
       label,
       command,
+      remerge,
     );
     if (!edited.ok) return edited;
     const size = checkBlockFileSize(label, edited.value);
