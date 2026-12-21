@@ -38,6 +38,7 @@ import { requireNoRootLinks } from '../core/root-paths.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
   actionTreeStates,
+  blockMergeActions,
   blockNames,
   commands,
   commandText,
@@ -678,7 +679,7 @@ const upgradeAt = async (
       const { status } = plan;
       if (status.kind !== 'edited') return undefined;
       const locked = await planMerge(deps, layout, { ...plan, action: 'skip-edited', status: { ...status, block } }, checkRole);
-      return locked.action === 'merge' ? locked.merged : undefined;
+      return locked.action === blockMergeActions.merge ? locked.merged : undefined;
     });
     if (!blockTexts.ok) return blockTexts;
     const folders = await checkBaseFolders(deps, layout);

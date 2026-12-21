@@ -2531,6 +2531,13 @@ export const mergeBlockNames: readonly string[] = [
   blockNames.context,
 ];
 
+/** The upgrade actions for an edited block that can take part in a merge. */
+export const blockMergeActions = {
+  ownerText: 'owner-text',
+  merge: 'merge',
+  skipMerge: 'skip-merge',
+} as const;
+
 export const mergeLimits = {
   maxBytes: maxSetupTextBytes,
   maxLines: 2_048,

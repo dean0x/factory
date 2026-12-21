@@ -1,5 +1,5 @@
 import { err, ok, type Result } from '../core/result.js';
-import { mergeLimits } from '../names.js';
+import { mergeLimits, roles } from '../names.js';
 
 export interface DiffLine {
   readonly kind: 'equal' | 'remove' | 'insert';
@@ -113,7 +113,7 @@ export const diffText = (before: string, after: string): Result<readonly DiffLin
   return diff === null ? err(overWork(left.value, right.value)) : ok(diff);
 };
 
-type Side = 'owner' | 'incoming';
+type Side = typeof roles.owner | 'incoming';
 interface Change {
   readonly side: Side;
   readonly start: number;
@@ -206,7 +206,7 @@ export const mergeText = (base: string, owner: string, incoming: string): Result
   if (ownerDiff === null) return err(overWork(ownerLines.value, incomingLines.value));
   const incomingDiff = myers(baseLines.value, incomingLines.value);
   if (incomingDiff === null) return err(overWork(ownerLines.value, incomingLines.value));
-  const edits = [...changesOf(ownerDiff, 'owner'), ...changesOf(incomingDiff, 'incoming')];
+  const edits = [...changesOf(ownerDiff, roles.owner), ...changesOf(incomingDiff, 'incoming')];
   edits.sort((a, b) => a.start - b.start || a.end - b.end);
   return ok(combine(baseLines.value, edits));
 };

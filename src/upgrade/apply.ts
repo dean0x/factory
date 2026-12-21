@@ -9,6 +9,7 @@ import { ok } from '../core/result.js';
 import { inspectParsed, isRecord, requireValid } from '../migrate/inspect.js';
 import { isTextMigration, runMigrations, runTextMigrations, type TextMigration } from '../migrate/runner.js';
 import {
+  blockMergeActions,
   commands,
   commandText,
   dirs,
@@ -69,7 +70,7 @@ const editBlockFile = async (
   for (const change of changes) {
     const { template } = change;
     let merged = change.merged;
-    if (change.action === 'merge' && remerge !== undefined) {
+    if (change.action === blockMergeActions.merge && remerge !== undefined) {
       const block = parsed.value.find(({ name }) => name === (renamedFromOf(change.status) ?? template.name));
       if (block === undefined) return changedDuringRun(path, command);
       merged = await remerge(change, block);
@@ -221,7 +222,7 @@ export const backupBlocks = async (
   const stamp = timestampOf(deps);
   const saved: BlockBackup[] = [];
   for (const plan of plans) {
-    if ((plan.action !== 'replace' && plan.action !== 'merge') || plan.status.kind !== 'edited') continue;
+    if ((plan.action !== 'replace' && plan.action !== blockMergeActions.merge) || plan.status.kind !== 'edited') continue;
     const block = renamedFromOf(plan.status) ?? plan.template.name;
     const path = join(backupsDir, `${stamp}-block-${block}.md`);
     const folder = await deps.fs.mkdir(backupsDir);
@@ -456,15 +457,17 @@ const editedText = (text: string, steps: readonly TextMigration[], file: Upgrade
   return finished.ok ? checkedText(finished.value, file) : failure(`${label}: ${finished.error.message}`);
 };
 
+type ConfigTextPath = 'text' | 'value';
+
 /**
  * The new config text and the path that produced it. The text path keeps comments and key order.
  */
 interface ConfigFileText {
   readonly text: string;
-  readonly path: 'text' | 'value';
+  readonly path: ConfigTextPath;
 }
 
-const taggedText = (result: CliResult<string>, path: ConfigFileText['path']): CliResult<ConfigFileText> =>
+const taggedText = (result: CliResult<string>, path: ConfigTextPath): CliResult<ConfigFileText> =>
   result.ok ? ok({ text: result.value, path }) : result;
 
 export const configFileText = async (

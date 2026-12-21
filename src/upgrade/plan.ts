@@ -15,6 +15,7 @@ import { stepsBetween, type FileStep, type RootMove } from '../migrate/files.js'
 import { readFileState, refuse } from '../migrate/inspect.js';
 import { planMigrations, runMigrations, type Migration } from '../migrate/runner.js';
 import {
+  blockMergeActions,
   blockNames,
   boardKeys,
   commands,
@@ -30,6 +31,7 @@ import {
   overwriteCommand,
   places,
   program,
+  roles,
   setupBlockNames,
   setupFileOf,
   stateGuard,
@@ -63,16 +65,14 @@ export type FilePlan =
  * An intact block of the current version that differs from the rendered text gets the rendered text (`render`).
  */
 export type BlockAction =
+  | (typeof blockMergeActions)[keyof typeof blockMergeActions]
   | 'current'
-  | 'owner-text'
   | 'update'
   | 'render'
   | 'replace'
-  | 'merge'
   | 'add'
   | 'skip-missing'
   | 'skip-edited'
-  | 'skip-merge'
   | 'refuse-edited'
   | 'refuse-other';
 
@@ -88,7 +88,7 @@ export interface BlockPlan {
   readonly reason?: string;
 }
 
-const CHANGING: readonly BlockAction[] = ['update', 'render', 'replace', 'merge', 'add'];
+const CHANGING: readonly BlockAction[] = ['update', 'render', 'replace', blockMergeActions.merge, 'add'];
 
 export const isChange = (plan: BlockPlan): boolean => CHANGING.includes(plan.action);
 
@@ -461,7 +461,7 @@ export const planBlock = (status: BlockStatus, overwrite: boolean, recorded = tr
         // A setup block takes its text from the setup file. The old text goes to a backup file.
         if (overwrite || setupBlockNames.includes(template.name)) return { template, status, action: 'replace', from };
         if (mergeBlockNames.includes(template.name) && status.block.sha === sha256Hex(template.body)) {
-          return { template, status, action: 'owner-text', from };
+          return { template, status, action: blockMergeActions.ownerText, from };
         }
         const kept = template.name === blockNames.safety && isGuardOn(guards, guardIds.safetyBlock) ? 'refuse-edited' : 'skip-edited';
         return { template, status, action: kept, from };
@@ -601,12 +601,12 @@ export const planLines = (
     switch (plan.action) {
       case 'current':
         return { level: 'ok', text: `block ${name}: version ${version} is current` };
-      case 'owner-text':
-        return { level: 'ok', text: `block ${old ?? name}: owner text needs no update` };
-      case 'merge':
+      case blockMergeActions.ownerText:
+        return { level: 'ok', text: `block ${old ?? name}: ${roles.owner} text needs no update` };
+      case blockMergeActions.merge:
         return {
           level: 'text',
-          text: `block ${old ?? name}: merge the owner text with block ${name}, version ${version}. The edited text goes to a backup file.`,
+          text: `block ${old ?? name}: merge the ${roles.owner} text with block ${name}, version ${version}. The edited text goes to a backup file.`,
         };
       case 'update':
         return {
@@ -646,10 +646,10 @@ export const planLines = (
             plan.template.target === 'workerFile' ? workerFileWarning() : undefined,
             `Run "${overwriteCommand(old ?? name)}" to replace it.`].filter((part) => part !== undefined).join(' '),
         };
-      case 'skip-merge':
+      case blockMergeActions.skipMerge:
         return {
           level: 'warn',
-          text: plan.reason ?? `block ${old ?? name} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)}" on this node to merge it.`,
+          text: plan.reason ?? `block ${old ?? name} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)}" on this ${roles.node} to merge it.`,
         };
       case 'refuse-edited':
         return { level: 'fail', text: `block ${old ?? name} was edited` };

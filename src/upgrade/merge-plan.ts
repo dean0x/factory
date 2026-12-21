@@ -4,7 +4,7 @@ import { renamedFromOf } from '../blocks/status.js';
 import { printable } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { shellWord } from '../core/shell-word.js';
-import { commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program } from '../names.js';
+import { blockMergeActions, commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import { readBase } from './merge-store.js';
 import type { BlockPlan } from './plan.js';
@@ -26,7 +26,7 @@ export const planMerge = async (
   if (tree) {
     const name = renamedFromOf(status) ?? template.name;
     const local = `${commandText(commands.upgrade)} ${flagText(flags.home)} ${printable(shellWord(layout.home))}`;
-    return { ...plan, action: 'skip-merge', reason: `block ${name} was edited, so ${program} keeps it. Run "${local}" to check for a merge.` };
+    return { ...plan, action: blockMergeActions.skipMerge, reason: `block ${name} was edited, so ${program} keeps it. Run "${local}" to check for a merge.` };
   }
   const base = await readBase(deps, layout, status.block.sha);
   if (base === null) return plan;
@@ -43,7 +43,7 @@ export const planMerge = async (
   if (conflict !== null) {
     return { ...plan, reason: `The merge conflicts with the text of the on guard ${conflict}.` };
   }
-  return { ...plan, action: 'merge', merged: merged.value.text };
+  return { ...plan, action: blockMergeActions.merge, merged: merged.value.text };
 };
 
 export const planMerges = async (
