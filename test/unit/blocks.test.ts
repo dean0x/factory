@@ -36,6 +36,31 @@ describe('renderBlock', () => {
     );
   });
 
+  it.each(['Owner text.', 'Package text.'])('uses the explicit package hash for %s', (body) => {
+    const sha = sha256Hex('Package text.');
+    const result = renderBlock({ name: 'coordinator', version: 1, body }, sha);
+    if (!result.ok) throw new Error(result.error.message);
+    const parsed = parseBlocks(result.value);
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const [block] = parsed.value;
+    if (block === undefined) throw new Error('no block');
+    expect(block).toMatchObject({ sha, body });
+    expect(verifyBlock(block)).toBe(body === 'Package text.' ? 'intact' : 'edited');
+  });
+
+  it.each(['', 'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'g'.repeat(64), `${'a'.repeat(64)}\n`])(
+    'refuses a marker hash outside the lower-case hex format: %j', (sha) => {
+      expect(renderBlock({ name: 'coordinator', version: 1, body: 'Owner text.' }, sha)).toMatchObject({
+        ok: false, error: { message: expect.stringContaining('64 lower-case hex characters') },
+      });
+    },
+  );
+
+  it('refuses a body with a marker even when the explicit hash is valid', () => {
+    const result = renderBlock({ name: 'coordinator', version: 1, body: '<!-- factory:end coordinator -->' }, 'a'.repeat(64));
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('holds a managed-block marker') } });
+  });
+
   it('refuses a body that holds a factory marker', () => {
     const result = renderBlock({ name: 'x', version: 1, body: 'a\n<!-- factory:end x -->' });
     expect(result.ok).toBe(false);

@@ -81,6 +81,8 @@ export interface BlockPlan {
   readonly action: BlockAction;
   /** The version in the file, or null when the block is missing. */
   readonly from: number | null;
+  /** The merged body, when both the owner and the package changed the block. */
+  readonly merged?: string;
   /** Why the block cannot be changed. */
   readonly reason?: string;
 }

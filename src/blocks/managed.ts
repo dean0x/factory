@@ -30,8 +30,10 @@ export const checkBlockFileSize = (path: string, text: string): CliResult<void> 
 const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const MARKER_PREFIX = `<!-- ${marker.prefix}`;
+const HASH_TEXT = '[0-9a-f]{64}';
+const HASH_PATTERN = new RegExp(`^${HASH_TEXT}$`);
 const BEGIN_PATTERN = new RegExp(
-  `^${escapeRegex(MARKER_PREFIX)}${marker.begin} ([a-z][a-z0-9-]{0,31}) v([1-9][0-9]{0,5}) ${marker.hash}=([0-9a-f]{64}) -->\\r?$`,
+  `^${escapeRegex(MARKER_PREFIX)}${marker.begin} ([a-z][a-z0-9-]{0,31}) v([1-9][0-9]{0,5}) ${marker.hash}=(${HASH_TEXT}) -->\\r?$`,
 );
 const END_PATTERN = new RegExp(`^${escapeRegex(MARKER_PREFIX)}${marker.end} ([a-z][a-z0-9-]{0,31}) -->\\r?$`);
 
@@ -40,13 +42,15 @@ export const sha256Hex = (text: string): string => createHash('sha256').update(t
 /** True when the text holds the start of a managed-block marker. A body with one would break the parse of its block. */
 export const holdsBlockMarker = (text: string): boolean => text.includes(MARKER_PREFIX);
 
-export const renderBlock = ({ name, version, body }: BlockSpec): CliResult<string> => {
+export const renderBlock = ({ name, version, body }: BlockSpec, markerHash?: string): CliResult<string> => {
   if (!BLOCK_NAME_PATTERN.test(name)) return failure(`"${name}" is not a block name`);
   if (!Number.isInteger(version) || version < 1) return failure(`block ${name} needs a version of 1 or more`);
   if (holdsBlockMarker(body)) return failure(`the body of block ${name} holds a managed-block marker`);
-  return ok(
-    `${MARKER_PREFIX}${marker.begin} ${name} v${version} ${marker.hash}=${sha256Hex(body)} -->\n${body}\n${MARKER_PREFIX}${marker.end} ${name} -->`,
-  );
+  if (markerHash !== undefined && !HASH_PATTERN.test(markerHash)) {
+    return failure(`the marker hash of block ${name} must have 64 lower-case hex characters`);
+  }
+  const sha = markerHash ?? sha256Hex(body);
+  return ok(`${MARKER_PREFIX}${marker.begin} ${name} v${version} ${marker.hash}=${sha} -->\n${body}\n${MARKER_PREFIX}${marker.end} ${name} -->`);
 };
 
 interface OpenBlock {
