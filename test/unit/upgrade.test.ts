@@ -2087,15 +2087,66 @@ describe('upgrade: managed blocks', () => {
     });
   });
 
-  it('keeps an edited role block with a warning that names the overwrite flag, and goes on', async () => {
+  const editCoordinatorAt = (deps: FakeDeps, version: number): void => {
+    const current = versionOf('coordinator');
+    if (version !== current) edit(deps, CLAUDE, `factory:begin coordinator v${current} `, `factory:begin coordinator v${version} `);
+    edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
+  };
+
+  it.each([0, -1])('keeps owner text without a warning when the marker hash matches, at version offset %s', async (offset) => {
+    const { deps, gitSince } = await makeNode();
+    const version = versionOf('coordinator');
+    editCoordinatorAt(deps, version + offset);
+    const before = snapshot(deps);
+
+    const output = success(await upgrade(deps));
+
+    expect(output.warnings).toEqual([]);
+    expect(output.json).toMatchObject({
+      changed: false,
+      committed: false,
+      blocks: expect.arrayContaining([{ name: 'coordinator', action: 'owner-text', from: version + offset, to: version, renamedFrom: null }]),
+    });
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitWrites(gitSince())).toEqual([]);
+  });
+
+  it('keeps an edited worker-file block with its warning when the marker hash matches', async () => {
+    const { deps } = await makeNode();
+    edit(deps, WORKER, 'At the 25% trigger', 'At the 30% trigger');
+    const before = snapshot(deps);
+
+    const output = success(await upgrade(deps));
+
+    expect(output.warnings).toEqual([
+      'block worker-context was edited, so factory keeps it. Run "factory upgrade --overwrite worker-context" to replace it.',
+    ]);
+    expect(snapshot(deps)).toEqual(before);
+  });
+
+  it('keeps an edited role block with a warning when the marker hash differs', async () => {
     const { deps } = await makeNode();
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
     const before = snapshot(deps);
-    const output = success(await upgrade(deps));
-    const warning = 'block coordinator was edited, so factory keeps it. Run "factory upgrade --overwrite coordinator" to replace it.';
-    expect(output.lines).toContainEqual({ level: 'warn', text: warning });
-    expect(output.warnings).toContain(warning);
+
+    const output = success(await upgrade(deps, newer));
+
+    expect(output.warnings).toEqual([
+      'block coordinator was edited, so factory keeps it. Run "factory upgrade --overwrite coordinator" to replace it.',
+    ]);
     expect(snapshot(deps)).toEqual(before);
+  });
+
+  it('counts a merge as a change and a skipped merge as no change', async () => {
+    const { deps } = await makeNode();
+    edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
+    const status = (await inspectBlocks(deps, HOME, withBlock('coordinator', 'New coordinator text.')))
+      .find(({ template }) => template.name === 'coordinator');
+    if (status === undefined) throw new Error('role block is absent');
+    const plan = planBlock(status, false);
+
+    expect(isChange({ ...plan, action: 'merge', merged: 'Do as you like.\nNew coordinator text.' })).toBe(true);
+    expect(isChange({ ...plan, action: 'skip-merge' })).toBe(false);
   });
 
   it('keeps an edited role block and still upgrades the other blocks', async () => {
@@ -2108,12 +2159,15 @@ describe('upgrade: managed blocks', () => {
     expect(output.json).toMatchObject({ changed: true });
   });
 
-  it('replaces an edited block when it is named, and does not commit a CLAUDE.md-only change', async () => {
+  it.each([0, -1])('replaces named owner text and keeps a backup at version offset %s', async (offset) => {
     const { deps, gitSince } = await makeNode();
-    edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
+    editCoordinatorAt(deps, versionOf('coordinator') + offset);
+
     const output = success(await upgrade(deps, currentSpec, { overwrite: ['coordinator'] }));
+
     expect(text(deps, CLAUDE)).toContain(COORDINATOR_LINE);
     expect(text(deps, CLAUDE)).not.toContain('Do as you like.');
+    expect(text(deps, `${BACKUP}-block-coordinator.md`)).toContain('Do as you like.');
     expect(output.lines.at(-1)?.text).toMatch(/^Changed 1 file\./);
     expect(output.json).toMatchObject({ committed: false });
     expect(gitWrites(gitSince())).toEqual([]);
@@ -2182,18 +2236,27 @@ describe('upgrade: managed blocks', () => {
     expect(error.hint).toBe('The blocks are: coordinator, safety, work-rules, context, worker, worker-context, setup, setup-worker.');
   });
 
-  it('fails when a block has a newer version than the template', async () => {
+  it('refuses an intact block with a newer marker version', async () => {
     const { deps } = await makeNode();
-    const rendered = renderBlock({ name: 'coordinator', version: versionOf('coordinator') + 2, body: 'From the future.' });
-    expect(rendered.ok).toBe(true);
-    const claude = text(deps, CLAUDE);
-    const start = claude.indexOf('<!-- factory:begin coordinator');
-    const end = claude.indexOf('<!-- factory:end coordinator -->') + '<!-- factory:end coordinator -->'.length;
-    deps.files.set(CLAUDE, `${claude.slice(0, start)}${rendered.ok ? rendered.value : ''}${claude.slice(end)}`);
-    const error = refusal(await upgrade(deps, newer));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain(`block coordinator has version ${versionOf('coordinator') + 2}`);
-    expect(error.message).toContain('Upgrade factory.');
+    const version = versionOf('coordinator');
+    edit(deps, CLAUDE, `factory:begin coordinator v${version} `, `factory:begin coordinator v${version + 1} `);
+
+    const error = refusal(await upgrade(deps));
+
+    expect(error.message).toBe(`block coordinator has version ${version + 1}, but this factory has version ${version}. Upgrade factory.`);
+  });
+
+  it.each([{ overwrite: [] }, { overwrite: ['coordinator'] }])('refuses owner text with a newer marker version and overwrite $overwrite', async ({ overwrite }) => {
+    const { deps } = await makeNode();
+    const version = versionOf('coordinator');
+    editCoordinatorAt(deps, version + 1);
+    const before = snapshot(deps);
+
+    const error = refusal(await upgrade(deps, currentSpec, { overwrite }));
+
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe(`block coordinator has version ${version + 1}, but this factory has version ${version}. Upgrade factory.`);
+    expect(snapshot(deps)).toEqual(before);
   });
 
   it('fails when the markers of a file are broken, and names the file', async () => {
@@ -5064,16 +5127,14 @@ describe('upgrade: render a changed block again', () => {
     ]));
   });
 
-  it('keeps a role block that a person edited, with a warning that names the overwrite command, while it renders the safety block again', async () => {
+  it('keeps owner text without a warning while it renders the safety block again', async () => {
     const { deps } = await makeNode();
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
     deps.files.set(LOCAL, text(deps, LOCAL).replace('typed by', 'sent by'));
     const output = success(await upgrade(deps));
     expect(text(deps, CLAUDE)).toContain('Do as you like.');
     expect(prefixLine(text(deps, CLAUDE))).toContain('sent by');
-    expect(output.warnings).toContain(
-      'block coordinator was edited, so factory keeps it. Run "factory upgrade --overwrite coordinator" to replace it.',
-    );
+    expect(output.warnings).toEqual([]);
   });
 
   it('stops for an edited safety block after a change of the prefix, and changes nothing', async () => {

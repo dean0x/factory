@@ -466,14 +466,25 @@ describe('doctor: blocks', () => {
     });
   });
 
-  it('warns when a block was edited by hand, and names it', async () => {
+  it('reports ok for owner text when the marker hash matches', async () => {
     const deps = await initialized();
-    const path = CLAUDE_MD;
-    deps.files.set(path, (deps.files.get(path) ?? '').replace('Coordinate. Do not produce.', 'Do as you like.'));
-    const result = checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks));
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('coordinator (edited');
-    expect(result.text).not.toContain('safety');
+    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('Coordinate. Do not produce.', 'Do as you like.'));
+
+    const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
+
+    expect(result).toMatchObject({ id: 'blocks', level: 'ok', text: '8 managed blocks need no update' });
+  });
+
+  it('warns about an edited role with a different marker hash and names upgrade', async () => {
+    const deps = await initialized();
+    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('Coordinate. Do not produce.', 'Do as you like.'));
+    const next = layer1Blocks.map((block) => block.name === 'coordinator' ? { ...block, body: `${block.body}\nNew package text.\n` } : block);
+
+    const result = checkBlocks(await inspectBlocks(deps, HOME, next));
+
+    expect(result).toMatchObject({
+      id: 'blocks', level: 'warn', text: `coordinator (edited, in ${CLAUDE_MD}). Run "factory upgrade".`,
+    });
   });
 
   it('warns when a role block or its file is missing', async () => {
@@ -642,10 +653,17 @@ describe('doctor: blocks', () => {
       expect(result.text).toContain('safety (edited');
     });
 
-    it('does not fail for an edited role block, which stays a warning', async () => {
+    it('warns about a newer edited role block even when the marker hash matches', async () => {
       const deps = await initialized();
-      deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('Coordinate. Do not produce.', 'Do as you like.'));
-      expect((await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME))).level).toBe('warn');
+      const claude = (deps.files.get(CLAUDE_MD) ?? '')
+        .replace(/(factory:begin coordinator v)(\d+)/, (_, marker: string, version: string) => `${marker}${Number(version) + 1}`)
+        .replace('Coordinate. Do not produce.', 'Do as you like.');
+      deps.files.set(CLAUDE_MD, claude);
+
+      const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
+
+      expect(result.level).toBe('warn');
+      expect(result.text).toContain('coordinator (edited');
     });
   });
 

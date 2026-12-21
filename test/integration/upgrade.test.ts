@@ -582,13 +582,15 @@ describe('factory upgrade (built binary)', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ schema: 'factory.upgrade/v1', changed: false, dryRun: true });
   });
 
-  it('keeps an edited role block with a warning that names the flag, exits 0 and leaves the file as it is', async () => {
+  it('keeps owner text without a warning when the marker hash matches', async () => {
     await initNode();
     const edited = await editCoordinator();
+
     const result = await box.run(['upgrade', '--home', box.node]);
+
     expect(result.code).toBe(0);
-    expect(result.stderr).toContain('block coordinator was edited');
-    expect(result.stderr).toContain('--overwrite coordinator');
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('block coordinator: owner text needs no update');
     expect(await box.read(join(box.node, ...COORDINATOR_FILE))).toBe(edited);
   });
 

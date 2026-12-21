@@ -19,8 +19,8 @@ import { planBlock, type BlockPlan } from './plan.js';
 /** The blocks of the coordinator file leave out the setup texts: a render of the modes never carries a text that is not accepted. */
 const NO_SETUP: SetupTexts = { coordinator: null, worker: null };
 
-/** The actions of `planBlock` that need no word from the owner: the block is current, or it is not there. */
-const QUIET: readonly BlockPlan['action'][] = ['current', 'skip-missing'];
+/** These actions need no note: the block is current, holds owner text with no update, or is not there. */
+const QUIET: readonly BlockPlan['action'][] = ['current', 'owner-text', 'skip-missing'];
 
 /** The actions of `planBlock` that the render of the text of the modes writes: an intact block that differs from its template. */
 const MODE_WRITES: readonly BlockPlan['action'][] = ['render'];

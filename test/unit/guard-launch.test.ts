@@ -10,10 +10,11 @@ import { ok } from '../../src/core/result.js';
 import { allOn } from '../../src/guards/effective.js';
 import { guardsFor } from '../../src/guards/registry.js';
 import type { GuardValues } from '../../src/guards/types.js';
-import { blockNames, env, files, guardDenyWords, guardIds, guardValues } from '../../src/names.js';
+import { blockNames, commands, env, files, guardDenyWords, guardIds, guardValues } from '../../src/names.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
+import { renderCoordinatorText } from '../../src/upgrade/render.js';
 import { writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { noSetupTexts } from '../helpers/blocks.js';
@@ -289,14 +290,14 @@ for (const origin of origins) {
       expect(counted.count()).toBe(0);
     });
     for (const command of launches) {
-      it(`${command} keeps edited role text with each on guard in the ${origin} folder`, async () => {
+      it(`${command} keeps owner text without a note when the marker hash matches in the ${origin} folder`, async () => {
         const { deps, config } = await make(origin);
         await confirm(deps, config);
         editRole(deps, config, false);
         const before = fileSnapshot(deps);
         must(await launch(deps, command));
         expect(fileSnapshot(deps)).toEqual(before);
-        expect(deps.warned.filter((line) => line.includes(`--overwrite ${blockNames.coordinator}`))).toHaveLength(1);
+        expect(deps.warned.filter((line) => line.includes(`The block ${blockNames.coordinator} `))).toEqual([]);
       });
       for (const record of ['absent', 'no prefix'] as const) {
         it(`${command} launches with ${record} record in the ${origin} folder`, async () => {
@@ -314,6 +315,35 @@ for (const origin of origins) {
         expect(paneStarts(tmux)).toEqual([]);
       });
     }
+    it(`start names upgrade when the edited role has a different marker hash in the ${origin} folder`, async () => {
+      const { deps, config } = await make(origin);
+      await confirm(deps, config);
+      const role = templates(config).find(({ name }) => name === blockNames.coordinator);
+      if (role === undefined) throw new Error('role block is absent');
+      editRole(deps, config, false);
+      const path = layoutOf(HOME).claudeMd;
+      deps.seed(path, (deps.files.get(path) ?? '').replace(sha256Hex(role.body), sha256Hex(`${role.body}\nOld role text.\n`)));
+      const before = fileSnapshot(deps);
+
+      must(await launch(deps, 'start'));
+
+      expect(deps.warned.filter((line) => line.includes('The block coordinator '))).toEqual([
+        'The block coordinator was edited, so it stays. Run "factory upgrade" to check for updates.',
+      ]);
+      expect(fileSnapshot(deps)).toEqual(before);
+    });
+
+    it(`a coordinator render keeps owner text without a note in the ${origin} folder`, async () => {
+      const { deps, config } = await make(origin);
+      editRole(deps, config, false);
+      const before = fileSnapshot(deps);
+
+      expect(must(await renderCoordinatorText(deps, HOME, config, config.core.approval, commands.init))).toEqual({
+        wrote: false, kept: [],
+      });
+      expect(fileSnapshot(deps)).toEqual(before);
+    });
+
     for (const command of ['restart', 'worker new', 'worker resume'] as const) {
       it(`${command} writes no role block and notes stale text in the ${origin} folder`, async () => {
         const { deps, config } = await make(origin);

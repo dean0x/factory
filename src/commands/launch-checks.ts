@@ -30,6 +30,7 @@ import {
   guardIds,
   guardRoleWords,
   maxDisplayWidth,
+  mergeBlockNames,
   overwriteCommand,
   program,
   roles,
@@ -158,12 +159,16 @@ export const requireRoleBlocks = async (
   const plans = statuses.map((status) => planBlock(status, false));
   const notes: string[] = [];
   for (const plan of plans) {
+    const { name } = plan.template;
     if (plan.action === 'skip-edited') {
-      notes.push(`The block ${plan.template.name} was edited, so it stays. Run "${overwriteCommand(plan.template.name)}" to replace it.`);
+      const remedy = mergeBlockNames.includes(name)
+        ? `Run "${commandText(commands.upgrade)}" to check for updates.`
+        : `Run "${overwriteCommand(name)}" to replace it.`;
+      notes.push(`The block ${name} was edited, so it stays. ${remedy}`);
     } else if (plan.action === 'skip-missing') {
-      notes.push(`The block ${plan.template.name} is missing. Run "${overwriteCommand(plan.template.name)}" to add it.`);
-    } else if (plan.action !== 'current' && plan.action !== 'render') {
-      notes.push(`The block ${plan.template.name} stays. Run "${commandText(commands.upgrade)}" to update it.`);
+      notes.push(`The block ${name} is missing. Run "${overwriteCommand(name)}" to add it.`);
+    } else if (plan.action !== 'current' && plan.action !== 'owner-text' && plan.action !== 'render') {
+      notes.push(`The block ${name} stays. Run "${commandText(commands.upgrade)}" to update it.`);
     }
   }
   const changes = plans.filter((plan) => plan.action === 'render');

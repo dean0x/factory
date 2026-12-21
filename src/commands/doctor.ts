@@ -71,6 +71,7 @@ import {
   keys,
   lessonLimits,
   maxFileBytes,
+  mergeBlockNames,
   overwriteCommand,
   places,
   program,
@@ -93,6 +94,7 @@ import { inspectState, STATE_LABEL } from '../state/load.js';
 import { STATE_SCHEMA_VERSION, type NodeState } from '../state/schema.js';
 import { readSetupFile, readSetupTexts } from '../state/setup-text.js';
 import { blockInputOf, blockTemplatesFor, roleBlockRenames, workerFileTemplatesFor } from '../templates/index.js';
+import { planBlock } from '../upgrade/plan.js';
 import { resumeLine } from '../workers/launch.js';
 import { listWorkerRecords, workCopyOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultRefusal, type RoleRead } from '../workers/role-text.js';
@@ -437,21 +439,22 @@ const editedRemedy = (name: string): string => {
       'It puts back the text of that file and keeps the old text in a backup file.'
     );
   }
+  if (mergeBlockNames.includes(name)) return UPGRADE_REMEDY;
   return `Move your edits to the setup folder, then run "${overwriteCommand(name)}" to replace the text.`;
 };
 
 /**
- * A block that is not as the layer needs it. A block under the name of another layer is a role block that does not
- * match. An intact block whose text differs from the rendered text is out of date: `upgrade` renders it again. An edited
- * block stays as it is until the person names it with `--overwrite`.
+ * A block that needs attention. A block under an old name does not match the current layer.
+ * An edited merge target with no pending update needs no action.
  */
 const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string> | null): BlockProblem[] => {
+  if (status.kind === 'edited' && planBlock(status, false).action === 'owner-text') return [];
   const name = status.template.name;
   const where = `${status.kind}, in ${status.file}`;
   const old = renamedFromOf(status);
   if (old !== undefined) {
-    // An edited block under an old name stays until a person names it, so `upgrade` alone does not fix it.
-    const remedy = status.kind === 'edited' ? `Run "${overwriteCommand(old)}" to replace it.` : UPGRADE_REMEDY;
+    const replace = status.kind === 'edited' && !mergeBlockNames.includes(name);
+    const remedy = replace ? `Run "${overwriteCommand(old)}" to replace it.` : UPGRADE_REMEDY;
     return [{ text: `${old} (${where}): the layer of this ${roles.node} needs the block ${name}`, remedy }];
   }
   switch (status.kind) {
@@ -486,13 +489,15 @@ export const checkBlocks = (
   guards: GuardValues = allOn,
 ): CheckResult => {
   const problems = statuses.flatMap((status) => describeBlockProblem(status, recorded));
-  return problems.length === 0
-    ? check(checkIds.blocks, 'ok', `${statuses.length} managed blocks are intact`)
-    : check(
-        checkIds.blocks,
-        statuses.some(isSafetyStop) && isGuardOn(guards, guardIds.safetyBlock) ? 'fail' : 'warn',
-        `${problems.map((problem) => problem.text).join('; ')}. ${[...new Set(problems.map((problem) => problem.remedy))].join(' ')}`,
-      );
+  if (problems.length === 0) {
+    const verdict = statuses.some(({ kind }) => kind === 'edited') ? 'need no update' : 'are intact';
+    return check(checkIds.blocks, 'ok', `${statuses.length} managed blocks ${verdict}`);
+  }
+  return check(
+    checkIds.blocks,
+    statuses.some(isSafetyStop) && isGuardOn(guards, guardIds.safetyBlock) ? 'fail' : 'warn',
+    `${problems.map((problem) => problem.text).join('; ')}. ${[...new Set(problems.map((problem) => problem.remedy))].join(' ')}`,
+  );
 };
 
 /** The layer of the node sets its role. `CLAUDE.md` has the safety and context blocks on every layer. */

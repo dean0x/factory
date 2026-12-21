@@ -26,6 +26,7 @@ import {
   guardIds,
   helpTopics,
   maxFileBytes,
+  mergeBlockNames,
   overwriteCommand,
   places,
   program,
@@ -55,20 +56,22 @@ export type FilePlan =
     };
 
 /**
- * What the upgrade does with a block. An edited block of the fixed rules (the safety block) stops the command
- * (`refuse-edited`): an edited one can remove a rule. An edited setup block is put back (`replace`), because the setup
- * file holds its text. Any other edited block is kept, with a warning (`skip-edited`), until a person names it. A block
- * that `replace` writes over has its old text in a backup file. An intact block of the current version whose text differs
- * from the text that the package and the settings render is rendered again (`render`).
+ * What the upgrade does with a block. An edit of the safety block stops the command (`refuse-edited`) while its guard is on.
+ * An edited setup block goes back to the text of its setup file (`replace`).
+ * An edited merge target stays without a warning if its marker hash matches the rendered text (`owner-text`).
+ * An intact block of the current version that differs from the rendered text gets the rendered text (`render`).
  */
 export type BlockAction =
   | 'current'
+  | 'owner-text'
   | 'update'
   | 'render'
   | 'replace'
+  | 'merge'
   | 'add'
   | 'skip-missing'
   | 'skip-edited'
+  | 'skip-merge'
   | 'refuse-edited'
   | 'refuse-other';
 
@@ -84,7 +87,7 @@ export interface BlockPlan {
   readonly reason?: string;
 }
 
-const CHANGING: readonly BlockAction[] = ['update', 'render', 'replace', 'add'];
+const CHANGING: readonly BlockAction[] = ['update', 'render', 'replace', 'merge', 'add'];
 
 export const isChange = (plan: BlockPlan): boolean => CHANGING.includes(plan.action);
 
@@ -452,11 +455,13 @@ export const planBlock = (status: BlockStatus, overwrite: boolean, recorded = tr
         };
       }
       if (status.kind === 'edited') {
-        // The text of a setup block comes from its setup file, so the setup file is where a person edits it. An edit in
-        // the rendered file is put back, and the old text goes to a backup file.
-        if (setupBlockNames.includes(template.name)) return { template, status, action: 'replace', from };
+        // A setup block takes its text from the setup file. The old text goes to a backup file.
+        if (overwrite || setupBlockNames.includes(template.name)) return { template, status, action: 'replace', from };
+        if (mergeBlockNames.includes(template.name) && status.block.sha === sha256Hex(template.body)) {
+          return { template, status, action: 'owner-text', from };
+        }
         const kept = template.name === blockNames.safety && isGuardOn(guards, guardIds.safetyBlock) ? 'refuse-edited' : 'skip-edited';
-        return { template, status, action: overwrite ? 'replace' : kept, from };
+        return { template, status, action: kept, from };
       }
       if (from < template.version || renamed) return { template, status, action: 'update', from };
       // The text depends on the package, on the settings and on the setup text. An intact block of this version that
@@ -585,6 +590,13 @@ export const planLines = (
     switch (plan.action) {
       case 'current':
         return { level: 'ok', text: `block ${name}: version ${version} is current` };
+      case 'owner-text':
+        return { level: 'ok', text: `block ${old ?? name}: owner text needs no update` };
+      case 'merge':
+        return {
+          level: 'text',
+          text: `block ${old ?? name}: merge the owner text with block ${name}, version ${version}. The edited text goes to a backup file.`,
+        };
       case 'update':
         return {
           level: 'text',
@@ -620,6 +632,11 @@ export const planLines = (
         return {
           level: 'warn',
           text: `block ${old ?? name} was edited, so ${program} keeps it. Run "${overwriteCommand(old ?? name)}" to replace it.`,
+        };
+      case 'skip-merge':
+        return {
+          level: 'warn',
+          text: plan.reason ?? `block ${old ?? name} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)}" on this node to merge it.`,
         };
       case 'refuse-edited':
         return { level: 'fail', text: `block ${old ?? name} was edited` };
