@@ -432,7 +432,7 @@ describe('init: the files', () => {
       '.factory/orders/.gitkeep',
       '.factory/.gitignore',
     ];
-    expect([...deps.files.keys()].sort()).toEqual(
+    expect([...deps.files.keys()].filter((path) => !path.startsWith(`${HOME}/.factory/merge/bases/`)).sort()).toEqual(
       [...expected.map((name) => `${HOME}/${name}`), INDEX, '/state/factory/setup-acceptances.json'].sort(),
     );
     expect([...deps.dirs].some((dir) => dir.includes('.tmp-'))).toBe(false);
@@ -1797,7 +1797,7 @@ describe('init: rollback', () => {
     const { deps } = setup();
     deps.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
     expect((await runInit(deps, options())).ok).toBe(true);
-    expect(deps.atomicWrites).toEqual([
+    expect(deps.atomicWrites.filter((path) => !path.startsWith(`${HOME}/.factory/merge/bases/`))).toEqual([
       ...STAGING_HOOKS,
       `${HOME}/coordinator/CLAUDE.md`,
       `${HOME}/.gitignore`,
@@ -1904,7 +1904,9 @@ describe('init: rollback', () => {
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     await applyInit(failingWrite(deps, '/factory.yaml'), plan.value);
-    expect(deps.atomicWrites).toEqual([...STAGING_HOOKS, claude, `${HOME}/.gitignore`, `${HOME}/factory.local.yaml`, claude]);
+    expect(deps.atomicWrites.filter((path) => !path.startsWith(`${HOME}/.factory/merge/bases/`)))
+      .toEqual([...STAGING_HOOKS, claude, `${HOME}/.gitignore`, `${HOME}/factory.local.yaml`, claude]);
+    expect([...deps.files.keys()].some((path) => path.startsWith(`${HOME}/.factory/merge/`))).toBe(false);
     expect(deps.files.get(claude)).toBe('Owner text.\n');
   });
 
@@ -3049,6 +3051,22 @@ describe('init: when the factory list can not be written', () => {
     expect(deps.dirs.has('/w')).toBe(true);
   });
 
+  it('stores only the new role bases after the state ignore file is in place', async () => {
+    const { deps } = withRootRepo();
+    const writes: (string | undefined)[] = [];
+    const wrapped = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args: Parameters<typeof deps.fs.writeTextAtomic>) => {
+      if (args[0].startsWith(`${HOME}/.factory/merge/bases/`)) writes.push(deps.files.get(`${HOME}/.factory/.gitignore`));
+      return deps.fs.writeTextAtomic(...args);
+    } } };
+    expect((await runInit(wrapped, options())).ok).toBe(true);
+    const blocks = parseBlocks(deps.files.get(`${HOME}/coordinator/CLAUDE.md`) ?? '');
+    const wanted = blocks.ok ? blocks.value.filter((block) => ['coordinator', 'work-rules', 'context'].includes(block.name)) : [];
+    expect(wanted.length).toBeGreaterThan(0);
+    expect(writes).toEqual(wanted.map(() => expect.stringContaining('merge/\n')));
+    const bases = [...deps.files].filter(([path]) => path.startsWith(`${HOME}/.factory/merge/bases/`));
+    expect(new Map(bases)).toEqual(new Map(wanted.map(({ sha, body }) => [`${HOME}/.factory/merge/bases/${sha}`, body])));
+  });
+
   it('keeps a local file and a coordinator folder that were there before the run, byte for byte', async () => {
     const { deps } = withRootRepo((fake) => {
       fake.seed(`${HOME}/coordinator/notes.txt`, 'my notes\n');
@@ -3432,7 +3450,11 @@ describe('init: the setup texts and the link rule', () => {
     expect(await deps.fs.lstat(home)).toEqual(ok(null));
     expect(deps.files.get(GUARD_STORE)).toBe(before);
 
-    const owner = { ...deps, stdinIsTTY: true, stdoutIsTTY: true };
+    const owner = { ...deps, stdinIsTTY: true, stdoutIsTTY: true, fs: { ...deps.fs, mkdir: async (...args: Parameters<typeof deps.fs.mkdir>) => {
+      // The lock writes to the resolved folder. The fake keeps the alias and the real path separate.
+      if (args[0] === `${home}/.factory/locks`) deps.seedDir(`${realHome}/.factory/locks`);
+      return deps.fs.mkdir(...args);
+    } } };
     const result = await runInit(owner, asking({ home }));
     expect(result.ok, messageOf(result)).toBe(true);
     const config = await loadConfig(deps, home);

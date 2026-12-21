@@ -71,6 +71,9 @@ import {
 } from '../state/files.js';
 import { rootGitignoreOf } from '../state/gitignore.js';
 import { layoutOf, stagingDirOf, stateRel, type Layout } from '../state/layout.js';
+import { withStateLock } from '../state/state-lock.js';
+import { writeAll } from '../upgrade/apply.js';
+import { baseFilesFor } from '../upgrade/merge-store.js';
 import { nodeStateSchema, STATE_SCHEMA_VERSION } from '../state/schema.js';
 import { readSetupFile, renderableSetupText } from '../state/setup-text.js';
 import {
@@ -171,6 +174,8 @@ export interface InitPlan {
   /** The text of CLAUDE.md in the coordinator folder before init, or null when the file does not exist. */
   readonly claudeOriginal: string | null;
   readonly claudeText: string;
+  /** The package bodies that init renders into the node. */
+  readonly templates: readonly BlockTemplate[];
   /** The text of the root `.gitignore` before init, or null when the file does not exist. */
   readonly gitignoreOriginal: string | null;
   /** The text init writes: the share list first, and the lines of the person after it. */
@@ -738,6 +743,7 @@ const planChecked = async (
     localConfigText: texts.local,
     claudeOriginal: blocks.original,
     claudeText: blocks.claudeText,
+    templates,
     gitignoreOriginal: root.gitignoreOriginal,
     gitignoreText: root.gitignoreText,
     setupCoordinatorText: root.setupCoordinatorText,
@@ -890,9 +896,15 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
   const coordinatorDir = await makeFolder(layout.coordinatorDir);
   if (!coordinatorDir.ok) return rollback(coordinatorDir.error);
   touched.coordinatorDir = coordinatorDir.value;
-  const claudeUnchanged = await requireUnchanged(layout.claudeMd, plan.claudeOriginal, `${dirs.coordinator}/${files.claudeMd}`);
-  if (!claudeUnchanged.ok) return rollback(claudeUnchanged.error);
-  const claude = await deps.fs.writeTextAtomic(layout.claudeMd, plan.claudeText, layout.home);
+  // State staging and its first commit have ended. Check the installed ignore file under the lock before saving bases.
+  const claude = await withStateLock(deps, layout, async () => {
+    const unchanged = await requireUnchanged(layout.claudeMd, plan.claudeOriginal, join(dirs.coordinator, files.claudeMd));
+    if (!unchanged.ok) return unchanged;
+    const bases = await baseFilesFor(deps, layout, plan.templates, commands.init);
+    if (!bases.ok) return bases;
+    const file = { path: layout.claudeMd, text: plan.claudeText, expected: plan.claudeOriginal };
+    return writeAll(deps, layout.home, [...bases.value, file], [], commands.init);
+  });
   if (!claude.ok) return rollback(claude.error);
   touched.claude = true;
 

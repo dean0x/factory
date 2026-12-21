@@ -92,6 +92,27 @@ describe('factory upgrade (built binary)', () => {
     expect(result.stdout).toContain('Nothing to upgrade.');
   });
 
+  it('keeps bases out of the initial state commit and later upgrade commits', async () => {
+    await initNode();
+    const state = join(box.node, '.factory');
+    const merge = join(state, 'merge');
+    const bases = join(merge, 'bases');
+    const [name] = await readdir(bases);
+    expect(name).toMatch(/^[0-9a-f]{64}$/);
+    expect((await stat(merge)).mode & 0o777).toBe(0o700);
+    expect((await stat(join(bases, name ?? ''))).mode & 0o777).toBe(0o600);
+    expect((await box.git(state, ['check-ignore', `merge/bases/${name}`])).code).toBe(0);
+    const ignore = join(state, '.gitignore');
+    await writeFile(ignore, (await box.read(ignore)).replace('merge/\n', ''));
+    expect((await box.git(state, ['add', '--', '.gitignore'])).code).toBe(0);
+    expect((await box.git(state, ['commit', '-q', '-m', 'Use the old ignore rules'])).code).toBe(0);
+    expect((await box.run(['upgrade', '--home', box.node])).code).toBe(0);
+    expect((await box.read(ignore)).endsWith('merge/\n')).toBe(true);
+    const history = await box.git(state, ['log', '--format=', '--name-only', '--all', '--', 'merge']);
+    expect(history.code).toBe(0);
+    expect(history.stdout).toBe('');
+  });
+
   describe('the delete guard of the state repo', () => {
     const stateOf = (): string => join(box.node, '.factory');
     const guardOf = async (): Promise<string> => join(await realpath(stateOf()), '.git', 'factory-guard');
