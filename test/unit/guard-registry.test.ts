@@ -917,6 +917,7 @@ describe('the rows of the registry', () => {
       ],
       'safety-block': [
         'owner-prefix-record', 'role-block-render', 'role-block-edits', 'safety-block-intact', 'safety-block-newer', 'upgrade-block-checks', 'safety-block-insert',
+        'safety-block-no-merge',
       ],
       secrets: [
         'token-tracked-text',
@@ -1058,7 +1059,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the split between core rows and recipe rows', () => {
-    expect(guardRowsFor(publishRecipe)).toHaveLength(245);
+    expect(guardRowsFor(publishRecipe)).toHaveLength(246);
     expect(softwareRecipe.guardRows).toHaveLength(106);
   });
 
@@ -1075,7 +1076,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the rows that are always on: rows of the data form, the safe write, the config parse, the home and a new folder, and their texts', () => {
-    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(185);
+    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(186);
     const pinned = Object.fromEntries(
       software.guards
         .map((guard) => [guard.id, rowsOf(guard).filter((row) => row.alwaysOn).map((row) => row.id)] as const)
@@ -1139,7 +1140,7 @@ describe('the rows of the registry', () => {
       proxy: ['proxy-from-config', 'proxy-url-form', 'tmux-drops-proxy-env', 'proxy-health-no-redirect', 'proxy-from-config-text'],
       'pr-rules': ['pr-watch-reads-only', 'pr-watch-head-moved', 'record-check-gate', 'record-item-target', 'record-default-branch', 'record-same-pr', 'record-worker-branch'],
       'root-scan': ['root-scan-clean', 'ignore-lists', 'ignored-check-fails-closed', 'received-tracked-links'],
-      'safety-block': ['role-block-render', 'safety-block-newer', 'safety-block-insert'],
+      'safety-block': ['role-block-render', 'safety-block-newer', 'safety-block-insert', 'safety-block-no-merge'],
       secrets: ['token-keys-hidden', 'credential-strip', 'printable-output'],
       'setup-text': [
         'setup-text-content', 'worker-refusal-text', 'acceptance-store-place', 'acceptance-path-form', 'init-accepts-own-text-once',
@@ -1182,6 +1183,17 @@ describe('the rows of the registry', () => {
     expect(software.rows.find((row) => row.id === 'context-marks')).toMatchObject({
       guard: guardIds.contextLimits, kind: guardKinds.code, alwaysOn: false, harm: false, sites: [{ path: 'src/workers/status.ts', symbol: 'markOf' }],
     });
+  });
+
+  it('keeps the safety block out of bases and merges with every guard value', () => {
+    const row = software.rows.find((candidate) => candidate.id === 'safety-block-no-merge');
+    expect(row).toMatchObject({ guard: guardIds.safetyBlock, kind: guardKinds.code, harm: true, alwaysOn: true });
+    expect(row?.sites).toEqual([
+      { path: 'src/names.ts', symbol: 'mergeBlockNames' },
+      { path: 'src/upgrade/merge-store.ts', symbol: 'baseFilesFor' },
+      { path: 'src/upgrade/merge-plan.ts', symbol: 'planMerge' },
+      { path: 'src/upgrade/merge-plan.ts', symbol: 'planMerges' },
+    ]);
   });
 
   it.each([
