@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { actionTreeWords, commands, commandText, env, files, flags, flagText, places, program, roles, treeReasons, type CommandName } from '../names.js';
+import { actionTreeWords, commands, commandText, env, files, flags, flagText, places, program, roles, treeReasons, type CommandText } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { inspectState, STATE_LABEL } from '../state/load.js';
 import type { Deps } from './deps.js';
@@ -238,7 +238,7 @@ const sameFolder = async (deps: Deps, first: string, second: string): Promise<bo
  * folder that holds the current folder counts, so a `factory.yaml` in a project clone does not. A list that cannot be read
  * stops the command. In the folder of Claude Code nothing is compared, because the file system gets no call there.
  */
-const envHome = async (deps: Deps, home: string, command: CommandName): Promise<CliResult<{ readonly home: string; readonly source: HomeSource }>> => {
+const envHome = async (deps: Deps, home: string, command: CommandText): Promise<CliResult<{ readonly home: string; readonly source: HomeSource }>> => {
   const source: HomeSource = home === resolve(deps.cwd) ? 'cwd' : 'env';
   if (isInUserClaudeFolder(deps, home) || isInUserClaudeFolder(deps, deps.cwd)) return ok({ home, source });
   const indexPath = await indexPathOf(deps);
@@ -258,7 +258,7 @@ const envHome = async (deps: Deps, home: string, command: CommandName): Promise<
 const chosenHome = async (
   deps: Deps,
   homeFlag: string | undefined,
-  command: CommandName,
+  command: CommandText,
   options: LocateOptions,
 ): Promise<CliResult<{ readonly home: string; readonly source: HomeSource }>> => {
   if (homeFlag !== undefined) return ok({ home: resolve(deps.cwd, homeFlag), source: options.tree === true ? 'tree' : 'flag' });
@@ -296,7 +296,7 @@ export const locateHome = async (
   deps: Deps,
   homeFlag: string | undefined,
   readNodeId: NodeIdReader,
-  command: CommandName,
+  command: CommandText,
   options: LocateOptions = {},
 ): Promise<CliResult<LocatedHome>> => {
   const chosen = await chosenHome(deps, homeFlag, command, options);
@@ -335,7 +335,7 @@ export const locateHomeFolder = async (
   deps: Deps,
   homeFlag: string | undefined,
   readNodeId: NodeIdReader,
-  command: CommandName,
+  command: CommandText,
   options: LocateOptions = {},
 ): Promise<CliResult<LocatedHome>> => {
   const located = await locateHome(deps, homeFlag, readNodeId, command, options);

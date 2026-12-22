@@ -2,7 +2,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { codedFailure, failure, gitConfigUnreadable, hasCode, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
 import { guardOnAtState } from '../guards/effective.js';
-import { commands, commandText, dirs, guardIds, minGitVersion, program, trackedFiles, type CommandName } from '../names.js';
+import { commands, commandText, dirs, guardIds, minGitVersion, program, trackedFiles, type CommandText } from '../names.js';
 import type { Deps, RunOutput } from './deps.js';
 import { isInUserClaudeFolder, isWrittenInside, userClaudeFolderOf } from './paths.js';
 import { ok } from './result.js';
@@ -708,7 +708,7 @@ const programKeysOf = (stdout: string): readonly string[] | null => {
  * still is.
  */
 export const requireStateConfigSafe = async (
-  deps: Deps, stateDir: string, command: CommandName, alwaysCheck = false,
+  deps: Deps, stateDir: string, command: CommandText, alwaysCheck = false,
 ): Promise<CliResult<void>> => {
   const again = `then run "${commandText(command)}" again.`;
   const cannotRead = `cannot read the git config of ${dirs.state}`;
@@ -744,7 +744,7 @@ export const requireStateConfigSafe = async (
  * the config scopes: the one failure of `requireStateConfigSafe` that carries the code `gitConfigUnreadable`. A state folder with no
  * `.git` entry has no config to list, and every other result is ok here: the first step that commits reports it, as a warning.
  */
-export const requireStateConfigListable = async (deps: Deps, stateDir: string, command: CommandName): Promise<CliResult<void>> => {
+export const requireStateConfigListable = async (deps: Deps, stateDir: string, command: CommandText): Promise<CliResult<void>> => {
   const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
   if (!repo.ok || repo.value === null) return ok(undefined);
   const safe = await requireStateConfigSafe(deps, stateDir, command);
@@ -764,7 +764,7 @@ export const requireStateRepoReady = async (
   stateDir: string,
   touched: readonly string[],
   changing: string,
-  command: CommandName,
+  command: CommandText,
 ): Promise<CliResult<void>> => {
   const again = `Then run "${commandText(command)}" again.`;
   const safe = await requireStateConfigSafe(deps, stateDir, command);
@@ -798,7 +798,7 @@ export const requireStateRepoCommit = async (
   stateDir: string,
   touched: readonly string[],
   changing: string,
-  command: CommandName,
+  command: CommandText,
 ): Promise<CliResult<void>> => {
   const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
   if (!repo.ok) return repo;
@@ -814,7 +814,7 @@ export const requireStateRepoCommit = async (
 
 /** A repair that the command makes on its own must not take an owner's edit, even with the Git guard off. */
 export const requireCleanStatePath = async (
-  deps: Deps, dir: string, path: string, command: CommandName,
+  deps: Deps, dir: string, path: string, command: CommandText,
 ): Promise<CliResult<void>> => {
   const again = `then run "${commandText(command)}" again.`;
   const repo = await deps.fs.lstat(join(dir, GIT_ENTRY));

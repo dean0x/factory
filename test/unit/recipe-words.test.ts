@@ -36,6 +36,7 @@ const QUEUE_ROW_FLAG_NAMES: ReadonlySet<string> = new Set(['release-group']);
 
 /** The core uses "merge" for the text merge of an owner edit and a package change. The recipe uses it for a pull request. */
 const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
+  [join('commands', 'packet.ts'), ['../upgrade/merge-store.js']],
   [join('commands', 'init.ts'), ['../upgrade/merge-store.js']],
   [
     join('commands', 'upgrade.ts'),

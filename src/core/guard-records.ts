@@ -452,16 +452,10 @@ const provenConfig = async (deps: Deps, home: string, config: GuardConfig): Prom
   return listed.ok && listed.value === null ? ok(loaded.value) : err(guardRecordWords.unproved);
 };
 
-/**
- * Read at most one store. An off value counts only with its proof (`provenConfig`) and a matching record, and its rules use the
- * proved config. A failed proof or a failed read supplies only on values to every consumer. The reason stays in the state: `proof`
- * holds the reason of a failed proof, and `fault` holds the reason of a failed read.
- */
-export const readGuardState = async (deps: Deps, home: string, config: GuardConfig, need: GuardNeed): Promise<GuardReadState> => {
-  const off = holdsLocalOff(config);
-  const proved = off ? await provenConfig(deps, home, config) : ok(config);
-  const facts = proved.ok ? proved.value : config;
-  const proof = proved.ok ? null : proved.error;
+/** Read at most one store for these facts. A `proof` reason gives only on values. */
+const stateOfFacts = async (
+  deps: Deps, home: string, facts: GuardConfig, proof: string | null, need: GuardNeed,
+): Promise<GuardReadState> => {
   const guards = guardsFor(facts.entry);
   const known = { node: facts.core.node.id, local: facts.core.guards, shared: facts.core.shared_guards, proxies: facts.core.proxies };
   const stateOf = (
@@ -471,14 +465,14 @@ export const readGuardState = async (deps: Deps, home: string, config: GuardConf
     ...guardRulesOf(guards, { ...known, root, record, fault: fault ?? proof }), record: record !== null, prefix: record?.prefix ?? null, fault,
     remedy: details.remedy ?? null, recordCount: details.recordCount ?? null, proof,
   });
-  if (need === 'when-off' && !off) return stateOf(home, null, null);
+  if (need === 'when-off' && !holdsLocalOff(facts)) return stateOf(home, null, null);
   const place = await guardPlaceOf(deps, home);
   if (!place.ok) return stateOf(home, null, place.error.message, place.error.hint === undefined ? {} : { remedy: place.error.hint });
   if (place.value.path === null) return stateOf(place.value.root, null, null, { recordCount: 0 });
   const read = await readGuardStore(deps, place.value.path);
   if (!read.ok) return stateOf(place.value.root, null, read.error, { remedy: guardRecordWords.unreadableRemedy });
   const { root } = place.value;
-  const node = config.core.node.id;
+  const node = facts.core.node.id;
   const key = recordKey(node, root);
   const found = read.value.find((record) => recordKey(record.node, record.root) === key);
   const details = { recordCount: read.value.length };
@@ -488,3 +482,20 @@ export const readGuardState = async (deps: Deps, home: string, config: GuardConf
   }
   return stateOf(root, found === undefined ? null : { ...found, root }, null, details);
 };
+
+/**
+ * Read at most one store. An off value counts only with its proof (`provenConfig`) and a matching record, and its rules use the
+ * proved config. A failed proof or a failed read supplies only on values to every consumer. The reason stays in the state: `proof`
+ * holds the reason of a failed proof, and `fault` holds the reason of a failed read.
+ */
+export const readGuardState = async (deps: Deps, home: string, config: GuardConfig, need: GuardNeed): Promise<GuardReadState> => {
+  const proved = holdsLocalOff(config) ? await provenConfig(deps, home, config) : ok(config);
+  return proved.ok ? stateOfFacts(deps, home, proved.value, null, need) : stateOfFacts(deps, home, config, proved.error, need);
+};
+
+/**
+ * The state that `readGuardState` gives after `upgrade` writes this config and lists the home. The config is not on disk yet, so
+ * its off values have no proof: use them only to describe a packet. They must never turn off a check of the run.
+ */
+export const plannedGuardState = (deps: Deps, home: string, config: GuardConfig): Promise<GuardReadState> =>
+  stateOfFacts(deps, home, config, null, 'always');

@@ -8,7 +8,7 @@ import type { AttachedEnd, AttachedOptions, Deps, FetchStatus, Fs, PathKind, Run
 import { isSameOrInside } from '../../src/core/paths.js';
 import { ok } from '../../src/core/result.js';
 import { allGuardsOn } from '../../src/guards/effective.js';
-import { dirs, env, files as fileNames, homeIndex, privateFile, program, stateKeys } from '../../src/names.js';
+import { dirs, env, files as fileNames, homeIndex, maxDisplayWidth, privateFile, program, stateKeys } from '../../src/names.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 
 export interface RunCall {
@@ -128,6 +128,8 @@ export interface FakeDeps extends Deps {
   /** Move the clock on by `ms` milliseconds. `sleep` does the same. */
   advance(ms: number): void;
   seed(path: string, text: string): void;
+  /** Write new text to an existing file without a new inode. */
+  rewrite(path: string, text: string): void;
   seedDir(path: string): void;
 }
 
@@ -161,6 +163,8 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
   const modes = new Map<string, number>();
   const owners = new Map<string, number>();
   const mtimes = new Map<string, number>();
+  const inodes = new Map<string, number>();
+  let nextInode = 1;
   const invalidUtf8 = new Set<string>();
   const sleeps: number[] = [];
   const written: string[] = [];
@@ -179,7 +183,16 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     clock += ms;
     for (const [finish, due] of waits) if (due <= clock) finish();
   };
-  const touch = (path: string): void => void mtimes.set(path, clock);
+  const inodeOf = (path: string): number => {
+    const ino = inodes.get(path) ?? nextInode++;
+    inodes.set(path, ino);
+    return ino;
+  };
+  const setFile = (path: string, text: string, ino = nextInode++): void => {
+    files.set(path, text);
+    inodes.set(path, ino);
+    mtimes.set(path, clock);
+  };
 
   const ancestors = (path: string): string[] => {
     const found: string[] = [];
@@ -256,8 +269,12 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     advance,
     seed: (path, text) => {
       addDir(posix.dirname(path));
-      files.set(path, text);
-      touch(path);
+      setFile(path, text);
+    },
+    rewrite: (path, text) => {
+      if (!files.has(path)) throw new Error(`Expected a file at ${path}`);
+      setFile(path, text, inodeOf(path));
+      invalidUtf8.delete(path);
     },
     seedDir: (path) => addDir(path),
     fs: {
@@ -281,17 +298,15 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
       },
       writeText: async (path, text) => {
         if (!dirs.has(posix.dirname(path))) return enoent('write', path);
-        files.set(path, text);
-        touch(path);
+        setFile(path, text);
         return ok(undefined);
       },
       writeTextExclusive: async (path, text, mode) => {
         if (!dirs.has(posix.dirname(path))) return enoent('write', path);
         // A file, a folder and a link at the path all count as existing, and a link is not followed.
         if (kindOf(path) !== null || Object.hasOwn(options.links ?? {}, path)) return ok(false);
-        files.set(path, text);
+        setFile(path, text);
         modes.set(path, mode);
-        touch(path);
         return ok(true);
       },
       writeTextAtomic: async (path, text, within, mode) => {
@@ -303,8 +318,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
           return failure(`cannot write ${path}: it is outside ${within}`);
         }
         atomicWrites.push(path);
-        files.set(path, text);
-        touch(path);
+        setFile(path, text);
         if (mode !== undefined) modes.set(path, mode);
         return ok(undefined);
       },
@@ -315,6 +329,8 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         if (kind === null) return ok(null);
         return ok({
           kind,
+          dev: 1,
+          ino: inodeOf(path),
           uid: owners.get(path) ?? uid ?? DEFAULT_UID,
           mode: modes.get(path) ?? (kind === 'dir' ? PRIVATE_DIR_MODE : PRIVATE_FILE_MODE),
           mtimeMs: mtimes.get(path) ?? clock,
@@ -390,10 +406,16 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
           dirs.delete(key);
           addDir(to + key.slice(from.length));
         }
-        // The modes follow the paths, as the modes of real files do.
-        for (const [key, mode] of [...modes.entries()].filter(([key]) => under(from, key))) {
-          modes.delete(key);
-          modes.set(to + key.slice(from.length), mode);
+        // File facts follow a move, as they do in the real file system.
+        for (const facts of [modes, owners, mtimes, inodes]) {
+          for (const [key, value] of [...facts.entries()].filter(([key]) => under(from, key))) {
+            facts.delete(key);
+            facts.set(to + key.slice(from.length), value);
+          }
+        }
+        for (const key of [...invalidUtf8].filter((key) => under(from, key))) {
+          invalidUtf8.delete(key);
+          invalidUtf8.add(to + key.slice(from.length));
         }
         return ok(undefined);
       },
@@ -424,7 +446,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         addDir(to);
         for (const key of tree.dirs) if (!skipped(key)) addDir(to + key.slice(from.length));
         for (const key of tree.files) {
-          if (!skipped(key)) files.set(to + key.slice(from.length), files.get(key) ?? '');
+          if (!skipped(key)) setFile(to + key.slice(from.length), files.get(key) ?? '');
         }
         return ok(undefined);
       },
@@ -457,6 +479,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     stdinIsTTY: options.stdinIsTTY ?? false,
     stdoutIsTTY: options.stdoutIsTTY ?? false,
     stdoutIsTerminal: () => stdoutTerminal,
+    promptTerminal: () => options.stdinIsTTY === true && options.stdoutIsTTY === true ? { columns: maxDisplayWidth } : null,
     parentPid: () => parentPid,
     writeStdout: async (text) => {
       written.push(text);
@@ -564,6 +587,14 @@ export const withFsWatch = <T extends Deps>(deps: T, seen: (method: string, path
     ]),
   ) as unknown as Fs;
   return { ...deps, fs: watched };
+};
+
+/** Stop at a file call without a result or a throw, so no rollback or lock release runs. */
+export const runUntilStop = <T>(run: (stop: () => Promise<never>) => Promise<T>): Promise<T | 'stopped'> => {
+  let reached = (): void => {};
+  const stopped = new Promise<'stopped'>((resolve) => { reached = () => resolve('stopped'); });
+  const never = new Promise<never>(() => {});
+  return Promise.race([stopped, run(() => { reached(); return never; })]);
 };
 
 /**

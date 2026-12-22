@@ -162,6 +162,14 @@ const sessionCheckRows: readonly GuardRow[] = [
       ...at('src/core/setup-acceptance.ts', 'requireTerminalWindow', 'requireOutsideSession'),
     ],
   }),
+  alwaysOnRow({
+    id: 'apply-channel',
+    guard: guardIds.sessionChecks,
+    name: 'A packet is applied only in a terminal window outside a session',
+    applies: commandLines.packetApply,
+    harm: true,
+    sites: at('src/commands/packet.ts', 'requireApplyChannel'),
+  }),
   codeRow({
     id: 'yes-in-session',
     guard: guardIds.sessionChecks,

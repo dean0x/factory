@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { sha256Hex, parseBlocks, renderBlock } from '../../src/blocks/managed.js';
+import { sha256Hex, parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
 import { failure } from '../../src/cli/errors.js';
 import {
@@ -39,7 +39,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
-import { boardWarnPercent, checkIds, childReasons, dirs, env, files, guardConfigWords, guardDoctorWords, guardIds, guardRecords, instructionFiles, lessonLimits, maxFileBytes, roleText, workerRecord } from '../../src/names.js';
+import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, env, files, guardConfigWords, guardDoctorWords, guardIds, guardRecords, instructionFiles, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
 import { blockInputOf, blockTemplatesFor, workerFileTemplatesFor } from '../../src/templates/index.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
 import { allOn } from '../../src/guards/effective.js';
@@ -2752,6 +2752,7 @@ describe('doctor: the command', () => {
       'index',
       'node-id',
       'blocks',
+      'packets',
       'setup-text',
       'role-delivery',
       'roles',
@@ -2776,7 +2777,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('32 ok, 1 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('33 ok, 1 warnings, 0 failures');
   });
 
   it('is failed when one check fails, and not failed for warnings only', async () => {
@@ -2799,7 +2800,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(33);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(34);
   });
 
   it('finds the node by walking up from the current folder', async () => {
@@ -3441,5 +3442,321 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
     const output = await doctor(deps);
     expect(levelOf(output.json['checks'] as CheckResult[], 'role-delivery')).toBe('fail');
     expect(output.failed).toBe(true);
+  });
+});
+
+describe('doctor: the packets of kept edits', () => {
+  const layout = layoutOf(HOME);
+  const NAME = blockNames.coordinator;
+  const PACKET = join(layout.mergePacketsDir, `${NAME}.json`);
+  const LABEL = `.factory/merge/packets/${NAME}.json`;
+  const OWNER_LINE = 'A note of this owner.';
+  const OLD_TEXT = 'Earlier package text.';
+  const APPLY = `Write the draft that the packet names, then run "factory packet apply ${NAME}" in a terminal window outside a factory session.`;
+  const UPGRADE = 'Run "factory upgrade".';
+  /** A guard whose value changes no line of the coordinator block. */
+  const QUIET_GUARD = guardIds.folderTrust;
+
+  const textOf = (deps: FakeDeps, path = CLAUDE_MD): string => {
+    const text = deps.files.get(path);
+    if (text === undefined) throw new Error(`Expected a file at ${path}`);
+    return text;
+  };
+  const blockOf = (deps: FakeDeps) => {
+    const blocks = parseBlocks(textOf(deps));
+    const block = blocks.ok ? blocks.value.find(({ name }) => name === NAME) : undefined;
+    if (block === undefined) throw new Error('Expected the coordinator block');
+    return block;
+  };
+  const writeBody = (deps: FakeDeps, body: string, sha?: string): void => {
+    const block = blockOf(deps);
+    const text = renderBlock({ ...block, body }, sha);
+    if (!text.ok) throw new Error(text.error.message);
+    deps.seed(CLAUDE_MD, replaceBlock(textOf(deps), block, text.value));
+  };
+  const configOf = async (deps: FakeDeps): Promise<FactoryConfig> => {
+    const config = await inspectConfig(deps, HOME);
+    if (config.kind !== 'valid') throw new Error('Expected a valid config');
+    return config.value;
+  };
+  const changeCore = async (deps: FakeDeps, change: (core: FactoryConfig['core']) => Partial<FactoryConfig['core']>): Promise<void> => {
+    const config = await configOf(deps);
+    seedConfig(deps, HOME, { ...config, core: { ...config.core, ...change(config.core) } });
+  };
+  const putRecord = (deps: FakeDeps, off: readonly string[] = []): void =>
+    deps.seed(GUARD_STORE, guardStoreText('demo', HOME, off, deps.now()));
+
+  /** Each real run needs its own time, because the time names its backup folder. */
+  const clock = { runs: 0 };
+  const upgradePackets = async (deps: FakeDeps, dryRun: boolean, overwrite: readonly string[] = []): Promise<readonly Record<string, unknown>[]> => {
+    clock.runs += 1;
+    const at = new Date(deps.now().getTime() + clock.runs * 1_000);
+    const result = await runUpgrade({ ...deps, now: () => at }, { home: HOME, dryRun, overwrite, yes: false });
+    if (!result.ok) throw new Error(result.error.message);
+    return (result.value.json?.['packets'] ?? []) as readonly Record<string, unknown>[];
+  };
+
+  /** A node whose edited coordinator block has a packet that `upgrade` wrote. */
+  const packetNode = async (record = false) => {
+    const deps = await initialized({ git: { ...GUARD_ON, repos: { [HOME]: {} }, committed: [`${HOME}/.factory`] } });
+    if (record) putRecord(deps);
+    const packageBody = blockOf(deps).body;
+    writeBody(deps, `${packageBody}\n${OWNER_LINE}`, sha256Hex(OLD_TEXT));
+    const [packet] = await upgradePackets(deps, false);
+    expect(packet).toMatchObject({ block: NAME, action: 'write' });
+    return { deps, packageBody, id: String(packet?.['id']), newHash: packet?.['newHash'] };
+  };
+  const findingOf = async (deps: FakeDeps, id: string): Promise<CheckResult> => {
+    const finding = ((await doctor(deps)).json['checks'] as CheckResult[]).find((result) => result.id === id);
+    if (finding === undefined) throw new Error(`Expected the check ${id}`);
+    return finding;
+  };
+
+  it('has nothing to report on a node with no packet', async () => {
+    expect(await findingOf(await initialized(), checkIds.packets)).toEqual({ id: 'packets', level: 'ok', text: 'no block has a packet' });
+  });
+
+  it.each([
+    [1, '1 entry'], [2, '2 entries'],
+    [mergeLimits.maxPruneEntries, `at least ${mergeLimits.maxPruneEntries} entries`],
+    [mergeLimits.maxPruneEntries + 1, `at least ${mergeLimits.maxPruneEntries} entries`],
+  ])('reports %s entries in the folder for closed packets without names or text', async (count, label) => {
+    const deps = await initialized();
+    const entries = Array.from({ length: count }, (_, index) => join(layout.mergeClosingDir, `private-${index}.md`));
+    for (const path of entries) deps.seed(path, 'Private draft text.');
+    const calls: string[] = [];
+    const watched = withFsWatch(deps, (method, path) => { if (path === layout.mergeClosingDir) calls.push(method); });
+    expect(await findingOf(watched, checkIds.packets)).toEqual({ id: 'packets', level: 'warn', text:
+      `.factory/merge/closing/ has ${label}. Read the files, then move them away.`,
+    });
+    expect(calls.filter((method) => method.startsWith('list'))).toEqual(['listLimited']);
+    expect(entries.every((path) => deps.files.get(path) === 'Private draft text.')).toBe(true);
+  });
+
+  it('names the apply command for an open packet in the packet check and in the blocks check', async () => {
+    const { deps, id } = await packetNode();
+    expect(await findingOf(deps, checkIds.packets)).toEqual({
+      id: 'packets', level: 'warn', text: `block ${NAME} has an open packet, ${LABEL}. ${APPLY}`,
+      packets: [{ block: NAME, id, state: 'open' }],
+    });
+    expect(await findingOf(deps, checkIds.blocks)).toMatchObject({ level: 'warn', text: `${NAME} (edited, in ${CLAUDE_MD}). ${APPLY}` });
+    expect((await doctor(deps)).failed).toBe(false);
+  });
+
+  it('names upgrade in the blocks check when no packet is there', async () => {
+    const { deps } = await packetNode();
+    deps.files.delete(PACKET);
+    expect(await findingOf(deps, checkIds.blocks)).toMatchObject({ level: 'warn', text: `${NAME} (edited, in ${CLAUDE_MD}). ${UPGRADE}` });
+    expect(await findingOf(deps, checkIds.packets)).toMatchObject({ level: 'ok' });
+  });
+
+  interface Change {
+    readonly name: string;
+    readonly record?: boolean;
+    readonly act?: (deps: FakeDeps, packageBody: string) => void | Promise<void>;
+    readonly action: 'open' | 'replace' | 'close';
+  }
+  const changes: readonly Change[] = [
+    { name: 'no change', action: 'open' },
+    { name: 'the owner prefix alone', action: 'replace',
+      act: (deps) => changeCore(deps, ({ owner }) => ({ owner: { ...owner, prefix: 'Note for {owner}' } })) },
+    { name: 'a config value alone', action: 'replace',
+      act: (deps) => changeCore(deps, ({ session }) => ({ session: { ...session, idle_compaction: !session.idle_compaction } })) },
+    { name: 'a guard record that is added', action: 'replace', act: (deps) => putRecord(deps) },
+    { name: 'a guard record that is removed', action: 'replace', record: true, act: (deps) => { deps.files.delete(GUARD_STORE); } },
+    { name: 'a guard value', action: 'replace', record: true, act: async (deps) => {
+      seedConfig(deps, HOME, withGuardsOff(await configOf(deps), [QUIET_GUARD]));
+      putRecord(deps, [QUIET_GUARD]);
+    } },
+    { name: 'the owner text', action: 'replace', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(OWNER_LINE, 'Another note.')); } },
+    { name: 'the package text put back with its marker', action: 'close', act: (deps, body) => writeBody(deps, body) },
+    { name: 'owner text with the marker of the current package text', action: 'close', act: (deps, body) => writeBody(deps, `${body}\n${OWNER_LINE}`, sha256Hex(body)) },
+  ];
+
+  it.each(changes)('gives the same result as upgrade after $name', async ({ record, act, action }) => {
+    const { deps, packageBody, newHash } = await packetNode(record);
+    await act?.(deps, packageBody);
+    const state = action === 'open' ? 'open' : 'stale';
+
+    const packets = await findingOf(deps, checkIds.packets);
+    const blocks = await findingOf(deps, checkIds.blocks);
+
+    // The package text of the block stays the same, so only the inputs or the text of the owner can make the packet stale.
+    expect(await upgradePackets(deps, true)).toEqual([expect.objectContaining({ block: NAME, action, newHash })]);
+    expect(packets).toMatchObject({ level: 'warn', packets: [{ block: NAME, state }] });
+    if (state === 'stale') {
+      expect(packets.text).toBe(`block ${NAME} has a stale packet, ${LABEL}. Run "factory upgrade" to replace or close it.`);
+      expect(blocks.text).not.toContain('packet apply');
+    }
+    await upgradePackets(deps, false);
+    const after = await findingOf(deps, checkIds.packets);
+    if (action === 'close') expect(after).toMatchObject({ level: 'ok' });
+    else expect(after).toMatchObject({ packets: [{ block: NAME, state: 'open' }] });
+  });
+
+  it('gives a remedy that closes the packet of a block that the owner removed', async () => {
+    const { deps } = await packetNode();
+    deps.seed(CLAUDE_MD, replaceBlock(textOf(deps), blockOf(deps), ''));
+    expect(await findingOf(deps, checkIds.packets)).toMatchObject({
+      level: 'warn', packets: [{ block: NAME, state: 'stale' }],
+      text: `block ${NAME} has a stale packet, ${LABEL}. Run "factory upgrade --overwrite ${NAME}" to add the block again and close the packet, or move this file away.`,
+    });
+    expect(await upgradePackets(deps, true)).toEqual([]);
+    expect(await upgradePackets(deps, false, [NAME])).toEqual([expect.objectContaining({ block: NAME, action: 'close' })]);
+    expect(await findingOf(deps, checkIds.packets)).toMatchObject({ level: 'ok' });
+  });
+
+  it('names the file to move away for a packet whose block the layer does not have', async () => {
+    const { deps } = await packetNode();
+    await changeCore(deps, ({ node }) => ({ node: { ...node, layer: 2 } }));
+    await upgradePackets(deps, false);
+    const finding = await findingOf(deps, checkIds.packets);
+    expect(finding.packets).toEqual([
+      expect.objectContaining({ block: NAME, state: 'stale' }), expect.objectContaining({ block: blockNames.manager, state: 'open' }),
+    ]);
+    expect(finding.text).toContain(`block ${NAME} has a stale packet, ${LABEL}. This layer has no such block. Move this file away.`);
+    deps.files.delete(PACKET);
+    expect((await findingOf(deps, checkIds.packets)).packets).toEqual([expect.objectContaining({ block: blockNames.manager, state: 'open' })]);
+  });
+
+  describe('when the current inputs cannot be proved', () => {
+    const recordPrefix = (deps: FakeDeps, text: string): void => {
+      const store = JSON.parse(guardStoreText('demo', HOME, [], deps.now())) as { records: Record<string, unknown>[] };
+      const prefix = { hash: sha256Hex(text), at: deps.now().toISOString() };
+      deps.seed(GUARD_STORE, JSON.stringify({ ...store, records: store.records.map((entry) => ({ ...entry, prefix })) }));
+    };
+    const withLinkAt = (deps: FakeDeps, link: string): FakeDeps => ({ ...deps, fs: { ...deps.fs,
+      lstat: async (path) => path === link ? ok('link') : deps.fs.lstat(path) } });
+    it.each<{ readonly name: string; readonly record?: boolean; readonly act: (deps: FakeDeps) => FakeDeps | void }>([
+      { name: 'the config is not valid, so there is no guard state', act: (deps) => { deps.files.set(`${HOME}/factory.yaml`, 'schema: 2\n'); } },
+      { name: 'the guard store cannot be read', act: (deps) => { deps.seed(GUARD_STORE, 'not json'); } },
+      { name: 'the prefix record names another prefix', record: true, act: (deps) => recordPrefix(deps, 'Another prefix') },
+      { name: 'a marker line is broken', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(`<!-- factory:end ${NAME} -->`, '')); } },
+      { name: 'the backup folder is a link', act: (deps) => withLinkAt(deps, layout.backupsDir) },
+    ])('calls the packet unknown and never open where upgrade stops: $name', async ({ record, act }) => {
+      const { deps: before, id } = await packetNode(record);
+      expect((await findingOf(before, checkIds.packets)).packets).toEqual([{ block: NAME, id, state: 'open' }]);
+      const deps = act(before) ?? before;
+      await expect(upgradePackets(deps, true)).rejects.toThrow();
+      const finding = await findingOf(deps, checkIds.packets);
+      expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
+      expect(finding.text).toContain(
+        `block ${NAME} has a packet in an unknown state, ${LABEL}. Repair the problems that doctor names, then run "factory upgrade".`,
+      );
+      expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
+    });
+
+    it('calls the packet unknown, and names the folder, when only the folder of the package texts fails its check', async () => {
+      const { deps, id } = await packetNode();
+      deps.modes.set(layout.mergeBasesDir, 0o702);
+      const finding = await findingOf(deps, checkIds.packets);
+      expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
+      expect(finding.text).toContain(`cannot use ${layout.mergeBasesDir}: it belongs to another user or other users can write it.`);
+      expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
+    });
+
+    it('names the folder for closed packets when it fails its check, with a packet and with none, because upgrade stops there', async () => {
+      const fault = `cannot use ${layout.mergeClosingDir}: it belongs to another user or other users can write it. ` +
+        'Use a folder that you own and that only you can write, then run "factory upgrade" again.';
+      const { deps, id } = await packetNode();
+      deps.dirs.add(layout.mergeClosingDir);
+      deps.modes.set(layout.mergeClosingDir, 0o702);
+      const finding = await findingOf(deps, checkIds.packets);
+      expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
+      expect(finding.text).toContain(fault);
+      expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
+
+      deps.files.delete(PACKET);
+      expect(await findingOf(deps, checkIds.packets)).toEqual({ id: 'packets', level: 'warn', text: fault });
+      const before = textOf(deps);
+      await expect(upgradePackets(deps, false)).rejects.toThrow(`cannot use ${layout.mergeClosingDir}`);
+      expect(textOf(deps)).toBe(before);
+      expect(deps.files.has(PACKET)).toBe(false);
+    });
+
+    it('calls the packet stale only after the owner confirms a changed prefix, as upgrade does', async () => {
+      const { deps: node } = await packetNode(true);
+      recordPrefix(node, (await configOf(node)).core.owner.prefix);
+      const [opened] = await upgradePackets(node, true);
+      expect(opened).toMatchObject({ action: 'open' });
+      const prefix = 'Note for {owner}';
+      await changeCore(node, ({ owner }) => ({ owner: { ...owner, prefix } }));
+      await expect(upgradePackets(node, true)).rejects.toThrow('prefix differs from its record');
+      expect(await findingOf(node, checkIds.packets)).toMatchObject({ packets: [{ block: NAME, state: 'unknown' }] });
+      recordPrefix(node, prefix);
+      expect(await findingOf(node, checkIds.packets)).toMatchObject({ packets: [{ block: NAME, state: 'stale' }] });
+      expect(await upgradePackets(node, true)).toEqual([expect.objectContaining({ action: 'replace' })]);
+    });
+
+    it('names the folder that fails its check, with its remedy', async () => {
+      const { deps } = await packetNode();
+      deps.modes.set(layout.mergeDir, 0o702);
+      const finding = await findingOf(deps, checkIds.packets);
+      expect(finding).toMatchObject({ level: 'warn', packets: expect.arrayContaining([{ block: NAME, id: null, state: 'unknown' }]) });
+      expect(finding.text).toBe(`cannot use ${layout.mergeDir}: it belongs to another user or other users can write it. ` +
+        'Use a folder that you own and that only you can write, then run "factory upgrade" again.');
+      expect((await findingOf(deps, checkIds.blocks)).text).toContain(UPGRADE);
+    });
+
+    it('reads no packet through a link of the state folder', async () => {
+      const { deps } = await packetNode();
+      const seen: string[] = [];
+      const watched = withFsWatch(withLinkAt(deps, layout.stateDir), (_method, path) => { seen.push(path); });
+      expect(await findingOf(watched, checkIds.packets)).toMatchObject({ level: 'warn', text: expect.stringContaining('.factory is a link') });
+      expect(seen.filter((path) => path.startsWith(layout.mergeDir))).toEqual([]);
+    });
+  });
+
+  it.each<readonly [string, string, (deps: FakeDeps) => void]>([
+    ['is not JSON', 'the merge packet is not valid JSON', (deps) => { deps.seed(PACKET, 'not json'); }],
+    ['holds an unknown key', 'the merge packet is not valid',
+      (deps) => { deps.seed(PACKET, JSON.stringify({ ...JSON.parse(textOf(deps, PACKET)), extra: true })); }],
+    ['holds a changed body', 'the merge packet is not valid',
+      (deps) => { deps.seed(PACKET, JSON.stringify({ ...JSON.parse(textOf(deps, PACKET)), owner: 'Other text.' })); }],
+    ['can be read by others', 'the merge packet must be a private plain file', (deps) => { deps.modes.set(PACKET, 0o644); }],
+  ])('names a packet file that %s, and still runs every other check', async (_name, reason, act) => {
+    const { deps } = await packetNode();
+    const ids = ((await doctor(deps)).json['checks'] as CheckResult[]).map(({ id }) => id);
+    act(deps);
+    const output = await doctor(deps);
+    const checks = output.json['checks'] as CheckResult[];
+    expect(checks.map(({ id }) => id)).toEqual(ids);
+    expect(output.failed).toBe(false);
+    expect(checks.find(({ id }) => id === checkIds.packets)).toEqual({
+      id: 'packets', level: 'warn', packets: [{ block: NAME, id: null, state: 'unknown' }],
+      text: `cannot use ${LABEL}: ${reason}. Move this item away, then run "factory upgrade" again.`,
+    });
+    expect(checks.find(({ id }) => id === checkIds.blocks)?.text).toContain(UPGRADE);
+    const files = new Map(deps.files);
+    await expect(upgradePackets(deps, false)).rejects.toThrow(reason);
+    expect(deps.files).toEqual(files);
+    deps.files.delete(PACKET);
+    await upgradePackets(deps, false);
+    expect(await findingOf(deps, checkIds.packets)).toMatchObject({ packets: [{ block: NAME, state: 'open' }] });
+  });
+
+  it('writes nothing, and shows no text of the owner, no input hash and no draft name', async () => {
+    const { deps, id } = await packetNode();
+    const { binding } = JSON.parse(textOf(deps, PACKET)) as { binding: Record<string, string> };
+    const before = new Map(deps.files);
+    deps.atomicWrites.length = 0;
+    const output = await doctor(deps);
+    expect(deps.files).toEqual(before);
+    expect(deps.atomicWrites).toEqual([]);
+    const text = JSON.stringify(output);
+    const { prefix, display } = (await configOf(deps)).core.owner;
+    for (const hidden of [display, OWNER_LINE, OLD_TEXT, prefix, 'inputHash', binding['inputHash'], binding['ownerHash'], `${NAME}-${id}.md`]) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+
+  it('reads only the packets of the blocks that can have one', async () => {
+    const { deps } = await packetNode();
+    const others = [blockNames.safety, blockNames.setup, 'other'].map((name) => join(layout.mergePacketsDir, `${name}.json`));
+    for (const path of others) deps.seed(path, 'not json');
+    const seen = new Set<string>();
+    const finding = await findingOf(withFsWatch(deps, (_method, path) => { seen.add(path); }), checkIds.packets);
+    expect(finding.packets).toEqual([expect.objectContaining({ block: NAME, state: 'open' })]);
+    expect(others.filter((path) => seen.has(path))).toEqual([]);
   });
 });

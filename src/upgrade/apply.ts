@@ -3,7 +3,7 @@ import { fileOfTarget, renamedFromOf } from '../blocks/status.js';
 import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { GIT_ENTRY, initRootRepo } from '../core/git.js';
+import { GIT_ENTRY, initRootRepo, stateHeadOf, type RepoPaths } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
@@ -17,16 +17,29 @@ import {
   files,
   localFileModes,
   maxFileBytes,
+  privateFile,
   program,
   rootRepo,
   setupBlockNames,
   stateKeys,
-  type CommandName,
+  type CommandText,
 } from '../names.js';
 import { sharedRootPaths } from '../state/files.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import type { BlockPlan, FilePlan, LocalPlan, MovePlan } from './plan.js';
 import type { UpgradeFile, UpgradeSpec } from './spec.js';
+
+export interface CommitAttempt {
+  readonly head: string | null;
+  readonly paths: RepoPaths;
+}
+
+export const commitOutcomeOf = async (deps: Deps, dir: string, attempt: CommitAttempt | null) => {
+  if (attempt === null) return { kind: 'none' } as const;
+  const after = await stateHeadOf(deps, dir);
+  if (!after.ok) return { kind: 'unknown', reason: after.error.message } as const;
+  return { kind: after.value === attempt.head ? 'none' : 'made' } as const;
+};
 
 export interface Written {
   readonly path: string;
@@ -40,7 +53,7 @@ const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<C
   const { path, text, previous } = entry;
   const plain = await requireNoLinks(deps, home, [path]);
   if (!plain.ok) return plain;
-  const current = await readIfFile(deps, path);
+  const current = await readIfFile(deps, path, Math.max(maxFileBytes, Buffer.byteLength(text)));
   if (!current.ok) return current;
   if (current.value !== text) return ok('changed');
   const restored = await (previous === null ? deps.fs.removeFile(path) : deps.fs.writeTextAtomic(path, previous, home));
@@ -63,10 +76,10 @@ export const inStateRepo = (layout: Layout, paths: readonly string[]): readonly 
     .map((path) => relative(layout.stateDir, path))),
 ];
 
-const readIfFile = async (deps: Deps, path: string): Promise<CliResult<string | null>> => {
+const readIfFile = async (deps: Deps, path: string, maxBytes = maxFileBytes): Promise<CliResult<string | null>> => {
   const kind = await deps.fs.stat(path);
   if (!kind.ok) return kind;
-  return kind.value === 'file' ? deps.fs.readTextLimited(path, maxFileBytes, 'fatal') : ok(null);
+  return kind.value === 'file' ? deps.fs.readTextLimited(path, maxBytes, 'fatal') : ok(null);
 };
 
 /** The marker and body must still match the plan. A block that the run adds must still be absent. */
@@ -81,12 +94,12 @@ const matchesPlan = (blocks: readonly ParsedBlock[], plan: BlockPlan): boolean =
   return found.name === block.name && found.version === block.version && found.sha === block.sha && found.body === block.body;
 };
 
-const changedDuringRun = (path: string, command: CommandName): CliResult<never> =>
+const changedDuringRun = (path: string, command: CommandText): CliResult<never> =>
   failure(`${path} changed during the run. Run "${commandText(command)}" again`);
 
 /** The new text of a file that holds managed blocks. A block that the run adds goes before the setup block of the file. */
 const editBlockFile = async (
-  text: string, changes: readonly BlockPlan[], path: string, command: CommandName, remerge?: Remerge,
+  text: string, changes: readonly BlockPlan[], path: string, command: CommandText, remerge?: Remerge,
 ): Promise<CliResult<string>> => {
   const parsed = parseBlocks(text);
   if (!parsed.ok || changes.some((plan) => !matchesPlan(parsed.value, plan))) return changedDuringRun(path, command);
@@ -141,7 +154,7 @@ const editBlockFile = async (
  * The new raw value of the state file: the migrated value and the versions of the changed blocks.
  * A block that gets a new name leaves its old name.
  */
-const nextStateRaw = (migrated: unknown, changes: readonly BlockPlan[]): CliResult<unknown> => {
+export const nextStateRaw = (migrated: unknown, changes: readonly BlockPlan[]): CliResult<unknown> => {
   if (changes.length === 0) return ok(migrated);
   if (!isRecord(migrated)) return failure(`${stateKeys.blocks}: the migrated state is not a mapping`);
   const current = migrated[stateKeys.blocks];
@@ -197,7 +210,7 @@ export const backup = async (deps: Deps, home: string, skipBases: readonly strin
   const exists = await deps.fs.stat(target);
   if (!exists.ok) return exists;
   if (exists.value !== null) return failure(`the backup folder ${relative(home, target)} exists already`);
-  const made = await deps.fs.mkdir(target);
+  const made = await deps.fs.mkdir(target, privateFile.folderMode);
   if (!made.ok) return made;
 
   const copied = await copyIntoBackup(deps, layout, target, skipBases);
@@ -241,6 +254,7 @@ export const backupBlocks = async (
   deps: Deps,
   home: string,
   plans: readonly BlockPlan[],
+  command: CommandText = commands.upgrade,
 ): Promise<CliResult<readonly BlockBackup[]>> => {
   const { backupsDir } = layoutOf(home);
   const stamp = timestampOf(deps);
@@ -256,7 +270,7 @@ export const backupBlocks = async (
     if (!created.value) {
       return safetyRefusal(
         `${relative(home, path)} exists already, or is a link, so ${program} does not write the backup there`,
-        `Move it away, then run "${commandText(commands.upgrade)}" again.`,
+        `Move it away, then run "${commandText(command)}" again.`,
       );
     }
     saved.push({ block, path: relative(home, path) });
@@ -291,15 +305,16 @@ export interface Moved {
 }
 
 /** Both a move and its undo require a free destination. Rename alone can replace a later owner file. */
-const moveToFreePath = async (deps: Deps, from: string, to: string): Promise<CliResult<void>> => {
+export const moveToFreePath = async (deps: Deps, from: string, to: string, command: CommandText): Promise<CliResult<void>> => {
   const target = await deps.fs.lstat(to);
   if (!target.ok) return target;
-  if (target.value !== null) return changedDuringRun(to, commands.upgrade);
+  if (target.value !== null) return changedDuringRun(to, command);
   return deps.fs.rename(from, to);
 };
 
 /** Move the files and the folders. Each move goes to `moved` as soon as it is done. */
-export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: Moved[]): Promise<CliResult<void>> => {
+export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: Moved[], command: CommandText = commands.upgrade,
+): Promise<CliResult<void>> => {
   for (const move of moves) {
     const parent = dirname(move.toPath);
     const parentKind = await deps.fs.stat(parent);
@@ -307,7 +322,7 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
     const made = await deps.fs.mkdir(parent);
     if (!made.ok) return made;
     const madeDir = parentKind.value === null ? parent : null;
-    const result = await moveToFreePath(deps, move.fromPath, move.toPath);
+    const result = await moveToFreePath(deps, move.fromPath, move.toPath, command);
     if (!result.ok) {
       // The move did not happen, so the folder that it made is empty. Removing it is only tidiness.
       if (madeDir !== null) await deps.fs.removeEmptyDir(madeDir);
@@ -327,6 +342,7 @@ export const restoreWithOutcome = async (
   home: string,
   written: readonly Written[],
   moved: readonly Moved[] = [],
+  command: CommandText = commands.upgrade,
 ): Promise<{ readonly problems: readonly string[]; readonly editKept: boolean }> => {
   const layout = layoutOf(home);
   const problems: string[] = [];
@@ -334,7 +350,7 @@ export const restoreWithOutcome = async (
   let editKept = false;
   for (const entry of [...written].reverse()) {
     // The coordinator file that stays can name the new bases.
-    if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeDir, entry.path)) continue;
+    if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeBasesDir, entry.path)) continue;
     const result = await restoreEntry(deps, home, entry);
     if (!result.ok) {
       kept.add(entry.path);
@@ -348,9 +364,9 @@ export const restoreWithOutcome = async (
   for (const move of [...moved].reverse()) {
     if (kept.has(move.to)) continue;
     const plain = await requireNoLinks(deps, home, [move.from, move.to]);
-    const back = plain.ok ? await moveToFreePath(deps, move.to, move.from) : plain;
+    const back = plain.ok ? await moveToFreePath(deps, move.to, move.from, command) : plain;
     if (!back.ok) {
-      problems.push(back.error.message);
+      problems.push(`Cannot move ${relative(home, move.to)} back to ${relative(home, move.from)}: ${back.error.message}`);
       continue;
     }
     if (move.madeDir !== null) {
@@ -384,7 +400,7 @@ export const writeAll = async (
   home: string,
   newFiles: readonly NewFile[],
   written: Written[],
-  command: CommandName,
+  command: CommandText,
 ): Promise<CliResult<void>> => {
   for (const file of newFiles) {
     const entry = await deps.fs.lstat(file.path);
@@ -442,6 +458,16 @@ export const makeRootRepo = async (deps: Deps, home: string): Promise<CliResult<
     : failure(`${made.error.message}. ${removed.error.message}`, `Remove ${GIT_ENTRY} in ${home}, then run "${commandText(commands.upgrade)}" again.`);
 };
 
+/** Compose one block file from the same snapshot that the caller checked. */
+export const blockFileText = async (
+  original: string | null, changes: readonly BlockPlan[], path: string, label: string, command: CommandText, remerge?: Remerge,
+): Promise<CliResult<NewFile>> => {
+  const edited = await editBlockFile(original ?? '', changes, label, command, remerge);
+  if (!edited.ok) return edited;
+  const size = checkBlockFileSize(label, edited.value);
+  return size.ok ? ok({ path, text: edited.value, expected: original }) : size;
+};
+
 type Remerge = (plan: BlockPlan, block: ParsedBlock) => Promise<string | undefined>;
 
 export const blockFileTexts = async (
@@ -449,7 +475,7 @@ export const blockFileTexts = async (
   home: string,
   changes: readonly BlockPlan[],
   moves: readonly MovePlan[] = [],
-  command: CommandName = commands.upgrade,
+  command: CommandText = commands.upgrade,
   remerge?: Remerge,
 ): Promise<CliResult<readonly NewFile[]>> => {
   const layout = layoutOf(home);
@@ -459,18 +485,11 @@ export const blockFileTexts = async (
     const source = moves.find((move) => move.toPath === path)?.fromPath ?? path;
     const text = await readIfFile(deps, source);
     if (!text.ok) return text;
-    const label = relative(home, path);
-    const edited = await editBlockFile(
-      text.value ?? '',
+    const edited = await blockFileText(text.value,
       changes.filter((change) => fileOfTarget(layout, change.template.target) === path),
-      label,
-      command,
-      remerge,
-    );
+      path, relative(home, path), command, remerge);
     if (!edited.ok) return edited;
-    const size = checkBlockFileSize(label, edited.value);
-    if (!size.ok) return size;
-    result.push({ path, text: edited.value, expected: text.value });
+    result.push(edited.value);
   }
   return ok(result);
 };

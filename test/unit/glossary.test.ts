@@ -92,6 +92,12 @@ describe('the glossary of the program', () => {
     expect(entries.find((entry) => entry.term === 'inbox')?.text).toContain('assignment folder of a worker');
   });
 
+  it('says that a packet holds an edit and the new text that upgrade cannot combine, and names the command for the draft', () => {
+    const text = glossary.find((word) => word.term === 'packet')?.text ?? '';
+    expect(text).toMatch(/your edit .* the new text that `factory upgrade` cannot combine/);
+    expect(text).toContain('`packet apply`');
+  });
+
   it('uses the word worker once in the sentence for a worker', () => {
     const text = glossary.find((word) => word.term === 'worker')?.text ?? '';
     expect(text.match(/\bworker\b/gi) ?? []).toHaveLength(1);
@@ -246,6 +252,7 @@ describe('docs/glossary.md', () => {
       'session reset',
       'queue',
       'check',
+      'packet',
       'track',
       'stage',
       'approval point',

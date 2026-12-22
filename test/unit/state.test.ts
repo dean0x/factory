@@ -156,6 +156,8 @@ describe('layout', () => {
       backupsDir: '/h/node/.factory/backups',
       mergeDir: '/h/node/.factory/merge',
       mergeBasesDir: '/h/node/.factory/merge/bases',
+      mergePacketsDir: '/h/node/.factory/merge/packets',
+      mergeClosingDir: '/h/node/.factory/merge/closing',
       workersDir: '/h/node/.factory/workers',
       inboxDir: '/h/node/.factory/inbox',
       reviewsDir: '/h/node/.factory/reviews',

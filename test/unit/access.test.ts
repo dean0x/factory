@@ -3,7 +3,7 @@ import { accessFaultOf } from '../../src/core/access.js';
 import type { PathInfo } from '../../src/core/deps.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 
-const info = (change: Partial<PathInfo> = {}): PathInfo => ({ kind: 'file', uid: 1000, mode: 0o600, mtimeMs: 0, size: 0, ...change });
+const info = (change: Partial<PathInfo> = {}): PathInfo => ({ kind: 'file', uid: 1000, mode: 0o600, dev: 1, ino: 1, mtimeMs: 0, size: 0, ...change });
 
 describe('access fault of a path', () => {
   it('is none for a path of this user that only the user can write', () => {

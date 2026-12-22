@@ -2,7 +2,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { usageError, type CliResult } from '../cli/errors.js';
 import { absolutePath, slug } from '../config/primitives.js';
-import { commands, commandText, env, files, flagText, flags, homeIndex, places, type CommandName } from '../names.js';
+import { commands, commandText, env, files, flagText, flags, homeIndex, places, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { commonDirOf, GIT_ENTRY } from './git.js';
@@ -330,14 +330,14 @@ const matchOfHomes = (homes: readonly string[]): IndexMatch => {
   return others.length === 0 ? { kind: 'one', home: first } : { kind: 'tie', homes: sorted };
 };
 
-const unusable = (path: string, reason: string, command: CommandName): CliResult<never> =>
+const unusable = (path: string, reason: string, command: CommandText): CliResult<never> =>
   usageError(
     `the ${places.list} ${path} cannot be used: ${reason}`,
     `Fix or remove that file, or use ${flagText(flags.home)} DIR. Then run "${commandText(command)}" again.`,
   );
 
 /** The entries of the index file, or null when no variable names a folder for it. An index that cannot be read is an error. */
-const readEntries = async (deps: Deps, command: CommandName): Promise<CliResult<readonly HomeEntry[] | null>> => {
+const readEntries = async (deps: Deps, command: CommandText): Promise<CliResult<readonly HomeEntry[] | null>> => {
   const path = await indexPathOf(deps);
   if (!path.ok) return path;
   if (path.value === null) return ok(null);
@@ -368,7 +368,7 @@ const presentOf = async (deps: Deps, candidates: readonly IndexedProject[]): Pro
 };
 
 /** The home that a match names: its one home, or null for none. Two homes are an error, and `tie` is the start of its message. */
-const homeOfMatch = (match: IndexMatch, tie: string, command: CommandName): CliResult<string | null> => {
+const homeOfMatch = (match: IndexMatch, tie: string, command: CommandText): CliResult<string | null> => {
   switch (match.kind) {
     case 'none':
       return ok(null);
@@ -387,7 +387,7 @@ const homeOfMatch = (match: IndexMatch, tie: string, command: CommandName): CliR
 };
 
 /** The home whose project holds the current folder, or null. The caller has read the entries. */
-const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command: CommandName): Promise<CliResult<string | null>> => {
+const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command: CommandText): Promise<CliResult<string | null>> => {
   const folder = await deps.fs.realpath(deps.cwd);
   if (!folder.ok) return folder;
   const holding = projectsOf(entries).filter(({ project }) => isSameOrInside(project, folder.value));
@@ -405,7 +405,7 @@ const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command
  * a git work tree of the project that lies outside it, for example a work tree that `git worktree add` made. A project counts when
  * the common git folder is its own `.git` folder, so the check is one git call on the current folder and no call on a project.
  */
-const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command: CommandName): Promise<CliResult<string | null>> => {
+const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command: CommandText): Promise<CliResult<string | null>> => {
   const projects = projectsOf(entries);
   if (projects.length === 0) return ok(null);
   const common = await commonDirOf(deps, deps.cwd);
@@ -433,7 +433,7 @@ const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command
  * holds the current folder and whose home is in the settings folder of Claude Code is a stop (exit 4) before any call on it.
  * `command` is the command that runs: the remedy line of an error names it.
  */
-export const findHomeInIndex = async (deps: Deps, command: CommandName): Promise<CliResult<string | null>> => {
+export const findHomeInIndex = async (deps: Deps, command: CommandText): Promise<CliResult<string | null>> => {
   const entries = await readEntries(deps, command);
   if (!entries.ok || entries.value === null) return entries.ok ? ok(null) : entries;
   const holding = await homeHoldingCwd(deps, entries.value, command);

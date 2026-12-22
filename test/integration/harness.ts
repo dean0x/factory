@@ -18,10 +18,13 @@ export interface Sandbox {
   readonly root: string;
   readonly node: string;
   readonly env: Readonly<Record<string, string>>;
-  /** `input` is the text on the standard input of the program, and then the input ends. Without it, the input stays open. */
+  /**
+   * `input` is the text on the standard input of the program, and then the input ends. Without it, the input stays open.
+   * `program` is a copy of the built program to run in its place.
+   */
   run(
     args: readonly string[],
-    options?: { cwd?: string; env?: Readonly<Record<string, string>>; input?: string },
+    options?: { cwd?: string; env?: Readonly<Record<string, string>>; input?: string; program?: string },
   ): Promise<RunResult>;
   git(cwd: string, args: readonly string[]): Promise<RunResult>;
   /**
@@ -114,6 +117,7 @@ export const ownDenyRules = async (box: Sandbox, folder: string): Promise<readon
     join(state, 'owner-decisions.json'),
     join(state, 'guard-records.json'),
     join(state, 'setup-acceptances.json'),
+    join(state, 'apply-records.json'),
     join(folder, '.claude', 'settings.local.json'),
   ];
   return [...new Set(paths.flatMap((path) => [path, root + path.slice(box.root.length)]))].map((path) => `Edit(/${path})`);
@@ -148,6 +152,26 @@ const isInsideGit = (path: string): boolean => path.split(sep).slice(0, -1).incl
  */
 export const treeOf = async (folder: string): Promise<string[]> =>
   (await readdir(folder, { recursive: true })).filter((path) => !isInsideGit(path)).sort();
+
+/**
+ * The places of the state repo that hold a text: its tracked files, its commits and the messages of its commits. A git step that
+ * fails stops the test, so an empty list means that git searched each place.
+ */
+export const placesInStateRepo = async (box: Sandbox, text: string): Promise<readonly string[]> => {
+  const git = (args: readonly string[]) => box.git(join(box.node, '.factory'), args);
+  const holds = async (revisions: readonly string[]): Promise<boolean> => {
+    const found = await git(['grep', '-q', '-F', '-e', text, ...revisions, '--']);
+    if (found.code !== 0 && found.code !== 1) throw new Error(`git grep failed (${found.code}): ${found.stderr}`);
+    return found.code === 0;
+  };
+  const commits = (await must(git(['rev-list', '--all']), 'git rev-list')).stdout.trim().split('\n');
+  const messages = (await must(git(['log', '--all', '--format=%B']), 'git log')).stdout;
+  return [
+    ...(await holds([]) ? ['tracked files'] : []),
+    ...(await holds(commits) ? ['commits'] : []),
+    ...(messages.includes(text) ? ['messages'] : []),
+  ];
+};
 
 /** A throw-away folder tree with its own HOME and git identity. The real HOME is never used. */
 export const makeSandbox = async (): Promise<Sandbox> => {
@@ -221,7 +245,7 @@ const buildSandbox = async (root: string): Promise<Sandbox> => {
     env,
     // Caller tests can set TMUX_PANE, but cannot select a different server.
     run: (args, options) =>
-      exec('node', [DIST, ...args], options?.cwd ?? root,
+      exec('node', [options?.program ?? DIST, ...args], options?.cwd ?? root,
         withoutTmux({ ...env, ...options?.env, TMUX_TMPDIR: tmuxDirOf(root) }), options?.input),
     git: (cwd, args) => exec('git', args, cwd, env),
     makeProject: async (name, origin) => {

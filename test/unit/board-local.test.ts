@@ -1503,7 +1503,7 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
     expect(repo.commits).toHaveLength(1);
   });
 
-  const DIR_INFO: LinkInfo = { kind: 'dir', uid: 0, mode: 0o755, mtimeMs: 0, size: 0 };
+  const DIR_INFO: LinkInfo = { kind: 'dir', uid: 0, mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
 
   it.each<[string, CliResult<LinkInfo | null>, number]>([
     ['can not be read', failure('cannot look at the file'), 1],

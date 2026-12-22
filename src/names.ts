@@ -71,6 +71,7 @@ export const commands = {
   self: 'self',
   layout: 'layout',
   upgrade: 'upgrade',
+  packet: 'packet',
   hook: 'hook',
   state: 'state',
   guard: 'guard',
@@ -104,6 +105,7 @@ export const terms = [
   'queue',
   'check',
   'guard',
+  'packet',
   'track',
   'stage',
 ] as const;
@@ -176,8 +178,11 @@ export const stateCommands = { guard: 'guard' } as const;
 /** The subcommands of `guard`. */
 export const guardCommands = { list: 'list', set: 'set', confirm: 'confirm' } as const;
 
+export const packetCommands = { apply: 'apply' } as const;
+
 /** The commands with a subcommand that a remedy line names, without the program name. */
 export const commandLines = {
+  packetApply: `${commands.packet} ${packetCommands.apply}`,
   usageRefresh: `${commands.usage} ${commands.refresh}`,
   nodeSend: `${commands.node} ${nodeCommands.send}`,
   workerNew: `${commands.worker} ${workerCommands.new}`,
@@ -217,7 +222,10 @@ export const commandLines = {
 } as const;
 
 /** What a remedy line names as the command to run again: a command, or a command with its subcommand. */
-export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines];
+export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines] | PacketApplyCommand;
+
+export type PacketApplyCommand = `${typeof commandLines.packetApply} ${string}`;
+export const packetApplyOf = (block: string): PacketApplyCommand => `${commandLines.packetApply} ${block}`;
 
 export const flags = {
   home: 'home',
@@ -346,6 +354,8 @@ export const files = {
   ownerDecisions: 'owner-decisions.json',
   /** The setup acceptances of the user. The per-user state folder holds the file, beside the factory list. */
   setupAcceptances: 'setup-acceptances.json',
+  /** Apply records of the user. The per-user state folder holds the file. */
+  applyRecords: 'apply-records.json',
   /** The lock of the heavy runs of the user (`lock run`). The per-user state folder holds the file. */
   heavyLock: 'heavy-test.lock',
   /** The mark of a heavy run that goes first (`lock run --priority`), beside the lock. The per-user state folder holds the file. */
@@ -375,6 +385,8 @@ export const dirs = {
   backups: 'backups',
   merge: 'merge',
   mergeBases: 'bases',
+  mergePackets: 'packets',
+  mergeClosing: 'closing',
   runtime: 'state',
   /** The folder of the last-seen files, inside the run-time folder: one file for each session. */
   heartbeat: 'heartbeat',
@@ -2463,6 +2475,8 @@ export const checkIds = {
   /** The node id against the other entries of the factory list: two nodes with one id give their sessions the same names. */
   nodeId: 'node-id',
   blocks: 'blocks',
+  /** The packets of the edited blocks: a warning for each one, with its state and the command to run. */
+  packets: 'packets',
   setupText: 'setup-text',
   roles: 'roles',
   tracker: 'tracker',
@@ -2544,6 +2558,7 @@ export const blockMergeActions = {
   ownerText: 'owner-text',
   merge: 'merge',
   skipMerge: 'skip-merge',
+  conflict: 'conflict',
 } as const;
 
 export const mergeLimits = {
@@ -2551,8 +2566,19 @@ export const mergeLimits = {
   maxLines: 2_048,
   maxLineBytes: 4_096,
   maxEdits: 256,
+  maxReviewBytes: 32_768,
   maxPruneEntries: 256,
 } as const;
+
+export const applyRecords = {
+  schema: `${program}.apply-records/v1`,
+  maxRecords: 200,
+  maxBytes: maxFileBytes,
+  idBytes: 16,
+} as const;
+
+/** The file name form of a stored packet. Its draft is a Markdown file. */
+export const packetFile = { suffix: '.json' } as const;
 
 /** The unit of the size that a refusal of a role text that is too large names. */
 export type RoleSizeUnit = 'bytes' | 'characters';
@@ -2706,6 +2732,7 @@ export const schemaIds = {
   selfReset: `${program}.self-reset/v1`,
   layout: `${program}.layout/v1`,
   upgrade: `${program}.upgrade/v1`,
+  packetApply: `${program}.packet-apply/v1`,
   upgradeTree: `${program}.${commands.upgrade}-tree/v1`,
   hook: `${program}.hook/v1`,
   item: `${program}.item/v1`,
