@@ -29,7 +29,7 @@ import {
   packetBindingOf, packetCloseWarning, packetStateOf, preparePacketStore, readBase, readPacket, readPacketDraft,
   type PacketDraft, type StoredPacket,
 } from '../upgrade/merge-store.js';
-import { applyCheckLines, draftBodyOf, packetReviewOf, type ApplyCheck, type ApplyChecks } from '../upgrade/packet-review.js';
+import { applyCheckLines, changesOnlyBlock, draftBodyOf, packetReviewOf, type ApplyCheck, type ApplyChecks } from '../upgrade/packet-review.js';
 import { isNewerBlock, planFile, type BlockPlan } from '../upgrade/plan.js';
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
 import { conflictingMergedRoleGuard, requireConfirmedPrefix } from './launch-checks.js';
@@ -112,13 +112,7 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
   const plan: BlockPlan = { template, status, action: blockMergeActions.merge, from: block.version, merged: body.value };
   const file = await blockFileText(original, [plan], claudeMd, label, command);
   if (!file.ok) return file;
-  const composed = parseBlocks(file.value.text);
-  const index = previous.value.indexOf(block);
-  const target = composed.ok ? composed.value[index] : undefined;
-  if (target === undefined || !composed.ok || composed.value.length !== previous.value.length ||
-      composed.value.some((entry, i) => entry.name !== (i === index ? name : previous.value[i]?.name)) ||
-      target.body !== body.value || original.slice(0, block.start) !== file.value.text.slice(0, target.start) ||
-      original.slice(block.end) !== file.value.text.slice(target.end)) {
+  if (!changesOnlyBlock(original, file.value.text, block, name, body.value)) {
     return safetyRefusal(`the draft file would change other text or block names in ${label}`, `Put only the block body in the draft file. ${retry(command)}`);
   }
   const guard = conflictingMergedRoleGuard(config, modes, guards.state, name, body.value);

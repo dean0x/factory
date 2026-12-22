@@ -101,6 +101,7 @@ const errorOf = (result: Awaited<ReturnType<typeof upgrade>>) => {
 const atLock = (deps: FakeDeps, act: () => void) => withFsWatch(deps, (method, path) => {
   if (method === 'writeTextExclusive' && path === lock) act();
 });
+const commitsOf = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutStateWords(args).includes('commit'));
 const baseFiles = (deps: FakeDeps) => [...deps.files].filter(([file]) => file.startsWith(`${layout.mergeBasesDir}/`)).sort();
 const packetsDir = join(layout.mergeDir, 'packets');
 const packetPath = join(packetsDir, `${target}.json`);
@@ -199,17 +200,23 @@ describe('upgrade merge', () => {
     const outside = 'Local text outside the blocks.';
     const before = `${outside}\n${read(deps, layout.claudeMd)}`;
     deps.seed(layout.claudeMd, before);
-    const output = valueOf(await upgrade(deps, specWith(next)));
-    const baseHash = kind === 'overlap' ? sha256Hex(base) : null;
     const version = blockOf(before).version;
+    deps.calls.length = 0;
+    const output = valueOf(await upgrade(deps, specWith(next, layout, target, version + 1)));
+    const baseHash = kind === 'overlap' ? sha256Hex(base) : null;
     expect(output.json).toMatchObject({ schema: schemaIds.upgrade, changed: true, committed: false,
       blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'conflict' })]) });
     expect(output.json?.['packets']).toEqual([{ target: 'claudeFile', block: target, action: 'write', id: packetId(deps),
       baseHash, ownerHash: sha256Hex(owner), newHash: sha256Hex(next) }]);
     expect(packetOf(deps)).toMatchObject({ binding: { file: 'coordinator/CLAUDE.md', block: target, template: target,
-      from: version, to: version, markerHash: sha256Hex(base), baseHash, ownerHash: sha256Hex(owner), newHash: sha256Hex(next),
+      from: version, to: version + 1, markerHash: sha256Hex(base), baseHash, ownerHash: sha256Hex(owner), newHash: sha256Hex(next),
       inputHash: expect.stringMatching(/^[0-9a-f]{64}$/) }, base: baseHash === null ? null : base, owner, incoming: next,
       diff: expect.arrayContaining([{ kind: 'remove', line: 'Local note for this node.' }]) });
+    const { diff, binding } = packetOf(deps) as { diff: { kind: string; line: string }[]; binding: { inputHash: string } };
+    expect(diff.filter(({ kind: side }) => side !== 'insert').map(({ line }) => line).join('\n')).toBe(owner);
+    expect(diff.filter(({ kind: side }) => side !== 'remove').map(({ line }) => line).join('\n')).toBe(next);
+    expect(read(deps, layout.stateGitignoreFile).split('\n')).toContain(MERGE_GITIGNORE_LINE);
+    expect(commitsOf(deps)).toEqual([]);
     expect(read(deps, packetPath)).not.toContain(outside);
     expect(read(deps, packetPath)).not.toContain((valueOf(await loadConfig(deps, HOME))).core.owner.prefix);
     expect(read(deps, packetPath)).not.toContain(blockOf(before, blockNames.safety).sha);
@@ -217,6 +224,7 @@ describe('upgrade merge', () => {
     expect(deps.modes.get(packetsDir)).toBe(0o700);
     expect(output.warnings).toContainEqual(expect.stringContaining(`block ${target} was edited`));
     expect(JSON.stringify(output)).not.toMatch(/Local note|A different package line|after update|inputHash|coordinator\/CLAUDE\.md/);
+    for (const hidden of ['Test Owner', binding.inputHash]) expect(JSON.stringify(output)).not.toContain(hidden);
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect(deps.files.has(basePath(next))).toBe(false);
   });
@@ -358,7 +366,7 @@ describe('upgrade merge', () => {
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(conflicted);
   });
 
-  it('writes a packet under the lock and restores it if a later state write fails', async () => {
+  it.each(['write', 'commit'] as const)('writes a packet under the lock and removes it if the later state %s fails', async (step) => {
     const deps = await editedNode();
     const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
     const spec = specWith(context.body, layout, context.name, context.version + 1);
@@ -368,17 +376,49 @@ describe('upgrade merge', () => {
         template.name === target ? { ...template, body: conflicted } : template) }) : result;
     } };
     const before = read(deps, layout.claudeMd);
-    const error = errorOf(await upgrade(withFailingWrites(deps, (file) => {
-      if (file !== layout.nodeJson) return false;
+    const stopHere = (): void => {
       expect(deps.files.has(packetPath)).toBe(true);
       expect(deps.files.has(lock)).toBe(true);
+    };
+    const broken: Deps = step === 'write' ? withFailingWrites(deps, (file) => {
+      if (file !== layout.nodeJson) return false;
+      stopHere();
       return true;
-    }), changesBoth));
-    expect(error.message).toMatch(/disk full.*backup/);
+    }) : { ...deps, run: (tool, args, options) => {
+      const words = withoutStateWords(args);
+      if (words.includes('commit')) {
+        stopHere();
+        expect(read(deps, layout.claudeMd)).not.toBe(before);
+        return Promise.resolve(exited(1, '', 'commit error'));
+      }
+      return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(0, 'a'.repeat(40))) : deps.run(tool, args, options);
+    } };
+    const error = errorOf(await upgrade(broken, changesBoth));
+    expect(error.message).toMatch(step === 'write' ? /disk full.*backup/ : /cannot commit the state files.*backup/s);
     expect(deps.files.has(packetPath)).toBe(false);
     expect(read(deps, layout.claudeMd)).toBe(before);
     valueOf(await upgrade(laterRun(deps), changesBoth));
     expect(deps.files.has(packetPath)).toBe(true);
+  });
+
+  it('leaves no packet of a packet-only run if a later packet write fails, and makes no commit', async () => {
+    const deps = await editedNode();
+    const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
+    seedBlock(deps, layout.claudeMd, context.name, 'Earlier context text.', `${context.body}\nLocal note for the context.`);
+    const paths = [packetPath, join(packetsDir, `${context.name}.json`)];
+    const before = [layout.claudeMd, layout.nodeJson].map((path) => read(deps, path));
+    deps.calls.length = 0;
+    const error = errorOf(await upgrade(withFailingWrites(deps, (file) => {
+      if (!paths.includes(file) || !paths.some((path) => deps.files.has(path))) return false;
+      expect(deps.files.has(lock)).toBe(true);
+      return true;
+    }), specWith(conflicted)));
+    expect(error.message).toMatch(/disk full.*backup/);
+    expect(paths.filter((path) => deps.files.has(path))).toEqual([]);
+    expect([layout.claudeMd, layout.nodeJson].map((path) => read(deps, path))).toEqual(before);
+    valueOf(await upgrade(laterRun(deps), specWith(conflicted)));
+    expect(paths.filter((path) => deps.files.has(path))).toEqual(paths);
+    expect(commitsOf(deps)).toEqual([]);
   });
 
   it('puts back a closed packet and its draft if a later write fails', async () => {
@@ -444,14 +484,19 @@ describe('upgrade merge', () => {
     expect(deps.files.has(packetPath)).toBe(true);
   });
 
-  it('refuses a changed packet plan before backup or write', async () => {
+  it.each(['owner text', 'config', 'guard record'])('refuses a packet plan after a change to the %s, before backup or write', async (part) => {
     const deps = await editedNode();
-    const output = await upgrade(atLock(deps, () => seedBlock(deps, layout.claudeMd, target, base, `${owner}\nLater edit.`)),
-      specWith(conflicted));
+    let changed = new Map<string, string>();
+    const output = await upgrade(atLock(deps, () => {
+      if (part === 'owner text') seedBlock(deps, layout.claudeMd, target, base, `${owner}\nLater edit.`);
+      if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
+      if (part === 'guard record') deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [], deps.now()));
+      changed = new Map(deps.files);
+    }), specWith(conflicted));
     const error = errorOf(output);
     expect(error.message).toMatch(/merge packet.*changed during the run/i);
     expect(error.hint).toContain('factory upgrade');
-    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(`${owner}\nLater edit.`);
+    expect(deps.files).toEqual(changed);
     expect(deps.files.has(packetPath)).toBe(false);
     expect(deps.dirs.has(layout.backupsDir)).toBe(false);
   });

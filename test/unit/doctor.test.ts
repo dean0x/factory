@@ -3710,6 +3710,9 @@ describe('doctor: the packets of kept edits', () => {
       text: `cannot use ${LABEL}: ${reason}. Move this item away, then run "factory upgrade" again.`,
     });
     expect(checks.find(({ id }) => id === checkIds.blocks)?.text).toContain(UPGRADE);
+    const files = new Map(deps.files);
+    await expect(upgradePackets(deps, false)).rejects.toThrow(reason);
+    expect(deps.files).toEqual(files);
     deps.files.delete(PACKET);
     await upgradePackets(deps, false);
     expect(await findingOf(deps, checkIds.packets)).toMatchObject({ packets: [{ block: NAME, state: 'open' }] });
@@ -3724,8 +3727,8 @@ describe('doctor: the packets of kept edits', () => {
     expect(deps.files).toEqual(before);
     expect(deps.atomicWrites).toEqual([]);
     const text = JSON.stringify(output);
-    const { prefix } = (await configOf(deps)).core.owner;
-    for (const hidden of [OWNER_LINE, OLD_TEXT, prefix, 'inputHash', binding['inputHash'], binding['ownerHash'], `${NAME}-${id}.md`]) {
+    const { prefix, display } = (await configOf(deps)).core.owner;
+    for (const hidden of [display, OWNER_LINE, OLD_TEXT, prefix, 'inputHash', binding['inputHash'], binding['ownerHash'], `${NAME}-${id}.md`]) {
       expect(text).not.toContain(hidden);
     }
   });

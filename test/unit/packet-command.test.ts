@@ -15,6 +15,7 @@ import { layoutOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { maxPacketBytes, mergePacketOf, mergePacketSchema } from '../../src/upgrade/packet-data.js';
+import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
 import { createFakeDeps, exited, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
@@ -50,7 +51,7 @@ const read = (deps: FakeDeps, path: string): string => {
   return text;
 };
 
-const findBlock = (text: string, blockName = name) => {
+const findBlock = (text: string, blockName: string = name) => {
   const block = valueOf(parseBlocks(text)).find((entry) => entry.name === blockName);
   if (block === undefined) throw new Error(`Expected block ${blockName}`);
   return block;
@@ -127,16 +128,21 @@ const afterQuestion = (deps: FakeDeps, action: () => void, answer = 'yes'): Deps
   ...deps, prompt: async (question) => { deps.prompts.push(question); action(); return ok(answer); },
 });
 const commits = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutStateWords(args).includes('commit'));
+/** Run an apply that must stop, and prove that each file, with the text of the owner, stays as it was. */
+const stopped = async (deps: FakeDeps, source: Deps = deps, words: readonly string[] = command) => {
+  const files = new Map(deps.files);
+  const result = await apply(source, words);
+  expect(deps.files).toEqual(files);
+  return result;
+};
 const caseWithFault = async (change: (fixture: Fixture) => void, reason: string, remedy: string) => {
   const f = await packetNode();
   change(f);
-  const files = new Map(f.deps.files);
-  const result = await apply(f.deps);
+  const result = await stopped(f.deps);
   expect(result.exit).not.toBe(0);
   expect(result.err).toContain(reason);
   expect(result.err).toContain(remedy);
   expect(f.deps.prompts).toEqual([]);
-  expect(f.deps.files).toEqual(files);
 };
 
 const watchPrivateReads = (f: Fixture, deps: Deps) => {
@@ -174,22 +180,22 @@ describe('packet apply', () => {
 
   it.each([false, true])('refuses inside a session (dry run: %s)', async (dryRun) => {
     const { deps } = await packetNode();
-    const result = await apply({ ...deps, env: { ...deps.env, [env.session]: 'yes' } }, [...command, ...(dryRun ? ['--dry-run'] : [])]);
+    const result = await stopped(deps, { ...deps, env: { ...deps.env, [env.session]: 'yes' } }, [...command, ...(dryRun ? ['--dry-run'] : [])]);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`Run "factory ${command.join(' ')}" in a terminal window outside`) });
-    expect(deps.atomicWrites).toEqual([]);
+    expect(deps.prompts).toEqual([]);
   });
 
   it.each(['stdinIsTTY', 'stdoutIsTTY'] as const)('requires a terminal on %s', async (stream) => {
     const { deps } = await packetNode();
-    const result = await apply({ ...deps, [stream]: false });
+    const result = await stopped(deps, { ...deps, [stream]: false });
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('needs a terminal window') });
     expect(result.err).toContain('factory packet apply coordinator');
-    expect(deps.atomicWrites).toEqual([]);
+    expect(deps.prompts).toEqual([]);
   });
 
   it('rejects the yes flag in the parser', async () => {
     const { deps } = await packetNode();
-    expect(await apply(deps, [...command, '--yes'])).toMatchObject({ exit: 2, err: expect.stringContaining('--yes') });
+    expect(await stopped(deps, deps, [...command, '--yes'])).toMatchObject({ exit: 2, err: expect.stringContaining('--yes') });
     expect(deps.prompts).toEqual([]);
   });
 
@@ -255,50 +261,67 @@ describe('packet apply', () => {
       if (part === 'owner prefix') await changePrefix(deps);
       if (part === 'guard record added') changeGuard(deps);
       if (part === 'guard record removed') deps.files.delete(GUARD_STORE);
-      expect(await apply(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('stale') });
-      expect((await apply(deps)).err).toContain('factory upgrade');
-      expect(deps.atomicWrites).toEqual([]);
+      const result = await stopped(deps);
+      expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('stale') });
+      expect(result.err).toContain('factory upgrade');
       expect(deps.prompts).toEqual([]);
+      if (part !== 'node config' && part !== 'guard record added') return;
+      // These two changes leave the rendered text as it was. Only the hash of the inputs differs.
+      deps.advance(1_000);
+      valueOf(await upgrade(deps));
+      const { binding } = mergePacketSchema.parse(JSON.parse(read(deps, f.packetPath)));
+      expect(binding.newHash).toBe(f.packet.binding.newHash);
+      expect(binding.inputHash).not.toBe(f.packet.binding.inputHash);
     });
 
-  it.each(['link', 'owner', 'mode', 'size', 'UTF-8'])('refuses a draft with a bad %s', async (fault) => {
+  it.each(['link', 'owner', 'group mode', 'other mode', 'size', 'UTF-8'])('refuses a draft with a bad %s', async (fault) => {
     const f = await packetNode();
     const { deps, draftPath } = f;
     const source: Deps = fault === 'link' ? { ...deps, fs: { ...deps.fs, openChecked: async (path, request) =>
       path === draftPath ? ok({ state: 'link' } as const) : deps.fs.openChecked(path, request) } } : deps;
     if (fault === 'owner') deps.owners.set(draftPath, 99);
-    if (fault === 'mode') deps.modes.set(draftPath, 0o620);
+    if (fault === 'group mode') deps.modes.set(draftPath, 0o620);
+    if (fault === 'other mode') deps.modes.set(draftPath, 0o602);
     if (fault === 'size') deps.seed(draftPath, 'a'.repeat(mergeLimits.maxBytes + 1));
     if (fault === 'UTF-8') deps.invalidUtf8.add(draftPath);
-    const result = await apply(source);
+    const result = await stopped(deps, source);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(basename(draftPath)) });
+    expect(result.err).toContain('the draft file is absent or is not plain text that only you can write');
     expect(result.err).toContain('factory packet apply coordinator');
     expect(deps.prompts).toEqual([]);
-    expect(deps.atomicWrites).toEqual([]);
   });
 
-  it.each(['JSON', 'unknown key', 'link', 'size'])('refuses a packet with a bad %s', async (fault) => {
+  it.each([
+    ['JSON', 'the merge packet is not valid JSON'],
+    ['unknown key', 'the merge packet is not valid\n'],
+    ['link', 'the merge packet must be a private plain file'],
+    ['size', 'the merge packet must be a private plain file'],
+  ])('refuses a packet with a bad %s', async (fault, reason) => {
     const { deps, packet, packetPath } = await packetNode();
     const source: Deps = fault === 'link' ? { ...deps, fs: { ...deps.fs, openChecked: async (path, request) =>
       path === packetPath ? ok({ state: 'link' } as const) : deps.fs.openChecked(path, request) } } : deps;
     if (fault === 'JSON') deps.seed(packetPath, '{');
     if (fault === 'unknown key') deps.seed(packetPath, JSON.stringify({ ...packet, extra: true }));
-    if (fault === 'size') deps.seed(packetPath, ' '.repeat(maxPacketBytes + 1));
-    const result = await apply(source);
+    if (fault === 'size') deps.seed(packetPath, JSON.stringify(packet).padEnd(maxPacketBytes + 1));
+    const result = await stopped(deps, source);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(basename(packetPath)) });
+    expect(result.err).toContain(reason);
     expect(result.err).toContain('factory upgrade');
     expect(deps.prompts).toEqual([]);
-    expect(deps.atomicWrites).toEqual([]);
   });
 
   it('shows the ordered diff with escapes and counts lines of new text before the question', async () => {
-    const { deps, draftPath, draft } = await packetNode({ controlInOwner: true });
+    const { deps, packet, draftPath, draft } = await packetNode({ controlInOwner: true });
     deps.seed(draftPath, `${draft.replace(ownerLine, newLine)}\n${newLine}`);
     await apply(afterQuestion(deps, () => undefined, 'no'));
     const prompt = deps.prompts[0] ?? '';
-    expect(prompt).toMatch(/- An owner note for this node\.\\x1b\n.*\+.*A new note for this node\./i);
-    expect(prompt.match(/^\+.*\[new\].*A new note for this node\./gm)).toHaveLength(2);
-    expect(prompt).toMatch(/2 new lines[\s\S]*\[y\/N\]/);
+    const lines = prompt.split('\n');
+    expect(lines.splice(-3)).toEqual(['2 new lines not in either input.', '', `Apply this draft to block ${name}? [y/N] `]);
+    // The equal and removed lines give the text of the owner in order. The equal and added lines give the draft in order.
+    const side = (mark: string) => lines.filter((line) => line.startsWith('  ') || line.startsWith(mark)).map((line) => line.slice(2).replace('[new] ', ''));
+    expect(side('- ')).toEqual(packet.owner.replace('\u001b', '\\x1b').split('\n'));
+    expect(side('+ ')).toEqual(read(deps, draftPath).split('\n'));
+    expect(lines.filter((line) => line.includes('[new]'))).toEqual([`+ [new] ${newLine}`, `+ [new] ${newLine}`]);
     expect(prompt).not.toContain('\u001b');
   });
 
@@ -311,12 +334,13 @@ describe('packet apply', () => {
     const f = await packetNode();
     const draft = `${f.draft}\n${Array.from({ length: 40 }, () => 'z'.repeat(1_200)).join('\n')}`;
     f.deps.seed(f.draftPath, draft);
-    const result = await apply(f.deps);
-    expect(result.err).toContain('display limit');
-    expect(result.err).toContain('cat --');
+    const result = await stopped(f.deps);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('display limit') });
+    expect(result.err).toContain(`cat -- ${f.draftPath}`);
     expect(result.err).toContain(sha256Hex(draft));
     expect(result.err).toContain('factory packet apply coordinator');
-    expect(result.err + result.out).not.toContain(ownerLine);
+    const shown = result.err + result.out;
+    for (const text of [ownerLine, 'zzz', ...f.packet.incoming.split('\n').filter((line) => line.trim() !== '')]) expect(shown).not.toContain(text);
     expect(f.deps.prompts).toEqual([]);
   });
 
@@ -324,9 +348,10 @@ describe('packet apply', () => {
     it.each(['<!-- factory:begin bad v1 sha=0 -->', '\u0000', '\u200b'])('refuses non-body text %j', async (extra) => {
       const { deps, draftPath, draft } = await packetNode({ off: off ? [guardIds.setupText] : [] });
       deps.seed(draftPath, `${draft}\n${extra}`);
-      expect(await apply(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('factory packet apply coordinator') });
+      const result = await stopped(deps);
+      expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('factory packet apply coordinator') });
+      expect(result.err).toContain('is not plain body text');
       expect(deps.prompts).toEqual([]);
-      expect(deps.atomicWrites).toEqual([]);
     });
   });
 
@@ -335,49 +360,55 @@ describe('packet apply', () => {
     expect(deps.files.has(GUARD_STORE)).toBe(record);
     const guard = guardIds.taskFiles;
     deps.seed(draftPath, draft.split('\n').filter((line) => line !== guardLine).join('\n'));
-    const files = new Map(deps.files);
-    const result = await apply(deps);
+    const result = await stopped(deps);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`lacks the text of the on guard ${guard}`) });
     expect(result.err).toContain('Put the guard text back');
-    expect(result.err).toContain('factory upgrade');
-    expect(deps.files).toEqual(files);
+    expect(result.err).toContain(`turn off ${guard} and run "factory upgrade" again`);
+    expect(deps.prompts).toEqual([]);
     deps.seed(draftPath, draft);
     expect(await apply(deps)).toMatchObject({ exit: 0, out: expect.stringContaining('Applied') });
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
   });
 
   it.each([false, true])('refuses a safety target (safety guard off: %s)', async (off) => {
-    const { deps } = await packetNode({ off: off ? [guardIds.safetyBlock] : [] });
-    const result = await apply(deps, ['packet', 'apply', blockNames.safety]);
+    const { deps, packet, packetPath, draft } = await packetNode({ off: off ? [guardIds.safetyBlock] : [] });
+    const result = await stopped(deps, deps, ['packet', 'apply', blockNames.safety]);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('safety block') });
-    expect(deps.atomicWrites).toEqual([]);
+
+    const changed = mergePacketOf({ ...packet.binding, block: blockNames.safety }, packet.base, packet.owner, packet.incoming, packet.diff);
+    deps.seed(packetPath, JSON.stringify(changed));
+    deps.seed(mergedPathOf(layout, changed), draft);
+    expect(await stopped(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('the merge packet is not valid\n') });
+    expect(deps.prompts).toEqual([]);
   });
 
   it.each([blockNames.setup, blockNames.worker, 'unknown'])('refuses the target %s with a usage error', async (block) => {
     const { deps } = await packetNode();
-    expect(await apply(deps, ['packet', 'apply', block])).toMatchObject({ exit: 2, err: expect.stringContaining('packet target') });
+    expect(await stopped(deps, deps, ['packet', 'apply', block])).toMatchObject({ exit: 2, err: expect.stringContaining('packet target') });
   });
 
   it.each(['file', 'config', 'guards'])('checks the %s again under the lock after yes', async (part) => {
     const { deps } = await packetNode();
-    if (part === 'config') {
-      deps.seed(lock, 'held');
-    }
+    // Another run holds the lock at the yes. It changes one input and only then lets the lock go.
+    deps.seed(lock, 'held');
     let waited = false;
-    const source = withFsWatch(afterQuestion(deps, () => {
-      if (part === 'file') deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine));
-      if (part === 'guards') changeGuard(deps);
-    }), (method, path) => {
-      if (part !== 'config' || method !== 'writeTextExclusive' || path !== lock) return;
+    let files = new Map<string, string>();
+    const source = withFsWatch(deps, (method, path) => {
+      if (method !== 'writeTextExclusive' || path !== lock) return;
       if (waited) {
+        expect(deps.prompts).toHaveLength(1);
         deps.files.delete(lock);
-        deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
+        if (part === 'file') deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine));
+        if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
+        if (part === 'guards') changeGuard(deps);
+        files = new Map(deps.files);
       }
       waited = true;
     });
     expect(await apply(source)).toMatchObject({ exit: 4, err: expect.stringContaining('stale') });
-    expect(deps.atomicWrites).toEqual([]);
+    expect(deps.files).toEqual(files);
     expect(deps.prompts).toHaveLength(1);
-    expect(deps.sleeps.length > 0).toBe(part === 'config');
+    expect(deps.sleeps.length).toBeGreaterThan(0);
   });
 
   it('saves only apply metadata after the packet closes and before the state commit', async () => {
@@ -434,11 +465,17 @@ describe('packet apply', () => {
   });
 
   it('restores files and makes no commit when the apply record cannot be saved', async () => {
-    const { deps, packet, packetPath, draftPath } = await packetNode();
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode();
     const basePath = join(layout.mergeBasesDir, packet.binding.newHash);
     deps.files.delete(basePath);
     const before = new Map(deps.files);
-    const result = await apply(withFailingWrites(deps, (path) => path === recordStore));
+    const result = await apply(withFailingWrites(deps, (path) => {
+      if (path !== recordStore) return false;
+      expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+      expect(read(deps, basePath)).toBe(packet.incoming);
+      expect(deps.files.has(packetPath)).toBe(false);
+      return true;
+    }));
     expect(result.err).toContain(`${recordStore} cannot be used`);
     expect(result.err).toContain('disk full');
     expect(result.err).toContain('The backup is in');
@@ -452,6 +489,7 @@ describe('packet apply', () => {
     const { deps, packet, packetPath, draftPath, draft } = await packetNode();
     const closedPath = join(layout.mergeClosingDir, `${packet.id}.json`);
     const before = read(deps, packetPath);
+    const ownerFile = read(deps, layout.claudeMd);
     const result = await apply(withFailingWrites(deps, (path) => {
       if (path !== recordStore) return false;
       deps.seed(packetPath, 'A later packet.');
@@ -463,6 +501,7 @@ describe('packet apply', () => {
     expect(deps.files.get(packetPath)).toBe('A later packet.');
     expect(deps.files.get(closedPath)).toBe(before);
     expect(deps.files.get(draftPath)).toBe(draft);
+    expect(deps.files.get(layout.claudeMd)).toBe(ownerFile);
   });
 
   it('applies with a warning when the saved record lock stays', async () => {
@@ -479,6 +518,7 @@ describe('packet apply', () => {
     const { deps } = await packetNode();
     deps.seed(recordStore, recordText([otherRecord]));
     const recordLock = userFileLockPath(recordStore);
+    const ownerFile = read(deps, layout.claudeMd);
     let attempted = false;
     const source = withFailingRemoves({ ...deps, run: (tool, args, options) => {
       const words = withoutStateWords(args);
@@ -491,6 +531,7 @@ describe('packet apply', () => {
     } }, (path) => path === recordLock && (!attempted || (stays && recordRows(deps).length === 1)));
     const result = await apply(source);
     expect(result.exit).not.toBe(0);
+    expect(deps.files.get(layout.claudeMd)).toBe(ownerFile);
     expect(recordRows(deps)).toEqual([otherRecord]);
     expect(result.err).not.toContain('The apply record: the change is saved');
     expect(result.err.includes('The removal of the apply record: the change is saved')).toBe(stays);
@@ -554,6 +595,8 @@ describe('packet apply', () => {
     } else {
       expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
       expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+      expect(read(deps, join(layout.mergeBasesDir, packet.binding.newHash))).toBe(packet.incoming);
+      expect(JSON.parse(read(deps, layout.nodeJson)).blocks[name]).toBe(packet.binding.to);
       expect(recordRows(deps)).toEqual([otherRecord, expect.objectContaining({ root: home })]);
       expect(result.err + result.out).toContain('git log -1 --stat');
       expect(result.exit === 0).toBe(outcome === 'made');
@@ -591,19 +634,45 @@ describe('packet apply', () => {
     expect(packet.binding.newHash).not.toBe(original.binding.newHash);
     expect(mergedPathOf(layout, packet)).not.toBe(draftPath);
     deps.seed(draftPath, draft);
-    const result = await apply(deps);
+    const result = await stopped(deps);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(basename(mergedPathOf(layout, packet))) });
     expect(result.err).toContain('factory packet apply coordinator');
   });
 
-  it('keeps body text out of apply JSON', async () => {
+  const expectNoOwnerText = async (deps: FakeDeps, { out, err }: Awaited<ReturnType<typeof apply>>) => {
+    const { prefix } = valueOf(await loadConfig(deps, home)).core.owner;
+    for (const text of [ownerLine, newLine, oldBase, 'Test Owner', prefix]) expect(out + err).not.toContain(text);
+  };
+
+  it('keeps the text and the names of the owner out of apply JSON', async () => {
     const { deps, packet, draftPath, draft } = await packetNode();
     deps.seed(draftPath, `${draft}\n${newLine}`);
     const result = await apply(deps, [...command, '--json']);
     expect(result.exit).toBe(0);
     expect(JSON.parse(result.out)).toMatchObject({ schema: 'factory.packet-apply/v1', id: packet.id });
-    expect(result.out).not.toContain(ownerLine);
-    expect(result.out).not.toContain(newLine);
+    await expectNoOwnerText(deps, result);
+    const packageLines = packet.incoming.split('\n').filter((line) => line.length > 20);
+    expect(packageLines.length).toBeGreaterThan(0);
+    for (const line of packageLines) expect(result.out).not.toContain(line);
+  });
+
+  it.each<readonly [string, string, (f: Fixture) => Deps | void]>([
+    ['a missing guard line', 'lacks the text of the on guard',
+      ({ deps, draftPath, draft, guardLine }) => { deps.seed(draftPath, `${draft.split('\n').filter((line) => line !== guardLine).join('\n')}\n${newLine}`); }],
+    ['a new at-sign line', 'starts with @', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n@${newLine}`); }],
+    ['a marker line', 'is not plain body text', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n<!-- factory:begin ${newLine} -->`); }],
+    ['a long review', 'display limit', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n${`${newLine}\n`.repeat(1_300)}`); }],
+    ['a stale packet', 'stale', ({ deps }) => { deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(oldBase, newLine)); }],
+    ['a failed write', 'disk full', ({ deps }) => withFailingWrites(deps, (path) => path === layout.claudeMd)],
+  ])('keeps the text and the names of the owner out of the JSON after %s', async (_name, reason, act) => {
+    const f = await packetNode({ guardConflict: true, record: true });
+    const source = act(f) ?? f.deps;
+    const ownerFile = read(f.deps, layout.claudeMd);
+    const result = await apply(source, [...command, '--json']);
+    expect(result.exit).not.toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ error: { message: expect.stringContaining(reason) } });
+    await expectNoOwnerText(f.deps, result);
+    expect(f.deps.files.get(layout.claudeMd)).toBe(ownerFile);
   });
 
   const alwaysChecked = ['packet-binding', 'draft-text', 'block-order', 'packet-files'];
@@ -665,23 +734,39 @@ describe('packet apply', () => {
     const { deps, packet, target } = await packetNode({ rename: true });
     const before = read(deps, layout.claudeMd);
     deps.seed(layout.claudeMd, `${before}\n${valueOf(renderBlock({ name: target, body: packet.incoming, version: packet.binding.to }))}\n`);
-    const result = await apply(deps, ['packet', 'apply', target]);
+    const result = await stopped(deps, deps, ['packet', 'apply', target]);
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('stale') });
     expect(result.err).toContain('factory upgrade');
     expect(deps.prompts).toEqual([]);
+  });
+
+  it('accepts a composed file text only if the names, the order and all other text stay, with the bound rename', () => {
+    const block = (blockName: string, body: string) => valueOf(renderBlock({ name: blockName, version: 1, body }));
+    const fileOf = (...parts: readonly string[]) => ['Owner text before.', ...parts, 'Owner text after.', ''].join('\n');
+    const [first, last] = [block('first', 'One.'), block('last', 'Three.')];
+    const original = fileOf(first, block('old', 'Two.'), last);
+    const accepts = (composed: string) => changesOnlyBlock(original, composed, findBlock(original, 'old'), 'new', 'Merged.');
+    const merged = block('new', 'Merged.');
+    expect(accepts(fileOf(first, merged, last))).toBe(true);
+    for (const composed of [
+      fileOf(first, block('old', 'Merged.'), last), fileOf(first, block('new', 'Other.'), last), fileOf(merged, first, last),
+      fileOf(first, last, merged), fileOf(block('other', 'One.'), merged, last), fileOf(first, merged), fileOf(first, merged, last, block('more', 'Four.')),
+      fileOf(block('first', 'Changed.'), merged, last), `${fileOf(first, merged, last)}More text.`, 'no block', '<!-- factory:begin bad -->',
+    ]) expect(accepts(composed), composed).toBe(false);
   });
 
   it.each(['packetPath', 'draftPath'] as const)('does not read or move a replacement at %s after the question', async (key) => {
     const f = await packetNode();
     const path = f[key];
     const { watched, readPaths } = watchPrivateReads(f, afterQuestion(f.deps, () => f.deps.seed(path, read(f.deps, path))));
+    const ownerFile = read(f.deps, layout.claudeMd);
     const result = await apply(watched);
     expect(result.exit).toBe(key === 'packetPath' ? 4 : 0);
     expect(result.err + result.out).toContain(basename(path));
     expect(result.err + result.out).toContain('changed');
     expect(readPaths).toEqual([f.packetPath, f.draftPath]);
     expect(f.deps.files.has(path)).toBe(true);
-    if (key === 'packetPath') expect(f.deps.atomicWrites).toEqual([]);
+    expect(read(f.deps, layout.claudeMd) === ownerFile).toBe(key === 'packetPath');
   });
 
   it('keeps a late draft replacement and applies only the reviewed text', async () => {
@@ -701,11 +786,13 @@ describe('packet apply', () => {
     const f = await packetNode();
     const path = f[key];
     const { watched, readPaths } = watchPrivateReads(f, replaceOnRename(f, path));
+    const ownerFile = read(f.deps, layout.claudeMd);
     const result = await apply(watched);
     expect(result.err + result.out).toContain(basename(path));
     expect(result.err + result.out).toContain('changed');
     expect(readPaths).toEqual([f.packetPath, f.draftPath]);
     expect(f.deps.files.has(path)).toBe(true);
+    expect(read(f.deps, layout.claudeMd) === ownerFile).toBe(key === 'packetPath');
   });
 
   it('names both paths when a replacement cannot go back', async () => {
@@ -734,7 +821,7 @@ describe('packet apply', () => {
     expect(first).toMatchObject({ exit: 0, out: expect.stringContaining('could not be removed') });
     expect(first.out).not.toContain('packet apply');
     const closed = [...f.deps.files.keys()].filter((path) => path.startsWith(`${layout.mergeClosingDir}/`));
-    expect(closed.length).toBeGreaterThan(0);
+    expect(closed.sort()).toEqual(['json', 'md'].map((type) => join(layout.mergeClosingDir, `${f.packet.id}.${type}`)));
     for (const [path, text] of before) if (!path.startsWith(`${layout.backupsDir}/`)) f.deps.seed(path, text);
     f.deps.advance(1_000);
     expect(await apply(f.deps)).toMatchObject({ exit: 0, out: expect.stringContaining('Applied') });

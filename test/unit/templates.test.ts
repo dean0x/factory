@@ -403,10 +403,10 @@ describe('the deny list: the texts about a packet', () => {
 
   /** A paragraph, a table row and a list item are each one line in these files. */
   it.each(['README.md', 'docs/design.md', 'docs/glossary.md', 'docs/roadmap-v2.md', 'docs/intent-trace.md'])(
-    'finds no denied word in the parts of %s about a packet',
+    'finds no denied word in the parts of %s about a merge or a packet',
     (path) => {
       const lines = readFileSync(join(__dirname, '..', '..', path), 'utf8').split('\n');
-      const parts = lines.filter((line) => /\bpackets?\b/i.test(line));
+      const parts = lines.filter((line) => /\bpackets?\b|merge base|clean merge|\.factory\/merge/i.test(line));
       expect(parts.length).toBeGreaterThan(0);
       expect(parts.filter((line) => denyMatches(line).length > 0)).toEqual([]);
     },

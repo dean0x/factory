@@ -1,5 +1,5 @@
 import { relative } from 'node:path';
-import { sha256Hex } from '../blocks/managed.js';
+import { parseBlocks, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { diffText } from '../blocks/merge-text.js';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
 import { removedByDisplay, visibleLine } from '../cli/output.js';
@@ -18,6 +18,18 @@ export const draftBodyOf = (layout: Layout, draft: PacketDraft, command: PacketA
     removedByDisplay(text) || !plainSetupText(path, text, command).ok);
   return safetyRefusal(`${path}: line ${line + 1} is not plain body text`,
     `Remove marker lines, control characters and hidden characters. Then run "${commandText(command)}" again.`);
+};
+
+/** True when the new file text changes only the body and the bound name of this block. A text that does not parse gives false. */
+export const changesOnlyBlock = (original: string, composed: string, block: ParsedBlock, name: string, body: string): boolean => {
+  const before = parseBlocks(original);
+  const after = parseBlocks(composed);
+  if (!before.ok || !after.ok || before.value.length !== after.value.length) return false;
+  const index = before.value.findIndex(({ start }) => start === block.start);
+  const target = after.value[index];
+  return target !== undefined && target.body === body &&
+    after.value.every((entry, i) => entry.name === (i === index ? name : before.value[i]?.name)) &&
+    original.slice(0, block.start) === composed.slice(0, target.start) && original.slice(block.end) === composed.slice(target.end);
 };
 
 export const packetReviewOf = (
