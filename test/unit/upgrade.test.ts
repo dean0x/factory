@@ -128,7 +128,7 @@ const makeNode = async (
     ...(options.links === undefined ? {} : { links: options.links }),
   });
   const init = await runInit(
-    { ...deps, run: async (command, args, runOptions) => makingGitFolders(deps)(handler)({ command, args, cwd: runOptions?.cwd }) },
+    { ...deps, run: async (command, args, runOptions) => makingGitFolders(deps)(handler)({ ...runOptions, command, args, cwd: runOptions?.cwd }) },
     {
       home: HOME,
       name: 'demo',
@@ -1017,6 +1017,22 @@ describe('upgrade: the delete guard of the state repo', () => {
       const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
       expect(output.json).toMatchObject({ stateGuard: 'install' });
     }
+  });
+
+  it('stops before the guard changes if the run loses its lock in the backup', async () => {
+    const { deps, gitSince } = await unguarded();
+    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+    const list = text(deps, INDEX);
+    const error = refusal(await upgrade(editAfterBackup(deps, lock, 'Other command\n'), newer));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain('this run no longer holds it');
+    expect(error.message).toContain(relative(HOME, BACKUP));
+    expect(error.message).toContain('This run did not change the factory list.');
+    expect(deps.files.has(HOOK)).toBe(false);
+    expect(text(deps, INDEX)).toBe(list);
+    expect(text(deps, lock)).toBe('Other command\n');
+    expect(settingWrites(gitSince())).toEqual([]);
+    expect(gitWrites(gitSince())).toEqual([]);
   });
 
   it('writes the guard and makes no backup and no commit when the guard is the only change', async () => {

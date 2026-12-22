@@ -36,6 +36,7 @@ import { allGuardsOn, allOn, guardSourceOf } from '../guards/effective.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
+import type { CheckLock } from '../core/safe-write.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
   actionTreeStates,
@@ -743,7 +744,7 @@ const upgradeAt = async (
     if (!freshPackets.ok) return freshPackets;
     return isDeepStrictEqual(freshPackets.value, packets.value) ? ok(undefined) : packetInputsChanged();
   };
-  const applyChanges = async (): Promise<CliResult<Applied | UpgradeOutput>> => {
+  const applyChanges = async (checkLock?: CheckLock): Promise<CliResult<Applied | UpgradeOutput>> => {
     // The ready check of the state repo includes the check of its git config. A run that does not use that check makes the one of the guard.
     const ready = touchesState
       ? await requireStateRepoCommit(deps, layout.stateDir, touched, 'the upgrade', commands.upgrade)
@@ -807,6 +808,12 @@ const upgradeAt = async (
     // The guard comes after every check that can refuse the run, so a refusal changes nothing (not the guard folder and not the
     // setting). It comes before the first file change, so the commit of this run runs with the guard in place. A later stop
     // leaves the guard as written, and the failure text says so.
+    const held = await checkLock?.();
+    if (held?.ok === false) {
+      const error = withErrorFacts(held.error, ['This run did not change the factory list.']);
+      return tree ? done([{ level: 'warn', text: error.message }, { level: 'ok', text: `The backup is in ${backupPath}.` }],
+        backupPath, false, savedBlocks.value, [], error, { action: 'current' }, false) : withBackup(error);
+    }
     const guarded = await writeGuard(deps, layout.stateDir, guard.value);
     if (!guarded.ok) return guardFailed(guarded.error, backupPath);
     const guardWrite = guarded.value;
