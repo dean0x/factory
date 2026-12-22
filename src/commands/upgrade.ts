@@ -284,10 +284,8 @@ const writeGuard = async (deps: Deps, stateDir: string, plan: StateGuardPlan): P
 const guardFailureLines = ({ action, lines }: GuardWrite): readonly OutLine[] => action !== 'install' ? lines :
   lines.map((line) => line.level === 'ok' ? { ...line, text: `${line.text} It stays.` } : line);
 
-const guardStays = (write: GuardWrite): string => {
-  const line = guardFailureLines(write).find(({ level }) => level === (write.action === 'install' ? 'ok' : 'warn'));
-  return line === undefined ? '' : ` ${line.text}`;
-};
+const guardStays = (write: GuardWrite): string =>
+  guardFailureLines(write).map(({ text }) => ` ${text}`).join('');
 
 /**
  * The new text of the board file for the queue key, read again inside the state lock: the file may have changed since the plan, and

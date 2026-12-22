@@ -1115,12 +1115,16 @@ describe('upgrade: the delete guard of the state repo', () => {
     });
   });
 
-  it('names the written guard in the failure text of a stop after the guard write, and keeps the guard', async () => {
-    const { deps } = await unguarded();
+  it('names the guard changes when a later state write fails, and keeps the guard', async () => {
+    const { deps } = await makeNode();
+    const extra = `${GUARD}/post-commit`;
+    deps.seed(extra, 'old hook');
     const failing = withFailingWrites(deps, (path, attempt) => path === CLAUDE && attempt === 1);
     const error = refusal(await upgrade(failing, newer));
     expect(error.message).toContain('The files are as they were.');
     expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
+    expect(error.message).toContain('writes the delete guard: .factory/.git/factory-guard/post-commit.');
+    expect(deps.files.has(extra)).toBe(false);
     for (const hook of HOOKS) expect(text(deps, hook)).toBe(hookText());
   });
 
@@ -6163,6 +6167,18 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec, { yes: true }));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('changed before the stop: none');
+  });
+
+  it('names the replaced guard hook when only the hook settings write fails', async () => {
+    const { deps } = await olderFactory();
+    const hook = `.factory/.git/${stateGuard.folder}/${stateGuard.hookFiles[0]}`;
+    deps.seed(`${HOME}/${hook}`, 'old hook');
+    const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec, { yes: true }));
+    expect(error.message).toContain('disk full');
+    expect(error.message).toContain('It stays.');
+    expect(error.message).toContain(`writes the delete guard: ${hook}.`);
+    expect(text(deps, `${HOME}/${hook}`)).not.toBe('old hook');
+    expect([...deps.files.keys()].some((file) => file.startsWith(`${BACKUP}/`))).toBe(false);
   });
 
   const STATE_BACKUP = '.factory/backups/2030-01-02T03-04-05-678Z';
