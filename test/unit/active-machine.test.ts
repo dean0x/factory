@@ -11,7 +11,7 @@ import {
   type ClaimOutcome,
 } from '../../src/state/active-machine.js';
 import { createFakeDeps, exited, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
-import { withoutStateWords } from '../helpers/git-fake.js';
+import { noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
 
 const HOME = '/h/node';
 const LAYOUT = layoutOf(HOME);
@@ -40,6 +40,8 @@ interface Setup {
 /** A fake of git for the state repo: the status, the identity, and the exit code of every other call. */
 const gitAnswer = (setup: Setup) => (call: RunCall) => {
   const command = withoutStateWords(call.args).slice(2).join(' ');
+  if (command === 'rev-parse -q --verify HEAD' || command === 'rev-parse -q --verify MERGE_HEAD') return exited(1);
+  if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
   if (command === 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.status ?? '');
   if (command.startsWith('config --list --show-scope')) return exited(setup.configListExit ?? 0);
   if (command === 'config user.name' || command === 'config user.email') {

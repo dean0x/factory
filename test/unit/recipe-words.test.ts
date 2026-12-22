@@ -34,8 +34,9 @@ const GIT_HOOK_NAMES: ReadonlySet<string> = new Set(['pre-merge-commit']);
 /** The name of the flag of the release group of a queue row. The owner chose this name, so it is a flag name and not a word of the recipe. */
 const QUEUE_ROW_FLAG_NAMES: ReadonlySet<string> = new Set(['release-group']);
 
-/** The core uses "merge" for the text merge of an owner edit and a package change. The recipe uses it for a pull request. */
-const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
+/** The core names text merges and unfinished Git operations. The recipe uses "merge" for a pull request. */
+const CORE_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
+  [join('core', 'git.ts'), ['has an unfinished merge', 'cannot read the merge state', 'Finish the merge. ']],
   [join('commands', 'packet.ts'), ['../upgrade/merge-store.js']],
   [join('commands', 'init.ts'), ['../upgrade/merge-store.js']],
   [
@@ -60,7 +61,7 @@ const coreSoftwareWordsIn = (path: string, literal: string): string[] => {
   if (GIT_HOOK_NAMES.has(literal) || QUEUE_ROW_FLAG_NAMES.has(literal)) return [];
   const allowsMerge = path.startsWith(`upgrade${sep}`)
     ? !BRANCH_MERGE.test(literal)
-    : TEXT_MERGE_LITERALS.get(path)?.includes(literal) === true;
+    : CORE_MERGE_LITERALS.get(path)?.includes(literal) === true;
   return softwareWordsIn(literal).filter((word) => word !== 'merge' || !allowsMerge);
 };
 
@@ -146,8 +147,8 @@ describe('no software word in the core', () => {
     expect(found).toEqual([]);
   });
 
-  it('requires each listed text merge literal to exist in its file', () => {
-    for (const [path, allowed] of TEXT_MERGE_LITERALS) {
+  it('requires each listed core merge literal to exist in its file', () => {
+    for (const [path, allowed] of CORE_MERGE_LITERALS) {
       const literals = literalsByFile.get(path) ?? [];
       for (const literal of allowed) {
         expect(literals.includes(literal), `${join('src', path)}: missing literal ${JSON.stringify(literal)}`).toBe(true);

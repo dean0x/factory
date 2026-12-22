@@ -3,7 +3,9 @@ import { appendFile, chmod, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
-import { commitAll, gitInit, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop, stateStatusOf } from '../../src/core/git.js';
+import {
+  commitAll, gitInit, requireCleanStatePath, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop, stateStatusOf,
+} from '../../src/core/git.js';
 import { guardSourceOf } from '../../src/guards/effective.js';
 import { guardStateOf, installGuard } from '../../src/state/guard.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
@@ -68,8 +70,12 @@ describe('the ready check of the state repo with a staged submodule pointer', ()
     expect(ready).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('has staged changes: sub') } });
   });
 
-  it('passes when the index holds no staged change', async () => {
-    expect(await requireStateRepoReady(deps, stateDir, [BOARD], 'the upgrade', commands.upgrade)).toEqual({ ok: true, value: undefined });
+  it('returns the checked HEAD and old entry of a clean path', async () => {
+    const head = (await mustGit(['rev-parse', 'HEAD'])).stdout.trim();
+    const id = (await mustGit(['rev-parse', `HEAD:${BOARD}`])).stdout.trim();
+    expect(await requireStateRepoReady(deps, stateDir, [BOARD], 'the upgrade', commands.upgrade)).toEqual({
+      ok: true, value: { head, paths: [BOARD], oldEntries: new Map([[BOARD, { mode: '100644', kind: 'blob', id, size: 3, path: BOARD }]]) },
+    });
   });
 });
 
@@ -100,7 +106,7 @@ const setCommandConfig = (source: typeof configSources[number], key: string, val
 };
 
 const ready = (target = deps) => requireStateRepoReady(target, stateDir, [BOARD], 'the upgrade', commands.upgrade);
-const expectReady = async () => expect(await ready()).toEqual({ ok: true, value: undefined });
+const expectReady = async () => expect(await ready()).toMatchObject({ ok: true });
 
 describe('the state repo of a Git child', () => {
   it('initializes and commits in the state folder without a change to the inherited repo', async () => {
@@ -203,6 +209,124 @@ const setReservedFilter = async (scope: typeof reservedScopes[number], name: str
 const withoutGitSafety = (): Deps => ({ ...deps, guards: guardSourceOf({
   home: dirname(stateDir), values: { 'git-safety': 'off' }, state: null,
 }) });
+
+const enableGlobalFilter = async () => {
+  const filter = await writeProgram('attr-filter', true);
+  await appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', `[filter "checked"]\n\tclean = ${filter.program}\n`);
+  return filter.marker;
+};
+
+describe('attributes of state save paths', () => {
+  it.each([true, false].flatMap((on) => ['.gitattributes', '.git/info/attributes'].map((file) => [on, file] as const)))(
+    'refuses a filter before status with git-safety %s and %s', async (on, file) => {
+      const marker = await enableGlobalFilter();
+      const target = on ? deps : withoutGitSafety();
+      expect(await ready(target)).toMatchObject({ ok: true });
+      await writeFile(join(stateDir, file), `${BOARD} filter=checked\n`);
+      const run = vi.fn(target.run);
+      expect(await ready({ ...target, run })).toMatchObject({ ok: false, error: {
+        kind: 'safety', message: expect.stringMatching(/board\.json.*filter.*checked/),
+      } });
+      expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+      await mustGit(['add', '--renormalize', BOARD]);
+      expect(existsSync(marker), 'the control did not start the filter').toBe(true);
+    },
+  );
+
+  it.each([true, false].flatMap((committed) => ['briefs', 'notes'].map((folder) => [committed, folder] as const)))(
+    'checks a moved file (committed: %s) for a filter at %s', async (committed, folder) => {
+      const marker = await enableGlobalFilter();
+      const path = 'briefs/a note.md';
+      await mkdir(join(stateDir, 'briefs'));
+      await writeFile(join(stateDir, path), 'owner text\n');
+      await mustGit(['add', path]);
+      if (committed) await mustGit(['commit', '-qm', 'add note']);
+      const target = withoutGitSafety();
+      const run = vi.fn(target.run);
+      const check = () => requireStateRepoReady({ ...target, run }, stateDir, [BOARD], 'the upgrade', commands.upgrade, {
+        folderMoves: [{ from: 'briefs', to: 'notes' }],
+      });
+      const control = await check();
+      expect(control).toMatchObject({ ok: true, value: { paths: committed
+        ? [BOARD, 'briefs', 'notes', path, 'notes/a note.md'] : [BOARD, 'briefs', 'notes'] } });
+      expect(control.ok && control.value.oldEntries.has(path)).toBe(committed);
+      run.mockClear();
+      await writeFile(join(stateDir, '.git', 'info', 'attributes'), `"${folder}/a note.md" filter=checked\n`);
+      expect(await check()).toMatchObject({ ok: false, error: {
+        kind: 'safety', message: expect.stringContaining(`${folder}/a note.md`),
+      } });
+      expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
+
+  it('checks the marker even when it can be dirty', async () => {
+    const marker = await enableGlobalFilter();
+    const path = 'node.json';
+    await writeFile(join(stateDir, path), 'invalid marker\n');
+    const run = vi.fn(deps.run);
+    const check = () => requireStateRepoReady({ ...deps, run }, stateDir, [path], 'init', commands.init, { allowDirty: [path] });
+    expect(await check()).toMatchObject({ ok: true });
+    run.mockClear();
+    await writeFile(join(stateDir, '.git', 'info', 'attributes'), `${path} filter=checked\n`);
+    expect(await check()).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(path) } });
+    expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('checks the render paths before status in the strict ignore check', async () => {
+    const marker = await enableGlobalFilter();
+    const run = vi.fn(deps.run);
+    const check = () => requireCleanStatePath({ ...deps, run }, stateDir, '.gitignore', commands.start, [BOARD]);
+    expect(await check()).toMatchObject({ ok: true, value: { paths: ['.gitignore'], oldEntries: new Map() } });
+    run.mockClear();
+    await writeFile(join(stateDir, '.git', 'info', 'attributes'), `${BOARD} filter=checked\n`);
+    expect(await check()).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(BOARD) } });
+    expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+  });
+});
+
+describe('an unfinished state merge', () => {
+  it('refuses a conflict left in the index after Git forgets the merge', async () => {
+    const target = withoutGitSafety();
+    expect(await ready(target)).toMatchObject({ ok: true });
+    await mustGit(['switch', '-qc', 'side']);
+    await writeFile(join(stateDir, BOARD), '{"side":true}\n');
+    await mustGit(['commit', '-qam', 'edit on side']);
+    await mustGit(['switch', '-q', 'main']);
+    await writeFile(join(stateDir, BOARD), '{"main":true}\n');
+    await mustGit(['commit', '-qam', 'edit on main']);
+    expect(await git(['merge', 'side'])).toMatchObject({ code: 1 });
+    await mustGit(['merge', '--quit']);
+    const status = (await mustGit(['status', '--porcelain'])).stdout;
+    expect(status).toContain(`UU ${BOARD}`);
+
+    expect(await ready(target)).toMatchObject({ ok: false, error: {
+      message: expect.stringContaining(BOARD), hint: expect.stringContaining('Finish the merge'),
+    } });
+    expect((await mustGit(['status', '--porcelain'])).stdout).toBe(status);
+  });
+
+  it.each([true, false].flatMap((on) => [false, true].map((staged) => [on, staged] as const)))(
+    'refuses with git-safety %s and a staged change: %s', async (on, staged) => {
+      const target = on ? deps : withoutGitSafety();
+      expect(await ready(target)).toMatchObject({ ok: true });
+      if (staged) {
+        await writeFile(join(stateDir, BOARD), '{"resolved":true}\n');
+        await mustGit(['add', BOARD]);
+      }
+      const head = (await mustGit(['rev-parse', 'HEAD'])).stdout;
+      await writeFile(join(stateDir, '.git', 'MERGE_HEAD'), head);
+      const run = vi.fn(target.run);
+      expect(await ready({ ...target, run })).toMatchObject({ ok: false, error: {
+        message: expect.stringContaining('merge'), hint: expect.stringContaining('Finish the merge'),
+      } });
+      expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+    },
+  );
+});
 
 describe('filter names that Git cannot distinguish from an attribute state', () => {
   it.each(reservedScopes.flatMap((scope) => ['unset', 'unspecified'].map((name) => [scope, name] as const)))(

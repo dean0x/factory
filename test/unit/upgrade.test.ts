@@ -170,9 +170,7 @@ const refusal = (result: UpgradeResult): CliError => {
 
 /** The git commands that write: reads of the config and of the work tree do not count. */
 const gitWrites = (commands: readonly string[]): string[] =>
-  commands.filter(
-    (command) => !command.startsWith('config') && !command.startsWith('rev-parse') && !command.startsWith('status'),
-  );
+  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|--literal-pathspecs (?:ls-tree|ls-files))\b/.test(command));
 
 /** The git commands that set or unset a setting. `gitWrites` leaves them out, and a read of the whole config (`config --list`) is no write. */
 const settingWrites = (commands: readonly string[]): string[] =>
@@ -1522,8 +1520,8 @@ describe('upgrade: the state lock', () => {
           return exited(1);
         }
         if (!call.args.includes('HEAD')) return inner(call);
-        if (!failed) return exited(0, 'abc123\n');
-        return outcome === 'unknown' ? exited(128) : exited(0, 'def456\n');
+        if (!failed) return exited(0, `${'a'.repeat(40)}\n`);
+        return outcome === 'unknown' ? exited(128) : exited(0, `${'b'.repeat(40)}\n`);
       };
     } });
     const result = await writeBlockPlans(deps, HOME, await workerChanges(deps), commands.start);
@@ -1921,7 +1919,7 @@ describe('upgrade: the queue key of the board', () => {
     (inner: RunHandler): RunHandler =>
     (call) => {
       const command = withoutStateWords(call.args).slice(2).join(' ');
-      if (command === 'rev-parse -q --verify HEAD') return exited(0, 'c0ffee\n');
+      if (command === 'rev-parse -q --verify HEAD') return exited(0, `${'c'.repeat(40)}\n`);
       if (command === 'ls-tree -z -l HEAD -- board.json') {
         const size = String(Buffer.byteLength(headText, 'utf8')).padStart(7, ' ');
         return exited(0, `100644 blob ${HEAD_BLOB} ${size}\tboard.json\0`);
@@ -3123,12 +3121,12 @@ describe('upgrade: when a step fails after the backup', () => {
             return failure('cannot run git: SIGTERM');
           }
           if (committed && call.args.includes('HEAD')) return afterwards(call);
-          return call.args.includes('HEAD') ? exited(0, 'abc123\n') : inner(call);
+          return call.args.includes('HEAD') ? exited(0, `${'a'.repeat(40)}\n`) : inner(call);
         };
       };
 
     it('keeps the new files, because the commit holds them, and says what to do', async () => {
-      const { deps, gitSince } = await makeNode({ run: cutOff(() => exited(0, 'def456\n')) });
+      const { deps, gitSince } = await makeNode({ run: cutOff(() => exited(0, `${'b'.repeat(40)}\n`)) });
       const before = snapshot(deps);
       const error = refusal(await upgrade(deps, newer));
       expect(error.message).toContain('cannot commit the state files: cannot run git: SIGTERM');
@@ -3152,7 +3150,7 @@ describe('upgrade: when a step fails after the backup', () => {
               return failure('cannot run git: SIGTERM');
             }
             // Git exits with 1 for a repo with no commit, when it is asked in the quiet form.
-            if (call.args.includes('HEAD')) return committed ? exited(0, 'def456\n') : exited(1);
+            if (call.args.includes('HEAD')) return committed ? exited(0, `${'b'.repeat(40)}\n`) : exited(1);
             return inner(call);
           };
         },
@@ -3174,7 +3172,7 @@ describe('upgrade: when a step fails after the backup', () => {
     });
 
     it('puts the files back when the commit did not move HEAD', async () => {
-      const { deps } = await makeNode({ run: cutOff(() => exited(0, 'abc123\n')) });
+      const { deps } = await makeNode({ run: cutOff(() => exited(0, `${'a'.repeat(40)}\n`)) });
       const before = snapshot(deps);
       const error = refusal(await upgrade(deps, newer));
       expect(error.message).toContain('The files are as they were.');
@@ -3328,7 +3326,7 @@ describe('upgrade: when the state repo holds changes of the owner', () => {
     const error = await refusedWith(['M  board.md']);
     expect(error.kind).toBe('failure');
     expect(error.message).toBe('.factory has staged changes: board.md');
-    expect(error.hint).toContain('Commit them');
+    expect(error.hint).toContain('"git diff --cached"');
     expect(error.hint).toContain('factory upgrade');
   });
 

@@ -1,5 +1,5 @@
 import { basename, isAbsolute, join, resolve } from 'node:path';
-import { codedFailure, failure, gitConfigUnreadable, hasCode, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { codedFailure, failure, gitConfigUnreadable, hasCode, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
 import { guardOnAtState } from '../guards/effective.js';
 import { commands, commandText, dirs, guardIds, minGitVersion, program, trackedFiles, type CommandText } from '../names.js';
@@ -9,6 +9,7 @@ import { ok } from './result.js';
 import { shellWord } from './shell-word.js';
 
 const GIT_TIMEOUT_MS = 15_000;
+const STATE_SAVE_TIMEOUT_MS = 3_000;
 const CLONE_TIMEOUT_MS = 300_000;
 const WORKTREE_TIMEOUT_MS = 120_000;
 /** The entry that every work tree has in its top folder: a folder, or a file for a linked work tree. */
@@ -287,15 +288,17 @@ const commitWords = (message: string): readonly string[] => ['commit', '-q', '-m
 
 const STATE_REPO_WORDS = ['-c', FILE_MONITOR_OFF, '-c', 'core.bare=false', `--git-dir=${GIT_ENTRY}`, '--work-tree=.'] as const;
 
-type StateGitOptions = NonNullable<RunOptions['stateRepo']> & { readonly mode?: 'init' | 'read-config' };
+type StateGitOptions = NonNullable<RunOptions['stateRepo']> & Pick<RunOptions, 'input' | 'timeoutMs'> & {
+  readonly mode?: 'init' | 'read-config';
+};
 
 /** Run Git without parent repo variables. Init has no repo to pin. Only a config read sees the hook path. */
-const stateGit = (deps: Deps, dir: string, { indexFile, mode }: StateGitOptions = {}): GitRun => {
+const stateGit = (deps: Deps, dir: string, { indexFile, mode, timeoutMs = GIT_TIMEOUT_MS, input }: StateGitOptions = {}): GitRun => {
   const lead = ['-C', dir];
   if (mode === undefined) lead.push('-c', NO_HOOKS);
   if (mode !== 'init') lead.push(...STATE_REPO_WORDS);
   const stateRepo = indexFile === undefined ? {} : { indexFile };
-  return (args) => deps.run('git', [...lead, ...args], { timeoutMs: GIT_TIMEOUT_MS, stateRepo });
+  return (args) => deps.run('git', [...lead, ...args], { timeoutMs, stateRepo, ...(input === undefined ? {} : { input }) });
 };
 
 const stateStep = (deps: Deps, dir: string, args: readonly string[], what: string): Promise<CliResult<void>> =>
@@ -612,9 +615,12 @@ const GIT_NOT_FOUND_EXIT = 1;
  */
 export const stateHeadOf = async (deps: Deps, dir: string): Promise<CliResult<string | null>> => {
   const what = `cannot read the last commit of ${dir}`;
-  const result = await stateGit(deps, dir)(['rev-parse', '-q', '--verify', HEAD_REV]);
+  const result = await stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS })(['rev-parse', '-q', '--verify', HEAD_REV]);
   if (!result.ok) return failure(`${what}: ${result.error.message}`);
-  if (result.value.exitCode === 0) return ok(result.value.stdout.trim());
+  if (result.value.exitCode === 0) {
+    const id = result.value.stdout.trim();
+    return isObjectId(id) ? ok(id) : failure(`${what}: git did not print a full commit id`);
+  }
   if (result.value.exitCode === GIT_NOT_FOUND_EXIT) return ok(null);
   return failure(`${what}: git exited with ${result.value.exitCode}`);
 };
@@ -801,41 +807,179 @@ export const requireStateConfigListable = async (deps: Deps, stateDir: string, c
   return !safe.ok && hasCode(safe.error, gitConfigUnreadable) ? safe : ok(undefined);
 };
 
-/**
- * Refuse when a commit in the state repo could take a change of the owner. The local git config of the state folder must name no
- * program that has no switch for one call (`requireStateConfigSafe`). The index of the state repo must hold no
- * staged change. A path of `touched` must have no change of the owner, staged or not: `changing` names the command that
- * changes these paths ("the upgrade"), and `command` is the command that the person runs again. While the git safety guard of
- * the node above the state folder is off, a staged change or a change of the owner is no stop; a status that git can not give
- * still is.
- */
+/** The commit and paths that the ready check read. The old entries come only from that commit. */
+export interface StateRepoReady {
+  readonly head: string | null;
+  readonly paths: readonly string[];
+  readonly oldEntries: ReadonlyMap<string, TreeEntry>;
+}
+
+interface StateFolderMove {
+  readonly from: string;
+  readonly to: string;
+}
+
+export interface StateReadyOptions {
+  /** Paths from the top of the state repository. */
+  readonly folderMoves?: readonly StateFolderMove[];
+  /** Paths that can have work tree changes. Staged changes and conflicts still have their own checks. */
+  readonly allowDirty?: readonly string[];
+}
+
+const pathWithin = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`);
+const validStatePath = (path: string): boolean =>
+  !path.includes('\0') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+
+const readyHint = (command: CommandText, action = ''): string =>
+  `${action}In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to inspect the files before you commit. ` +
+  `Then run "${commandText(command)}" again.`;
+
+const readyReadFailure = (error: CliError, paths: readonly string[], command: CommandText): CliResult<never> =>
+  failure(error.message, readyHint(command, paths.length === 0 ? '' : `Check these paths: ${shownPaths(paths)}. `));
+
+/** A read of NUL-terminated Git output. Empty output means that the read found no entries. */
+const readyRecords = (result: CliResult<RunOutput>, what: string): CliResult<readonly string[]> => {
+  if (!result.ok) return failure(`${what}: ${result.error.message}`);
+  const { exitCode, stdout } = result.value;
+  if (exitCode !== 0) return failure(`${what}: git exited with ${exitCode}`);
+  if (stdout === '') return ok([]);
+  const records = stdout.split('\0');
+  return records.pop() === '' ? ok(records) : failure(`${what}: git did not end its answer with NUL`);
+};
+
+const treeForReady = async (run: GitRun, head: string | null, paths: readonly string[]): Promise<CliResult<ReadonlyMap<string, TreeEntry>>> => {
+  const entries = new Map<string, TreeEntry>();
+  if (head === null || paths.length === 0) return ok(entries);
+  const records = readyRecords(await run(['--literal-pathspecs', 'ls-tree', '-r', '-z', '-l', head, '--', ...paths]), 'cannot read the state tree');
+  if (!records.ok) return records;
+  for (const record of records.value) {
+    const entry = treeEntryOf(record);
+    if (entry === null || !validStatePath(entry.path) || entries.has(entry.path) || !paths.some((path) => pathWithin(entry.path, path))) {
+      return failure('cannot read the state tree: git printed an unexpected entry');
+    }
+    entries.set(entry.path, entry);
+  }
+  return ok(entries);
+};
+
+const moveIndexPaths = async (run: GitRun, moves: readonly StateFolderMove[]): Promise<CliResult<readonly string[]>> => {
+  if (moves.length === 0) return ok([]);
+  const words = ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...moves.map(({ from }) => from)];
+  const records = readyRecords(await run(words), 'cannot read the index of the moved folders');
+  if (!records.ok) return records;
+  const paths = new Set<string>();
+  for (const record of records.value) {
+    const [, , , stage, path] = INDEX_ENTRY.exec(record) ?? [];
+    if (path === undefined || stage === undefined || !'0123'.includes(stage) || !validStatePath(path) ||
+        !moves.some(({ from }) => pathWithin(path, from))) {
+      return failure('cannot read the index of the moved folders: git printed an unexpected entry');
+    }
+    paths.add(path);
+  }
+  return ok([...paths]);
+};
+
+const addMoveNames = (paths: Set<string>, entries: Iterable<string>, moves: readonly StateFolderMove[]): void => {
+  for (const path of entries) {
+    paths.add(path);
+    for (const { from, to } of moves) if (pathWithin(path, from)) paths.add(`${to}${path.slice(from.length)}`);
+  }
+};
+
+const requireNoStateFilters = async (
+  deps: Deps, dir: string, paths: ReadonlySet<string>, command: CommandText,
+): Promise<CliResult<void>> => {
+  if (paths.size === 0) return ok(undefined);
+  const run = stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS, input: [...paths].map((path) => `${path}\0`).join('') });
+  const what = 'cannot read the filter attributes of the state files';
+  const records = readyRecords(await run(['check-attr', '-z', '--stdin', 'filter']), what);
+  if (!records.ok) return failure(records.error.message);
+  const seen = new Set<string>();
+  const filtered: string[] = [];
+  for (let at = 0; at < records.value.length; at += 3) {
+    const [path, attr, value] = records.value.slice(at, at + 3);
+    if (path === undefined || value === undefined || attr !== 'filter' || !paths.has(path) || seen.has(path)) {
+      return failure(`${what}: git printed an unexpected answer`);
+    }
+    seen.add(path);
+    if (value !== 'unspecified' && value !== 'unset') filtered.push(`${path} (filter: ${JSON.stringify(value)})`);
+  }
+  if (seen.size !== paths.size) return failure(`${what}: git did not answer for each path`);
+  return filtered.length === 0 ? ok(undefined) : safetyRefusal(
+    `state files have a git filter: ${shownPaths(filtered)}`,
+    readyHint(command, 'Remove the filter attribute from these paths first. '),
+  );
+};
+
+const UNFINISHED_GIT_MERGE = 'has an unfinished merge';
+const CANNOT_READ_GIT_MERGE = 'cannot read the merge state';
+
+const mergeFailure = (paths: readonly string[], command: CommandText): CliResult<never> => {
+  const named = paths.length === 0 ? '' : ` for these paths: ${shownPaths(paths)}`;
+  return failure(`${dirs.state} ${UNFINISHED_GIT_MERGE}${named}`, readyHint(command, 'Finish the merge. '));
+};
+
+const stagedChanges = (status: readonly StatusEntry[]): readonly StatusEntry[] =>
+  status.filter((entry) => ![' ', '?', '!'].includes(entry.index));
+
+const inConflict = ({ index, tree }: StatusEntry): boolean => index === 'U' || tree === 'U' ||
+  (index === tree && (index === 'A' || index === 'D'));
+
+const readReadyState = async (
+  deps: Deps, dir: string, touched: readonly string[], command: CommandText, moves: readonly StateFolderMove[],
+  strict: boolean, otherPaths: readonly string[] = [],
+): Promise<CliResult<{ readonly checked: StateRepoReady; readonly status: readonly StatusEntry[] }>> => {
+  const direct = [...new Set([...touched, ...moves.flatMap(({ from, to }) => [from, to])])];
+  const all = [...new Set([...direct, ...otherPaths])];
+  const unreadable = (error: CliError) => readyReadFailure(error, all, command);
+  if (!all.every(validStatePath)) return failure('cannot check the state files: a path is not relative to the state folder');
+  const head = await stateHeadOf(deps, dir);
+  if (!head.ok) return unreadable(head.error);
+  const safe = await requireStateConfigSafe(deps, dir, command, strict);
+  if (!safe.ok) return safe;
+  const run = stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS });
+  const [oldEntries, indexPaths] = await Promise.all([treeForReady(run, head.value, direct), moveIndexPaths(run, moves)]);
+  if (!oldEntries.ok) return unreadable(oldEntries.error);
+  if (!indexPaths.ok) return unreadable(indexPaths.error);
+  const paths = new Set(direct);
+  addMoveNames(paths, oldEntries.value.keys(), moves);
+  const filterPaths = new Set([...paths, ...otherPaths]);
+  addMoveNames(filterPaths, indexPaths.value, moves);
+  const filters = await requireNoStateFilters(deps, dir, filterPaths, command);
+  if (!filters.ok) return filters.error.kind === 'safety' ? filters : readyReadFailure(filters.error, [...filterPaths], command);
+  const merge = await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+  if (!merge.ok) return unreadable(merge.error);
+  if (merge.value.exitCode === 0) return mergeFailure(all, command);
+  if (merge.value.exitCode !== GIT_NOT_FOUND_EXIT) {
+    return unreadable({ kind: 'failure', message: `${CANNOT_READ_GIT_MERGE} of ${dirs.state}: git exited with ${merge.value.exitCode}` });
+  }
+  const status = await stateStatusOf(deps, dir, strict ? ['--no-renames'] : []);
+  if (!status.ok) return unreadable(status.error);
+  const conflicts = status.value.filter((entry) => inConflict(entry) && all.some((path) => pathWithin(entry.path, path)));
+  if (conflicts.length > 0) return mergeFailure(conflicts.map(({ path }) => path), command);
+  return ok({ checked: { head: head.value, paths: [...paths], oldEntries: oldEntries.value }, status: status.value });
+};
+
+/** Check the paths of a state save. The Git guard can permit staged and work tree changes, but not a filter or a merge. */
 export const requireStateRepoReady = async (
   deps: Deps,
   stateDir: string,
   touched: readonly string[],
   changing: string,
   command: CommandText,
-): Promise<CliResult<void>> => {
-  const again = `Then run "${commandText(command)}" again.`;
-  const safe = await requireStateConfigSafe(deps, stateDir, command);
-  if (!safe.ok) return safe;
-  const status = await stateStatusOf(deps, stateDir);
-  if (!status.ok) return status;
-  const staged = status.value.filter((entry) => ![' ', '?', '!'].includes(entry.index));
-  const changed = status.value.filter((entry) =>
-    touched.some((path) => entry.path === path || entry.path.startsWith(`${path}/`)),
-  );
-  if (staged.length + changed.length === 0 || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir))) return ok(undefined);
+  { folderMoves = [], allowDirty = [] }: StateReadyOptions = {},
+): Promise<CliResult<StateRepoReady>> => {
+  const ready = await readReadyState(deps, stateDir, touched, command, folderMoves, false);
+  if (!ready.ok) return ready;
+  const { checked, status } = ready.value;
+  const staged = stagedChanges(status);
+  const changed = status.filter(({ path }) => checked.paths.some((root) => pathWithin(path, root)) && !allowDirty.includes(path));
+  if (staged.length + changed.length === 0 || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir))) return ok(checked);
   if (staged.length > 0) {
-    return failure(
-      `${dirs.state} has staged changes: ${shownPaths(staged.map((entry) => entry.path))}`,
-      `Commit them, or clear them with "git reset" in ${dirs.state}. ${again}`,
-    );
+    return failure(`${dirs.state} has staged changes: ${shownPaths(staged.map(({ path }) => path))}`, readyHint(command));
   }
-  return failure(
-    `${dirs.state} has changes in files that ${changing} changes: ${shownPaths(changed.map((entry) => entry.path))}`,
-    `Commit them, or put the files back with git in ${dirs.state}. ${again}`,
-  );
+  return failure(`${dirs.state} has changes in files that ${changing} changes: ${shownPaths(changed.map(({ path }) => path))}`,
+    readyHint(command));
 };
 
 /**
@@ -849,7 +993,8 @@ export const requireStateRepoCommit = async (
   touched: readonly string[],
   changing: string,
   command: CommandText,
-): Promise<CliResult<void>> => {
+  options?: StateReadyOptions,
+): Promise<CliResult<StateRepoReady>> => {
   const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
   if (!repo.ok) return repo;
   if (repo.value === null) return failure(`${dirs.state} is not a git repository`, `Run "${commandText(commands.doctor)}".`);
@@ -859,38 +1004,37 @@ export const requireStateRepoCommit = async (
       `Set both with "git config --global", then run "${commandText(command)}" again.`,
     );
   }
-  return requireStateRepoReady(deps, stateDir, touched, changing, command);
+  return requireStateRepoReady(deps, stateDir, touched, changing, command, options);
 };
 
 /** A repair that the command makes on its own must not take an owner's edit, even with the Git guard off. */
 export const requireCleanStatePath = async (
-  deps: Deps, dir: string, path: string, command: CommandText,
-): Promise<CliResult<void>> => {
+  deps: Deps, dir: string, path: string, command: CommandText, otherPaths: readonly string[] = [],
+): Promise<CliResult<StateRepoReady>> => {
   const again = `then run "${commandText(command)}" again.`;
   const repo = await deps.fs.lstat(join(dir, GIT_ENTRY));
   if (!repo.ok) return repo;
   if (repo.value === null) {
-    return failure(`${dirs.state} is not a git repository`, `Restore the state Git repository from a backup, ${again}`);
+    return failure(`${dirs.state} is not a git repository`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
   }
   if (repo.value !== 'dir') {
-    return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Restore the state Git folder from a backup, ${again}`);
+    return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
   }
-  const safe = await requireStateConfigSafe(deps, dir, command, true);
-  if (!safe.ok) return safe;
   if (!(await isStateWorkTreeRoot(deps, dir))) {
-    return failure(`${dirs.state} is not the top of a usable git work tree`, `Restore the state Git repository from a backup, ${again}`);
+    return failure(`${dirs.state} is not the top of a usable git work tree`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
   }
-  const status = await stateStatusOf(deps, dir, ['--no-renames']);
-  if (!status.ok) return failure(status.error.message, `Fix the error from "git -C ${dirs.state} status", ${again}`);
-  if (status.value.some((entry) => entry.path === path)) {
-    return failure(`${dirs.state}/${path} has uncommitted changes`, `Commit the change in ${dirs.state}, ${again}`);
+  const ready = await readReadyState(deps, dir, [path], command, [], true, otherPaths);
+  if (!ready.ok) return ready;
+  const { checked, status } = ready.value;
+  if (status.some((entry) => entry.path === path)) {
+    return failure(`${dirs.state}/${path} has uncommitted changes`, readyHint(command));
   }
-  const staged = status.value.filter((entry) => ![' ', '?', '!'].includes(entry.index)).length;
-  if (staged > 0) {
-    return failure(`${dirs.state} has ${staged} other staged ${staged === 1 ? 'change' : 'changes'}`,
-      `Commit the staged changes in ${dirs.state}, ${again}`);
+  const staged = stagedChanges(status);
+  if (staged.length > 0) {
+    return failure(`${dirs.state} has ${staged.length} other staged ${staged.length === 1 ? 'change' : 'changes'}: ${shownPaths(staged.map(({ path }) => path))}`,
+      readyHint(command));
   }
-  return await hasStateIdentity(deps, dir) ? ok(undefined)
+  return await hasStateIdentity(deps, dir) ? ok(checked)
     : failure('git has no user.name and user.email', `Set both with "git config --global", ${again}`);
 };
 

@@ -40,7 +40,7 @@ import {
   type RunCall,
 } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
-import { DEFAULT_GIT_VERSION, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
+import { DEFAULT_GIT_VERSION, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import {
   FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withGuardsOff, withStoreReadFault,
 } from '../helpers/guarded-node.js';
@@ -157,6 +157,8 @@ const gitAnswer = (setup: Setup) => (call: RunCall) => {
   if (call.args.length === 1 && call.args[0] === '--version') return exited(0, setup.gitVersion ?? DEFAULT_GIT_VERSION);
   const command = withoutStateWords(call.args).slice(2).join(' ');
   if (setup.stateRepo !== undefined && call.args[1] === STATE_DIR) {
+    if (command === 'rev-parse -q --verify HEAD' || command === 'rev-parse -q --verify MERGE_HEAD') return exited(1);
+    if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
     if (command === 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.stateRepo.status ?? '');
     if (command === 'config user.name' || command === 'config user.email') return exited(0, 'Git User\n');
     if (command === 'rev-parse --absolute-git-dir') {

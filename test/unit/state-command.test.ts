@@ -63,7 +63,7 @@ const gitFor = (setup: Setup) => {
     if (command === 'ls-files --stage -z -- board.json') {
       return exited(0, indexId === null ? '' : `${setup.indexMode ?? '100644'} ${indexId} 0\tboard.json\0`);
     }
-    if (command === 'rev-parse -q --verify HEAD') return setup.commit === false ? exited(1) : exited(0, 'c0ffee\n');
+    if (command === 'rev-parse -q --verify HEAD') return setup.commit === false ? exited(1) : exited(0, `${commitIdOf(0)}\n`);
     const asked = LOG_COMMAND.exec(command);
     if (asked !== null) {
       const places = [0, ...older.map((_, index) => index + 1)];
@@ -385,7 +385,7 @@ describe('the state guard command: a board at the last commit that cannot be rea
     const { deps } = await guardWith({ head: BAD, history: [GOOD], index: board(['B-1', 'B-2']) });
     const reads = deps.calls.filter((call) => call.args.some((word) => word === 'log' || word === 'ls-tree' || word === 'cat-file'));
     expect(reads.length).toBeGreaterThan(0);
-    for (const call of reads) expect(call.args.slice(0, 6)).toEqual(['-C', STATE, ...STATE_GIT.split(' ')]);
+    for (const call of reads) expect(call.args.slice(0, 2 + STATE_GIT_WORDS.length)).toEqual(['-C', STATE, ...STATE_GIT_WORDS]);
   });
 });
 

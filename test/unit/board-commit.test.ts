@@ -46,7 +46,8 @@ interface Repo {
   headMode: string;
 }
 
-const NEW_HEAD = 'beef01';
+const OLD_HEAD = 'a'.repeat(40);
+const NEW_HEAD = 'b'.repeat(40);
 
 interface Setup {
   readonly deps: FakeDeps;
@@ -58,7 +59,7 @@ interface Setup {
 /** A state repo with the delete guard on, and a fake git that knows the board at the last commit. */
 const setup = async (changes: Partial<Repo> = {}, fixture: GitFixture = {}): Promise<Setup> => {
   const repo: Repo = {
-    head: 'c0ffee',
+    head: OLD_HEAD,
     board: board(['B-1', 'B-2']),
     commitExit: 0,
     landsAnyway: false,
@@ -83,7 +84,8 @@ const setup = async (changes: Partial<Repo> = {}, fixture: GitFixture = {}): Pro
       const head = committed ? NEW_HEAD : repo.head;
       return head === null ? exited(1) : exited(0, `${head}\n`);
     }
-    if (command === 'ls-tree -z -l HEAD -- board.json') {
+    const readyTree = call.args.includes('--literal-pathspecs') && call.args.includes('ls-tree') && call.args.includes('board.json');
+    if (command === 'ls-tree -z -l HEAD -- board.json' || readyTree) {
       if (repo.board === null) return exited(0, '');
       const size = String(Buffer.byteLength(repo.board, 'utf8')).padStart(7, ' ');
       return exited(0, `${repo.headMode} blob ${keep(repo.board)} ${size}\tboard.json\0`);

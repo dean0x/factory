@@ -154,6 +154,11 @@ export const DEFAULT_GIT_VERSION = 'git version 2.45.1\n';
 /** What `git config --list --show-scope --includes -z` prints for a folder with one plain local setting. */
 const PLAIN_CONFIG_LIST = 'local\0core.bare\nfalse\0';
 
+/** The answer to `check-attr` for paths without filter attributes. */
+export const noGitFilters = (input = '') => exited(0, input.split('\0').filter(Boolean).map((path) => `${path}\0filter\0unspecified\0`).join(''));
+
+const COMMIT_ID = 'a'.repeat(40);
+
 /**
  * The top folder of the work tree that holds `dir`: the nearest folder above `dir`, or `dir` itself, that is a work tree.
  * A fixture repo with `topLevel: false` is a folder inside a work tree, so its top is its parent folder.
@@ -289,8 +294,13 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       return failed === undefined ? exited(0) : exited(128, '', `${failed}\n`);
     }
     switch (rest) {
+      case 'check-attr -z --stdin filter':
+        return noGitFilters(call.input);
+      case 'rev-parse -q --verify MERGE_HEAD':
+        return exited(1);
       case 'status --porcelain -z --untracked-files=all':
       case 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty':
+      case 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty --no-renames':
         return exited(0, fixture.status?.[dir] ?? '');
       case 'rev-parse --git-common-dir':
         return repo === undefined ? exited(128) : exited(0, `${repo.commonDir ?? '.git'}\n`);
@@ -318,7 +328,7 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       case 'rev-parse -q --verify HEAD':
       case 'rev-parse --verify HEAD':
         if (fixture.heads?.[dir] !== undefined) return exited(0, `${fixture.heads[dir]}\n`);
-        if (fixture.committed?.includes(dir) === true) return exited(0, 'abc123\n');
+        if (fixture.committed?.includes(dir) === true) return exited(0, `${COMMIT_ID}\n`);
         return exited(rest === 'rev-parse -q --verify HEAD' ? 1 : 128);
       default:
         return exited(0);
