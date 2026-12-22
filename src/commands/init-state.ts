@@ -124,7 +124,7 @@ export const makeStateFolder = async (
   // `git add` would run it. So the config is checked before any step that stages a file.
   const safe = await requireStateConfigSafe(deps, staging, commands.init);
   if (!safe.ok) return safe.error.kind === 'safety' ? safetyRefusal(safe.error.message, TEMPLATE_REMEDY) : safe;
-  const guard = await guardPlanOf(deps, staging);
+  const guard = await guardPlanOf(deps, staging, commands.init);
   if (!guard.ok) return guard;
   let outcome = guard.value;
   if (outcome.action === 'install') {

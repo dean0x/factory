@@ -1,4 +1,4 @@
-import type { CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { withFolderLock } from '../core/safe-write.js';
 import { commandText, stateLock, type CommandName } from '../names.js';
@@ -28,5 +28,7 @@ export const withStateLock = <T>(
     },
     stateLock.lock,
     work,
-    command === undefined ? {} : { heldHint: `Wait for the other process to finish, then run "${commandText(command)}" again.` },
+    command === undefined ? {} : {
+      onHeld: (message) => failure(message, `Wait for the other process to finish, then run "${commandText(command)}" again.`),
+    },
   );

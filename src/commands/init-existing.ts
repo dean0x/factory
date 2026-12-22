@@ -210,7 +210,7 @@ const checkExisting = async (
   const repair = await repairOf(deps, root.value.layout);
   if (!repair.ok) return repair;
   const guard =
-    repair.value.kind === 'folder' ? ok<GuardPlan>({ action: 'current' }) : await guardPlanOf(deps, root.value.layout.stateDir);
+    repair.value.kind === 'folder' ? ok<GuardPlan>({ action: 'current' }) : await guardPlanOf(deps, root.value.layout.stateDir, commands.init);
   if (!guard.ok) return guard;
   const guardDue = guard.value.action === 'install';
   // The guard sets a key in the git config of the state folder, so the check of that config comes before any write. The repair of

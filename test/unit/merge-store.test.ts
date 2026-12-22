@@ -165,8 +165,8 @@ describe('the private merge store', () => {
       if (fault === 'other write') deps.modes.set(folder, 0o702);
       const before = new Map(deps.files);
       const reason = fault === 'link' ? 'it is not a plain folder' : 'it belongs to another user or other users can write it';
-      const hint = fault === 'link' ? 'Move this item away, then run the same command again.'
-        : 'Use a folder that you own and that only you can write, then run the same command again.';
+      const hint = fault === 'link' ? 'Move this item away, then run "factory upgrade" again.'
+        : 'Use a folder that you own and that only you can write, then run "factory upgrade" again.';
       expect(await readBase(deps, layout, hash)).toBeNull();
       expect(await pruneBases(deps, layout)).toEqual({ ok: false, error: { kind: 'safety', message: `cannot use ${folder}: ${reason}`, hint } });
       expect(deps.files).toEqual(before);

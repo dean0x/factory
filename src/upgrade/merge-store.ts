@@ -17,7 +17,7 @@ const storeRefusal = (path: string, reason: string, hint: string): CliResult<nev
 
 const runAgain = (command: CommandName): string => `then run "${commandText(command)}" again.`;
 const removeItem = (command: CommandName): string => `Remove this item, ${runAgain(command)}`;
-const checkAccess = 'Check that you can read and write the merge store before you run the command again.';
+const checkAccess = (command: CommandName): string => `Check that you can read and write the merge store. Then run "${commandText(command)}" again.`;
 
 /** Use the ignore file on disk, not the planned text or its presence in the Git index. */
 const canStoreBases = async (deps: Deps, layout: Layout, command: CommandName): Promise<CliResult<void>> => {
@@ -37,15 +37,15 @@ const canStoreBases = async (deps: Deps, layout: Layout, command: CommandName): 
 };
 
 /** Check the path itself before any use of the folder. */
-const checkedFolder = async (deps: Deps, folder: string): Promise<CliResult<PathInfo | null>> => {
+const checkedFolder = async (deps: Deps, folder: string, command: CommandName): Promise<CliResult<PathInfo | null>> => {
   const found = await deps.fs.lstatInfo(folder);
-  if (!found.ok) return storeRefusal(folder, 'it cannot be checked', checkAccess);
+  if (!found.ok) return storeRefusal(folder, 'it cannot be checked', checkAccess(command));
   const info = found.value;
   if (info === null) return ok(null);
-  if (info.kind !== 'dir') return storeRefusal(folder, 'it is not a plain folder', 'Move this item away, then run the same command again.');
+  if (info.kind !== 'dir') return storeRefusal(folder, 'it is not a plain folder', `Move this item away, ${runAgain(command)}`);
   if (accessFaultOf(deps, info) !== null) {
     return storeRefusal(folder, 'it belongs to another user or other users can write it',
-      'Use a folder that you own and that only you can write, then run the same command again.');
+      `Use a folder that you own and that only you can write, ${runAgain(command)}`);
   }
   return ok(info);
 };
@@ -53,9 +53,11 @@ const checkedFolder = async (deps: Deps, folder: string): Promise<CliResult<Path
 const storeFolders = (layout: Layout): readonly string[] => [layout.mergeDir, layout.mergeBasesDir];
 
 /** Check both folders before a read, a full backup or a prune. The value is false if the base folder is absent. */
-export const checkBaseFolders = async (deps: Deps, layout: Layout): Promise<CliResult<boolean>> => {
+export const checkBaseFolders = async (
+  deps: Deps, layout: Layout, command: CommandName = commands.upgrade,
+): Promise<CliResult<boolean>> => {
   for (const folder of storeFolders(layout)) {
-    const checked = await checkedFolder(deps, folder);
+    const checked = await checkedFolder(deps, folder, command);
     if (!checked.ok) return checked;
     if (checked.value === null) return ok(false);
   }
@@ -121,7 +123,7 @@ export const pruneBases = async (deps: Deps, layout: Layout): Promise<CliResult<
 const baseInfo = async (deps: Deps, layout: Layout, path: string, command: CommandName): Promise<CliResult<PathInfo | null>> => {
   const label = relative(layout.home, path);
   const read = await deps.fs.lstatInfo(path);
-  if (!read.ok) return storeRefusal(label, 'it cannot be checked', checkAccess);
+  if (!read.ok) return storeRefusal(label, 'it cannot be checked', checkAccess(command));
   const info = read.value;
   if (info === null) return ok(null);
   if (info.kind !== 'file' || accessFaultOf(deps, info) === 'otherOwner') {
@@ -133,7 +135,7 @@ const baseInfo = async (deps: Deps, layout: Layout, path: string, command: Comma
 /** A repair replaces only an existing base. A later rollback must not put bad bytes or mode back. */
 const repairBase = async (deps: Deps, layout: Layout, file: NewFile, before: PathInfo, command: CommandName): Promise<CliResult<void>> => {
   const label = relative(layout.home, file.path);
-  const folders = await checkBaseFolders(deps, layout);
+  const folders = await checkBaseFolders(deps, layout, command);
   if (!folders.ok) return folders;
   const found = await baseInfo(deps, layout, file.path, command);
   if (!found.ok) return found;
@@ -143,7 +145,7 @@ const repairBase = async (deps: Deps, layout: Layout, file: NewFile, before: Pat
     return failure(`${label} changed during the run. Check the file, ${runAgain(command)}`);
   }
   const wrote = await deps.fs.writeTextAtomic(file.path, file.text, layout.home, privateFile.fileMode);
-  return wrote.ok ? wrote : storeRefusal(label, 'it cannot be repaired', checkAccess);
+  return wrote.ok ? wrote : storeRefusal(label, 'it cannot be repaired', checkAccess(command));
 };
 
 interface BaseWrite {
@@ -160,7 +162,7 @@ export const planBaseWrites = async (
 ): Promise<CliResult<readonly BaseWrite[] | null>> => {
   const targets = templates.filter(({ name }) => mergeBlockNames.includes(name));
   if (targets.length === 0) return ok(null);
-  const folders = await checkBaseFolders(deps, layout);
+  const folders = await checkBaseFolders(deps, layout, command);
   if (!folders.ok) return folders;
   const result: BaseWrite[] = [];
   const seen = new Set<string>();
@@ -212,13 +214,13 @@ const applyBaseWrites = async (
 
   const needsMode: string[] = [];
   for (const folder of storeFolders(layout)) {
-    const checked = await checkedFolder(deps, folder);
+    const checked = await checkedFolder(deps, folder, command);
     if (!checked.ok) return checked;
     if (checked.value?.mode !== privateFile.folderMode) needsMode.push(folder);
   }
   for (const folder of needsMode) {
     const prepared = await preparePrivateFolder(deps, join(folder, dirs.mergeBases));
-    if (!prepared.ok) return storeRefusal(folder, 'it cannot be prepared', checkAccess);
+    if (!prepared.ok) return storeRefusal(folder, 'it cannot be prepared', checkAccess(command));
   }
 
   const newFiles: NewFile[] = [];

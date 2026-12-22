@@ -315,7 +315,7 @@ describe('upgrade merge', () => {
     const result = await upgrade(deps, currentSpec);
     expect(result).toEqual({ ok: false, error: { kind: 'safety',
       message: `cannot use ${layout.mergeDir}: it belongs to another user or other users can write it`,
-      hint: 'Use a folder that you own and that only you can write, then run the same command again.',
+      hint: 'Use a folder that you own and that only you can write, then run "factory upgrade" again.',
     } });
     expect(deps.dirs.has(layout.backupsDir)).toBe(false);
     expect(deps.files).toEqual(before);

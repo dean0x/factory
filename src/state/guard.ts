@@ -197,33 +197,33 @@ const guardChanged = (command: CommandName): GuardDeferral => ({
   action: 'unsupported', why: stateGuard.changed, remedy: `Run "${commandText(command)}" again.`,
 });
 
-const guardEntryError = (error: CliError): CliResult<never> => err({
+const guardEntryError = (error: CliError, command: CommandName): CliResult<never> => err({
   ...error,
   message: `Could not check 1 entry in ${guardFolderLabel}.`,
-  hint: 'Check the guard folder, then run the command again.',
+  hint: `Check the guard folder. Then run "${commandText(command)}" again.`,
   [localErrorDetails]: [visibleLine(error.message), ...(error.hint === undefined ? [] : [visibleLine(error.hint)])],
 });
 
 /** Read entry facts and bounded text or a byte digest. Do not follow links. */
-const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder): Promise<CliResult<GuardSnapshot>> => {
+const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder, command: CommandName): Promise<CliResult<GuardSnapshot>> => {
   if (read.kind !== 'folder') return ok(null);
   const entries: GuardEntry[] = [];
   for (const name of read.names) {
     const path = join(folder, name);
     const info = await deps.fs.lstatInfo(path);
-    if (!info.ok) return guardEntryError(info.error);
+    if (!info.ok) return guardEntryError(info.error, command);
     if (info.value?.kind !== 'file') {
       entries.push({ name, info: info.value, text: null });
       continue;
     }
     const opened = await deps.fs.openChecked(path, { uid: null, access: 'content', maxBytes: stateGuard.maxPlanFileBytes, decode: 'fatal' });
-    if (!opened.ok) return guardEntryError(opened.error);
+    if (!opened.ok) return guardEntryError(opened.error, command);
     const found = opened.value;
     const entry = found.state === 'absent' ? null : found.state === 'link' ? { kind: 'link' as const } : found.info;
     const text = found.state === 'opened' ? found.text : null;
     if (text === null && entry?.kind === 'file' && entry.size <= maxFileBytes) {
       const digest = await deps.fs.digestFile(path, 0, maxFileBytes, 'no-follow');
-      if (!digest.ok) return guardEntryError(digest.error);
+      if (!digest.ok) return guardEntryError(digest.error, command);
       if (digest.value !== null) {
         entries.push({ name, info: entry, text, digest: digest.value.sha256 });
         continue;
@@ -235,10 +235,10 @@ const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder): Promis
 };
 
 const checkGuardSnapshot = async (
-  deps: Deps, folder: string, read: GuardFolder, expected: GuardSnapshot,
+  deps: Deps, folder: string, read: GuardFolder, expected: GuardSnapshot, command: CommandName,
 ): Promise<CliResult<boolean>> => {
   if (read.kind === 'blocked') return ok(false);
-  const current = await snapshotOf(deps, folder, read);
+  const current = await snapshotOf(deps, folder, read, command);
   return current.ok ? ok(JSON.stringify(current.value) === JSON.stringify(expected)) : current;
 };
 
@@ -293,7 +293,7 @@ export const installGuard = async (
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
   if (planned !== undefined) {
-    const matches = await checkGuardSnapshot(deps, folder, read.value, planned.expected);
+    const matches = await checkGuardSnapshot(deps, folder, read.value, planned.expected, planned.command);
     if (!matches.ok) return matches;
     if (!matches.value) return ok(guardChanged(planned.command));
   }
@@ -308,12 +308,12 @@ export const installGuard = async (
 };
 
 /** Undo a complete or partial install only if the folder still holds just our hooks. */
-const removeGuardFolder = async (deps: Deps, folder: string): Promise<CliResult<void>> => {
+const removeGuardFolder = async (deps: Deps, folder: string, command: CommandName): Promise<CliResult<void>> => {
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
   if (read.value.kind === 'missing') return ok(undefined);
   if (read.value.kind === 'blocked') return folderRefusal(folder, read.value.block);
-  const current = await snapshotOf(deps, folder, read.value);
+  const current = await snapshotOf(deps, folder, read.value, command);
   if (!current.ok) return current;
   const hook = guardHookText(deps.programArgv);
   if (!hook.ok) return hook;
@@ -355,13 +355,13 @@ const guardRecovery = Symbol();
 export const guardRecoveryOf = (error: CliError): string | null =>
   guardRecovery in error && typeof error[guardRecovery] === 'string' ? error[guardRecovery] : null;
 
-const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore): Promise<CliResult<void>> => {
+const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore, command: CommandName): Promise<CliResult<void>> => {
   const problems: string[] = [];
   const note = (result: CliResult<unknown>): void => {
     if (!result.ok) problems.push(result.error.message);
   };
   if (before.changesFolder) {
-    const removed = await removeGuardFolder(deps, before.folder);
+    const removed = await removeGuardFolder(deps, before.folder, command);
     note(removed);
     if (removed.ok && before.copy !== null) note(await deps.fs.rename(before.copy, before.folder));
   }
@@ -386,7 +386,7 @@ const setFolderAside = async (
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
   if (expected !== undefined) {
-    const matches = await checkGuardSnapshot(deps, folder, read.value, expected);
+    const matches = await checkGuardSnapshot(deps, folder, read.value, expected, command);
     if (!matches.ok) return matches;
     if (!matches.value) return ok(guardChanged(command));
   }
@@ -433,7 +433,7 @@ export async function installGuardWithUndo(
     changesFolder: kind.value === null || copied,
     hooksPath: hooksPath.value,
   };
-  const undo = (): Promise<CliResult<void>> => putGuardBack(deps, stateDir, before);
+  const undo = (): Promise<CliResult<void>> => putGuardBack(deps, stateDir, before, command);
   const installed = await installGuard(deps, stateDir, stateDir,
     expected === undefined ? undefined : { expected: null, command });
   if (!installed.ok) {
@@ -581,7 +581,7 @@ export type GuardPlan = { readonly action: 'current' } | GuardInstall | GuardDef
  * The plan of a tool that writes the guard in the state folder `stateDir`. It reads only. A read that fails is an error. While the
  * delete guard of the node is off, the plan is `current`: no tool writes the hook or warns about it, and the installed hook stays.
  */
-export const guardPlanOf = async (deps: Deps, stateDir: string): Promise<CliResult<GuardPlan>> => {
+export const guardPlanOf = async (deps: Deps, stateDir: string, command: CommandName = commands.upgrade): Promise<CliResult<GuardPlan>> => {
   const found = await guardOffOf(deps, stateDir);
   // Only a hook that is not on asks for the guard value, so the plan of a hook that is on reads no value.
   if (!found.ok || found.value !== null) {
@@ -593,12 +593,12 @@ export const guardPlanOf = async (deps: Deps, stateDir: string): Promise<CliResu
   if (repair === 'hand') return ok({ action: 'unsupported', why, remedy });
   const gitDir = await ownGitFolderOf(deps, stateDir);
   if (!gitDir.ok) return gitDir;
-  if (gitDir.value === null) return ok(guardChanged(commands.upgrade));
+  if (gitDir.value === null) return ok(guardChanged(command));
   const folder = join(gitDir.value, stateGuard.folder);
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
-  if (read.value.kind === 'blocked') return ok(guardChanged(commands.upgrade));
-  const expected = await snapshotOf(deps, folder, read.value);
+  if (read.value.kind === 'blocked') return ok(guardChanged(command));
+  const expected = await snapshotOf(deps, folder, read.value, command);
   if (!expected.ok) return expected;
   const stops = await stoppedHooksOf(deps, stateDir, gitDir.value);
   if (!stops.ok) return stops;
