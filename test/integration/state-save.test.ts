@@ -8,8 +8,9 @@ import { landSave, prepareSave, undoSave, writeSave, type SaveJournal } from '..
 import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
+import { createFakeDeps } from '../helpers/fake-deps.js';
+import { gitHandler } from '../helpers/git-fake.js';
 import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
-import { createFakeDeps } from '../helpers/fake-deps.js';import { gitHandler } from '../helpers/git-fake.js';
 
 let box: Sandbox;
 let deps: Deps;
@@ -215,7 +216,7 @@ it('puts back only submitted entries when the owner stages the same version', as
   const target = runAt('update-ref', () => Promise.resolve(fault));
   const land = await landSave(target, plan, written);
   expect(land.kind).toBe('undo');
-  if (land.kind === "saved") return;
+  if (land.kind === 'saved') return;
   const result = await undoSave(target, { plan, journal: written, cause: land.cause, land, home: box.root });
   expect(result).toMatchObject({ kind: 'restored', error: { message: expect.stringContaining('staged entry for note stays') } });
   expect(await git('show', ':note')).toBe('new\n');

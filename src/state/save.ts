@@ -303,7 +303,7 @@ type DiskState = 'old' | 'new' | 'other';
 /** A local undo must call check before each of its own changes and return the first failed check. */
 export interface LocalUndo {
   readonly restore: (check: CheckLock) => Promise<CliResult<void>>;
-  readonly inspect: () => Promise<readonly { readonly path: string; readonly state: DiskState }[]>;
+  readonly inspect: () => Promise<readonly { readonly path: string; readonly state: DiskState; readonly restored?: true }[]>;
 }
 
 export interface UndoInput {
@@ -446,8 +446,8 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     const state = found.ok && found.value === null ? 'old' : found.ok && found.value === 'dir' ? 'new' : 'other';
     note(pathName(madeDir), state, state === 'old' ? '' : 'folder stays or cannot be checked', restored.has(madeDir));
   }
-  for (const action of local) for (const { path, state } of await action.inspect()) {
-    note(pathName(path), state, state === 'old' ? '' : 'local change stays or cannot be checked', state === 'old');
+  for (const action of local) for (const { path, state, restored } of await action.inspect()) {
+    note(pathName(path), state, state === 'old' ? '' : 'local change stays or cannot be checked', restored === true);
   }
   const kind = allOld ? 'restored' : allNew && back.length === 0 ? 'stays' : 'part';
   const names = `Back: ${back.join(', ') || 'none'}. Files and entries that stay: ${kept.join(', ') || 'none'}.`;
