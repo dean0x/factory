@@ -207,7 +207,7 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string): Pro
     }
   }
   const cleared = await clearClosedPackets(deps, layout, closed.value, command);
-  if (!cleared.ok) notes.push(packetCloseWarning(backup), cleared.error.message, retry(command));
+  if (!cleared.ok) notes.push(packetCloseWarning(backup), cleared.error.message);
   return ok({ backup, notes: [...new Set(notes)] });
 };
 

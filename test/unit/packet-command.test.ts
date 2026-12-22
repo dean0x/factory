@@ -514,8 +514,9 @@ describe('packet apply', () => {
   it('does not let failed cleanup block the next close of the same packet', async () => {
     const f = await packetNode();
     const before = new Map(f.deps.files);
-    expect(await apply(withFailingRemoves(f.deps, (path) => path.startsWith(`${layout.mergeClosingDir}/`))))
-      .toMatchObject({ exit: 0, out: expect.stringContaining('could not be removed') });
+    const first = await apply(withFailingRemoves(f.deps, (path) => path.startsWith(`${layout.mergeClosingDir}/`)));
+    expect(first).toMatchObject({ exit: 0, out: expect.stringContaining('could not be removed') });
+    expect(first.out).not.toContain('packet apply');
     const closed = [...f.deps.files.keys()].filter((path) => path.startsWith(`${layout.mergeClosingDir}/`));
     expect(closed.length).toBeGreaterThan(0);
     for (const [path, text] of before) if (!path.startsWith(`${layout.backupsDir}/`)) f.deps.seed(path, text);
