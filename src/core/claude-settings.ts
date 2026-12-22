@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, usageError, withErrorFacts, type CliResult } from '../cli/errors.js';
 import { printable } from '../cli/output.js';
 import { allOn, guardOn, guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
@@ -38,7 +38,7 @@ import { ACCEPT_ANSWER, type Deps } from './deps.js';
 import { inFactorySession } from './factory-session.js';
 import { comparable, isSameOrInside, isWrittenInside, realPathOf, userClaudeFolderOf } from './paths.js';
 import { userStatePlaceOf } from './private-file.js';
-import { ok } from './result.js';
+import { err, ok } from './result.js';
 import { writeInFolder } from './safe-write.js';
 
 /**
@@ -121,15 +121,22 @@ export const isOwnSettingsText = (text: string, rules: readonly string[] = []): 
     (rules.length > 0 && isDeepStrictEqual(json.value, { ...shape, permissions: { deny: rules } })));
 };
 
+/**
+ * What a settings file holds: only the own entries (`current`), only own entries with some own Edit rules absent, as an earlier
+ * version writes them (`behind`), an own hook command and other content (`changed`), or no own hook command (`foreign`).
+ */
+export type OwnSettingsState = 'current' | 'behind' | 'changed' | 'foreign';
+
 /** Compare exact own rule targets across written and real paths. Other keys and rule targets stay outside the own file. */
-export const isOwnSettingsTextAt = async (deps: Deps, text: string, rules: readonly string[]): Promise<boolean> => {
-  if (isOwnSettingsText(text, rules)) return true;
+export const ownSettingsStateAt = async (deps: Deps, text: string, rules: readonly string[]): Promise<OwnSettingsState> => {
+  if (isOwnSettingsText(text, rules)) return 'current';
   const json = parseJsonText(text);
-  if (!json.ok || !isRecord(json.value)) return false;
+  if (!json.ok || !isRecord(json.value)) return 'foreign';
+  const other = holdsAnyOwnCommand(json.value) ? 'changed' : 'foreign';
   const permissions = json.value[claudeSettingKeys.permissions];
   const deny: unknown = isRecord(permissions) ? permissions['deny'] : undefined;
-  if (!Array.isArray(deny) || !deny.every((rule): rule is string => typeof rule === 'string')) return false;
-  if (deny.length > rules.length * 2 || new Set(deny).size !== deny.length || !isOwnSettingsText(text, deny)) return false;
+  if (!Array.isArray(deny) || !deny.every((rule): rule is string => typeof rule === 'string')) return other;
+  if (deny.length > rules.length * 2 || new Set(deny).size !== deny.length || !isOwnSettingsText(text, deny)) return other;
   const userFolder = userClaudeFolderOf(deps);
   const targetOfRule = async (rule: string): Promise<string | null> => {
     if (!rule.startsWith(`${guardDenyWords.edit}(//`) || !rule.endsWith(')')) return null;
@@ -142,16 +149,16 @@ export const isOwnSettingsTextAt = async (deps: Deps, text: string, rules: reado
   const expected = new Set<string>();
   for (const rule of rules) {
     const target = await targetOfRule(rule);
-    if (target === null) return false;
+    if (target === null) return other;
     expected.add(target);
   }
   const found = new Set<string>();
   for (const rule of deny) {
     const target = await targetOfRule(rule);
-    if (target === null || !expected.has(target)) return false;
+    if (target === null || !expected.has(target)) return other;
     found.add(target);
   }
-  return found.size === expected.size;
+  return found.size === expected.size ? 'current' : 'behind';
 };
 
 export interface HookSettingsRequest {
@@ -171,10 +178,12 @@ export interface HookSettingsRequest {
   readonly deny?: { readonly rules: readonly string[]; readonly add: boolean };
   /** The value of `session.idle_compaction`. The file gets this value in the key `idleCompaction`. */
   readonly idleCompaction: boolean;
+  /** Keeps the old text of the file before a write that replaces an owner value, and gives its path. A failure stops the write. */
+  readonly keepOld?: (text: string) => Promise<CliResult<string>>;
 }
 
-/** The part of a request that the consent depends on: a call that never writes has no dry run. */
-export type HookConsentRequest = Omit<HookSettingsRequest, 'dryRun'>;
+/** The part of a request that the consent depends on: a call that never writes has no dry run and keeps no text. */
+export type HookConsentRequest = Omit<HookSettingsRequest, 'dryRun' | 'keepOld'>;
 
 /**
  * What the call did: it found the entries in place, wrote them, or the person answered no. A dry run that finds a change to
@@ -183,7 +192,8 @@ export type HookConsentRequest = Omit<HookSettingsRequest, 'dryRun'>;
  */
 export type HookSettingsOutcome =
   | { readonly kind: 'in-place'; readonly file: string }
-  | { readonly kind: 'written'; readonly file: string }
+  /** `kept` is the path of the old text and the keys whose owner value the write replaced. It is absent when `keepOld` did not run. */
+  | { readonly kind: 'written'; readonly file: string; readonly kept?: { readonly path: string; readonly replaced: readonly string[] } }
   | { readonly kind: 'declined'; readonly file: string; readonly onlyIdleCompaction: boolean }
   | { readonly kind: 'no-consent'; readonly file: string; readonly onlyIdleCompaction: true }
   | { readonly kind: 'would-write'; readonly file: string; readonly change: string; readonly onlyIdleCompaction: boolean };
@@ -372,6 +382,8 @@ interface Change {
   readonly settings: Settings;
   /** One line for each entry that the write adds or replaces. Empty when the entries are in place. */
   readonly lines: readonly string[];
+  /** The keys with an owner value that the write replaces: a status line, or an idle compaction value that is not a boolean. */
+  readonly replaced: readonly string[];
   /** True when the only line is the one of the idle compaction value: the hooks and the status line are in place. */
   readonly onlyIdleCompaction: boolean;
 }
@@ -441,7 +453,7 @@ export const missingDenyRules = (settings: unknown, rules: readonly string[]): r
 };
 
 /** Add only absent rules. Refuse unknown shapes so no permission value gets replaced. */
-const addDenyRules = (existing: Settings, rules: readonly string[], file: string, command: CommandText): CliResult<Omit<Change, 'onlyIdleCompaction'>> => {
+const addDenyRules = (existing: Settings, rules: readonly string[], file: string, command: CommandText): CliResult<Pick<Change, 'settings' | 'lines'>> => {
   const missing = missingDenyRules(existing, rules);
   if (missing.length === 0) return ok({ settings: existing, lines: [] });
   const current = existing[claudeSettingKeys.permissions];
@@ -488,8 +500,10 @@ const idleCompactionLines = (current: unknown, wanted: boolean): readonly string
 const addOwnEntries = (existing: Settings, file: string, request: HookConsentRequest): CliResult<Change> => {
   const hooks = addHooks(existing[claudeSettingKeys.hooks], file, request.command);
   if (!hooks.ok) return hooks;
-  const statusLine = statusLineLines(existing[claudeSettingKeys.statusLine]);
-  const idle = idleCompactionLines(existing[claudeSettingKeys.idleCompaction], request.idleCompaction);
+  const oldStatusLine = existing[claudeSettingKeys.statusLine];
+  const oldIdle = existing[claudeSettingKeys.idleCompaction];
+  const statusLine = statusLineLines(oldStatusLine);
+  const idle = idleCompactionLines(oldIdle, request.idleCompaction);
   const lines = [...hooks.value.lines, ...statusLine, ...idle];
   const settings = {
     ...existing,
@@ -502,6 +516,10 @@ const addOwnEntries = (existing: Settings, file: string, request: HookConsentReq
   return deny.ok ? ok({
     settings: deny.value.settings,
     lines: [...lines, ...deny.value.lines],
+    replaced: [
+      ...(statusLine.length === 0 || oldStatusLine === undefined ? [] : [claudeSettingKeys.statusLine]),
+      ...(oldIdle === undefined || typeof oldIdle === 'boolean' ? [] : [claudeSettingKeys.idleCompaction]),
+    ],
     onlyIdleCompaction: hooks.value.lines.length === 0 && statusLine.length === 0 && deny.value.lines.length === 0 && idle.length > 0,
   }) : deny;
 };
@@ -751,12 +769,18 @@ export const ensureHookSettings = async (
   if (!current.ok) return current;
   const info = current.value.text === null ? ok(null) : await deps.fs.statInfo(target.file);
   if (!info.ok) return info;
+  const { settings, replaced } = current.value.change;
+  const keeps = request.keepOld !== undefined && current.value.text !== null && replaced.length > 0;
+  const path = keeps ? await request.keepOld(current.value.text) : ok(null);
+  if (!path.ok) return path;
   const written = await writeInFolder(
     deps,
     { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode: info.value?.mode ?? localFileModes.private },
-    `${JSON.stringify(current.value.change.settings, null, 2)}\n`,
+    `${JSON.stringify(settings, null, 2)}\n`,
   );
-  return written.ok ? ok({ kind: 'written', file: target.file }) : written;
+  if (path.value === null) return written.ok ? ok({ kind: 'written', file: target.file }) : written;
+  if (!written.ok) return err(withErrorFacts(written.error, [`A copy of the file is in ${path.value}.`]));
+  return ok({ kind: 'written', file: target.file, kept: { path: path.value, replaced } });
 };
 
 /**

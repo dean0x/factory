@@ -1,4 +1,4 @@
-import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile, readlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -177,6 +177,27 @@ describe('factory upgrade (built binary)', () => {
       expect(await readdir(stateOf())).not.toContain('backups');
       expect((await box.git(stateOf(), ['status', '--porcelain'])).stdout).toBe('');
       expect((await box.run(['upgrade', '--home', box.node])).stdout).toContain('Nothing to upgrade.');
+    });
+
+    it('keeps an edited hook, an extra hook and a link of the guard folder in the backups folder', async () => {
+      await initNode();
+      const guard = await guardOf();
+      const hook = join(guard, 'pre-commit');
+      const text = await box.read(hook);
+      await writeFile(hook, `${text}echo mine\n`);
+      await writeFile(join(guard, 'post-commit'), 'my hook');
+      await symlink('post-commit', join(guard, 'post-merge'));
+      const result = await box.run(['upgrade', '--home', box.node, '--json']);
+      expect(result.code, result.stderr).toBe(0);
+      const { stateGuardBackup } = JSON.parse(result.stdout) as { stateGuardBackup: string };
+      expect(stateGuardBackup).toMatch(/^\.factory\/backups\/[0-9TZ-]+-delete-guard$/);
+      const saved = join(box.node, stateGuardBackup);
+      expect(await box.read(join(saved, 'pre-commit'))).toBe(`${text}echo mine\n`);
+      expect(await box.read(join(saved, 'post-commit'))).toBe('my hook');
+      expect(await readlink(join(saved, 'post-merge'))).toBe('post-commit');
+      expect(await box.read(hook)).toBe(text);
+      expect((await box.git(stateOf(), ['status', '--porcelain'])).stdout).toBe('');
+      expect((await readdir(join(stateOf(), '.git'))).filter((name) => name.includes('.old-'))).toEqual([]);
     });
 
     it('repairs a setting that points elsewhere', async () => {

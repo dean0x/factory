@@ -170,7 +170,7 @@ describe('start coordinator render limits', () => {
     expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
       kind: 'safety',
       message: `the block safety in coordinator/CLAUDE.md can not be read: cannot read ${layout.claudeMd}: ${reason}`,
-      hint: 'Fix the marker lines in coordinator/CLAUDE.md, then run "factory doctor".',
+      hint: `Make coordinator/CLAUDE.md a UTF-8 text file of at most ${maxFileBytes} bytes, then run "factory doctor".`,
     } });
     expect(fileSnapshot(deps)).toEqual(before);
     expect(paneStarts(tmux)).toEqual([]);

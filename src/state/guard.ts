@@ -1,4 +1,4 @@
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { failure, localErrorDetails, safetyRefusal, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { visibleLine } from '../cli/output.js';
 import type { Deps, LinkInfo } from '../core/deps.js';
@@ -8,6 +8,7 @@ import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
 import { commands, commandText, dirs, guardIds, maxFileBytes, program, stateCommands, stateGuard, type CommandName } from '../names.js';
+import { guardBackupPlace } from './kept-texts.js';
 
 /** The node program and the script: the two words that start this program again. */
 const PROGRAM_WORDS = 2;
@@ -57,6 +58,20 @@ export const guardHookText = (programArgv: readonly string[]): CliResult<string>
       '',
     ].join('\n'),
   );
+};
+
+/** The line of the hook that names the two program words. */
+const PROGRAM_LINE = /^if \[ ! -x (.+) \] \|\| \[ ! -f (.+) \]; then$/;
+const PROGRAM_LINE_INDEX = 2;
+
+/** The path that a quoted word of the hook names. A word that `shellWord` did not write gives a path that no hook text matches. */
+const unquoted = (word: string): string => (word.startsWith("'") ? word.slice(1, -1).replace(/'\\''/g, "'") : word);
+
+/** Whether `text` is the hook text of the package for any program path. A hook of a moved node program is ours too. */
+const isOwnHookText = (text: string): boolean => {
+  const words = PROGRAM_LINE.exec(text.split('\n')[PROGRAM_LINE_INDEX] ?? '');
+  const own = guardHookText((words ?? []).slice(1).map(unquoted));
+  return own.ok && own.value === text;
 };
 
 /** Why the guard is off. */
@@ -191,6 +206,8 @@ export interface GuardDeferral {
   readonly action: 'unsupported';
   readonly why: string;
   readonly remedy: string;
+  /** The old guard folder in the backups folder, when the run moved it there before the stop. */
+  readonly saved?: string;
 }
 
 const guardChanged = (command: CommandName): GuardDeferral => ({
@@ -233,6 +250,11 @@ const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder, command
   }
   return ok(entries);
 };
+
+/** Whether the folder holds text that is not ours. An entry with no text that can be compared counts as not ours. */
+const holdsOtherText = (snapshot: GuardSnapshot): boolean =>
+  (snapshot ?? []).some(({ name, info, text }) =>
+    !hookFiles.includes(name) || info?.kind !== 'file' || text === null || !isOwnHookText(text));
 
 const checkGuardSnapshot = async (
   deps: Deps, folder: string, read: GuardFolder, expected: GuardSnapshot, command: CommandName,
@@ -336,14 +358,18 @@ export interface GuardChange {
    * the first failure is the result.
    */
   readonly undo: () => Promise<CliResult<void>>;
-  /** The install stays: remove the copy of the old guard folder. */
+  /** The install stays: remove the copy of the old guard folder. A copy in the backups folder stays. */
   readonly keep: () => Promise<CliResult<void>>;
+  /** The old guard folder in the backups folder, relative to the factory folder, or null when it held only text of the package. */
+  readonly saved: string | null;
 }
 
 interface GuardBefore {
   readonly folder: string;
   /** The copy of the old guard folder, or null when the folder was not a folder before. */
   readonly copy: string | null;
+  /** The backups folder when this run made it for the copy, or null. */
+  readonly madeDir: string | null;
   /** True when the install may have created or replaced the guard folder. */
   readonly changesFolder: boolean;
   /** The value of the setting in the config file of the state folder, or null when it had none. */
@@ -363,7 +389,13 @@ const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore, c
   if (before.changesFolder) {
     const removed = await removeGuardFolder(deps, before.folder, command);
     note(removed);
-    if (removed.ok && before.copy !== null) note(await deps.fs.rename(before.copy, before.folder));
+    if (before.copy !== null) {
+      const back = removed.ok ? await deps.fs.rename(before.copy, before.folder) : removed;
+      if (removed.ok) note(back);
+      if (!back.ok) problems.push(`The old guard folder stays in ${before.copy}`);
+      // The folder that the run made is empty now. Removing it is only tidiness.
+      if (back.ok && before.madeDir !== null) await deps.fs.removeEmptyDir(before.madeDir);
+    }
   }
   const now = await stateConfigValue(deps, stateDir, stateGuard.hooksPathKey, 'local');
   if (!now.ok) note(now);
@@ -379,28 +411,45 @@ const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore, c
   return problems.length === 0 ? ok(undefined) : failure(problems.join('; '));
 };
 
-/** Check the plan before the move. Replace any copy from an earlier run. */
+/** The line for an old guard folder that stays in the backups folder. */
+export const guardBackupText = (saved: string): string => `Kept the old text of the delete guard in ${saved}.`;
+
+interface FolderAside {
+  readonly copy: string;
+  /** True when the copy is a backup that stays. */
+  readonly backup: boolean;
+  readonly madeDir: string | null;
+}
+
+/**
+ * Check the plan, then move the old folder. A folder with text that is not ours goes to a free path in the backups folder. Any
+ * other folder goes to a copy beside it, which replaces a copy from an earlier run.
+ */
 const setFolderAside = async (
-  deps: Deps, folder: string, copy: string, command: CommandName, expected?: GuardSnapshot,
-): Promise<CliResult<GuardDeferral | null>> => {
+  deps: Deps, stateDir: string, folder: string, command: CommandName, expected?: GuardSnapshot,
+): Promise<CliResult<GuardDeferral | FolderAside>> => {
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
-  if (expected !== undefined) {
-    const matches = await checkGuardSnapshot(deps, folder, read.value, expected, command);
-    if (!matches.ok) return matches;
-    if (!matches.value) return ok(guardChanged(command));
+  if (read.value.kind === 'blocked') return expected === undefined ? folderRefusal(folder, read.value.block) : ok(guardChanged(command));
+  const found = await snapshotOf(deps, folder, read.value, command);
+  if (!found.ok) return found;
+  if (expected !== undefined && JSON.stringify(found.value) !== JSON.stringify(expected)) return ok(guardChanged(command));
+  const backup = holdsOtherText(found.value);
+  const copy = `${folder}${stateGuard.copyWord}${deps.pid}`;
+  const target = backup ? await guardBackupPlace(deps, dirname(stateDir), command) : ok({ path: copy, madeDir: null });
+  if (!target.ok) return target;
+  if (!backup) {
+    const stale = await deps.fs.remove(copy);
+    if (!stale.ok) return stale;
   }
-  if (read.value.kind === 'blocked') return folderRefusal(folder, read.value.block);
-  const stale = await deps.fs.remove(copy);
-  if (!stale.ok) return stale;
-  const moved = await deps.fs.rename(folder, copy);
-  return moved.ok ? ok(null) : moved;
+  const moved = await deps.fs.rename(folder, target.value.path);
+  return moved.ok ? ok({ copy: target.value.path, backup, madeDir: target.value.madeDir }) : moved;
 };
 
 /**
- * `installGuard` for a state repo that stays in place, with an undo. An old guard folder is kept as a copy beside it until `keep`
- * runs, so `undo` puts the folder back as it was; an old setting in the config file of the state folder is read first and put back
- * too. An install that fails undoes itself. A refusal (exit 4) comes before any change. The undo follows the rules of the install:
+ * `installGuard` for a state repo that stays in place, with an undo. An old guard folder is kept as a copy until `keep` runs, and
+ * after it when the folder holds text that is not ours (`setFolderAside`), so `undo` puts the folder back as it was; an old setting
+ * in the config file of the state folder is read first and put back too. An install that fails undoes itself. A refusal (exit 4) comes before any change. The undo follows the rules of the install:
  * a link is never followed, and a folder is removed only at its real path.
  */
 export function installGuardWithUndo(deps: Deps, stateDir: string): Promise<CliResult<GuardChange>>;
@@ -415,21 +464,25 @@ export async function installGuardWithUndo(
   if (!gitDir.ok) return gitDir;
   if (gitDir.value === null) return gitFolderRefusal(stateDir);
   const folder = join(gitDir.value, stateGuard.folder);
-  const copy = `${folder}${stateGuard.copyWord}${deps.pid}`;
   const hooksPath = await stateConfigValue(deps, stateDir, stateGuard.hooksPathKey, 'local');
   if (!hooksPath.ok) return hooksPath;
   const kind = await deps.fs.lstat(folder);
   if (!kind.ok) return kind;
   const copied = kind.value === 'dir';
   if (expected !== undefined && kind.value !== (expected === null ? null : 'dir')) return ok(guardChanged(command));
+  let aside: FolderAside | null = null;
   if (copied) {
-    const aside = await setFolderAside(deps, folder, copy, command, expected);
-    if (!aside.ok) return aside;
-    if (aside.value !== null) return ok(aside.value);
+    const moved = await setFolderAside(deps, stateDir, folder, command, expected);
+    if (!moved.ok) return moved;
+    if ('action' in moved.value) return ok(moved.value);
+    aside = moved.value;
   }
+  const copy = aside?.copy ?? null;
+  const saved = aside?.backup === true ? relative(dirname(stateDir), aside.copy) : null;
   const before: GuardBefore = {
     folder,
-    copy: copied ? copy : null,
+    copy,
+    madeDir: aside?.madeDir ?? null,
     changesFolder: kind.value === null || copied,
     hooksPath: hooksPath.value,
   };
@@ -443,9 +496,9 @@ export async function installGuardWithUndo(
       const restored = copied ? 'The old guard folder is back.' : 'The new guard folder was removed.';
       return err({ ...withErrorFacts(installed.error, [restored]), [guardRecovery]: restored });
     }
-    const saved = before.copy === null ? ok(null) : await deps.fs.lstat(before.copy);
+    const left = before.copy === null ? ok(null) : await deps.fs.lstat(before.copy);
     const now = await deps.fs.lstat(folder);
-    const copyFact = saved.ok && saved.value === 'dir' && before.copy !== null
+    const copyFact = left.ok && left.value === 'dir' && before.copy !== null
       ? ` The old guard folder stays in ${before.copy}.` : '';
     const folderFact = !now.ok ? 'Check the guard folder.'
       : now.value === null ? 'The new guard folder is absent.' : 'A guard folder stays in place.';
@@ -454,10 +507,11 @@ export async function installGuardWithUndo(
   }
   if (installed.value !== null) {
     // Leave the new folder alone. If we moved the old folder, keep its copy too.
-    const remedy = copied ? `The previous folder stays in ${visibleLine(basename(copy))}. ${installed.value.remedy}` : installed.value.remedy;
-    return ok({ ...installed.value, remedy });
+    const remedy = copy === null ? installed.value.remedy
+      : `The previous folder stays in ${visibleLine(saved ?? basename(copy))}. ${installed.value.remedy}`;
+    return ok({ ...installed.value, remedy, ...(saved === null ? {} : { saved }) });
   }
-  return ok({ undo, keep: async () => (copied ? deps.fs.remove(copy) : ok(undefined)) });
+  return ok({ undo, saved, keep: async () => (copy === null || saved !== null ? ok(undefined) : deps.fs.remove(copy)) });
 }
 
 /** Whether one hook file is as the package writes it: a plain file with mode 755 and the text `expected`. */

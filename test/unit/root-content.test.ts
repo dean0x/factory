@@ -1003,6 +1003,38 @@ describe('settings files', () => {
       expect(textOf(found, checkIds.permissionMode)).toContain('is a settings file in the coordinator folder');
     });
 
+    /** The own file as version 0.4.0 writes it: the own entries, and an Edit rule for each own file but the store of the apply records. */
+    const settingsOf040 = async (deps: FakeDeps): Promise<Record<string, unknown>> => {
+      const own = await ownDenyRulesOf(deps, HOME, `${HOME}/coordinator`);
+      if (!own.ok) throw new Error(own.error.message);
+      const deny = own.value.rules.filter((rule) => !rule.includes(files.applyRecords));
+      expect(deny.length).toBe(own.value.rules.length - 1);
+      return { ...OWN, permissions: { deny } };
+    };
+
+    it('names factory upgrade, and never a removal, for the own file of version 0.4.0', async () => {
+      const deps = make();
+      const path = put(deps, 'coordinator', JSON.stringify(await settingsOf040(deps), null, 2));
+      const found = of(await scan(deps), checkIds.permissionMode);
+      expect(found.map(({ level, remedy }) => ({ level, remedy }))).toEqual([{ level: 'warn', remedy: 'Run "factory upgrade".' }]);
+      expect(found[0]?.text).toBe(`${path.replace(`${HOME}/`, '')} holds the entries of an earlier version of factory`);
+    });
+
+    it('says to keep an own file of version 0.4.0 that also holds an entry of the owner', async () => {
+      const deps = make();
+      put(deps, 'coordinator', JSON.stringify({ ...await settingsOf040(deps), model: 'sonnet' }));
+      const [found] = of(await scan(deps), checkIds.permissionMode);
+      expect(found?.text).toContain('is a settings file in the coordinator folder');
+      expect(found?.remedy).toContain('Keep the file, because factory needs it.');
+      expect(found?.remedy).not.toContain('Remove');
+    });
+
+    it('still says to remove a settings file with no hook of factory', async () => {
+      const deps = make();
+      put(deps, 'coordinator', JSON.stringify({ model: 'sonnet' }));
+      expect(of(await scan(deps), checkIds.permissionMode)[0]?.remedy).toBe('Remove the file, or keep it on purpose.');
+    });
+
     it('warns for a file that repeats the idle compaction key, because a parser may keep the first value', async () => {
       const deps = make();
       put(deps, 'coordinator', ownText.replace('{', '{"idleCompaction": true,'));
@@ -1069,8 +1101,8 @@ describe('settings files', () => {
       const deps = make();
       put(deps, 'coordinator', `${ownText},`);
       const found = await scan(deps);
-      expect(textOf(found, checkIds.permissionMode)).toContain('is a settings file in the coordinator folder');
       expect(textOf(found, checkIds.permissionMode)).toContain('not valid JSON');
+      expect(JSON.stringify(found)).not.toMatch(/Remove the file|Fix or remove/);
     });
 
     it('warns for a file that repeats a key, because a parser may keep the first value', async () => {

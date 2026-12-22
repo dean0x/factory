@@ -8,7 +8,7 @@ import {
   ensureHookSettings,
   holdsOwnHook,
   isOwnSettingsText,
-  isOwnSettingsTextAt,
+  ownSettingsStateAt,
   missingDenyRules,
   missingHookEvents,
   ownDenyRulesOf,
@@ -923,20 +923,20 @@ describe('hook settings: own rule paths', () => {
   const real = ['Edit(//real/factory.yaml)', 'Edit(//real/factory.local.yaml)'];
   const written = ['Edit(//alias/factory.yaml)', 'Edit(//alias/factory.local.yaml)'];
   it.each([
-    ['written and real rules at a real root', real, [...written, ...real], true],
-    ['real rules at a written root', [...written, ...real], real, true],
-    ['written rules at a real root', real, written, true],
-    ['an absent own target', real, written.slice(1), false],
-    ['another target', real, [...written, 'Edit(//alias/other)'], false],
-    ['a repeated rule', real, [...written, written[0]], false],
-    ['a pattern', real, [...written, 'Edit(//alias/*)'], false],
-    ['an unresolved path', real, [...written, 'Edit(//missing/file)'], false],
-  ] as const)('checks %s', async (_name, expected, deny, own) => {
+    ['written and real rules at a real root', real, [...written, ...real], 'current'],
+    ['real rules at a written root', [...written, ...real], real, 'current'],
+    ['written rules at a real root', real, written, 'current'],
+    ['an absent own target', real, written.slice(1), 'behind'],
+    ['another target', real, [...written, 'Edit(//alias/other)'], 'changed'],
+    ['a repeated rule', real, [...written, written[0]], 'changed'],
+    ['a pattern', real, [...written, 'Edit(//alias/*)'], 'changed'],
+    ['an unresolved path', real, [...written, 'Edit(//missing/file)'], 'changed'],
+  ] as const)('checks %s', async (_name, expected, deny, state) => {
     const deps = createFakeDeps({ links: { '/alias': '/real' } });
     deps.seedDir('/alias');
     deps.seedDir('/real');
     const text = JSON.stringify({ ...EXPECTED_ENTRIES, permissions: { deny } });
-    expect(await isOwnSettingsTextAt(deps, text, expected)).toBe(own);
+    expect(await ownSettingsStateAt(deps, text, expected)).toBe(state);
   });
 });
 

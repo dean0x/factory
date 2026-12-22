@@ -1,9 +1,11 @@
+import { relative } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
 import { ensureHookSettings, holdsOwnHook, ownDenyRulesOf } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { commands, commandText, flags, flagText, hookSessions, treeReasons, type HookSession } from '../names.js';
+import { keepText, settingsSuffix } from '../state/kept-texts.js';
 import { layoutOf } from '../state/layout.js';
 import { listWorkerRecords, workCopyOf } from '../workers/registry.js';
 
@@ -18,6 +20,8 @@ import { listWorkerRecords, workCopyOf } from '../workers/registry.js';
 interface HookTarget {
   readonly folder: string;
   readonly session: HookSession;
+  /** The id of the worker of a work copy, or null for the coordinator. */
+  readonly workerId: string | null;
 }
 
 /**
@@ -31,6 +35,12 @@ export interface HookChange extends HookTarget {
   readonly change: string;
   readonly rules: readonly string[];
   readonly idleCompaction: boolean;
+}
+
+/** The old text of a settings file that the step kept: its path relative to the home, and the line to show. */
+export interface KeptSettings {
+  readonly path: string;
+  readonly line: OutLine;
 }
 
 /** What the step did: the settings files that it wrote, and the lines to show. */
@@ -50,9 +60,9 @@ const targetsOf = async (deps: Deps, home: string): Promise<CliResult<readonly H
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return listed;
   const copies = listed.value.workers.map(
-    (record): HookTarget => ({ folder: workCopyOf(home, record.project, record.id), session: hookSessions.workCopy }),
+    (record): HookTarget => ({ folder: workCopyOf(home, record.project, record.id), session: hookSessions.workCopy, workerId: record.id }),
   );
-  return ok([{ folder: layoutOf(home).coordinatorDir, session: hookSessions.coordinator }, ...copies]);
+  return ok([{ folder: layoutOf(home).coordinatorDir, session: hookSessions.coordinator, workerId: null }, ...copies]);
 };
 
 /**
@@ -97,6 +107,11 @@ export const hookPlanLines = (
   ];
 };
 
+const keptSettingsOf = (home: string, file: string, kept: { readonly path: string; readonly replaced: readonly string[] }): KeptSettings => {
+  const path = relative(home, kept.path);
+  return { path, line: { level: 'ok', text: `Replaced your value of ${kept.replaced.join(' and ')} in ${file}. Kept the old file in ${path}.` } };
+};
+
 /** The stop of a write: the error of the write, and the files that this step changed before it. A stop for safety stays one. */
 const stoppedBy = (error: CliError, changed: readonly string[]): CliResult<never> => {
   const done = `Hook settings changed before the stop: ${changed.length === 0 ? 'none' : changed.join(', ')}.`;
@@ -111,7 +126,7 @@ const stoppedBy = (error: CliError, changed: readonly string[]): CliResult<never
  * remedy. Any other error stops the step (exit 1, or exit 4 for a safety stop) and names the files changed so far.
  */
 export const applyHookSettings = async (
-  deps: Deps, changes: readonly HookChange[], yes: boolean, onWrite?: (file: string) => void,
+  deps: Deps, changes: readonly HookChange[], yes: boolean, onWrite?: (file: string, kept: KeptSettings | null) => void,
 ): Promise<CliResult<HookApplied>> => {
   const changed: string[] = [];
   const lines: OutLine[] = [];
@@ -125,6 +140,7 @@ export const applyHookSettings = async (
       command: commands.upgrade,
       idleCompaction: change.idleCompaction,
       deny: { rules: change.rules, add: true },
+      keepOld: (old) => keepText(deps, change.home, settingsSuffix(change.workerId), old, commands.upgrade),
     });
     if (!outcome.ok) {
       if (outcome.error.kind !== 'usage') return stoppedBy(outcome.error, changed);
@@ -134,9 +150,12 @@ export const applyHookSettings = async (
       break;
     }
     if (outcome.value.kind === 'written') {
-      changed.push(outcome.value.file);
-      onWrite?.(outcome.value.file);
-      lines.push({ level: 'ok', text: `Changed the hook settings in ${outcome.value.file}.` });
+      const { file } = outcome.value;
+      const kept = outcome.value.kept === undefined ? null : keptSettingsOf(change.home, file, outcome.value.kept);
+      changed.push(file);
+      onWrite?.(file, kept);
+      lines.push({ level: 'ok', text: `Changed the hook settings in ${file}.` });
+      if (kept !== null) lines.push(kept.line);
     }
     if (outcome.value.kind === 'declined') {
       lines.push(warning(`Hook settings not changed, because you answered no: ${outcome.value.file}. ${runAgain} and answer yes.`));

@@ -1899,7 +1899,9 @@ describe('init: the hook settings of a registered root', () => {
     const stdout = sink.out.join('');
     expect(JSON.parse(stdout)).toMatchObject({ warnings: expect.arrayContaining([
       'The delete guard replaces or stops 2 paths. Git runs only the hooks of .factory/.git/factory-guard, and factory runs no other hook.',
+      expect.stringMatching(/^Kept the old text of the delete guard in \.factory\/backups\/[0-9TZ-]+-delete-guard\.$/),
     ]) });
+    expect([...deps.files].some(([path, content]) => path.endsWith('-delete-guard/owner-only-hook') && content === 'owner hook')).toBe(true);
     expect(stdout).not.toMatch(/owner-only-hook|local-hooks/);
   });
 

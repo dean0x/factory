@@ -40,6 +40,7 @@ import {
 import { ownerModes, queueKeyOf, type ApprovalModes, type ApprovalPoint, type RecipeRegistry } from '../recipes/index.js';
 import { parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import {
+  guardBackupText,
   guardFolderLabel,
   guardPlanOf,
   guardPlanWarnings,
@@ -564,6 +565,7 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
       guard = installed.value;
       undo.push(guard.undo);
       warnings.push(...guardPlanWarnings(checked.guard, false));
+      if (guard.saved !== null) warnings.push(guardBackupText(guard.saved));
       guardDetails.push(...guardPlanWarnings(checked.guard, true));
     }
   }

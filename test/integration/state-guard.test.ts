@@ -534,8 +534,9 @@ describe('the undo of an install of the guard', () => {
     const changed = await installGuardWithUndo(deps, stateDir);
     expect(changed.ok).toBe(true);
     expect(await guardStateOf(deps, stateDir)).toEqual({ ok: true, value: { on: true } });
-    expect(await guardNames()).toHaveLength(2);
+    expect(await guardNames()).toEqual([stateGuard.folder]);
     if (!changed.ok) return;
+    expect((await readdir(join(box.node, changed.value.saved ?? ''))).sort()).toEqual([...entries].sort());
     const undone = await changed.value.undo();
     expect(undone.ok).toBe(true);
 
@@ -547,6 +548,7 @@ describe('the undo of an install of the guard', () => {
     expect(await readlink(join(folder, 'stray-link'))).toBe(target);
     expect(await readdir(target)).toEqual(['keep.txt']);
     expect(await guardNames()).toEqual([stateGuard.folder]);
+    expect(await readdir(stateDir)).not.toContain('backups');
   });
 
   it('removes the guard folder and the setting that it made, and leaves the config file as it was', async () => {
@@ -565,10 +567,11 @@ describe('the undo of an install of the guard', () => {
   });
 
   it('keeps no copy of the old guard folder after keep, and the guard stays on', async () => {
-    await writeFile(join(await gitDirOf(), stateGuard.folder, 'post-commit'), 'x');
+    await chmod(join(await gitDirOf(), stateGuard.folder, PRE_COMMIT), 0o644);
     const changed = await installGuardWithUndo(deps, stateDir);
-    expect(changed.ok).toBe(true);
+    expect(changed).toMatchObject({ ok: true, value: { saved: null } });
     if (!changed.ok) return;
+    expect(await guardNames()).toHaveLength(2);
     expect((await changed.value.keep()).ok).toBe(true);
     expect(await guardNames()).toEqual([stateGuard.folder]);
     expect(await guardStateOf(deps, stateDir)).toEqual({ ok: true, value: { on: true } });
