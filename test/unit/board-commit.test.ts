@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
@@ -16,7 +15,7 @@ import {
 import { installGuard } from '../../src/state/guard.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { exited, withFailingWrites, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
-import { withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { HAND_KINDS, HOME, installed, make, OFF_CASES, STATE } from '../helpers/guard-fixture.js';
 
 const LAYOUT = layoutOf(HOME);
@@ -29,88 +28,51 @@ const WAITS = Array.from({ length: stateLock.lock.attempts - 1 }, () => stateLoc
 const board = (ids: readonly string[], extra: Record<string, unknown> = {}): string =>
   `${JSON.stringify({ queue: [], items: ids.map((id) => ({ id, ...extra })) }, null, 2)}\n`;
 
-const idOfText = (text: string): string => createHash('sha256').update(text).digest('hex');
-
-/** The state repo of a test: the last commit, its board, and how the commit call ends. */
 interface Repo {
-  /** The id of the last commit. Null: the repo has no commit. */
-  head: string | null;
-  /** The text of board.json at the last commit. Null: the last commit holds no board. */
-  board: string | null;
-  /** The exit code of the commit call. A commit with a code other than 0 stages nothing more. */
-  commitExit: number;
-  /** True: a commit call that exits with a code still makes the commit, as git does when the time limit stops it. */
-  landsAnyway: boolean;
-  /** True: git can not run for the read of the last commit after the commit call. */
-  headFailsAfterCommit: boolean;
-  headMode: string;
+  readonly unborn?: boolean;
+  readonly board?: string | null;
+  readonly waiting?: string;
+  readonly commitExit?: number;
+  readonly landsAnyway?: boolean;
+  readonly headFailsAfterCommit?: boolean;
+  readonly headMode?: string;
 }
 
-const OLD_HEAD = 'a'.repeat(40);
-const NEW_HEAD = 'b'.repeat(40);
-
-interface Setup {
-  readonly deps: FakeDeps;
-  readonly repo: Repo;
-  /** The git commands of the state repo since the setup, without the words of a state step. */
-  readonly seen: string[];
-}
-
-/** A state repo with the delete guard on, and a fake git that knows the board at the last commit. */
-const setup = async (changes: Partial<Repo> = {}, fixture: GitFixture = {}): Promise<Setup> => {
-  const repo: Repo = {
-    head: OLD_HEAD,
-    board: board(['B-1', 'B-2']),
-    commitExit: 0,
-    landsAnyway: false,
-    headFailsAfterCommit: false,
-    headMode: '100644',
-    ...changes,
+/** A state repo with the delete guard on, and with the saved texts in the Git fixture. */
+const setup = async (config: Repo = {}, fixture: GitFixture = {}) => {
+  const oldBoard = config.board === undefined ? board(['B-1', 'B-2']) : config.board;
+  const initial = {
+    ...(oldBoard === null ? {} : { 'board.json': oldBoard }),
+    ...(config.waiting === undefined ? {} : { 'waiting.json': config.waiting }),
   };
+  const { handler, log } = gitHandler({ ...fixture, saves: { [STATE]: config.unborn ? {} : { files: initial } } });
   const seen: string[] = [];
-  const blobs = new Map<string, string>();
-  const keep = (text: string): string => {
-    const id = idOfText(text);
-    blobs.set(id, text);
-    return id;
-  };
-  let committed = false;
   let attempted = false;
-  const answer = (call: RunCall): CliResult<RunOutput> | undefined => {
+  const answer = (call: RunCall): CliResult<RunOutput> => {
     const command = withoutStateWords(call.args).slice(2).join(' ');
-    seen.push(command);
-    if (command === 'rev-parse -q --verify HEAD') {
-      if (attempted && repo.headFailsAfterCommit) return failure('cannot run git: ENOENT');
-      const head = committed ? NEW_HEAD : repo.head;
-      return head === null ? exited(1) : exited(0, `${head}\n`);
-    }
-    const readyTree = call.args.includes('--literal-pathspecs') && call.args.includes('ls-tree') && call.args.includes('board.json');
-    if (command === 'ls-tree -z -l HEAD -- board.json' || readyTree) {
-      if (repo.board === null) return exited(0, '');
-      const size = String(Buffer.byteLength(repo.board, 'utf8')).padStart(7, ' ');
-      return exited(0, `${repo.headMode} blob ${keep(repo.board)} ${size}\tboard.json\0`);
-    }
-    if (command.startsWith('cat-file blob ')) {
-      const text = blobs.get(command.slice('cat-file blob '.length));
-      return text === undefined ? exited(128, '', 'fatal: not a blob') : exited(0, text);
-    }
-    if (command.includes(' commit ')) {
+    if (attempted && config.headFailsAfterCommit && command === 'rev-parse -q --verify HEAD') return failure('cannot run git: ENOENT');
+    if (command.startsWith('update-ref ')) {
       attempted = true;
-      if (repo.commitExit === 0 || repo.landsAnyway) committed = true;
-      return repo.commitExit === 0 ? exited(0) : exited(repo.commitExit, '', 'fatal: failed');
+      seen.push(command);
+      if (config.commitExit !== undefined) {
+        if (config.landsAnyway) handler(call);
+        return exited(config.commitExit, '', 'fatal: failed');
+      }
     }
-    return undefined;
+    const result = handler(call);
+    if (command.startsWith('update-index ') && call.stateRepo?.indexFile === undefined) seen.push(`index ${call.input}`);
+    if (config.headMode !== undefined && command.includes('ls-tree ') && result.ok) {
+      return exited(result.value.exitCode, result.value.stdout.replace('100644 blob', `${config.headMode} blob`));
+    }
+    return result;
   };
-  const made = make({ answer, fixture });
-  const guarded = await installGuard(made.deps, STATE, STATE);
-  expect(guarded.ok).toBe(true);
-  if (repo.board !== null) made.deps.seed(BOARD, repo.board);
-  seen.length = 0;
-  return { deps: made.deps, repo, seen };
+  const { deps } = make({ answer });
+  expect((await installGuard(deps, STATE, STATE)).ok).toBe(true);
+  for (const [path, text] of Object.entries(initial)) deps.seed(join(STATE, path), text);
+  return { deps, seen, saved: () => log.saves(STATE) };
 };
 
-/** The git commands that change the index or make a commit. */
-const writesOf = (seen: readonly string[]): string[] => seen.filter((command) => /^(add|rm|reset)\b/.test(command) || command.includes(' commit '));
+const writesOf = (seen: readonly string[]): string[] => seen.filter((command) => /^(index|update-ref) /.test(command));
 
 /** A change that returns the given texts and records the texts that it got. */
 const changing = (
@@ -145,8 +107,7 @@ const stateFiles = (deps: FakeDeps): Map<string, string> =>
 
 describe('the board commit helper: a change that passes', () => {
   it('writes the new text and makes exactly one commit of the files that changed', async () => {
-    const { deps, seen } = await setup();
-    deps.seed(WAITING, '{"rows":[]}\n');
+    const { deps, seen, saved } = await setup({ waiting: '{"rows":[]}\n' });
     const next = board(['B-1', 'B-2', 'B-3']);
     const { change } = changing(ok(texts({ 'board.json': next })));
     const result = await commitBoardChange(deps, LAYOUT, request({ touched: ['board.json', 'waiting.json'], change }));
@@ -155,8 +116,10 @@ describe('the board commit helper: a change that passes', () => {
     expect(deps.files.get(WAITING)).toBe('{"rows":[]}\n');
     const writes = writesOf(seen);
     expect(writes).toHaveLength(2);
-    expect(writes[0]).toBe('add -A -- board.json');
-    expect(writes[1]).toBe(`-c commit.gpgsign=false commit -q -m ${MESSAGE}`);
+    expect(writes[1]).toContain(`update-ref -m ${MESSAGE} HEAD`);
+    const final = saved();
+    expect(final?.landedPaths).toEqual([['board.json']]);
+    expect(final?.commits.get(final.head ?? '')?.get('board.json')).toBe(next);
   });
 
   it('gives the change the text of each touched file as it is now, and null for a file that is not there', async () => {
@@ -173,7 +136,7 @@ describe('the board commit helper: a change that passes', () => {
   });
 
   it('adds the first board to a repo that has no commit', async () => {
-    const { deps, seen } = await setup({ head: null, board: null });
+    const { deps, seen } = await setup({ unborn: true, board: null });
     const next = board(['B-1']);
     const { change } = changing(ok(texts({ 'board.json': next })));
     expect(await commitBoardChange(deps, LAYOUT, request({ change }))).toEqual({ ok: true, value: { committed: true } });
@@ -197,14 +160,14 @@ describe('the board commit helper: a change that passes', () => {
   });
 
   it('removes a file that the change gives as null, with the removal in the commit', async () => {
-    const { deps, seen } = await setup();
-    deps.seed(WAITING, '{"rows":[]}\n');
+    const { deps, saved } = await setup({ waiting: '{"rows":[]}\n' });
     const { change } = changing(ok(texts({ 'waiting.json': null })));
     const result = await commitBoardChange(deps, LAYOUT, request({ touched: ['waiting.json'], change }));
     expect(result).toEqual({ ok: true, value: { committed: true } });
     expect(deps.files.has(WAITING)).toBe(false);
-    expect(writesOf(seen)[0]).toBe('rm -r -q --cached --ignore-unmatch -- waiting.json');
-    expect(writesOf(seen).some((command) => command.startsWith('add'))).toBe(false);
+    const final = saved();
+    expect(final?.landedPaths).toEqual([['waiting.json']]);
+    expect(final?.commits.get(final.head ?? '')?.has('waiting.json')).toBe(false);
   });
 
   it('lets the lock go after the commit', async () => {
@@ -394,30 +357,18 @@ describe('the board commit helper: a write or a commit that fails', () => {
     const oldBoard = board(['B-1', 'B-2']);
     const { change } = changing(ok(texts({ 'board.json': board(['B-1', 'B-2', 'B-3']), 'waiting.json': '{"rows":[]}\n' })));
     const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ touched: ['board.json', 'waiting.json'], change })));
-    expect(error.message).toContain('cannot commit the state files');
+    expect(error.message).toContain('cannot advance the state commit');
     expect(deps.files.get(BOARD)).toBe(oldBoard);
     expect(deps.files.has(WAITING)).toBe(false);
-    expect(writesOf(seen)).toContain('reset -q -- board.json waiting.json');
+    expect(writesOf(seen).at(-1)).toMatch(/index 0 [\da-f]+\twaiting.json\0.*\tboard.json\0/);
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
   it('puts the file back as it was when the commit fails for a file that the change removed', async () => {
-    const { deps } = await setup({ commitExit: 1 });
-    deps.seed(WAITING, '{"rows":[1]}\n');
+    const { deps } = await setup({ commitExit: 1, waiting: '{"rows":[1]}\n' });
     const { change } = changing(ok(texts({ 'waiting.json': null })));
     await commitBoardChange(deps, LAYOUT, request({ touched: ['waiting.json'], change }));
     expect(deps.files.get(WAITING)).toBe('{"rows":[1]}\n');
-  });
-
-  it('keeps a commit that landed although git reported an error, says so, and does not put the files back', async () => {
-    const { deps, seen } = await setup({ commitExit: 1, landsAnyway: true });
-    const next = board(['B-1', 'B-2', 'B-3']);
-    const { change } = changing(ok(texts({ 'board.json': next })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(error.message).toContain('The commit was made in .factory, so the files stay changed.');
-    expect(error.message).toContain('git log -1 --stat');
-    expect(deps.files.get(BOARD)).toBe(next);
-    expect(writesOf(seen).some((command) => command.startsWith('reset'))).toBe(false);
   });
 
   it('keeps the files, and says why, when it cannot read the last commit after a failed commit', async () => {
@@ -425,9 +376,9 @@ describe('the board commit helper: a write or a commit that fails', () => {
     const next = board(['B-1', 'B-2', 'B-3']);
     const { change } = changing(ok(texts({ 'board.json': next })));
     const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(error.message).toContain('so the files are not put back');
+    expect(error.message).toContain('The last commit cannot be read');
     expect(deps.files.get(BOARD)).toBe(next);
-    expect(writesOf(seen).some((command) => command.startsWith('reset'))).toBe(false);
+    expect(writesOf(seen)).toHaveLength(2);
   });
 
   it('puts back the files that it wrote when a later write fails, and makes no commit', async () => {
@@ -572,29 +523,21 @@ describe('the board commit helper: the typed outcome after the first file write'
     expect((await failureOf(failing, request({ change }))).commitOutcome).toBe('restored');
   });
 
-  it('says unknown when a file cannot be put back, and the message keeps the reason', async () => {
+  it('says part when a file cannot be put back, and the message keeps the reason', async () => {
     const { deps } = await setup({ commitExit: 1 });
     // The first write of the board is the new text, the second is the put back.
     const failing = withFailingWrites(deps, (path, attempt) => path === BOARD && attempt === 2);
     const { change } = adding();
     const error = await failureOf(failing, request({ change }));
-    expect(error.commitOutcome).toBe('unknown');
+    expect(error.commitOutcome).toBe('part');
     expect(error.message).toContain('disk full');
   });
 
-  it('says committed when the commit landed in spite of a git error', async () => {
-    const { deps } = await setup({ commitExit: 1, landsAnyway: true });
-    const { change } = adding();
-    const error = await failureOf(deps, request({ change }));
-    expect(error.commitOutcome).toBe('committed');
-    expect(deps.files.get(BOARD)).toBe(NEXT);
-  });
-
-  it('says unknown when the head cannot be read after a git error, and puts nothing back', async () => {
+  it('says stays when the head cannot be read after a git error, and puts nothing back', async () => {
     const { deps } = await setup({ commitExit: 1, headFailsAfterCommit: true });
     const { change } = adding();
     const error = await failureOf(deps, request({ change }));
-    expect(error.commitOutcome).toBe('unknown');
+    expect(error.commitOutcome).toBe('stays');
     expect(deps.files.get(BOARD)).toBe(NEXT);
   });
 
@@ -608,10 +551,10 @@ describe('the board commit helper: the typed outcome after the first file write'
     expect((await failureOf(deps, request({ change: failed.change }))).commitOutcome).toBeUndefined();
   });
 
-  it('does not change the message of the failures that exist', async () => {
+  it('reports the branch failure and confirms that the files are back', async () => {
     const { deps } = await setup({ commitExit: 1 });
     const { change } = adding();
-    expect((await failureOf(deps, request({ change }))).message).toBe('cannot commit the state files: git exited with 1');
+    expect((await failureOf(deps, request({ change }))).message).toMatch(/cannot advance the state commit.*The files are as they were/);
   });
 });
 
@@ -637,7 +580,7 @@ describe('the board commit helper: the state lock', () => {
     const watching: FakeDeps = {
       ...deps,
       run: async (command, args, options) => {
-        if (args.includes('commit')) held.push(`commit:${deps.files.has(LOCK_FILE)}`);
+        if (args.includes('update-ref')) held.push(`commit:${deps.files.has(LOCK_FILE)}`);
         return deps.run(command, args, options);
       },
     };

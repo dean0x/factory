@@ -1,18 +1,14 @@
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { failure, type CliResult } from '../../src/cli/errors.js';
-import type { RunOutput } from '../../src/core/deps.js';
 import { files } from '../../src/names.js';
 import { installGuard } from '../../src/state/guard.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { exited, type FakeDeps, type RunCall } from './fake-deps.js';
-import { withoutStateWords } from './git-fake.js';
-import { HOME, make, STATE } from './guard-fixture.js';
+import { createFakeDeps, type FakeDeps } from './fake-deps.js';
+import { gitHandler, withoutStateWords } from './git-fake.js';
+import { GIT_DIR, HOME, STATE } from './guard-fixture.js';
 
 /**
  * A fake state repo for the tests of the board writes. The delete guard is on, the files of the board are in the work tree, and the
- * fake git knows the board at the last commit. A commit of the helper moves the last commit to the board that is in the work tree,
- * and the repo records its message and the paths that it staged.
+ * fake git knows the board at the last commit. The save transcript records the paths of each commit.
  */
 
 export const LAYOUT = layoutOf(HOME);
@@ -50,53 +46,39 @@ export interface BoardRepo {
   gitCommands(): string[];
 }
 
-const idOfText = (text: string): string => createHash('sha256').update(text).digest('hex');
-
 export const boardRepo = async (options: BoardRepoOptions): Promise<BoardRepo> => {
   const commits: RepoCommit[] = [];
-  const blobs = new Map<string, string>();
-  let head = options.head ?? options.board;
-  let headId = 'c0ffee';
-  let staged: readonly string[] = [];
-  let deps: FakeDeps | undefined;
-  const answer = (call: RunCall): CliResult<RunOutput> | undefined => {
-    const rest = withoutStateWords(call.args).slice(2);
-    const command = rest.join(' ');
-    if (command === 'rev-parse -q --verify HEAD') return exited(0, `${headId}\n`);
-    if (command === `ls-tree -z -l HEAD -- ${files.board}`) {
-      const blob = idOfText(head);
-      blobs.set(blob, head);
-      const size = String(Buffer.byteLength(head, 'utf8')).padStart(7, ' ');
-      return exited(0, `100644 blob ${blob} ${size}\t${files.board}\0`);
-    }
-    if (command.startsWith('cat-file blob ')) {
-      const text = blobs.get(command.slice('cat-file blob '.length));
-      return text === undefined ? exited(128, '', 'fatal: not a blob') : exited(0, text);
-    }
-    if (rest[0] === 'add') staged = rest.slice(rest.indexOf('--') + 1);
-    if (rest[2] === 'commit') {
-      const message = rest[rest.indexOf('-m') + 1];
-      if (message === undefined || deps === undefined) return failure('the fake git got a commit with no message');
-      commits.push({ message, staged });
-      head = deps.files.get(BOARD_PATH) ?? head;
-      headId = `c0ffee${commits.length}`;
-      return exited(0);
-    }
-    return undefined;
-  };
-  const made = make({ answer, ...(options.env === undefined ? {} : { env: options.env }) });
-  const fake = made.deps;
-  deps = fake;
+  const { handler, log } = gitHandler({
+    repos: { [STATE]: {} },
+    saves: { [STATE]: { files: {
+      [files.board]: options.head ?? options.board,
+      [files.waiting]: options.waiting ?? EMPTY_WAITING,
+      [files.decisionLog]: options.decisionLog ?? EMPTY_LOG,
+    } } },
+  });
+  const fake = createFakeDeps({
+    cwd: HOME,
+    ...(options.env === undefined ? {} : { env: options.env }),
+    run: (call) => {
+      const result = handler(call);
+      const [, , step, flag, message] = withoutStateWords(call.args);
+      if (step === 'update-ref' && flag === '-m' && message !== undefined && result.ok && result.value.exitCode === 0) {
+        commits.push({ message, staged: log.saves(STATE)?.landedPaths.at(-1) ?? [] });
+      }
+      return result;
+    },
+  });
+  fake.seedDir(GIT_DIR);
   const guarded = await installGuard(fake, STATE, STATE);
   if (!guarded.ok) throw new Error(guarded.error.message);
   fake.seed(BOARD_PATH, options.board);
   fake.seed(WAITING_PATH, options.waiting ?? EMPTY_WAITING);
   fake.seed(LOG_PATH, options.decisionLog ?? EMPTY_LOG);
-  const setupCommands = made.gitCommands().length;
+  const setupCommands = log.commands().length;
   return {
     deps: fake,
     commits,
     textOf: (file) => fake.files.get(join(STATE, file)),
-    gitCommands: () => made.gitCommands().slice(setupCommands),
+    gitCommands: () => log.commands().slice(setupCommands),
   };
 };

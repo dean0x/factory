@@ -32,7 +32,7 @@ import {
 } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
 import { checkFileTokens } from '../safety/secrets.js';
-import { commitBoardChange, GIT_CHECK_LINE, readBoardFiles, type BoardCommitError, type BoardTexts, type CommitOutcome } from '../state/board-commit.js';
+import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts, type CommitOutcome } from '../state/board-commit.js';
 import { requireGuardOn } from '../state/guard.js';
 import { stateRel, type Layout } from '../state/layout.js';
 import type {
@@ -529,18 +529,17 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     });
   };
 
-  /**
-   * The line for a failure that follows the write of the owner record, by the typed outcome of the commit helper. An unknown state
-   * gets the git check line and no retry line, because a rerun could find board files in a state that it does not expect.
-   */
+  /** Keep the shared outcome and give advice for the board copy of the saved answer. */
   const savedLineOf = (outcome: CommitOutcome | undefined, id: string, option: string): string | null => {
+    const saved = `The answer is saved in the ${roles.owner} store.`;
+    const retry = `"${commandText(commands.decide)} ${id} ${option}" again to finish the board copy.`;
     switch (outcome) {
       case 'restored':
-        return `The answer is saved in the ${roles.owner} store. Run "${commandText(commands.decide)} ${id} ${option}" again to finish the board copy.`;
-      case 'committed':
-        return 'The answer is recorded and the commit is made.';
-      case 'unknown':
-        return `The answer is saved in the ${roles.owner} store. Check the board files with git. ${GIT_CHECK_LINE}`;
+        return `${saved} Run ${retry}`;
+      case 'stays':
+        return `${saved} If the item still waits, run ${retry}`;
+      case 'part':
+        return saved;
       case undefined:
         return null;
       default: {
@@ -550,12 +549,10 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     }
   };
 
-  /**
-   * The error of a commit that failed after the owner record was saved: the same error, a remedy line by the outcome,
-   * and then the warning of the store write, so a left lock file is named.
-   */
   const afterStoreWrite = (error: BoardCommitError, id: string, option: string, warning: string | null): CliError => {
-    const lines = [error.hint, savedLineOf(error.commitOutcome, id, option), warning].filter((line): line is string => line !== undefined && line !== null);
+    const again = `run "${commandText(commands.decide)}" again.`;
+    const hint = error.hint?.replace(` Then ${again}`, '').replace(`R${again.slice(1)}`, '').trim();
+    const lines = [hint, savedLineOf(error.commitOutcome, id, option), warning].filter((line): line is string => line !== undefined && line !== null && line !== '');
     return lines.length === 0 ? error : { ...error, hint: lines.join(' ') };
   };
 

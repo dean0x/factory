@@ -1,13 +1,14 @@
 import { join } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { commitPaths, requireStateRepoCommit, stateHeadOf, unstagePaths, type RepoPaths } from '../core/git.js';
-import { err, ok, type Err, type Result } from '../core/result.js';
+import { requireStateRepoCommit } from '../core/git.js';
+import { err, ok, type Result } from '../core/result.js';
 import { LINK_REMEDY } from '../core/root-paths.js';
-import { dirs, files, maxFileBytes, type CommandName } from '../names.js';
+import type { CheckLock } from '../core/safe-write.js';
+import { dirs, maxFileBytes, type CommandName } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
 import { requireGuardOn } from './guard.js';
-import { isPlainPath, requireNoLostIds, requireWithinCap } from './save.js';
+import { isPlainPath, landSave, prepareSave, undoSave, writeSave, type SaveFile, type SaveJournal, type UndoKind } from './save.js';
 import type { Layout } from './layout.js';
 import { withStateLock } from './state-lock.js';
 
@@ -48,20 +49,12 @@ export interface BoardCommit {
   readonly committed: boolean;
 }
 
-/**
- * Where the files stand after a failure that follows the first file write:
- * - `restored`: no commit was made, and every written file is back as it was, with the staged changes cleared;
- * - `committed`: the commit was made although git reported an error, so the files stay changed;
- * - `unknown`: the helper can not tell, because the last commit is not readable or a file did not go back.
- */
-export type CommitOutcome = 'restored' | 'committed' | 'unknown';
+export type CommitOutcome = UndoKind;
 
 /** The error of the helper. A failure after the first file write has `commitOutcome`; a failure before it has none. */
 export type BoardCommitError = CliError & { readonly commitOutcome?: CommitOutcome };
 
 export type BoardCommitResult = Result<BoardCommit, BoardCommitError>;
-
-const BOARD = files.board;
 
 const requirePlainPaths = (paths: readonly string[]): CliResult<readonly string[]> => {
   if (paths.length === 0) return failure('a board change names no file');
@@ -128,68 +121,12 @@ const updatesOf = (now: BoardTexts, changed: BoardTexts): CliResult<BoardTexts> 
   return ok(updates);
 };
 
-/** Write each update. A failed write stops the loop; the value names the paths that were written, so the caller puts them back. */
-const writeUpdates = async (
-  deps: Deps,
-  layout: Layout,
-  updates: BoardTexts,
-  written: string[],
-): Promise<CliResult<void>> => {
-  for (const [path, text] of updates) {
-    const file = join(layout.stateDir, path);
-    const result = text === null ? await deps.fs.remove(file) : await deps.fs.writeTextAtomic(file, text, layout.stateDir);
-    if (!result.ok) return result;
-    written.push(path);
-  }
-  return ok(undefined);
-};
-
-/** The result of a put back: the reasons that a step failed, as text for the end of a message (empty when none failed), and whether every file is back. */
-interface PutBack {
-  readonly note: string;
-  readonly complete: boolean;
-}
-
-/** The outcome of a failure with no commit: restored when every file is back, else unknown. */
-const outcomeOfPutBack = (back: PutBack): CommitOutcome => (back.complete ? 'restored' : 'unknown');
-
-/** The line for a state of the commit that the helper cannot tell: the person looks at the state repo with git. */
-export const GIT_CHECK_LINE = `Run "git log -1 --stat" in ${dirs.state} to see whether the commit is there.`;
-
-/** A failure (exit 1) after the first file write. The caller reads `commitOutcome`, never the text. */
-const failedAfterWrite = (message: string, commitOutcome: CommitOutcome): Err<BoardCommitError> =>
-  err({ kind: 'failure', message, commitOutcome });
-
-/**
- * Put the written files back as they were, and clear their staged changes when a commit was tried. The value holds the reasons that a
- * step failed, and whether every file is back: a file that did not go back, or a staged change that stayed, makes the put back partial.
- */
-const putBack = async (
-  deps: Deps,
-  layout: Layout,
-  written: readonly string[],
-  before: BoardTexts,
-  staged: RepoPaths | null,
-): Promise<PutBack> => {
-  const notes: string[] = [];
-  for (const path of written) {
-    const file = join(layout.stateDir, path);
-    const previous = before.get(path) ?? null;
-    const restored = previous === null ? await deps.fs.remove(file) : await deps.fs.writeTextAtomic(file, previous, layout.stateDir);
-    if (!restored.ok) notes.push(restored.error.message);
-  }
-  if (staged !== null) {
-    const unstaged = await unstagePaths(deps, layout.stateDir, staged);
-    if (!unstaged.ok) notes.push(unstaged.error.message);
-  }
-  return { note: notes.length === 0 ? '' : `. ${notes.join('; ')}`, complete: notes.length === 0 };
-};
-
 const commitLocked = async (
   deps: Deps,
   layout: Layout,
   request: BoardChange,
   touched: readonly string[],
+  checkLock: CheckLock,
 ): Promise<BoardCommitResult> => {
   const { command, message } = request;
   const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, 'the board change', command);
@@ -197,8 +134,6 @@ const commitLocked = async (
   // The refusal for a guard that is off comes before any write, and before the change of the caller runs.
   const guarded = await requireGuardOn(deps, layout.stateDir);
   if (!guarded.ok) return guarded;
-  const head = await stateHeadOf(deps, layout.stateDir);
-  if (!head.ok) return head;
   const now = await currentTexts(deps, layout, touched);
   if (!now.ok) return now;
 
@@ -207,67 +142,39 @@ const commitLocked = async (
   const updates = updatesOf(now.value, changed.value);
   if (!updates.ok) return updates;
   if (updates.value.size === 0) return ok({ committed: false });
-  const sized = requireWithinCap(updates.value);
-  if (!sized.ok) return sized;
-  if (updates.value.has(BOARD)) {
-    const kept = await requireNoLostIds(deps, layout.stateDir, head.value !== null, updates.value.get(BOARD) ?? null, command);
-    if (!kept.ok) return kept;
+  const files: SaveFile[] = [];
+  for (const [path, text] of updates.value) {
+    const expected = now.value.get(path) ?? null;
+    if (text !== null) files.push({ path, expected, text });
+    else if (expected !== null) files.push({ path, expected, remove: true });
   }
+  const prepared = await prepareSave(deps, { stateDir: layout.stateDir, ready: ready.value, files, command, message }, checkLock);
+  if (!prepared.ok) return prepared;
   if (request.beforeWrite !== undefined) {
-    const prepared = await request.beforeWrite(updates.value);
-    if (!prepared.ok) return prepared;
+    const before = await request.beforeWrite(updates.value);
+    if (!before.ok) return before;
   }
 
-  const written: string[] = [];
-  const wrote = await writeUpdates(deps, layout, updates.value, written);
+  const plan = prepared.value;
+  const journal: SaveJournal = { written: [], moved: [] };
+  const undo = { home: layout.home, plan, journal, checkLock };
+  const wrote = await writeSave(deps, plan, journal, checkLock);
   if (!wrote.ok) {
-    const back = await putBack(deps, layout, written, now.value, null);
-    // The error keeps its kind, so a refused path keeps its exit code.
-    return err({ ...wrote.error, message: `${wrote.error.message}${back.note}`, commitOutcome: outcomeOfPutBack(back) });
+    const back = await undoSave(deps, { ...undo, cause: wrote.error });
+    return err({ ...back.error, commitOutcome: back.kind });
   }
-
-  const paths: RepoPaths = {
-    present: [...updates.value].filter(([, text]) => text !== null).map(([path]) => path),
-    gone: [...updates.value].filter(([, text]) => text === null).map(([path]) => path),
-  };
-  const committed = await commitPaths(deps, layout.stateDir, paths, message);
-  if (committed.ok) return ok({ committed: true });
-
-  // The commit may have landed although git reported an error, for example when the time limit stopped git.
-  const error = committed.error.message;
-  const headAfter = await stateHeadOf(deps, layout.stateDir);
-  if (!headAfter.ok) {
-    return failedAfterWrite(`${error}. ${headAfter.error.message}, so the files are not put back. ${GIT_CHECK_LINE}`, 'unknown');
+  const land = await landSave(deps, plan, journal, checkLock);
+  if (land.kind !== 'saved') {
+    const back = await undoSave(deps, { ...undo, cause: land.cause, land });
+    return err({ ...back.error, commitOutcome: back.kind });
   }
-  if (headAfter.value !== head.value) {
-    return failedAfterWrite(
-      `${error}. The commit was made in ${dirs.state}, so the files stay changed. Run "git log -1 --stat" in ${dirs.state} to check it.`,
-      'committed',
-    );
-  }
-  const back = await putBack(deps, layout, written, now.value, paths);
-  return failedAfterWrite(`${error}${back.note}`, outcomeOfPutBack(back));
+  for (const warning of land.warnings) deps.warn(warning);
+  return ok({ committed: land.committed });
 };
 
-/**
- * Change files of the state repo that hold the board, and commit them (design 4.3). One call holds the state lock once, and does these
- * steps in order:
- * 1. The state repo is ready for the commit, as for any other command that commits there.
- * 2. The delete guard is on, else the call stops with exit 4 and writes nothing. This refusal is only here: the other commands that
- *    commit to the state repo keep working in a repo whose guard is off.
- * 3. The change of the caller runs on the text of the touched files, as they are now.
- * 4. Each file that changes has a new text of at most `maxFileBytes` bytes, else the call stops with exit 1 and writes nothing.
- * 5. No item id of the board at the last commit is missing from the new board text (exit 4), and a board that can not be read stops
- *    the call (exit 1).
- * 6. The `beforeWrite` step of the caller runs, when there is one. A failure stops the call with that error and writes nothing.
- * 7. The files are written, and one commit holds exactly the files that changed.
- * A failed write or commit puts the files back and clears the staged changes. A commit that landed although git reported an error
- * stays, and the failure says so. Each failure of step 7 has a typed `commitOutcome` (`restored`, `committed` or `unknown`), so a
- * caller never reads the message text to tell them apart. The change and the step of the caller run inside the lock, which is not
- * re-entrant, so they call no step that takes the lock.
- */
+/** Check and save one board change under the state lock. The callbacks must not take the state lock. */
 export const commitBoardChange = async (deps: Deps, layout: Layout, request: BoardChange): Promise<BoardCommitResult> => {
   const touched = requirePlainPaths(request.touched);
   if (!touched.ok) return touched;
-  return withStateLock(deps, layout, () => commitLocked(deps, layout, request, touched.value));
+  return withStateLock(deps, layout, (checkLock) => commitLocked(deps, layout, request, touched.value, checkLock));
 };
