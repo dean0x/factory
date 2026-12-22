@@ -582,6 +582,14 @@ export const withFsWatch = <T extends Deps>(deps: T, seen: (method: string, path
   return { ...deps, fs: watched };
 };
 
+/** Stop at a file call without a result or a throw, so no rollback or lock release runs. */
+export const runUntilStop = <T>(run: (stop: () => Promise<never>) => Promise<T>): Promise<T | 'stopped'> => {
+  let reached = (): void => {};
+  const stopped = new Promise<'stopped'>((resolve) => { reached = () => resolve('stopped'); });
+  const never = new Promise<never>(() => {});
+  return Promise.race([stopped, run(() => { reached(); return never; })]);
+};
+
 /**
  * A copy of the deps whose removal of a file fails for the paths that `fails` names, through `remove` and `removeFile`. The lock
  * file of a private file that stays after a saved change is the case: the change is written, and only the removal of the lock file fails.

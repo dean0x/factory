@@ -17,10 +17,10 @@ import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { maxPacketBytes, mergePacketOf, mergePacketSchema } from '../../src/upgrade/packet-data.js';
 import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
-import { createFakeDeps, exited, registerRoot, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
-import { loadConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
+import { currentSpec, loadConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { schema1Doc, schema1Paths, seedSchema1Node } from '../helpers/schema1.js';
 import { captureSink } from '../helpers/sink.js';
@@ -805,6 +805,71 @@ describe('packet apply', () => {
     }
   });
 
+  it.each([false, true])('gives a remedy for an unknown commit result (draft changed: %s)', async (changed) => {
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode();
+    const closedAt = (suffix: string) => join(layout.mergeClosingDir, `${packet.id}${suffix}`);
+    const savedPacket = read(deps, packetPath);
+    const laterDraft = `${draft}\nA later draft edit.`;
+    let committed = read(deps, layout.nodeJson);
+    let refusedCommit = false;
+    const source: Deps = { ...afterQuestion(deps, () => { if (changed) deps.seed(draftPath, laterDraft); }),
+      run: async (tool, args, options) => {
+        const [, dir, ...words] = withoutStateWords(args);
+        if (tool === 'git' && dir === layout.stateDir) {
+          if (args.includes('--only')) {
+            refusedCommit = true;
+            return exited(1, '', 'commit error');
+          }
+          if (words[0] === 'rev-parse' && words.includes('HEAD') && refusedCommit) return exited(128, '', 'bad HEAD');
+          if (words.join(' ') === 'log -1 --stat') return exited(0, 'Earlier commit');
+          if (words.join(' ') === 'commit -m Apply -- node.json') {
+            committed = read(deps, layout.nodeJson);
+            return exited(0);
+          }
+        }
+        return deps.run(tool, args, options);
+      },
+    };
+    const result = await apply(source);
+    expect(result).toMatchObject({ exit: 1, err: expect.stringContaining('The reviewed draft is in the block.') });
+    expect(result.err).toContain('Run "git log -1 --stat" in .factory to check the commit.');
+    expect(result.err).toContain('If it is not there, commit node.json in .factory.');
+    expect(result.err).not.toContain('packet apply');
+    expect(result.err).not.toContain('  ');
+    expect(result.err).toContain('The backup is in .factory/backups/');
+    expect(read(deps, closedAt('.json'))).toBe(savedPacket);
+    expect(result.err).toContain(changed ? 'The closed packet is in .factory/merge/closing/.' :
+      'The closed packet and draft are in .factory/merge/closing/.');
+    if (changed) {
+      expect(result.err).not.toContain('closed packet and draft');
+      expect(result.err).toContain(`${draftPath.slice(home.length + 1)} changed during the review. That file stays.`);
+      expect(read(deps, draftPath)).toBe(laterDraft);
+      expect(deps.files.has(closedAt('.md'))).toBe(false);
+    } else expect(read(deps, closedAt('.md'))).toBe(draft);
+
+    const file = read(deps, layout.claudeMd);
+    const state = read(deps, layout.nodeJson);
+    expect(findBlock(file).body).toBe(draft);
+    expect(state).not.toBe(committed);
+    expect(valueOf(await source.run('git', ['-C', layout.stateDir, 'log', '-1', '--stat'])).stdout).toBe('Earlier commit');
+    expect(valueOf(await source.run('git', ['-C', layout.stateDir, 'commit', '-m', 'Apply', '--', 'node.json'])).exitCode).toBe(0);
+    expect(committed).toBe(state);
+    expect(await apply(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('no packet exists for block coordinator') });
+    expect(valueOf(await upgrade(deps)).lines).toContainEqual({ level: 'text', text: 'Nothing to upgrade.' });
+    expect(read(deps, layout.claudeMd)).toBe(file);
+    expect(read(deps, layout.nodeJson)).toBe(state);
+  });
+
+  it('refuses a fault in the base folder before it asks or writes', async () => {
+    const { deps } = await packetNode();
+    deps.modes.set(layout.mergeBasesDir, 0o770);
+    expect(await stopped(deps)).toMatchObject({ exit: 4, err: expect.stringContaining(
+      `cannot use ${layout.mergeBasesDir}: it belongs to another user or other users can write it\n` +
+      'Use a folder that you own and that only you can write, then run "factory packet apply coordinator" again.',
+    ) });
+    expect(deps.prompts).toEqual([]);
+  });
+
   it.each([
     ['the question fails', 'the terminal closed'],
     ['the prefix differs from its record', 'prefix differs from its record'],
@@ -840,6 +905,60 @@ describe('packet apply', () => {
     expect(commits(deps)).toEqual([]);
     expect(deps.files.has(recordStore)).toBe(false);
     expect(deps.files.has(lock)).toBe(false);
+  });
+
+  it.each(['before the close', 'before the commit'])('keeps the reviewed text after a stop %s', async (point) => {
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode();
+    const beforeClose = point === 'before the close';
+    const packetText = read(deps, packetPath);
+    const ownerFile = read(deps, layout.claudeMd);
+    const expectedFile = replaceBlock(ownerFile, findBlock(ownerFile), valueOf(renderBlock({
+      name, body: draft, version: packet.binding.to,
+    }, packet.binding.newHash)));
+    const state = JSON.parse(read(deps, layout.nodeJson));
+    const expectedState = valueOf(currentSpec.state.finish({ ...state, blocks: { ...state.blocks, [name]: packet.binding.to } }));
+    const closedAt = (suffix: string) => join(layout.mergeClosingDir, `${packet.id}${suffix}`);
+
+    expect(await runUntilStop((stop) => apply({ ...deps, fs: { ...deps.fs,
+      rename: (from, to) => beforeClose && from === packetPath ? stop() : deps.fs.rename(from, to),
+      writeTextAtomic: (path, ...args) => !beforeClose && path === recordStore ? stop() : deps.fs.writeTextAtomic(path, ...args),
+    } }))).toBe('stopped');
+    expect(deps.files.has(lock)).toBe(true);
+    expect(commits(deps)).toEqual([]);
+    expect(read(deps, layout.claudeMd)).toBe(expectedFile);
+    expect(read(deps, layout.nodeJson)).toBe(expectedState);
+    expect(read(deps, beforeClose ? packetPath : closedAt('.json'))).toBe(packetText);
+    expect(read(deps, beforeClose ? draftPath : closedAt('.md'))).toBe(draft);
+    expect(deps.files.has(recordStore)).toBe(false);
+
+    deps.advance(stateLock.lock.staleMs + 1);
+    const second = await apply(deps);
+    expect(second.exit).toBe(4);
+    expect(second.err).toContain(beforeClose ? 'the packet is stale' : 'no packet exists for block coordinator');
+    expect(second.err).toContain('Run "factory upgrade" to check or replace the packet.');
+    expect(read(deps, layout.claudeMd)).toBe(expectedFile);
+    expect(read(deps, layout.nodeJson)).toBe(expectedState);
+    expect(read(deps, beforeClose ? draftPath : closedAt('.md'))).toBe(draft);
+
+    const followUp = valueOf(await upgrade(deps)).lines.map(({ text }) => text).join('\n');
+    if (beforeClose) {
+      expect(deps.files.has(draftPath)).toBe(false);
+      expect(followUp).toContain('closed the old merge packet');
+      const saved = [...deps.files].filter(([path]) => path.startsWith(`${layout.backupsDir}/`) && path.endsWith(basename(draftPath)));
+      expect(saved).toEqual([[expect.any(String), draft]]);
+      expect(deps.files.has(lock)).toBe(false);
+    } else {
+      expect(followUp).toContain('Nothing to upgrade.');
+      const { lines } = valueOf(await runDoctor(deps, { home }));
+      expect(lines).toContainEqual({ level: 'warn', text: expect.stringMatching(
+        /^packets +\.factory\/merge\/closing\/ has 2 entries\. Read the files, then move them away\.$/,
+      ) });
+      expect(read(deps, closedAt('.md'))).toBe(draft);
+      expect(read(deps, closedAt('.json'))).toBe(packetText);
+    }
+    expect(read(deps, layout.claudeMd)).toBe(expectedFile);
+    expect(read(deps, layout.nodeJson)).toBe(expectedState);
+    expect(commits(deps)).toEqual([]);
   });
 
   it('backs up the owner body, stores the package base and commits only node state', async () => {

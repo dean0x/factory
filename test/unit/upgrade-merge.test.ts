@@ -16,10 +16,10 @@ import { pruneBases } from '../../src/upgrade/merge-store.js';
 import { isChange, planBlock } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import type { UpgradeSpec } from '../../src/upgrade/spec.js';
-import { createFakeDeps, exited, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
-import { currentSpec, loadConfig, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
+import { currentSpec, loadConfig, runDoctor, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
@@ -451,6 +451,47 @@ describe('upgrade merge', () => {
     valueOf(await upgrade(laterRun(deps), specWith(conflicted)));
     expect(paths.filter((path) => deps.files.has(path))).toEqual(paths);
     expect(commitsOf(deps)).toEqual([]);
+  });
+
+  it('keeps a closed draft and writes a new packet after a stop before the packet write', async () => {
+    const deps = await editedNode();
+    valueOf(await upgrade(deps, specWith(conflicted)));
+    const id = packetId(deps);
+    const draft = join(packetsDir, `${target}-${id}.md`);
+    const draftText = 'My draft.';
+    const closedAt = (suffix: string) => join(layout.mergeClosingDir, `${id}${suffix}`);
+    deps.seed(draft, draftText);
+    const saved = read(deps, packetPath);
+    const files = [layout.claudeMd, layout.nodeJson];
+    const before = files.map((path) => read(deps, path));
+    const spec = specWith(`${conflicted}\nMore package text.`);
+    deps.advance(1_000);
+    deps.calls.length = 0;
+
+    expect(await runUntilStop((stop) => upgrade({ ...deps, fs: { ...deps.fs,
+      writeTextAtomic: (path, ...args) => path === packetPath ? stop() : deps.fs.writeTextAtomic(path, ...args),
+    } }, spec))).toBe('stopped');
+    expect(deps.files.has(lock)).toBe(true);
+    expect(deps.files.has(packetPath) || deps.files.has(draft)).toBe(false);
+    expect(read(deps, closedAt('.json'))).toBe(saved);
+    expect(read(deps, closedAt('.md'))).toBe(draftText);
+    expect(files.map((path) => read(deps, path))).toEqual(before);
+
+    deps.advance(stateLock.lock.staleMs + 1);
+    const output = valueOf(await upgrade(deps, spec));
+    expect(output.json).toMatchObject({ packets: [expect.objectContaining({ block: target, action: 'write' })] });
+    expect(textOf(output)).toContain('factory packet apply coordinator');
+    expect(packetId(deps)).not.toBe(id);
+    expect(deps.files.has(lock)).toBe(false);
+    expect(commitsOf(deps)).toEqual([]);
+
+    const { lines } = valueOf(await runDoctor(deps, { home: HOME }));
+    expect(lines).toContainEqual({ level: 'warn', text: expect.stringMatching(
+      /^packets .*\.factory\/merge\/closing\/ has 2 entries\. Read the files, then move them away\./,
+    ) });
+    expect(files.map((path) => read(deps, path))).toEqual(before);
+    expect(read(deps, closedAt('.json'))).toBe(saved);
+    expect(read(deps, closedAt('.md'))).toBe(draftText);
   });
 
   it('puts back a closed packet and its draft if a later write fails', async () => {

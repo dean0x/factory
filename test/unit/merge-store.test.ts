@@ -6,7 +6,8 @@ import { blockNames, commands, maxFileBytes, mergeLimits, stateLock } from '../.
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
-import { baseFilesFor, pruneBases, readBase } from '../../src/upgrade/merge-store.js';
+import { baseFilesFor, packetBindingOf, pruneBases, readBase } from '../../src/upgrade/merge-store.js';
+import { mergePacketOf } from '../../src/upgrade/packet-data.js';
 import { planBlock } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
@@ -233,6 +234,38 @@ describe('the private merge store', () => {
     expect(await pruneBases(deps, layout)).toEqual({ ok: true, value: undefined });
     expect(deps.files.has(unused)).toBe(false);
     expect(deps.files.get(basePath)).toBe(entry.body);
+  });
+
+  it.each([false, true])('skips other JSON names and keeps all bases if a known packet is invalid: %s', async (invalid) => {
+    const { deps, changes } = await make();
+    expect(await startWrites(deps, changes)).toEqual({ ok: true, value: true });
+    const base = 'Base named only by the packet.';
+    const owner = 'Local text.';
+    const binding = packetBindingOf({ ...entry, sha: sha256Hex(base), body: owner }, entry, base, sha256Hex('inputs'));
+    const known = join(layout.mergePacketsDir, `${entry.name}.json`);
+    const other = join(layout.mergePacketsDir, 'notes.json');
+    const kept = join(layout.mergeBasesDir, sha256Hex(base));
+    const unused = join(layout.mergeBasesDir, sha256Hex('Unused body.'));
+    const packet = mergePacketOf(binding, base, owner, entry.body, [
+      { kind: 'remove', line: owner }, { kind: 'insert', line: entry.body },
+    ]);
+    deps.seed(known, JSON.stringify(packet));
+    deps.seed(other, '{}');
+    deps.seed(kept, base);
+    deps.seed(unused, 'Unused body.');
+    if (invalid) deps.seed(known, '{');
+
+    const result = await pruneBases(deps, layout);
+    if (invalid) {
+      expect(result).toMatchObject({ ok: false, error: {
+        message: expect.stringContaining('coordinator.json: the merge packet is not valid JSON'),
+        hint: expect.stringContaining('Move this item away, then run "factory upgrade" again.'),
+      } });
+    } else expect(result.ok).toBe(true);
+    expect(deps.files.has(unused)).toBe(invalid);
+    expect(deps.files.get(kept)).toBe(base);
+    expect(deps.files.get(basePath)).toBe(entry.body);
+    expect(deps.files.get(other)).toBe('{}');
   });
 
   it('names a way to reduce the store without loss of bases that markers name', async () => {

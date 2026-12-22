@@ -293,12 +293,12 @@ const packetFolders = async (deps: Deps, layout: Layout, command: CommandText = 
   return dir.ok ? ok(dir.value !== null) : dir;
 };
 
-/** Check both private packet folders before a full backup or a packet transaction. */
-export const checkPacketFolders = async (deps: Deps, layout: Layout, command: CommandText = commands.upgrade): Promise<CliResult<void>> => {
+/** Check both private packet folders. The value is true if the folder for closed packets exists. */
+export const checkPacketFolders = async (deps: Deps, layout: Layout, command: CommandText = commands.upgrade): Promise<CliResult<boolean>> => {
   const checked = await packetFolders(deps, layout, command);
   if (!checked.ok) return checked;
   const closing = await checkedFolder(deps, layout.mergeClosingDir, command);
-  return closing.ok ? ok(undefined) : closing;
+  return closing.ok ? ok(closing.value !== null) : closing;
 };
 
 export const readPacket = async (
@@ -337,7 +337,9 @@ const openPacketBaseHashes = async (deps: Deps, layout: Layout): Promise<CliResu
   const hashes: string[] = [];
   for (const name of names.value) {
     if (!name.endsWith(packetFile.suffix)) continue;
-    const read = await readPacket(deps, layout, name.slice(0, -packetFile.suffix.length));
+    const block = name.slice(0, -packetFile.suffix.length);
+    if (!mergeBlockNames.includes(block)) continue;
+    const read = await readPacket(deps, layout, block);
     if (!read.ok) return read;
     const hash = read.value?.packet.binding.baseHash;
     if (hash !== undefined && hash !== null) hashes.push(hash);

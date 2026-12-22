@@ -1,7 +1,7 @@
 import { relative } from 'node:path';
 import type { CliError } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { commands, commandText, mergeBlockNames, overwriteCommand, packetApplyOf, places } from '../names.js';
+import { commands, commandText, mergeBlockNames, mergeLimits, overwriteCommand, packetApplyOf, places } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import { closesPacket } from './merge-plan.js';
 import { checkBaseFolders, checkPacketFolders, packetBindingOf, packetStateOf, readBase, readPacket, type PacketState, type StoredPacket } from './merge-store.js';
@@ -31,6 +31,17 @@ export const openPacketRemedy = (block: string): string =>
   `Write the draft that the packet names, then run "${commandText(packetApplyOf(block))}" in a terminal window outside a ${places.session}.`;
 
 const faultLine = ({ message, hint }: CliError): string => [`${message}.`, hint].filter(Boolean).join(' ');
+
+const closingLine = async (deps: Deps, layout: Layout): Promise<string | null> => {
+  const folder = `${relative(layout.home, layout.mergeClosingDir)}/`;
+  const limit = mergeLimits.maxPruneEntries;
+  const entries = await deps.fs.listLimited(layout.mergeClosingDir, limit);
+  if (!entries.ok) return `Cannot list ${folder}. Check access to the folder.`;
+  const count = entries.value.length;
+  if (count === 0) return null;
+  const label = count >= limit ? `at least ${limit} entries` : `${count} ${count === 1 ? 'entry' : 'entries'}`;
+  return `${folder} has ${label}. Read the files, then move them away.`;
+};
 
 /**
  * Compare the packet with the block on disk, as `upgrade` does. A block that stops `upgrade` proves nothing. With no edited block
@@ -74,15 +85,17 @@ const packetLine = (block: string, file: string, state: PacketState, plan: Block
 export const readPacketStatus = async (
   deps: Deps, layout: Layout, inputsOf: () => Promise<CurrentInputs | null>,
 ): Promise<PacketStatus> => {
-  const folders = [await checkBaseFolders(deps, layout), await checkPacketFolders(deps, layout)];
-  const faults = folders.flatMap((folder) => folder.ok ? [] : [faultLine(folder.error)]);
+  const bases = await checkBaseFolders(deps, layout);
+  const folders = await checkPacketFolders(deps, layout);
+  const faults = [bases, folders].flatMap((folder) => folder.ok ? [] : [faultLine(folder.error)]);
+  const closing = folders.ok && folders.value ? await closingLine(deps, layout) : null;
   const reads = [];
   for (const block of mergeBlockNames) reads.push({ block, read: await readPacket(deps, layout, block) });
   const found = reads.some(({ read }) => read.ok && read.value !== null);
   const inputs = faults.length === 0 && found ? await inputsOf() : null;
 
   const packets: PacketReport[] = [];
-  const lines: string[] = [...faults];
+  const lines: string[] = closing === null ? [...faults] : [...faults, closing];
   for (const { block, read } of reads) {
     if (!read.ok) {
       packets.push({ block, id: null, state: 'unknown' });

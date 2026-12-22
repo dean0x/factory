@@ -25,7 +25,7 @@ import { blockInputOf, blockTemplatesFor, roleBlockRenames } from '../templates/
 import { backupBlocks, blockFileText, commitOutcomeOf, nextStateRaw, restoreWithOutcome, writeAll,
   type CommitAttempt, type Moved, type Written } from '../upgrade/apply.js';
 import {
-  baseFilesFor, canStoreMergeFiles, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf, matchesPacketFile,
+  baseFilesFor, canStoreMergeFiles, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf, matchesPacketFile,
   packetBindingOf, packetCloseWarning, packetStateOf, preparePacketStore, readBase, readPacket, readPacketDraft,
   type PacketDraft, type StoredPacket,
 } from '../upgrade/merge-store.js';
@@ -144,8 +144,11 @@ interface ApplyFacts {
 }
 
 interface Applied extends ApplyFacts {
+  readonly kind: 'applied';
   readonly notes: readonly string[];
 }
+
+type ApplyOutcome = Applied | { readonly kind: 'commit-unknown'; readonly error: CliError };
 
 /** Name the checks of one apply from the guard state and the results of the checks under the lock. */
 const applyChecksOf = (guards: GuardReadState, comparedPrefix: boolean, checkedStateRepo: boolean): ApplyChecks => {
@@ -165,7 +168,7 @@ const applyChecksOf = (guards: GuardReadState, comparedPrefix: boolean, checkedS
 };
 
 /** The lock covers the fresh proof, the writes, the close and the state commit. */
-const applyLocked = async (base: Deps, request: ApplyRequest, body: string, record: PreparedApplyRecord): Promise<CliResult<Applied>> => {
+const applyLocked = async (base: Deps, request: ApplyRequest, body: string, record: PreparedApplyRecord): Promise<CliResult<ApplyOutcome>> => {
   const { layout, command, stored, draft } = request;
   const { home, stateDir } = layout;
   const folders = await checkPacketFolders(base, layout, command);
@@ -237,15 +240,21 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
     if (!committed.ok) {
       const outcome = await commitOutcomeOf(deps, stateDir, attempt);
       if (outcome.kind === 'none') return abort(withErrorFacts(failure(`cannot commit the ${roles.node} state`).error, [], [committed.error.message]), attempt);
-      if (outcome.kind === 'unknown') return failure(
-        `Git cannot confirm the apply commit. The files stay. The backup is in ${backup}. ${allNotes().join(' ')}`.trim(),
-        `Run "git log -1 --stat" in ${dirs.state} to check the commit. If it is not there, check the backup before you run "${commandText(command)}" again.`);
+      if (outcome.kind === 'unknown') {
+        const folder = relative(home, layout.mergeClosingDir);
+        const closedFiles = closed.value.length === 1 ? 'The closed packet is' : 'The closed packet and draft are';
+        const error = failure('Git cannot confirm the apply commit.',
+          `Run "git log -1 --stat" in ${dirs.state} to check the commit. If it is not there, commit ${files.nodeState} in ${dirs.state}.`);
+        return ok({ kind: 'commit-unknown', error: withErrorFacts(error.error, [
+          'The reviewed draft is in the block.', `${closedFiles} in ${folder}/.`, `The backup is in ${backup}.`, ...allNotes(),
+        ]) });
+      }
       notes.push(`Git reported an error, but HEAD changed. Run "git log -1 --stat" in ${dirs.state} to check the commit.`);
     }
   }
   const cleared = await clearClosedPackets(deps, layout, closed.value, command);
   if (!cleared.ok) notes.push(packetCloseWarning(backup), cleared.error.message);
-  return ok({ backup, notes: allNotes(), checks: applyChecksOf(guards, comparedPrefix, state.value !== null) });
+  return ok({ kind: 'applied', backup, notes: allNotes(), checks: applyChecksOf(guards, comparedPrefix, state.value !== null) });
 };
 
 export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
@@ -265,6 +274,8 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   if (stored.value === null) return safetyRefusal(`no packet exists for block ${block}`, upgradeRemedy);
   const draft = await readPacketDraft(deps, layout, stored.value, command);
   if (!draft.ok) return draft;
+  const bases = await checkBaseFolders(deps, layout, command);
+  if (!bases.ok) return bases;
   const request = { layout, command, stored: stored.value, draft: draft.value, registry, spec: specFor(registry) };
   const planned = await planApply(deps, request);
   if (!planned.ok) return err(withRetry(planned.error, command));
@@ -296,10 +307,12 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   if (!ACCEPT_ANSWER.test(answer.value.trim())) return output('declined', [{ level: 'text', text: 'Nothing changed.' }]);
   const applied = await withStateLock(deps, layout, () => applyLocked(deps, request, body, record.value), command);
   if (!applied.ok) return err(withRetry(applied.error, command));
-  if (json) for (const note of applied.value.notes) deps.warn(note);
+  if (applied.value.kind === 'commit-unknown') return err(applied.value.error);
+  const { backup, checks, notes } = applied.value;
+  if (json) for (const note of notes) deps.warn(note);
   return output('applied', [
-    { level: 'ok', text: `Applied the draft to block ${block}. The backup is in ${applied.value.backup}.` },
-    ...applyCheckLines(applied.value.checks).map((text) => ({ level: 'text' as const, text })),
-    ...applied.value.notes.map((text) => ({ level: 'warn' as const, text })),
-  ], { backup: applied.value.backup, checks: applied.value.checks });
+    { level: 'ok', text: `Applied the draft to block ${block}. The backup is in ${backup}.` },
+    ...applyCheckLines(checks).map((text) => ({ level: 'text' as const, text })),
+    ...notes.map((text) => ({ level: 'warn' as const, text })),
+  ], { backup, checks });
 };

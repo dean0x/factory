@@ -39,7 +39,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, env, files, guardConfigWords, guardDoctorWords, guardIds, guardRecords, instructionFiles, lessonLimits, maxFileBytes, roleText, workerRecord } from '../../src/names.js';
+import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, env, files, guardConfigWords, guardDoctorWords, guardIds, guardRecords, instructionFiles, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
 import { blockInputOf, blockTemplatesFor, workerFileTemplatesFor } from '../../src/templates/index.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
 import { allOn } from '../../src/guards/effective.js';
@@ -3514,6 +3514,23 @@ describe('doctor: the packets of kept edits', () => {
 
   it('has nothing to report on a node with no packet', async () => {
     expect(await findingOf(await initialized(), checkIds.packets)).toEqual({ id: 'packets', level: 'ok', text: 'no block has a packet' });
+  });
+
+  it.each([
+    [1, '1 entry'], [2, '2 entries'],
+    [mergeLimits.maxPruneEntries, `at least ${mergeLimits.maxPruneEntries} entries`],
+    [mergeLimits.maxPruneEntries + 1, `at least ${mergeLimits.maxPruneEntries} entries`],
+  ])('reports %s entries in the folder for closed packets without names or text', async (count, label) => {
+    const deps = await initialized();
+    const entries = Array.from({ length: count }, (_, index) => join(layout.mergeClosingDir, `private-${index}.md`));
+    for (const path of entries) deps.seed(path, 'Private draft text.');
+    const calls: string[] = [];
+    const watched = withFsWatch(deps, (method, path) => { if (path === layout.mergeClosingDir) calls.push(method); });
+    expect(await findingOf(watched, checkIds.packets)).toEqual({ id: 'packets', level: 'warn', text:
+      `.factory/merge/closing/ has ${label}. Read the files, then move them away.`,
+    });
+    expect(calls.filter((method) => method.startsWith('list'))).toEqual(['listLimited']);
+    expect(entries.every((path) => deps.files.get(path) === 'Private draft text.')).toBe(true);
   });
 
   it('names the apply command for an open packet in the packet check and in the blocks check', async () => {
