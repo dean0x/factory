@@ -1,4 +1,4 @@
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { appendBlocks, checkBlockFileSize, parseBlocks, renderBlock } from '../blocks/managed.js';
 import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
@@ -115,7 +115,7 @@ import {
 import { runExisting } from './init-existing.js';
 import { checkHookConsent, writeHookSettings } from './init-hook.js';
 import { acceptanceLines, CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
-import { discardNewState, makeStateFolder } from './init-state.js';
+import { backupRootGitignore, discardNewState, makeStateFolder, type ShareBackup } from './init-state.js';
 import { oldFolderWarning, originCredentialsWarning, unsharedWarning } from './project-url.js';
 
 export interface InitOptions {
@@ -180,6 +180,8 @@ export interface InitPlan {
   readonly gitignoreOriginal: string | null;
   /** The text init writes: the share list first, and the lines of the person after it. */
   readonly gitignoreText: string;
+  /** Owner lines of the share list that a new root loses. */
+  readonly gitignoreDropped?: readonly string[];
   /** The text of `setup/coordinator.md` when init makes the file, or null when the file is there already. */
   readonly setupCoordinatorText: string | null;
   /** The text of `setup/roles/worker.md` when init makes the file, or null when the file is there already. */
@@ -200,6 +202,8 @@ export interface InitResult {
   readonly approval: ApprovalModes;
   /** True when the setup acceptance was written. */
   readonly accepted: boolean;
+  /** The path of a share list backup, relative to the home. */
+  readonly gitignoreBackup: string | null;
   readonly warnings: readonly string[];
 }
 
@@ -748,6 +752,7 @@ const planChecked = async (
     templates,
     gitignoreOriginal: root.gitignoreOriginal,
     gitignoreText: root.gitignoreText,
+    gitignoreDropped: root.dropped,
     setupCoordinatorText: root.setupCoordinatorText,
     setupWorkerText: root.setupWorkerText,
     stateFiles: stateFiles.value,
@@ -780,6 +785,12 @@ const createdFolders = (home: string, createdRoot: string | null): readonly stri
 /** The mode of a file that the config repo shares. */
 const SHARED_FILE_MODE = 0o644;
 
+const withShareDrop = (error: CliError, drop: string | null): CliError => {
+  if (drop === null) return error;
+  const end = error.message.endsWith('.') ? '' : '.';
+  return { ...error, message: `${error.message}${end} ${drop}` };
+};
+
 /**
  * Write the node: first into a staging folder, then the state folder, the coordinator folder with its CLAUDE.md, the
  * setup text and the root `.gitignore`, the local file, the shared config file, the root repo, and last the entry in the
@@ -796,6 +807,8 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
   const size = checkBlockFileSize(layout.claudeMd, plan.claudeText);
   if (!size.ok) return size;
   const staging = stagingDirOf(plan.home, deps.pid);
+  const dropped = plan.gitignoreDropped ?? [];
+  let shareBackup: ShareBackup | null = null;
   const touched = {
     state: false,
     coordinatorDir: false,
@@ -857,7 +870,12 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
       restoreFile(deps, layout.home, { path, text, previous });
     if (touched.config) await undo(restore(layout.configFile, plan.configText));
     if (touched.local) await undo(restore(layout.localConfigFile, plan.localConfigText));
-    if (touched.gitignore) await undo(restore(layout.gitignoreFile, plan.gitignoreText, plan.gitignoreOriginal));
+    let restoredIgnore = false;
+    if (touched.gitignore) {
+      const restored = await restore(layout.gitignoreFile, plan.gitignoreText, plan.gitignoreOriginal);
+      restoredIgnore = restored.ok;
+      if (!restored.ok) problems.push(restored.error.message);
+    }
     if (touched.setupWorkerFile && plan.setupWorkerText !== null) await undo(restore(layout.setupWorkerFile, plan.setupWorkerText));
     if (touched.setupRolesDir) await undo(deps.fs.removeEmptyDir(layout.setupRolesDir));
     if (touched.setupFile && plan.setupCoordinatorText !== null) await undo(restore(layout.setupCoordinatorFile, plan.setupCoordinatorText));
@@ -866,15 +884,21 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
       await undo(withStateLock(deps, layout, () => restore(layout.claudeMd, plan.claudeText, plan.claudeOriginal)));
     }
     if (touched.coordinatorDir) await undo(deps.fs.removeEmptyDir(layout.coordinatorDir));
-    if (touched.state) await undo(discardNewState(deps, layout, plan.stateFiles));
+    const keepBackup = shareBackup !== null && touched.gitignore && !restoredIgnore;
+    if (touched.state && !keepBackup) await undo(discardNewState(deps, layout, plan.stateFiles, shareBackup));
     for (const folder of createdFolders(plan.home, plan.createdRoot)) await undo(deps.fs.removeEmptyDir(folder));
-    return err({
+    const error = {
       ...cause,
-      message:
-        problems.length === 0
-          ? `${cause.message} (nothing was changed)`
-          : `${cause.message}. These steps of the undo failed, so some changes stay: ${problems.join('; ')}.`,
-    });
+      message: problems.length === 0
+        ? `${cause.message} (nothing was changed)`
+        : `${cause.message}. These steps of the undo failed, so some changes stay: ${problems.join('; ')}.`,
+    };
+    if (!touched.gitignore || shareBackup === null) return err(error);
+    const saved = await deps.fs.lstat(shareBackup.path);
+    const path = saved.ok && saved.value === 'file' ? relative(layout.home, shareBackup.path) : undefined;
+    const warning = shareDropWarning(dropped, false, path);
+    const drop = restoredIgnore && warning !== null ? `${warning} The undo restored ${files.gitignore}.` : warning;
+    return err(withShareDrop(error, drop));
   };
 
   // The link rule is checked once more before the first write, because the clones before this step take time.
@@ -886,6 +910,12 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
   const identity = madeState.value.committed;
   const stateWarnings = madeState.value.warnings;
   touched.state = true;
+
+  if (!plan.received && dropped.length > 0 && plan.gitignoreOriginal !== null) {
+    const saved = await backupRootGitignore(deps, layout, plan.gitignoreOriginal);
+    if (!saved.ok) return rollback(saved.error);
+    shareBackup = saved.value;
+  }
 
   const coordinatorDir = await makeFolder(layout.coordinatorDir);
   if (!coordinatorDir.ok) return rollback(coordinatorDir.error);
@@ -1008,6 +1038,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
     rootCommitted,
     approval: approvals.modes,
     accepted: accepted.accepted,
+    gitignoreBackup: shareBackup === null ? null : relative(layout.home, shareBackup.path),
     warnings: [
       ...(identity
         ? []
@@ -1144,16 +1175,25 @@ export const runInit = async (
   if (!plan.ok) return undoClones(deps, made, parents.value, plan.error);
   const applied = await applyInit(deps, plan.value);
   if (!applied.ok) return undoClones(deps, made, parents.value, applied.error);
+  const backupPath = async (): Promise<string | undefined> => {
+    const path = applied.value.gitignoreBackup;
+    if (path === null) return undefined;
+    const saved = await deps.fs.lstat(join(home, path));
+    return saved.ok && saved.value === 'file' ? path : undefined;
+  };
+  const dropped = answered.root.dropped;
+  const dropWarning = async (): Promise<string | null> => shareDropWarning(dropped, false, await backupPath());
   // A repeat init can finish the hook step only. Use guard confirm and guard set for the records.
   const hook = await writeHookSettings(deps, plan.value.home, options.yes, idleCompaction);
-  if (!hook.ok) return withInitGuardHint(hook.error);
+  if (!hook.ok) return withInitGuardHint(withShareDrop(hook.error, await dropWarning()));
   const guards = await recordInitGuards(deps, plan.value);
-  if (!guards.ok) return guards;
+  if (!guards.ok) return err(withShareDrop(guards.error, await dropWarning()));
   if (options.json !== true) await runHomeTrust(deps, home, plan.value.config.core.session.agent);
   const notes = truncated ? [`Only the first ${MAX_SCAN_ENTRIES} entries of ${deps.cwd} were read.`] : [];
   const warnings = [...plan.value.warnings, ...applied.value.warnings, ...hook.value.warnings, ...guards.value.warnings, ...notes];
+  const saved = await backupPath();
   const withShareWarning = (showLines: boolean): readonly string[] => {
-    const drop = shareDropWarning(answered.root.dropped, showLines);
+    const drop = shareDropWarning(dropped, showLines, saved);
     return drop === null ? warnings : [...warnings, drop];
   };
 

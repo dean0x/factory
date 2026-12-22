@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { denyMatches } from '../helpers/deny-list.js';
@@ -366,6 +366,25 @@ describe('factory init (built binary)', () => {
       'setup/roles/worker.md',
     ]);
     expect((await box.git(box.node, ['status', '--porcelain'])).stdout).toBe('?? notes.md\n');
+  });
+
+  it('keeps the exact root .gitignore backup out of the first state commit', async () => {
+    await mkdir(box.node, { recursive: true });
+    const original = Buffer.from('# Café\r\n# factory:begin share list\n/own-rule\n# factory:end share list\n# Last line');
+    await writeFile(join(box.node, '.gitignore'), original);
+    const result = await box.run(initArgs(['--json']));
+    expect(result.code, result.stderr).toBe(0);
+    const state = join(box.node, '.factory');
+    const backups = join(state, 'backups');
+    expect(existsSync(backups)).toBe(true);
+    const names = await readdir(backups);
+    expect(names).toEqual([expect.stringMatching(/-root\.gitignore$/)]);
+    const file = join(backups, names[0] ?? '');
+    expect(await readFile(file)).toEqual(original);
+    expect((await stat(backups)).mode & 0o777).toBe(0o700);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect((await box.git(state, ['log', '--all', '--format=', '--name-only', '--', 'backups'])).stdout).toBe('');
+    expect((await box.git(state, ['check-ignore', '--', relative(state, file)])).stdout.trim()).toBe(relative(state, file));
   });
 
   it('treats a second init in the same home as a registered root: a flag that names a value exits 2, a plain run exits 0', async () => {

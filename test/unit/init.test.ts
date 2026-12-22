@@ -3130,6 +3130,27 @@ describe('init: when the factory list can not be written', () => {
     expect(deps.files.has(INDEX)).toBe(false);
   });
 
+  it.each(['coordinator/CLAUDE.md', '.gitignore'])('keeps an owner edit of %s made after the plan', async (name) => {
+    const { deps } = withRootRepo((fake) => {
+      fake.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
+      fake.seed(`${HOME}/.gitignore`, '# Owner rule.\n!/notes.md\n');
+      fake.seed(`${HOME}/setup/coordinator.md`, 'My shared text.\n');
+    });
+    const plan = await planInit(deps, options());
+    if (!plan.ok) throw new Error(plan.error.message);
+    const late = '# Later owner edit.\r\n';
+    deps.seed(`${HOME}/${name}`, late);
+    const before = snapshot(deps);
+
+    const result = await applyInit(deps, plan.value);
+
+    expect(result).toMatchObject({ ok: false, error: {
+      kind: 'failure', message: `${name} was made or changed by another program during the run (nothing was changed)`,
+    } });
+    expect(deps.files.get(`${HOME}/${name}`)).toBe(late);
+    expect(snapshot(deps)).toBe(before);
+  });
+
   it('keeps a shared file that appeared after the plan, and writes no list entry', async () => {
     const { deps } = withRootRepo();
     const plan = await planInit(deps, options());
@@ -3236,6 +3257,18 @@ describe('init: output', () => {
 
 describe('init: the root .gitignore and the setup text', () => {
   const GITIGNORE = `${HOME}/.gitignore`;
+  const BACKUPS = `${HOME}/.factory/backups`;
+  const BACKUP_REL = '.factory/backups/2030-01-02T03-04-05-678Z-root.gitignore';
+  const BACKUP = `${HOME}/${BACKUP_REL}`;
+  const DROPPED = '/private-rule';
+  const ORIGINAL = `# My café\r\n${SHARE_LIST_BEGIN}\n${DROPPED}\n${SHARE_LIST_END}\n# No final line end`;
+  const DROP_WARNING = `.gitignore: render the share list again and drop 1 line. Backup: ${BACKUP_REL}. Put your lines after the end marker.`;
+
+  const withOldShareList = (extra: FakeOptions = {}) => {
+    const { deps } = setup({}, extra);
+    deps.seed(GITIGNORE, ORIGINAL);
+    return deps;
+  };
 
   it('writes the share list as the whole .gitignore of a new root, with mode 644 for the setup text', async () => {
     const { deps } = setup();
@@ -3252,27 +3285,118 @@ describe('init: the root .gitignore and the setup text', () => {
     deps.seed(GITIGNORE, '!/notes.md\n# mine\n');
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.files.get(GITIGNORE)).toBe(`${SHARE_LIST_PART}\n!/notes.md\n# mine\n`);
+    expect(deps.dirs.has(BACKUPS)).toBe(false);
   });
 
-  it('reports only the dropped count in JSON', async () => {
-    const { deps } = setup();
-    const rule = '/private-rule';
-    deps.seed(GITIGNORE, `${SHARE_LIST_BEGIN}\n${rule}\n${SHARE_LIST_END}\n`);
+  it('reports the dropped count and backup path, but no owner line, in JSON', async () => {
+    const deps = withOldShareList();
     const result = await runInit(deps, options({ json: true }));
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.value.json['warnings']).toContainEqual(expect.stringContaining('drop 1 line. Put your lines after the end marker.'));
-    expect(JSON.stringify(result.value.json)).not.toContain(rule);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.json['warnings']).toContain(DROP_WARNING);
+    expect(JSON.stringify(result.value)).not.toContain(DROPPED);
   });
 
-  it('puts a changed share list right in its place, and keeps the lines around it', async () => {
-    const { deps } = setup();
-    deps.seed(GITIGNORE, `# top\n${SHARE_LIST_BEGIN}\n/old\n${SHARE_LIST_END}\n!/notes.md\n`);
-    const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: true, value: { warnings: expect.arrayContaining([
-      '.gitignore: render the share list again and drop 1 line: "/old". Put your lines after the end marker.',
-    ]) } });
-    expect(deps.files.get(GITIGNORE)).toBe(`# top\n${SHARE_LIST_PART.trimEnd()}\n!/notes.md\n`);
+  it('saves the exact old .gitignore in a private backup before the share list changes', async () => {
+    const deps = withOldShareList();
+    const beforeWrite: (string | undefined)[] = [];
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method === 'writeTextAtomic' && path === GITIGNORE) beforeWrite.push(deps.files.get(BACKUP));
+    });
+    const result = await runInit(watched, options());
+    if (!result.ok) throw new Error(result.error.message);
+    expect(beforeWrite).toEqual([ORIGINAL]);
+    expect(deps.files.get(BACKUP)).toBe(ORIGINAL);
+    expect(deps.modes.get(BACKUP)).toBe(0o600);
+    expect(deps.modes.get(BACKUPS)).toBe(0o700);
+    expect(result.value.warnings).toContain(DROP_WARNING.replace('drop 1 line.', `drop 1 line: "${DROPPED}".`));
+    expect(deps.files.get(GITIGNORE)).toBe(`# My café\r\n${SHARE_LIST_PART}# No final line end`);
+  });
+
+  it('changes no owner file when the share list backup write fails', async () => {
+    const deps = withOldShareList();
+    const claude = `${HOME}/coordinator/CLAUDE.md`;
+    deps.seed(claude, 'Owner text.\n');
+    const before = snapshot(deps);
+    const written: string[] = [];
+    const fs = { ...deps.fs, writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) =>
+      args[0] === BACKUP ? failure(`cannot write ${BACKUP}: disk full`) : deps.fs.writeTextExclusive(...args),
+    };
+    const used = withFsWatch({ ...deps, fs }, (method, path) => {
+      if (method === 'writeTextAtomic' && (path === GITIGNORE || path === claude)) written.push(path);
+    });
+
+    const result = await runInit(used, options());
+
+    expect(result).toMatchObject({ ok: false, error: { message: `cannot write ${BACKUP}: disk full (nothing was changed)` } });
+    expect(written).toEqual([]);
+    expect(snapshot(deps)).toBe(before);
+  });
+
+  it('does not replace or remove a backup file that appears before the create-only write', async () => {
+    const deps = withOldShareList();
+    const used = withFsWatch(deps, (method, path) => {
+      if (method === 'writeTextExclusive' && path === BACKUP) deps.seed(BACKUP, 'Other backup.\n');
+    });
+    const result = await runInit(used, options());
+    expect(result).toMatchObject({ ok: false, error: {
+      message: `cannot write ${BACKUP}: it exists already. These steps of the undo failed, so some changes stay: .factory/backups holds another file.`,
+    } });
+    expect(deps.files.get(BACKUP)).toBe('Other backup.\n');
+    expect(deps.files.get(GITIGNORE)).toBe(ORIGINAL);
+  });
+
+  it('discards the backup after the undo restores the old .gitignore', async () => {
+    const deps = withOldShareList();
+    const before = snapshot(deps);
+    const local = `${HOME}/factory.local.yaml`;
+    const result = await runInit(failingWrite(deps, '/factory.local.yaml'), options());
+    expect(result).toMatchObject({ ok: false, error: {
+      message: `cannot write ${local}: disk full (nothing was changed). .gitignore: render the share list again and drop 1 line. Put your lines after the end marker. The undo restored .gitignore.`,
+    } });
+    expect(snapshot(deps)).toBe(before);
+  });
+
+  it.each([
+    ['an owner edit', '.gitignore changed after the write. Check the file before you restore it'],
+    ['a failed write', `cannot write ${GITIGNORE}: disk full`],
+  ])('keeps the backup when %s prevents the undo of .gitignore', async (fault, problem) => {
+    const deps = withOldShareList();
+    const local = `${HOME}/factory.local.yaml`;
+    const late = '# Later owner edit.\n';
+    const written = `# My café\r\n${SHARE_LIST_PART}# No final line end`;
+    const used = withFsWatch(withFailingWrites(deps, (path, attempt) => path === local ||
+      (fault === 'a failed write' && path === GITIGNORE && attempt === 2)), (method, path) => {
+      if (fault === 'an owner edit' && method === 'writeTextAtomic' && path === local) deps.seed(GITIGNORE, late);
+    });
+
+    const result = await runInit(used, options());
+
+    expect(result).toMatchObject({ ok: false, error: {
+      message: `cannot write ${local}: disk full. These steps of the undo failed, so some changes stay: ${problem}. ${DROP_WARNING}`,
+    } });
+    expect(deps.files.get(GITIGNORE)).toBe(fault === 'an owner edit' ? late : written);
+    expect(deps.files.get(BACKUP)).toBe(ORIGINAL);
+  });
+
+  it.each(['hook settings', 'guard record'])('names the backup but not the owner line after a failed %s step', async (step) => {
+    const deps = withOldShareList({ stdinIsTTY: true, stdoutIsTTY: true });
+    const settings = `${HOME}/coordinator/.claude/settings.local.json`;
+    const cause = step === 'hook settings' ? 'Cannot save hook settings.' : 'Cannot save the record';
+    const fs = {
+      ...deps.fs,
+      writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) =>
+        step === 'hook settings' && args[0].startsWith(`${settings}.tmp-`) ? failure(cause) : deps.fs.writeTextExclusive(...args),
+      writeTextAtomicCore: async (...args: Parameters<Deps['fs']['writeTextAtomic']>) =>
+        step === 'guard record' && args[0] === GUARD_STORE ? failure(cause) : deps.fs.writeTextAtomic(...args),
+    };
+
+    const result = await runInit({ ...deps, fs }, options({ json: true }));
+
+    const message = step === 'hook settings' ? cause
+      : `The files stay, but the guard record could not be written: The guard store cannot be changed: ${cause}. Run "factory doctor".`;
+    expect(result).toMatchObject({ ok: false, error: { message: `${message} ${DROP_WARNING}` } });
+    expect(JSON.stringify(result)).not.toContain(DROPPED);
+    expect(deps.files.get(BACKUP)).toBe(ORIGINAL);
   });
 
   it('keeps a setup text that is there, and writes no other file in the setup folder than the worker text', async () => {

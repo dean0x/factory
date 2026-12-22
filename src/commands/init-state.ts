@@ -1,9 +1,10 @@
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { commitAll, gitInit, hasIdentity, requireStateConfigSafe, requireWorkTreeTop } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { commands, commandText, dirs, maxFileBytes } from '../names.js';
+import { createInFolder } from '../core/safe-write.js';
+import { commands, commandText, dirs, files, maxFileBytes, privateFile } from '../names.js';
 import { withStateLock } from '../state/state-lock.js';
 import { guardPlanOf, guardPlanWarnings, installGuard } from '../state/guard.js';
 import type { Layout } from '../state/layout.js';
@@ -11,9 +12,53 @@ import type { StateFile } from './init.js';
 
 const FIRST_COMMIT_MESSAGE = 'chore: initialize the state';
 
+export interface ShareBackup {
+  readonly path: string;
+  readonly text: string;
+}
+
+/** Save the full old root ignore file. The first state commit is already complete. */
+export const backupRootGitignore = async (deps: Deps, layout: Layout, text: string): Promise<CliResult<ShareBackup>> => {
+  const folder = await deps.fs.lstatInfo(layout.backupsDir);
+  if (!folder.ok) return folder;
+  if (folder.value !== null && (folder.value.kind !== 'dir' || folder.value.mode !== privateFile.folderMode ||
+      (deps.uid !== null && folder.value.uid !== deps.uid))) {
+    return failure(`cannot write in ${relative(layout.home, layout.backupsDir)}: it is not a private folder`);
+  }
+  const stamp = deps.now().toISOString().replace(/[:.]/g, '-');
+  const target = {
+    parent: layout.stateDir,
+    folder: layout.backupsDir,
+    name: `${stamp}-root${files.gitignore}`,
+    mode: privateFile.fileMode,
+    folderMode: privateFile.folderMode,
+  };
+  const created = await createInFolder(deps, target, text);
+  return created.ok ? ok({ path: join(layout.backupsDir, target.name), text }) : created;
+};
+
+/** Only this run's unchanged backup may go with the state folder. */
+const checkBackupsForDiscard = async (deps: Deps, layout: Layout, backup: ShareBackup | null): Promise<CliResult<void>> => {
+  const name = relative(layout.home, layout.backupsDir);
+  const kind = await deps.fs.lstat(layout.backupsDir);
+  if (!kind.ok) return kind;
+  if (kind.value === null) return ok(undefined);
+  if (kind.value !== 'dir') return failure(`${name} is not a folder`);
+  const entries = await deps.fs.listLimited(layout.backupsDir, 2);
+  if (!entries.ok) return entries;
+  if (entries.value.length === 0) return ok(undefined);
+  if (backup === null || entries.value.length !== 1 || entries.value[0] !== basename(backup.path)) {
+    return failure(`${name} holds another file`);
+  }
+  const read = await deps.fs.openChecked(backup.path, { uid: null, access: 'content', maxBytes: maxFileBytes, decode: 'fatal' });
+  if (!read.ok) return read;
+  return read.value.state === 'opened' && read.value.text === backup.text
+    ? ok(undefined) : failure(`${name} changed after the write`);
+};
+
 /** Do not remove a new state folder if another writer now owns the lock or changed a file. */
 export const discardNewState = async (
-  deps: Deps, layout: Layout, stateFiles: readonly StateFile[],
+  deps: Deps, layout: Layout, stateFiles: readonly StateFile[], backup: ShareBackup | null = null,
 ): Promise<CliResult<void>> => {
   const checked = await withStateLock(deps, layout, async () => {
     for (const { rel, text } of stateFiles) {
@@ -24,7 +69,7 @@ export const discardNewState = async (
         return failure(`${file} changed after the write. Check the file before you remove ${dirs.state}`);
       }
     }
-    return ok(undefined);
+    return checkBackupsForDiscard(deps, layout, backup);
   });
   return checked.ok ? deps.fs.remove(layout.stateDir) : checked;
 };

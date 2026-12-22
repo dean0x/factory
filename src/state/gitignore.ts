@@ -63,18 +63,19 @@ export const rootGitignoreOf = async (
 };
 
 /** Owner lines are shown only in a local run. */
-export const shareDropWarning = (dropped: readonly string[], showLines: boolean): string | null => {
+export const shareDropWarning = (dropped: readonly string[], showLines: boolean, backup?: string): string | null => {
   if (dropped.length === 0) return null;
   const { maxLines, maxWidth, remedy } = shareListWarning;
   const start = `${files.gitignore}: render the ${shareListLabel} again and drop ${dropped.length} ${dropped.length === 1 ? 'line' : 'lines'}`;
-  if (!showLines) return `${start}. ${remedy}`;
+  const end = backup === undefined ? remedy : `Backup: ${backup}. ${remedy}`;
+  if (!showLines) return `${start}. ${end}`;
   const shown = dropped.slice(0, maxLines).map((line) => {
     const visible = visibleLine(line.replaceAll('\\', '\\\\').replaceAll('"', '\\"'));
     const clipped = visible.length > maxWidth ? `${displayLine(visible, maxWidth - 1)}…` : visible;
     return `"${clipped}"`;
   });
   const more = dropped.length - shown.length;
-  return `${start}: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${remedy}`;
+  return `${start}: ${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${end}`;
 };
 
 /**
