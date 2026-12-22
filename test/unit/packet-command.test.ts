@@ -467,6 +467,11 @@ describe('packet apply', () => {
     ['\\`Example @guide.md`', 1],
     ['`An open span\n`Example @guide.md`', 2],
     ['`Example @guide.md` then see @guide.md', 1],
+    ['<!--\n```\n-->\n@guide.md\n```', 4],
+    ['- <!--\n\n  ` --> @guide.md `', 3],
+    ['<a title="`"> @guide.md `', 1],
+    ['See <a\ntitle="`"> @guide.md `', 2],
+    ['<!-- ` --> @guide.md ` -->', 1],
   ] as const)('refuses an import outside clear code at draft offset %s (%s)', async (extra, offset) => {
     const { deps, draftPath, draft } = await packetNode();
     deps.seed(draftPath, `${draft}\n\n${extra}`);
@@ -484,6 +489,8 @@ describe('packet apply', () => {
     ['a backtick span with equal runs', '', 'See ``the ` example @guide.md``.'],
     ['a new paragraph', '', '`An open span\n\n`Example @guide.md`'],
     ['a block marker', '`An open span\n', '`Example @guide.md`'],
+    ['a fence after a comment on one line', '', '<!-- Example -->\n```\n@guide.md\n```'],
+    ['a code span with an angle bracket', '', 'Use `<name> @guide.md` here.'],
     ['an email address', '', 'Write to test@example.org.'],
   ])('accepts %s', async (_label, beforeBlock, extra) => {
     const { deps, draftPath, draft } = await packetNode({ beforeBlock });
