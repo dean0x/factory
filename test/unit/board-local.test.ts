@@ -2822,6 +2822,7 @@ describe('the local connector: record the answer of the owner', () => {
       const repo = await decideRepo();
       const error = errorOf(await localOf(committing(repo, 'fails')).recordDecision(callOf(), proofSpy().writer));
       expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toContain('The board files are as they were.');
       expect(error.hint).toContain(SAVED);
       expect(error.hint).toContain(`"${commandText(commands.decide)} D-1 a"`);
       expect(repo.textOf(fileNames.waiting)).toBe(waitingOf(ENTRY));

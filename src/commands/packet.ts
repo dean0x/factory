@@ -241,6 +241,7 @@ const applyLocked = async (
   };
   const abort = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<ApplyOutcome>> => {
     const back = await undoSave(deps, { home, plan: save, journal, cause, checkLock, ...(land === undefined ? {} : { land }),
+      restoredText: 'The files covered by the undo are as they were.',
       extraFiles: writes.map((write) => ({ ...write, expected: write.expected ?? null })),
       extraMoves: [...paths.value].map(([from, to]) => ({ from, to })),
       backups: [{ path: backup, contents: `the old text of block ${oldName}` }],

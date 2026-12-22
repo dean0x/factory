@@ -157,7 +157,9 @@ const commitLocked = async (
 
   const plan = prepared.value;
   const journal: SaveJournal = { written: [], moved: [] };
-  const undo = { home: layout.home, plan, journal, checkLock };
+  const undo = { home: layout.home, plan, journal, checkLock,
+    ...(request.beforeWrite === undefined ? {} : { restoredText: 'The board files are as they were.' }),
+  };
   const wrote = await writeSave(deps, plan, journal, checkLock);
   if (!wrote.ok) {
     const back = await undoSave(deps, { ...undo, cause: wrote.error });

@@ -228,6 +228,7 @@ const applyBaseWrites = async (
   layout: Layout,
   plans: readonly BaseWrite[] | null,
   command: CommandText,
+  repairedPaths?: string[],
 ): Promise<CliResult<readonly NewFile[]>> => {
   if (plans === null) return ok([]);
   const allowed = await prepareStoreFolders(deps, layout, storeFolders(layout), command);
@@ -239,6 +240,7 @@ const applyBaseWrites = async (
     else {
       const repaired = await repairBase(deps, layout, file, repair, command);
       if (!repaired.ok) return repaired;
+      repairedPaths?.push(relative(layout.home, file.path));
     }
   }
   return ok(newFiles);
@@ -249,9 +251,10 @@ export const baseFilesFor = async (
   layout: Layout,
   templates: readonly BlockSpec[],
   command: CommandText,
+  repairedPaths?: string[],
 ): Promise<CliResult<readonly NewFile[]>> => {
   const plans = await planBaseWrites(deps, layout, templates, command);
-  return plans.ok ? applyBaseWrites(deps, layout, plans.value, command) : plans;
+  return plans.ok ? applyBaseWrites(deps, layout, plans.value, command, repairedPaths) : plans;
 };
 
 const prepareStoreFolders = async (

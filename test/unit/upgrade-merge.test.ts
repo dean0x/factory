@@ -1156,7 +1156,7 @@ describe('upgrade merge', () => {
     expectRole(`${local}${second.body}`, second.body);
   });
 
-  it.each(['saved', 'owner commit', 'filter', 'part'] as const)('renders after a new ignore rule: %s', async (outcome) => {
+  it.each(['saved', 'owner commit', 'filter', 'block ref refused', 'part'] as const)('renders after a new ignore rule: %s', async (outcome) => {
     const deps = await makeNode();
     const worker = read(deps, layout.workerMd);
     const ignore = read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, '');
@@ -1178,8 +1178,8 @@ describe('upgrade merge', () => {
       }
       if (args.includes('commit-tree') && ++builds === 2 && outcome === 'owner commit') moved = true;
       if (moved && args.includes('rev-parse') && args.at(-1) === 'HEAD') return exited(0, `${'f'.repeat(40)}\n`);
-      if (outcome === 'part' && builds === 2 && args.includes('update-ref')) {
-        deps.seed(layout.workerMd, 'Owner edit\n');
+      if ((outcome === 'part' || outcome === 'block ref refused') && builds === 2 && args.includes('update-ref')) {
+        if (outcome === 'part') deps.seed(layout.workerMd, 'Owner edit\n');
         return exited(1, '', 'ref refused');
       }
       return git.handler({ command, args, ...options, cwd: options?.cwd });
@@ -1197,6 +1197,11 @@ describe('upgrade merge', () => {
     if (outcome === 'owner commit') {
       expect(result).toMatchObject({ ok: false, error: { message: 'The last commit of .factory changed before the write.' } });
       expect(read(deps, layout.workerMd)).toBe(worker);
+    } else if (outcome === 'block ref refused') {
+      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('.factory/.gitignore stays.') } });
+      if (!result.ok) expect(result.error.message).not.toContain('The files are as they were.');
+      expect(read(deps, layout.workerMd)).toBe(worker);
+      expect(read(deps, layout.stateGitignoreFile)).not.toBe(ignore);
     } else if (outcome === 'part') {
       expect(steps).toHaveLength(42);
       expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);

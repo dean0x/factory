@@ -13,6 +13,7 @@ import { effectiveModes } from '../core/owner-record.js';
 import { guardReadOf } from '../core/guard-source.js';
 import type { GuardValues } from '../guards/types.js';
 import { err, ok } from '../core/result.js';
+import { shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { runHomeTrust } from '../launch/home-trust.js';
 import {
@@ -620,8 +621,17 @@ const applyWrites = async (
       if (marker.value.buildCommit === false) warnings.push(`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`);
     } else {
       if (land.lockLost) return undoMarker(land.cause, land);
-      const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause: land.cause, ...lock, land });
-      if (back.kind !== 'stays' || !back.headMoved || back.lockLost) return err(back.error);
+      const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause: land.cause, ...lock, land,
+        restoredText: `${STATE_LABEL} is back as it was.`,
+      });
+      if (back.kind !== 'stays' || !back.headMoved || back.lockLost) {
+        return err(withErrorFacts(back.error, [
+          `The entry in the ${places.list} ${shownPath(indexPath)} stays.`,
+          ...(written.length > 0 || modeNotes.value.length > 0 ? [`${files.localConfig} stays.`] : []),
+          ...(guard === null ? [] : [`${guardFolderLabel} stays.`]),
+          ...(guard?.saved == null ? [] : [guardBackupText(guard.saved)]),
+        ]));
+      }
       warnings.push(`${back.error.message} ${back.error.hint ?? ''}`.trim());
     }
   }

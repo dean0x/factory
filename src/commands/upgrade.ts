@@ -841,10 +841,12 @@ const upgradeAt = async (
     const packetWrites = packetChanges.flatMap((change) => change.action === 'write' || change.action === 'replace'
       ? [packetFileOf(layout, change.packet)] : []);
     let baseFiles: readonly NewFile[] = [];
+    const repairedPaths: string[] = [];
     const registerNote: OutLine = { level: 'warn', text: `Use "${commandText(commands.init)}" to add this folder to the factory list.` };
     const abort = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<UpgradeOutput>> => {
       const back = await undoSave(deps, { home, plan, journal, cause, ...(checkLock === undefined ? {} : { checkLock }),
         ...(land === undefined ? {} : { land }),
+        restoredText: 'The files covered by the undo are as they were.',
         extraFiles: [...plannedFiles, ...packetWrites, ...baseFiles].flatMap((file) =>
           file.expected === undefined ? [] : [{ ...file, expected: file.expected }]),
         extraMoves: [...files.moves.filter(({ fromPath }) => !stateMoves.some(({ from }) => join(layout.stateDir, from) === fromPath))
@@ -859,7 +861,7 @@ const upgradeAt = async (
           return [{ path: gitPath, state: !entry.ok ? 'other' : entry.value === null ? 'old' : 'new' }];
         } }],
       });
-      const notes: OutLine[] = [];
+      const notes: OutLine[] = repairedPaths.map((path) => ({ level: 'warn', text: `${path} stays.` }));
       const configNow = await readSaveText(deps, home, layout.configFile);
       const localNow = await readSaveText(deps, home, layout.localConfigFile);
       const configStays = configText.value !== null && configNow.ok && configNow.value === configText.value.text;
@@ -898,7 +900,7 @@ const upgradeAt = async (
         closedFiles.push(...closed.value);
       }
     }
-    const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), commands.upgrade);
+    const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), commands.upgrade, repairedPaths);
     if (!bases.ok) return abort(bases.error);
 
     baseFiles = bases.value;

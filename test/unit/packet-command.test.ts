@@ -837,6 +837,7 @@ describe('packet apply', () => {
     expect(result.err + result.out).toContain(basename(backup ?? ''));
     if (outcome === 'write' || outcome === 'none' || outcome === 'remove-fails') {
       expect(result.exit).not.toBe(0);
+      expect(result.err).toContain('The files covered by the undo are as they were.');
       expect(deps.files.get(layout.claudeMd)).toBe(before.get(layout.claudeMd));
       expect(deps.files.get(layout.nodeJson)).toBe(before.get(layout.nodeJson));
       expect(deps.files.get(packetPath)).toBe(before.get(packetPath));

@@ -331,6 +331,8 @@ export interface UndoInput {
   readonly cause: CliError;
   readonly land?: Exclude<LandResult, { kind: 'saved' }>;
   readonly checkLock?: CheckLock;
+  /** Scope the restore report when an earlier step stays outside this undo. */
+  readonly restoredText?: string;
   /** Use absolute paths here, including for planned changes that did not run. */
   readonly extraFiles?: readonly SaveFile[];
   readonly extraMoves?: readonly Pick<Moved, 'from' | 'to'>[];
@@ -455,7 +457,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   const names = `Back: ${back.join(', ') || 'none'}. Files and entries that stay: ${kept.join(', ') || 'none'}.`;
   const { error: stop, lockLost = false, headMoved = false } = journal.stop ?? {};
   if (stop !== undefined && stop !== cause) facts.unshift(stop.message);
-  const message = [noRetry(cause.message), ...facts, kind === 'restored' ? 'The files are as they were.' : '',
+  const message = [noRetry(cause.message), ...facts, kind === 'restored' ? input.restoredText ?? 'The files are as they were.' : '',
     ...(kind !== 'restored' || kept.length !== 0 || lockLost ? [names] : []),
     ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups))].filter(Boolean).join(' ');
   const wait = lockLost ? 'Wait for the other command to finish. ' : '';

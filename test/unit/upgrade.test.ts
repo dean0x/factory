@@ -963,7 +963,7 @@ describe('upgrade: the root .gitignore', () => {
     deps.files.set(GITIGNORE, `${OLD_PART}${MINE}`);
     const before = snapshot(deps);
     const failing = withFailingWrites(deps, (path, attempt) => path === NODE_JSON && attempt === 1);
-    expect(refusal(await upgrade(failing, newer)).message).toContain('The files are as they were.');
+    expect(refusal(await upgrade(failing, newer)).message).toContain('The files covered by the undo are as they were.');
     expect(text(deps, GITIGNORE)).toBe(before.get(GITIGNORE));
   });
 
@@ -1296,7 +1296,7 @@ describe('upgrade: the delete guard of the state repo', () => {
     deps.seed(extra, 'old hook');
     const failing = withFailingWrites(deps, (path, attempt) => path === CLAUDE && attempt === 1);
     const error = refusal(await upgrade(failing, newer));
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
     expect(error.message).toContain(KEPT_LINE);
     expect(error.message).toContain('The delete guard replaces or stops 1 path.');
@@ -1944,7 +1944,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     deps.files.set(STATE_IGNORE, BEFORE_WORKERS);
     const failing = withFailingWrites(deps, (path, attempt) => path === NODE_JSON && attempt === 1);
     expect(refusal(await upgrade(failing, blocksSpec(withBlock('coordinator', 'New coordinator text.')))).message).toContain(
-      'The files are as they were.',
+      'The files covered by the undo are as they were.',
     );
     expect(text(deps, STATE_IGNORE)).toBe(BEFORE_WORKERS);
   });
@@ -2216,7 +2216,7 @@ describe('upgrade: the root repo', () => {
     const before = snapshot(deps);
     const error = refusal(await upgrade(deps));
     expect(error.message).toContain('cannot commit the config files');
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     expect(deps.dirs.has(ROOT_GIT)).toBe(false);
     for (const [path, body] of before) expect(text(deps, path)).toBe(body);
     expect(deps.files.has(GITIGNORE)).toBe(false);
@@ -3090,7 +3090,7 @@ describe('upgrade: when a step fails after the backup', () => {
     const failing = withFailingWrites(deps, (path, attempt) => path === NODE_JSON && attempt === 1);
     const error = refusal(await upgrade(failing, newer));
     expect(error.message).toContain('disk full');
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     for (const [path, body] of before) expect(text(deps, path)).toBe(body);
     expect(text(deps, `${BACKUP}/coordinator/CLAUDE.md`)).toBe(before.get(CLAUDE));
   });
@@ -3211,7 +3211,7 @@ describe('upgrade: when a step fails after the backup', () => {
       expect(error.message).toContain('.factory/backups/2030-01-02T03-04-05-678Z');
       expect(error.hint).toContain('git diff --cached');
     } else {
-      expect(refusal(result).message).toContain('The files are as they were.');
+      expect(refusal(result).message).toContain('The files covered by the undo are as they were.');
       for (const [path, body] of before) expect(text(deps, path)).toBe(body);
     }
     if (fault !== 'not saved') {
@@ -3809,7 +3809,7 @@ describe('upgrade: a node of schema 1', () => {
       const before = live(deps);
       const failing = withFailingWrites(deps, (path, attempt) => path === CONFIG && attempt === 1);
       const error = refusal(await upgrade(failing));
-      expect(error.message).toContain('The files are as they were.');
+      expect(error.message).toContain('The files covered by the undo are as they were.');
       expect(live(deps)).toEqual(before);
       expect(deps.dirs.has(`${HOME}/coordinator`)).toBe(false);
     });
@@ -4527,7 +4527,7 @@ describe('upgrade: a node of schema 1', () => {
       return true;
     });
     const error = refusal(await upgrade(failing));
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     if (ownerFile) before.set(`${HOME}/.factory/briefs/later.md`, 'My notes.');
     expect(live(deps)).toEqual(before);
     expect(deps.dirs.has(ROLES)).toBe(false);
@@ -4547,7 +4547,7 @@ describe('upgrade: a node of schema 1', () => {
     };
     const error = refusal(await upgrade(stuck));
     expect(error.message).toContain('EXDEV');
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     expect(live(deps)).toEqual(before);
     expect(deps.dirs.has(ROLES)).toBe(false);
   });

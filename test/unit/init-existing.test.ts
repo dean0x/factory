@@ -1499,11 +1499,12 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(result.ok && result.value.json['committed']).toBe(false);
   });
 
-  it.each(['unchanged HEAD', 'moved HEAD', 'owner edit'])('reports a failed marker save with %s', async (fault) => {
+  it.each(['unchanged HEAD', 'unchanged HEAD with local and guard writes', 'moved HEAD', 'owner edit'])('reports a failed marker save with %s', async (fault) => {
     const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP },
       saves: { [STATE]: { files: { 'node.json': '{not json' } } } });
+    const withOtherWrites = fault === 'unchanged HEAD with local and guard writes';
     let failed = false;
-    const { deps } = existing({ state: 'broken-marker' }, { run: (call) => {
+    const { deps } = existing({ state: 'broken-marker' }, { ...terminal, prompt: person({ points: ['delegated', 'owner'] }), run: (call) => {
       if (call.args[1] === STATE && call.args.includes('update-ref')) {
         failed = true;
         if (fault === 'owner edit') deps.seed(MARKER, 'Owner edit.');
@@ -1512,12 +1513,25 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       if (failed && fault === 'moved HEAD' && call.args.at(-1) === 'HEAD') return exited(0, `${'f'.repeat(40)}\n`);
       return handler(call);
     } });
-    const result = await runInit(deps, options({ yes: true }));
+    if (withOtherWrites) deps.seedDir(`${STATE}/.git`);
+    const local = deps.files.get(LOCAL);
+    const result = await runInit(deps, options({ yes: !withOtherWrites }));
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
     expect(result.ok).toBe(fault === 'moved HEAD');
-    if (fault === 'unchanged HEAD') {
-      expect(messageOf(result)).toContain('The files are as they were.');
+    if (fault.startsWith('unchanged HEAD')) {
+      const message = messageOf(result);
+      expect(result.ok ? 0 : exitCodeOf[result.error.kind]).toBe(1);
+      expect(message).toContain('.factory/node.json is back as it was.');
+      expect(message).toContain(`The entry in the factory list ${INDEX} stays.`);
+      expect(message).not.toContain('The files are as they were.');
+      expect(message).not.toContain('Do not commit yet.');
+      expect(message).toMatch(/run "factory init" again\./i);
+      expect(message.includes('factory.local.yaml stays.')).toBe(withOtherWrites);
+      expect(message.includes('.factory/.git/factory-guard stays.')).toBe(withOtherWrites);
       expect(deps.files.get(MARKER)).toBe('{not json');
+      expect(deps.files.get(LOCAL) !== local).toBe(withOtherWrites);
+      expect(deps.dirs.has(`${STATE}/.git/${stateGuard.folder}`)).toBe(withOtherWrites);
+      expect(deps.atomicWrites).toContain(INDEX);
     } else if (fault === 'moved HEAD') {
       expect(warningsOf(result).join(' ')).toMatch(/node\.json.*git status.*git diff --cached/);
       expect((await inspectState(deps, ROOT)).kind).toBe('valid');
