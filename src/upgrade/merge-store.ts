@@ -459,7 +459,9 @@ export const closePacket = async (
       const plain = await requireNoLinks(deps, layout.home, [dirname(path), dirname(fromPath)]);
       if (!plain.ok) return plain;
       const back = await moveToFreePath(deps, path, fromPath, command);
-      if (!back.ok) return failure(`${note} Check ${relative(layout.home, path)}.`, back.error.hint);
+      if (!back.ok) return failure(
+        `${relative(layout.home, fromPath)} changed during the run and is now ${relative(layout.home, path)}. It cannot go back: ${back.error.message}`,
+        `Check both paths, ${runAgain(command)}`);
       moved.pop();
       if (!isDraft) return refusal();
       review.notes.push(note);

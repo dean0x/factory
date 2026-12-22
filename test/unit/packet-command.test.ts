@@ -708,6 +708,25 @@ describe('packet apply', () => {
     expect(f.deps.files.has(path)).toBe(true);
   });
 
+  it('names both paths when a replacement cannot go back', async () => {
+    const f = await packetNode();
+    const { deps, packet, packetPath } = f;
+    const before = read(deps, layout.claudeMd);
+    const replaced = replaceOnRename(f, packetPath);
+    const result = await apply({ ...replaced, fs: { ...replaced.fs, rename: async (from, to) => {
+      const moved = await replaced.fs.rename(from, to);
+      if (from === packetPath) deps.seed(packetPath, 'A later packet.');
+      return moved;
+    } } });
+    expect(result.exit).not.toBe(0);
+    expect(result.err).toContain(`${packetPath.slice(home.length + 1)} changed during the run and is now`);
+    expect(result.err).toContain(join(layout.mergeClosingDir, `${packet.id}.json`).slice(home.length + 1));
+    expect(result.err).toContain('Check both paths, then run "factory packet apply coordinator" again.');
+    expect(deps.files.get(packetPath)).toBe('A later packet.');
+    expect(deps.files.get(layout.claudeMd)).toBe(before);
+    expect(commits(deps)).toEqual([]);
+  });
+
   it('does not let failed cleanup block the next close of the same packet', async () => {
     const f = await packetNode();
     const before = new Map(f.deps.files);

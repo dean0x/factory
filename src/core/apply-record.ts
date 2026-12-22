@@ -2,7 +2,7 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { absolutePath } from '../config/primitives.js';
-import { applyRecords, dirs, env, files, mergeBlockNames, places } from '../names.js';
+import { applyRecords, commandText, dirs, env, files, mergeBlockNames, packetApplyOf, places } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { isSameOrInsideFolder } from './paths.js';
@@ -35,23 +35,24 @@ export interface PreparedApplyRecord {
   readonly record: PendingRecord;
 }
 
-const storeFault = (path: string, reason: string) => failure(`${path} cannot be used: ${reason}`,
-  'Check the store and its folder. If the file is invalid or full, move the file away to keep it as a copy.');
+const storeFault = (path: string, reason: string, block: string) => failure(`${path} cannot be used: ${reason}`,
+  `Check the store and its folder. If the file is invalid or full, move the file away to keep it as a copy. Then run "${commandText(packetApplyOf(block))}" again.`);
 
-const FOLDER_REMEDY = `Set ${env.stateHome} to an absolute folder outside the ${places.folder}.`;
+const folderRemedy = (block: string): string =>
+  `Set ${env.stateHome} to an absolute folder outside the ${places.folder}, then run "${commandText(packetApplyOf(block))}" again.`;
 
-const storePathOf = async (deps: Deps, home: string): Promise<CliResult<string>> => {
+const storePathOf = async (deps: Deps, home: string, block: string): Promise<CliResult<string>> => {
   const found = await userStatePathOf(deps, files.applyRecords);
   if (!found.ok) return found;
   const path = found.value;
-  if (path === null) return failure(`${files.applyRecords} has no state folder`, FOLDER_REMEDY);
+  if (path === null) return failure(`${files.applyRecords} has no state folder`, folderRemedy(block));
   const inside = await isSameOrInsideFolder(deps, home, path);
-  if (!inside.ok) return storeFault(path, inside.error.message);
-  if (inside.value) return safetyRefusal(`${path} is inside the ${places.folder}`, FOLDER_REMEDY);
+  if (!inside.ok) return storeFault(path, inside.error.message, block);
+  if (inside.value) return safetyRefusal(`${path} is inside the ${places.folder}`, folderRemedy(block));
   for (const [entry, kind] of [[dirname(path), 'dir'], [path, 'file'], [userFileLockPath(path), 'file']] as const) {
     const found = await deps.fs.lstat(entry);
-    if (!found.ok) return storeFault(path, found.error.message);
-    if (found.value !== null && found.value !== kind) return storeFault(path, `${entry} must be a plain ${kind === 'dir' ? 'folder' : 'file'}`);
+    if (!found.ok) return storeFault(path, found.error.message, block);
+    if (found.value !== null && found.value !== kind) return storeFault(path, `${entry} must be a plain ${kind === 'dir' ? 'folder' : 'file'}`, block);
   }
   return ok(path);
 };
@@ -80,7 +81,7 @@ const textWithRecord = (current: string | null, record: ApplyRecord): Result<str
 
 /** Check the store and available space without a write, before the question. */
 export const prepareApplyRecord = async (deps: Deps, home: string, input: ApplyRecordInput): Promise<CliResult<PreparedApplyRecord>> => {
-  const path = await storePathOf(deps, home);
+  const path = await storePathOf(deps, home, input.block);
   if (!path.ok) return path;
   const root = await deps.fs.realpath(home);
   if (!root.ok) return root;
@@ -88,11 +89,11 @@ export const prepareApplyRecord = async (deps: Deps, home: string, input: ApplyR
   if (!id.ok) return id;
   const record = { ...input, root: root.value, target: `${dirs.coordinator}/${files.claudeMd}` as const, id: id.value };
   const valid = recordSchema.safeParse({ ...record, at: deps.now().toISOString() });
-  if (!valid.success) return storeFault(path.value, 'the apply record is not valid');
+  if (!valid.success) return storeFault(path.value, 'the apply record is not valid', input.block);
   const current = await readPrivateText(deps, path.value, applyRecords.maxBytes);
-  if (!current.ok) return storeFault(path.value, current.error);
+  if (!current.ok) return storeFault(path.value, current.error, input.block);
   const next = textWithRecord(current.value, valid.data);
-  return next.ok ? ok({ path: path.value, record }) : storeFault(path.value, next.error);
+  return next.ok ? ok({ path: path.value, record }) : storeFault(path.value, next.error, input.block);
 };
 
 interface ApplyRecordChange {
@@ -102,14 +103,14 @@ interface ApplyRecordChange {
 const changeRecord = async (
   deps: Deps, { path, record }: PreparedApplyRecord, what: string, change: (current: string | null) => Result<string, string>,
 ): Promise<CliResult<ApplyRecordChange>> => {
-  const checked = await storePathOf(deps, record.root);
+  const checked = await storePathOf(deps, record.root, record.block);
   if (!checked.ok) return checked;
-  if (checked.value !== path) return storeFault(path, 'the store path changed during the run');
+  if (checked.value !== path) return storeFault(path, 'the store path changed during the run', record.block);
   const result = await changePrivateFile(deps, path, applyRecords.maxBytes, async (current) => change(current), { recheckLock: true });
   if (result.ok) return ok({ warning: null });
   return result.error.writeState === 'saved-lock-left'
     ? ok({ warning: `${what}: ${result.error.message}` })
-    : storeFault(path, result.error.message);
+    : storeFault(path, result.error.message, record.block);
 };
 
 export const saveApplyRecord = (deps: Deps, prepared: PreparedApplyRecord): Promise<CliResult<ApplyRecordChange>> => {
