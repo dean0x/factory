@@ -1,12 +1,13 @@
 import { dirname, join, relative } from 'node:path';
 import { fileOfTarget, renamedFromOf } from '../blocks/status.js';
 import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
-import { failure, type CliResult } from '../cli/errors.js';
+import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, initRootRepo, stateHeadOf, type RepoPaths } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
+import type { CheckLock } from '../core/safe-write.js';
 import { inspectParsed, isRecord, requireValid } from '../migrate/inspect.js';
 import { isTextMigration, runMigrations, runTextMigrations, type TextMigration } from '../migrate/runner.js';
 import {
@@ -311,14 +312,19 @@ export const restoreWithOutcome = async (
   written: readonly Written[],
   moved: readonly Moved[] = [],
   command: CommandText = commands.upgrade,
-): Promise<{ readonly problems: readonly string[]; readonly editKept: boolean }> => {
+  check?: CheckLock,
+): Promise<{ readonly problems: readonly string[]; readonly editKept: boolean; readonly restored: readonly string[]; readonly stop?: CliError }> => {
   const layout = layoutOf(home);
   const problems: string[] = [];
   const kept = new Set<string>();
+  const restored: string[] = [];
   let editKept = false;
+  const stopped = (stop: CliError) => ({ problems, editKept, restored, stop });
   for (const entry of [...written].reverse()) {
     // The coordinator file that stays can name the new bases.
     if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeBasesDir, entry.path)) continue;
+    const allowed = await check?.();
+    if (allowed?.ok === false) return stopped(allowed.error);
     const result = await restoreEntry(deps, home, entry);
     if (!result.ok) {
       kept.add(entry.path);
@@ -327,22 +333,33 @@ export const restoreWithOutcome = async (
       kept.add(entry.path);
       editKept = true;
       problems.push(keptEdit(home, entry.path));
+    } else {
+      restored.push(entry.path);
     }
   }
+  const madeDirs = new Set<string>();
   for (const move of [...moved].reverse()) {
     if (kept.has(move.to)) continue;
+    const allowed = await check?.();
+    if (allowed?.ok === false) return stopped(allowed.error);
     const plain = await requireNoLinks(deps, home, [move.from, move.to]);
     const back = plain.ok ? await moveToFreePath(deps, move.to, move.from, command) : plain;
     if (!back.ok) {
       problems.push(`Cannot move ${relative(home, move.to)} back to ${relative(home, move.from)}: ${back.error.message}`);
       continue;
     }
-    if (move.madeDir !== null) {
-      const removed = await deps.fs.removeEmptyDir(move.madeDir);
-      if (!removed.ok) problems.push(removed.error.message);
-    }
+    restored.push(move.from, move.to);
+    if (move.madeDir !== null) madeDirs.add(move.madeDir);
   }
-  return { problems, editKept };
+  for (const folder of madeDirs) {
+    const allowed = await check?.();
+    if (allowed?.ok === false) return stopped(allowed.error);
+    const plain = await requireNoLinks(deps, home, [folder]);
+    const removed = plain.ok ? await deps.fs.removeEmptyDir(folder) : plain;
+    if (removed.ok) restored.push(folder);
+    else problems.push(removed.error.message);
+  }
+  return { problems, editKept, restored };
 };
 
 export const restore = async (deps: Deps, home: string, written: readonly Written[]): Promise<readonly string[]> =>

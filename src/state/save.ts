@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join, normalize } from 'node:path';
+import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
@@ -8,9 +8,10 @@ import {
 import { ok } from '../core/result.js';
 import { namedItems, requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
+import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
 import { commandText, commands, dirs, files, guardIds, maxFileBytes, type CommandText } from '../names.js';
-import { applyMoves, readSaveText, removeComparedFile, writeAll, type Moved, type Written } from '../upgrade/apply.js';
+import { applyMoves, readSaveText, removeComparedFile, restoreWithOutcome, writeAll, type Moved, type Written } from '../upgrade/apply.js';
 import { BOARD_RESTORE_COMMAND, boardAtHead, boardOfEntry } from './head-board.js';
 import { lostItemIds } from './item-ids.js';
 
@@ -166,7 +167,7 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
   }
   const indexFile = join(stateDir, dirs.locks, 'save-index');
   const clean = async (): Promise<CliResult<void>> => {
-    const plain = await requireNoLinks(deps, stateDir, [dirname(indexFile)]);
+    const plain = await requireNoLinks(deps, dirname(stateDir), [dirname(indexFile)]);
     if (!plain.ok) return plain;
     const held = await checkLock();
     if (!held.ok) return held;
@@ -186,7 +187,11 @@ export const beforeSaveWrite = async (
   deps: Deps, plan: PreparedSave | null, checkLock: CheckLock = noLock,
 ): Promise<CliResult<void>> => {
   const lock = await checkLock();
-  if (!lock.ok || plan === null) return lock;
+  if (plan === null) return lock;
+  if (!lock.ok) {
+    const paths = [...plan.files.map(({ path }) => path), ...(plan.moves ?? []).flatMap(({ from, to }) => [from, to])];
+    return failure(`${lock.error.message} No files were written: ${paths.map(shownPath).join(', ')}.`, lock.error.hint);
+  }
   const head = await stateHeadOf(deps, plan.stateDir);
   if (!head.ok) return head;
   return head.value === plan.ready.head ? ok(undefined)
@@ -290,4 +295,187 @@ export const landSave = async (
   if (!beforeRef.ok) return stop('keep', beforeRef.error, true);
   const advanced = await advanceStateHead(deps, stateDir, commit, ready.head, message);
   return advanced.ok ? saved() : afterFailure(advanced.error);
+};
+
+export type UndoKind = 'restored' | 'stays' | 'part';
+type DiskState = 'old' | 'new' | 'other';
+
+/** A local undo must call check before each of its own changes and return the first failed check. */
+export interface LocalUndo {
+  readonly restore: (check: CheckLock) => Promise<CliResult<void>>;
+  readonly inspect: () => Promise<readonly { readonly path: string; readonly state: DiskState }[]>;
+}
+
+export interface UndoInput {
+  readonly home: string;
+  readonly plan: PreparedSave | null;
+  readonly journal: SaveJournal;
+  readonly cause: CliError;
+  readonly land?: Exclude<LandResult, { kind: 'saved' }>;
+  readonly checkLock?: CheckLock;
+  /** Use absolute paths here, including for planned changes that did not run. */
+  readonly extraFiles?: readonly SaveFile[];
+  readonly extraMoves?: readonly Pick<Moved, 'from' | 'to'>[];
+  readonly local?: readonly LocalUndo[];
+  readonly backups?: readonly { readonly path: string; readonly contents: string }[];
+}
+
+export interface UndoResult {
+  readonly kind: UndoKind;
+  readonly error: CliError;
+  readonly back: readonly string[];
+  readonly kept: readonly string[];
+  readonly lockLost: boolean;
+}
+
+const inspectGit = `In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to inspect the files.`;
+const noRetry = (text: string) => text.replace(/(?:[. ]+(?:Move it away, then run|Run) "[^"\n]+" again\.?\s*)$/i, '').trim();
+
+/** Name only the entries that each commit actually holds. Non-state text comes from the caller's backups. */
+const partSources = (plan: PreparedSave | null, backups: UndoInput['backups'] = []): string[] => {
+  const sources: string[] = [];
+  if (plan !== null) {
+    const { ready, commit, entries } = plan;
+    const paths = new Set([...entries.keys(), ...plan.files.map(({ path }) => path)]);
+    const show = (id: string, path: string) => `git show ${shellWord(`${id}:${path}`)}`;
+    for (const [name, id, prior] of [['Checked commit', ready.head, true], ['Built commit', commit, false]] as const) {
+      if (id === null) continue;
+      const holds = [...paths].filter((path) => (prior || !entries.has(path) ? ready.oldEntries.get(path) : entries.get(path)) != null);
+      const commands = holds.map((path) => show(id, path));
+      sources.push(`${name}: ${id}.${commands.length === 0 ? '' : ` In ${dirs.state}: ${commands.join('; ')}.`}`);
+    }
+  }
+  sources.push(...backups.map(({ path, contents }) => `Backup ${shownPath(path)} holds ${contents}.`));
+  return sources;
+};
+
+export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult> => {
+  const { home, plan, land, journal, cause, checkLock = noLock, local = [] } = input;
+  let lockLost = land?.lockLost ?? false;
+  let stop: CliError | undefined = land?.kind === 'keep' ? cause : undefined;
+  const checkHeld: CheckLock = async () => {
+    const held = await checkLock();
+    if (!held.ok) { lockLost = true; stop = held.error; }
+    return held;
+  };
+  const check: CheckLock = async () => {
+    if (stop !== undefined) return { ok: false, error: stop };
+    if (plan !== null) {
+      const head = await stateHeadOf(deps, plan.stateDir);
+      if (!head.ok || head.value !== plan.ready.head) {
+        const fault = failure(`The last state commit ${head.ok ? 'changed' : 'cannot be read'}.`);
+        stop = fault.error;
+        return fault;
+      }
+    }
+    return checkHeld();
+  };
+  if (stop === undefined) await checkHeld();
+
+  const back: string[] = [];
+  const facts: string[] = [];
+  const kept: string[] = [];
+  const pathName = (path: string) => shownPath(relative(home, path));
+  let allOld = true;
+  let allNew = true;
+  const note = (name: string, state: DiskState, detail: string, didRestore = false) => {
+    allOld &&= state === 'old';
+    allNew &&= state === 'new';
+    if (didRestore && state === 'old') back.push(name);
+    else if (detail !== '') kept.push(`${name} (${detail})`);
+  };
+
+  if (plan !== null && land !== undefined && land.submitted.size !== 0) {
+    const { stateDir, entries } = plan;
+    const paths = [...land.submitted.keys()];
+    const wanted = new Map(paths.map((path) => [path, entries.get(path) ?? null]));
+    const index = await readStateIndex(deps, stateDir, paths);
+    const changes = index.ok ? matchingIndexChanges(index.value, wanted, land.submitted) : new Map();
+    let putBack = false;
+    if (changes.size > 0 && (await check()).ok) {
+      const restored = await changeStateIndex(deps, stateDir, changes);
+      putBack = restored.ok && restored.value === 'changed';
+      if (!putBack) facts.push('The index entries could not be put back. Use "git diff --cached".');
+    }
+    for (const path of paths) {
+      const restored = putBack && changes.has(path);
+      const state = !index.ok ? 'other' : restored || sameEntry(index.value.get(path), land.submitted.get(path)) ? 'old'
+        : sameEntry(index.value.get(path), wanted.get(path)) ? 'new' : 'other';
+      note(`index: ${shownPath(path)}`, state, state === 'old' ? '' : 'staged entry stays; use git diff --cached', restored);
+    }
+  }
+  facts.push(...(land?.keptIndex ?? []).map((path) => `The staged entry for ${shownPath(path)} stays. Use "git diff --cached".`));
+
+  for (const action of local) {
+    if (stop !== undefined || !(await check()).ok) break;
+    const restored = await action.restore(check);
+    if (!restored.ok && stop === undefined) facts.push(noRetry(restored.error.message));
+  }
+  const putBack = stop === undefined ? await restoreWithOutcome(deps, home, journal.written, journal.moved, plan?.command, check) : null;
+  const restored = new Set(putBack?.restored);
+  facts.push(...(putBack?.problems ?? []).map(noRetry));
+  const moves = [...(plan?.moves ?? []).map(({ from, to }) => ({ from: join(plan?.stateDir ?? home, from), to: join(plan?.stateDir ?? home, to) })),
+    ...(input.extraMoves ?? [])];
+  const planFiles = new Map<string, { expected: string | null; text: string | null }>();
+  for (const entry of journal.written) planFiles.set(entry.path, { expected: entry.previous, text: entry.text });
+  for (const file of [...(plan?.files ?? []).map((file) => ({ ...file, path: join(plan?.stateDir ?? home, file.path) })), ...(input.extraFiles ?? [])]) {
+    planFiles.set(file.path, { expected: file.expected, text: 'remove' in file ? null : file.text });
+  }
+  const written = new Set(journal.written.map(({ path }) => path));
+  for (const [path, { expected, text }] of planFiles) {
+    const move = moves.find(({ to }) => path === to || path.startsWith(`${to}/`));
+    const source = move === undefined ? path : move.from + path.slice(move.to.length);
+    const current = await readSaveText(deps, home, path);
+    const old = source === path ? current : await readSaveText(deps, home, source);
+    const isOld = old.ok && old.value === expected && (source === path || (current.ok && current.value === null));
+    const state = isOld ? 'old' : current.ok && current.value === text ? 'new' : 'other';
+    const detail = !current.ok ? 'cannot be checked' : !written.has(path) ? 'not written'
+      : state === 'other' ? 'changed; your edit stays' : state === 'new' ? 'keeps the new state' : '';
+    note(pathName(path), state, detail, restored.has(path));
+  }
+  for (const { from, to } of moves) {
+    const plain = await requireNoLinks(deps, home, [from, to]);
+    const [old, next] = await Promise.all([deps.fs.lstat(from), deps.fs.lstat(to)]);
+    const state = !plain.ok || !old.ok || !next.ok ? 'other' : old.value !== null && next.value === null ? 'old'
+      : old.value === null && next.value !== null ? 'new' : 'other';
+    note(`${pathName(from)} -> ${pathName(to)}`, state, state === 'old' ? '' : state === 'new' ? 'move stays' : 'move not complete or cannot be checked', restored.has(from));
+  }
+  for (const { madeDir } of journal.moved) {
+    if (madeDir === null) continue;
+    const found = await deps.fs.lstat(madeDir);
+    const state = found.ok && found.value === null ? 'old' : found.ok && found.value === 'dir' ? 'new' : 'other';
+    note(pathName(madeDir), state, state === 'old' ? '' : 'folder stays or cannot be checked', restored.has(madeDir));
+  }
+  for (const action of local) for (const { path, state } of await action.inspect()) {
+    note(pathName(path), state, state === 'old' ? '' : 'local change stays or cannot be checked', state === 'old');
+  }
+  const kind = allOld ? 'restored' : allNew && back.length === 0 ? 'stays' : 'part';
+  const names = `Back: ${back.join(', ') || 'none'}. Files and entries that stay: ${kept.join(', ') || 'none'}.`;
+  if (stop !== undefined && stop !== cause) facts.unshift(stop.message);
+  const message = [noRetry(cause.message), ...facts, kind === 'restored' ? 'The files are as they were.' : '',
+    ...(kind !== 'restored' || kept.length !== 0 || lockLost ? [names] : []),
+    ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups))].filter(Boolean).join(' ');
+  const wait = lockLost ? 'Wait for the other command to finish. ' : '';
+  const again = plan === null ? '' : ` Then run "${commandText(plan.command)}" again.`;
+  const hint = kind === 'part'
+    ? `${wait}Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${inspectGit}`
+    : kind === 'stays' ? `${wait}${inspectGit} Commit or correct the files.${again}`
+    : `${wait}${land?.indexLocked === true ? 'Check the .git/index.lock file. ' : ''}${cause.hint ?? again.trimStart()}`;
+  return { kind, error: failure(message, hint.trim() || undefined).error, back, kept, lockLost };
+};
+
+/** Run a simple save after its caller checks readiness and supplies the compared texts. */
+export const saveState = async (deps: Deps, input: SaveInput, checkLock: CheckLock = noLock) => {
+  const prepared = await prepareSave(deps, input, checkLock);
+  if (!prepared.ok) return { kind: 'refused', error: prepared.error } as const;
+  const plan = prepared.value;
+  const journal: SaveJournal = { moved: [], written: [] };
+  const wrote = await writeSave(deps, plan, journal, checkLock);
+  if (!wrote.ok) {
+    if (journal.written.length + journal.moved.length === 0) return { kind: 'refused', error: wrote.error } as const;
+    return undoSave(deps, { home: dirname(plan.stateDir), plan, journal, checkLock, cause: wrote.error });
+  }
+  const land = await landSave(deps, plan, journal, checkLock);
+  return land.kind === 'saved' ? land
+    : undoSave(deps, { home: dirname(plan.stateDir), plan, journal, checkLock, cause: land.cause, land });
 };

@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoReady } from '../../src/core/git.js';
-import { landSave, prepareSave, writeSave, type SaveJournal } from '../../src/state/save.js';
+import { landSave, prepareSave, undoSave, writeSave, type SaveJournal } from '../../src/state/save.js';
 import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
@@ -200,4 +200,101 @@ it('keeps owner entries staged at the same path and at another path', async () =
   expect(await git('show', 'HEAD:note')).toBe('new\n');
   expect(await git('show', 'HEAD:keep')).toBe('old\n');
   for (const path of ['note', 'keep']) expect(await git('show', `:${path}`)).toBe('owner\n');
+});
+
+it('puts back only submitted entries when the owner stages the same version', async () => {
+  await init([file('note'), file('other')]);
+  const plan = get(await prepare([file('note'), file('other')]));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  await git('add', 'note');
+  const fault = stopped('branch step failed');
+  const target = runAt('update-ref', () => Promise.resolve(fault));
+  const land = await landSave(target, plan, written);
+  expect(land.kind).toBe('undo');
+  if (land.kind === "saved") return;
+  const result = await undoSave(target, { plan, journal: written, cause: land.cause, land, home: box.root });
+  expect(result).toMatchObject({ kind: 'restored', error: { message: expect.stringContaining('staged entry for note stays') } });
+  expect(await git('show', ':note')).toBe('new\n');
+  expect(await git('show', ':other')).toBe('old\n');
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
+});
+
+it.each(['head', 'lock', 'second write'] as const)('names the full plan after an interrupted undo: %s', async (fault) => {
+  await init([file('note'), file('other')]);
+  const plan = get(await prepare([file('note'), file('other')]));
+  const written = journal();
+  const cause = stopped('Stopped. Run "factory upgrade" again').error;
+  if (fault === 'second write') {
+    const target: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args) => {
+      if (args[0].endsWith('/other')) {
+        await git('commit', '--allow-empty', '-qm', 'owner');
+        return stopped('second write failed');
+      }
+      return deps.fs.writeTextAtomic(...args);
+    } } };
+    expect(await writeSave(target, plan, written)).toMatchObject({ ok: false, error: { message: 'second write failed' } });
+  } else get(await writeSave(deps, plan, written));
+  let reads = 0;
+  const target: Deps = { ...deps, run: async (cmd, args, options) => {
+    if (fault === 'head' && args.includes('HEAD') && ++reads === 2) await git('commit', '--allow-empty', '-qm', 'owner');
+    return deps.run(cmd, args, options);
+  } };
+  let checks = 0;
+  const checkLock = async () => fault === 'lock' && ++checks === 3 ? stopped('Another factory command can work here') : ok(undefined);
+  const result = await undoSave(target, { home: box.root, plan, journal: written, cause, checkLock });
+  expect(result.kind).toBe('part');
+  expect(result.lockLost).toBe(fault === 'lock');
+  expect(result.error.hint).toContain('Do not commit yet');
+  expect(result.error.hint).toContain('Keep each of your edits');
+  expect(result.error.message).not.toContain('again');
+  expect(result.error.message).toContain(`Checked commit: ${plan.ready.head}`);
+  expect(result.error.message).toContain(`Built commit: ${plan.commit}`);
+  expect(result.error.message).toContain(fault === 'second write' ? 'other (not written)' : 'Back: .factory/other');
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
+  expect(await readFile(join(stateDir, 'other'), 'utf8')).toBe('old\n');
+});
+
+it('never restores a removed file over a new owner file', async () => {
+  await init();
+  const checked = get(await ready(['note']));
+  const plan = get(await prepareSave(deps, { stateDir, ready: checked, files: [{ path: 'note', expected: 'old\n', remove: true }], command: commands.upgrade, message: 'remove note' }));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  await writeFile(join(stateDir, 'note'), 'owner\n');
+  const result = await undoSave(deps, { home: box.root, plan, journal: written, cause: stopped('Stopped').error });
+  expect(result).toMatchObject({ kind: 'part', error: { message: expect.stringContaining('your edit stays') } });
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('owner\n');
+  expect(result.error.message).not.toContain(`${plan.commit}:note`);
+});
+
+it('names only the built commit in a part with no prior commit', async () => {
+  await git('init', '-qb', 'main');
+  await writeFile(join(stateDir, 'foreign'), 'owner\n');
+  const checked = get(await ready(['note']));
+  const plan = get(await prepareSave(deps, { stateDir, ready: checked, files: [{ path: 'note', expected: null, text: 'new\n' }], command: commands.upgrade, message: 'first' }));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  await writeFile(join(stateDir, 'note'), 'owner\n');
+  const result = await undoSave(deps, { home: box.root, plan, journal: written, cause: stopped('Stopped').error });
+  expect(result.kind).toBe('part');
+  expect(result.error.message).toContain(`Built commit: ${plan.commit}`);
+  expect(result.error.message).not.toContain('Checked commit');
+  expect(await git('ls-tree', '--name-only', plan.commit ?? '')).toBe('note\n');
+});
+
+it.each(['lost', 'cannot check'])('stops both write and land if the lock is %s', async (fault) => {
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const written = journal();
+  const checkLock = async () => stopped(`Lock: ${fault}. Another factory command can work here.`);
+  expect(await writeSave(deps, plan, written, checkLock)).toMatchObject({ ok: false, error: { message: expect.stringContaining('No files were written: note') } });
+  get(await writeSave(deps, plan, written));
+  const land = await landSave(deps, plan, written, checkLock);
+  expect(land.kind).toBe('keep');
+  if (land.kind === 'saved') return;
+  const result = await undoSave(deps, { home: box.root, plan, journal: written, cause: land.cause, land });
+  expect(result).toMatchObject({ kind: 'stays', lockLost: true, error: { message: expect.stringContaining('note') } });
+  expect(await git('show', 'HEAD:note')).toBe('old\n');
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
 });
