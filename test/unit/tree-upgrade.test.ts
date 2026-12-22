@@ -88,6 +88,17 @@ const specWithMigratedChild = () => {
 };
 
 describe('upgrade --tree', () => {
+  it('names the state ignore file and line without its text', async () => {
+    const deps = await setup();
+    const file = layoutOf(ROOT).stateGitignoreFile;
+    deps.seed(file, 'state/\r\nmerge/\r\n!merge/local-only\r\n');
+    const reason = 'Rule on line 3 of .factory/.gitignore includes the merge folder. Remove that line, then run "factory upgrade" again.';
+    const json = await documentOf(deps, '--dry-run');
+    expect(json.doc.nodes[0]).toMatchObject({ state: 'refused', reason });
+    const text = await cli(deps, '--dry-run');
+    expect(text.stdout.split('\n')).toContain(reason);
+    expect(deps.files.get(file)).toBe('state/\r\nmerge/\r\n!merge/local-only\r\n');
+  });
   it('returns one tree document and a fixed refusal with no result for a linked child', async () => {
     const deps = await setup();
     const lstatInfo: FakeDeps['fs']['lstatInfo'] = async (path) => path === BRANCH ? ok({ kind: 'link' }) : deps.fs.lstatInfo(path);

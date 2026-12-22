@@ -330,25 +330,25 @@ describe('the .gitignore of the state repo: the merge folder', () => {
     deps.seed(layout.stateGitignoreFile, original);
     expect(await planStateGitignore(deps, layout)).toMatchObject({
       ok: false,
-      error: { kind: 'safety', message: expect.stringContaining('!/merge/'), hint: expect.stringContaining('factory upgrade') },
+      error: { kind: 'safety', message: '.factory/.gitignore has a rule on line 8 that includes the merge folder', hint: 'Remove that line, then run "factory upgrade" again.' },
     });
     expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
   });
 
-  it('names the found rule with escapes and clips a long rule', async () => {
+  it('names the first rule by its position in a CRLF file', async () => {
     const layout = layoutOf('/node');
     const deps = createFakeDeps();
-    const rule = `!/merge/\u001b${'a'.repeat(512)}`;
-    deps.seed(layout.stateGitignoreFile, `${STATE_GITIGNORE}${rule}\n`);
-    const result = await planStateGitignore(deps, layout);
-    expect(result).toMatchObject({ ok: false, error: {
-      kind: 'safety', message: expect.stringMatching(/merge folder: !\/merge\/\\x1ba+…$/), hint: expect.stringContaining('factory upgrade'),
+    const original = `${STATE_GITIGNORE}\n!/merge/local-only\r\n!merge/\n`.replace(/(?<!\r)\n/g, '\r\n');
+    deps.seed(layout.stateGitignoreFile, original);
+    expect(await planStateGitignore(deps, layout)).toMatchObject({ ok: false, error: {
+      kind: 'safety', message: '.factory/.gitignore has a rule on line 10 that includes the merge folder',
+      hint: 'Remove that line, then run "factory upgrade" again.',
     } });
-    expect(JSON.stringify(result)).not.toContain('a'.repeat(512));
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
   });
 
   it.each(['!merge', '!/merge/', '!**/merge/**', '!/MERGE/', '!/m\\erge/'])('finds %s even before the ignore line', (line) => {
-    expect(negatedLineByName(`${BEFORE_MERGE}${line} \r\nmerge/\n`, 'merge/')).toBe(line);
+    expect(negatedLineByName(`${BEFORE_MERGE}${line} \r\nmerge/\n`, 'merge/')).toBe(8);
   });
 
   it.each(['#!merge/', '\\!merge/', '!unrelated/', '!m*', '!merger/'])('does not count %s as a negation by name', (line) => {

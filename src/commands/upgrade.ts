@@ -60,6 +60,7 @@ import {
   rootRepo,
   schemaIds,
   treeReasons,
+  upgradeTreeFailureReason,
 } from '../names.js';
 import { requireNoLostIds } from '../state/board-commit.js';
 import { readGitignore } from '../state/gitignore.js';
@@ -103,6 +104,7 @@ import {
   planRoot,
   planRootMoves,
   planStateGitignore,
+  mergeIgnoreRuleLine,
   planStateGuard,
   refusalOf,
   settleSetupBlocks,
@@ -855,6 +857,8 @@ const upgradeAt = async (
 };
 
 const upgradeFault = (error: CliError): TreeFault => {
+  const line = mergeIgnoreRuleLine in error ? error[mergeIgnoreRuleLine] : undefined;
+  if (typeof line === 'number') return treeFaultOf(error, upgradeTreeFailureReason(line));
   const { message } = error;
   switch (message) {
     case treeReasons.settingsConsent:

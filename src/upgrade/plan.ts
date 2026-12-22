@@ -2,9 +2,9 @@ import { join } from 'node:path';
 import { parseBlocks, sha256Hex } from '../blocks/managed.js';
 import { isAddedAsNewBlock, renamedFromOf, type BlockStatus } from '../blocks/status.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { displayLine, visibleLine, type OutLine } from '../cli/output.js';
+import type { OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
-import { ok } from '../core/result.js';
+import { err, ok } from '../core/result.js';
 import { localFileAccess, requireInit } from '../config/load.js';
 import { mixConfigValue, SPLIT_SCHEMA_VERSION } from '../config/schema.js';
 import { GIT_ENTRY } from '../core/git.js';
@@ -26,10 +26,10 @@ import {
   flagText,
   guardIds,
   helpTopics,
-  maxDisplayWidth,
   maxFileBytes,
   mergeBlockNames,
   overwriteCommand,
+  removeMergeRule,
   places,
   program,
   roles,
@@ -305,6 +305,8 @@ export interface StateGitignorePlan {
   readonly original: string | null;
 }
 
+export const mergeIgnoreRuleLine = Symbol();
+
 const stateGitignoreActionOf = (original: string | null, text: string): StateGitignoreAction => {
   if (original === null) return 'create';
   return original === text ? 'current' : 'add';
@@ -321,15 +323,11 @@ export const planStateGitignore = async (deps: Deps, layout: Layout): Promise<Cl
   const current = await stateGitignoreOf(deps, layout, commands.upgrade);
   if (!current.ok) return current;
   const { original, text, added } = current.value;
-  const negation = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
-  if (negation !== undefined) {
+  const line = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
+  if (line !== undefined) {
     const file = join(dirs.state, files.gitignore);
-    const visible = visibleLine(negation);
-    const line = visible.length > maxDisplayWidth ? `${displayLine(visible, maxDisplayWidth - 1)}…` : visible;
-    return safetyRefusal(
-      `${file} has a rule that includes the merge folder: ${line}`,
-      `Remove that line, then run "${commandText(commands.upgrade)}" again.`,
-    );
+    return err({ kind: 'safety', message: `${file} has a rule on line ${line} that includes the merge folder`,
+      hint: removeMergeRule, [mergeIgnoreRuleLine]: line });
   }
   const action = stateGitignoreActionOf(original, text);
   return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added, original });

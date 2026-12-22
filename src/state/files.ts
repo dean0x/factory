@@ -52,12 +52,14 @@ const gitLineOf = (candidate: string): string => {
 
 const folderNameOf = (line: string): string => (line.endsWith('/') ? line.slice(0, -1) : line);
 
-/** The first negation that names the folder, even if a later line ignores it again. */
-export const negatedLineByName = (text: string, line: string): string | undefined => {
+/** The one-based line of the first negation that names the folder, even if a later line ignores it again. */
+export const negatedLineByName = (text: string, line: string): number | undefined => {
   const name = folderNameOf(line);
-  return text.split('\n').map(gitLineOf).find((pattern) =>
-    pattern.startsWith('!') && pattern.slice(1).replace(/\\(.)/g, '$1').toLowerCase().split('/').includes(name),
-  );
+  const index = text.split('\n').findIndex((candidate) => {
+    const pattern = gitLineOf(candidate);
+    return pattern.startsWith('!') && pattern.slice(1).replace(/\\(.)/g, '$1').toLowerCase().split('/').includes(name);
+  });
+  return index < 0 ? undefined : index + 1;
 };
 
 /**

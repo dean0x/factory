@@ -2041,7 +2041,15 @@ export const actionTreeStates = {
   unchanged: 'unchanged',
 } as const;
 
-/** Fixed reasons for a tree action. A reason has no text from a target. */
+const upgradeTreeFailure = `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`;
+export const removeMergeRule = `Remove that line, then run "${commandText(commands.upgrade)}" again.`;
+
+/** An upgrade may name the position of a rule, but not its text. */
+export const upgradeTreeFailureReason = (line?: number): typeof upgradeTreeFailure |
+  `Rule on line ${number} of ${typeof dirs.state}/${typeof files.gitignore} includes the merge folder. ${typeof removeMergeRule}` =>
+  line === undefined ? upgradeTreeFailure : `Rule on line ${line} of ${dirs.state}/${files.gitignore} includes the merge folder. ${removeMergeRule}`;
+
+/** Reasons for a tree action. A reason has no text from a target. */
 export const treeReasons = {
   addressInvalid: childReasons.addressInvalid,
   realpathFailed: 'the real path of the node folder is not known',
@@ -2059,7 +2067,7 @@ export const treeReasons = {
   unregistered: `${actionTreeWords.unregisteredReason} ${actionTreeWords.unregisteredRemedy}`,
   registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
-  upgradeFailed: `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`,
+  upgradeFailed: upgradeTreeFailureReason(),
   setupConsent: `Accept the setup files with "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal.`,
   setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
   settingsConsent: `Add --${flags.yes} to agree to the Claude settings changes.`,
