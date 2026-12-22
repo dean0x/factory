@@ -117,9 +117,10 @@ const makingGitFolders =
 const NODE_GUARD_FOLDER = `${HOME}/.factory/.git/factory-guard`;
 
 const makeNode = async (
-  options: { repo?: boolean; run?: (inner: RunHandler) => RunHandler; links?: Record<string, string>; newLocalGuards?: true } = {},
+  options: { repo?: boolean; run?: (inner: RunHandler) => RunHandler; links?: Record<string, string>; newLocalGuards?: true; renderSave?: true } = {},
 ): Promise<Node> => {
-  const { handler } = gitHandler({ hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER } });
+  const { handler } = gitHandler({ hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER },
+    ...(options.renderSave ? { saves: { [`${HOME}/.factory`]: {} } } : {}) });
   const deps = createFakeDeps({
     cwd: '/w',
     env: { PATH: '/bin', ...INDEX_ENV },
@@ -1503,29 +1504,29 @@ describe('upgrade: the state lock', () => {
   });
 
   it('block render commit: writes and commits the file of the state repo with the lock held, and lets it go after', async () => {
-    const { deps, gitSince } = await makeNode();
+    const { deps, gitSince } = await makeNode({ renderSave: true });
     const changes = await workerChanges(deps);
     expect(await writeBlockPlans(deps, HOME, changes, commands.start)).toEqual({ ok: true, value: true });
     expect(text(deps, WORKER)).toContain('New worker text.');
-    expect(stagesOrCommits(gitSince())).toHaveLength(2);
+    expect(gitSince().filter((command) => command.startsWith('update-ref '))).toHaveLength(1);
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
   it.each(['changed', 'unknown'])('keeps a render when the commit fails and HEAD is %s', async (outcome) => {
-    const { deps, gitSince } = await makeNode({ run: (inner) => {
+    const { deps, gitSince } = await makeNode({ renderSave: true, run: (inner) => {
       let failed = false;
       return (call) => {
-        if (call.args.includes('commit')) {
+        if (call.args.includes('update-ref')) {
           failed = true;
           return exited(1);
         }
-        if (!call.args.includes('HEAD')) return inner(call);
-        if (!failed) return exited(0, `${'a'.repeat(40)}\n`);
+        if (!failed || !call.args.includes('rev-parse') || call.args.at(-1) !== 'HEAD') return inner(call);
         return outcome === 'unknown' ? exited(128) : exited(0, `${'b'.repeat(40)}\n`);
       };
     } });
     const result = await writeBlockPlans(deps, HOME, await workerChanges(deps), commands.start);
-    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('git log -1 --stat') } });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('roles/worker.md'),
+      hint: expect.stringContaining('git diff --cached') } });
     expect(text(deps, WORKER)).toContain('New worker text.');
     expect(gitSince().some((command) => command.startsWith('reset'))).toBe(false);
   });

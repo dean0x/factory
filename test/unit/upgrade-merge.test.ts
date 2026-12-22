@@ -18,7 +18,7 @@ import { isChange, planBlock } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import type { UpgradeSpec } from '../../src/upgrade/spec.js';
 import { createFakeDeps, exited, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
-import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
+import { gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
@@ -1136,6 +1136,57 @@ describe('upgrade merge', () => {
     expectRole(`${local}${second.body}`, second.body);
   });
 
+  it.each(['saved', 'owner commit', 'filter', 'part'] as const)('renders after a new ignore rule: %s', async (outcome) => {
+    const deps = await makeNode();
+    const worker = read(deps, layout.workerMd);
+    const ignore = read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, '');
+    deps.seed(layout.stateGitignoreFile, ignore);
+    const git = gitHandler({ repos: { [layout.stateDir]: {} }, saves: { [layout.stateDir]: { files: {
+      '.gitignore': ignore, 'roles/worker.md': worker,
+    } } } });
+    const config = valueOf(await loadConfig(deps, HOME));
+    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval, {}))
+      .filter(({ name }) => name === blockNames.context || name === blockNames.worker)
+      .map((template) => ({ ...template, body: `${template.body}\nStart render line.` }));
+    const plans = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);
+    let builds = 0;
+    let moved = false;
+    const result = await writeBlockPlans({ ...deps, run: async (command, args, options) => {
+      if (args.includes('check-attr') && outcome === 'filter' && options?.input?.includes('roles/worker.md\0')) {
+        const answer = noGitFilters(options.input);
+        if (answer.ok) return exited(0, answer.value.stdout.replace('roles/worker.md\0filter\0unspecified', 'roles/worker.md\0filter\0driver'));
+      }
+      if (args.includes('commit-tree') && ++builds === 2 && outcome === 'owner commit') moved = true;
+      if (moved && args.includes('rev-parse') && args.at(-1) === 'HEAD') return exited(0, `${'f'.repeat(40)}\n`);
+      if (outcome === 'part' && builds === 2 && args.includes('update-ref')) {
+        deps.seed(layout.workerMd, 'Owner edit\n');
+        return exited(1, '', 'ref refused');
+      }
+      return git.handler({ command, args, ...options, cwd: options?.cwd });
+    } }, HOME, plans, commands.start);
+    const saved = git.log.saves(layout.stateDir);
+    if (outcome === 'filter') {
+      expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('roles/worker.md') } });
+      expect(git.log.commands().some((command) => command.startsWith('status '))).toBe(false);
+      expect(read(deps, layout.stateGitignoreFile)).toBe(ignore);
+      expect(read(deps, layout.workerMd)).toBe(worker);
+      return;
+    }
+    expect(saved?.landedPaths).toEqual(outcome === 'saved' ? [['.gitignore'], ['roles/worker.md']] : [['.gitignore']]);
+    if (outcome === 'owner commit') {
+      expect(result).toMatchObject({ ok: false, error: { message: 'The last commit of .factory changed before the write.' } });
+      expect(read(deps, layout.workerMd)).toBe(worker);
+    } else if (outcome === 'part') {
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('roles/worker.md'),
+        hint: expect.stringContaining('Do not commit yet.') } });
+      expect(JSON.stringify(result)).not.toMatch(/run .*again/i);
+      expect(read(deps, layout.workerMd)).toBe('Owner edit\n');
+    } else {
+      expect(result).toEqual({ ok: true, value: true });
+      expect(saved?.commits.get(saved.head ?? '')?.get('roles/worker.md')).toBe(read(deps, layout.workerMd));
+    }
+  });
+
   it('never stages a base during init, merge upgrade or a start render', async () => {
     const deps = await editedNode();
     deps.seed(layout.stateGitignoreFile, read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, ''));
@@ -1145,11 +1196,15 @@ describe('upgrade merge', () => {
       .filter(({ name }) => name === blockNames.context || name === blockNames.worker)
       .map((template) => ({ ...template, body: `${template.body}\nStart render line.` }));
     const plans = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);
-    expect(valueOf(await writeBlockPlans(deps, HOME, plans, commands.start))).toBe(true);
+    const git = gitHandler({ saves: { [layout.stateDir]: {} } });
+    const target = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<Deps['run']>[2]) =>
+      git.handler({ command, args, ...options, cwd: options?.cwd }) };
+    expect(valueOf(await writeBlockPlans(target, HOME, plans, commands.start))).toBe(true);
+    expect(git.log.saves(layout.stateDir)?.landedPaths).toEqual([['roles/worker.md']]);
     const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
     expect(read(deps, basePath(context.body))).toBe(context.body);
     const gitAdds = deps.calls.filter(({ command, args }) => command === 'git' && withoutStateWords(args)[2] === 'add');
-    expect(gitAdds.length).toBeGreaterThan(2);
+    expect(gitAdds).toHaveLength(2);
     expect(gitAdds.flatMap(({ args }) => args).some((arg) => arg.includes('merge/'))).toBe(false);
   });
 });

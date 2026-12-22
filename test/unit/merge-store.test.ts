@@ -182,7 +182,7 @@ describe('the private merge store', () => {
       return deps.fs.writeTextExclusive(path, text, mode);
     } } };
     const result = await startWrites(wrapped, changes);
-    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('factory start') } });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('changed during the run') } });
     expect(deps.files.get(layout.claudeMd)).toBe(owner);
     expect(deps.files.has(basePath)).toBe(false);
   });
@@ -296,7 +296,7 @@ describe('the private merge store', () => {
       return result;
     } } };
     const result = await startWrites(wrapped, changes);
-    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('factory start') } });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('changed during the run') } });
     expect(deps.files.get(layout.claudeMd)).toBe(owner);
     expect(deps.files.has(basePath)).toBe(false);
   });

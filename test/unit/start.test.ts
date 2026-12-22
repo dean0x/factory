@@ -3064,11 +3064,8 @@ describe('start:the setup text needs the owner', () => {
         .filter((call) => call.command === 'git' && call.args[1] === STATE_DIR)
         .map((call) => withoutStateWords(call.args).slice(2).join(' '));
 
-    /** The writes of the render: the add, the reset and the commit calls, without those of the mark of the active machine. */
     const writesOf = (calls: readonly string[]): string[] =>
-      calls
-        .filter((call) => call.startsWith('add') || call.startsWith('reset') || call.includes(' commit '))
-        .filter((call) => !call.includes(files.activeMachine) && !call.includes(activeMachine.commitMessages.set));
+      calls.filter((call) => call.startsWith('update-ref ') && call.includes('chore: render the state text'));
 
     it('commits the worker file that it renders, and no other file', async () => {
       const made = await changedWorker();
@@ -3076,9 +3073,9 @@ describe('start:the setup text needs the owner', () => {
       expect(made.deps.files.get(WORKER_FILE)).toContain('Second worker rules.');
       expect(made.deps.files.get(CLAUDE_FILE)).toContain('<!-- factory:begin setup v');
       const writes = writesOf(stateGit(made.deps));
-      expect(writes).toHaveLength(2);
-      expect(writes[0]).toBe('add -A -- roles/worker.md');
-      expect(writes[1]).toContain(' commit -q -m ');
+      expect(writes).toHaveLength(1);
+      expect(made.deps.calls.filter(({ args, input, stateRepo }) => args.includes('update-index') &&
+        stateRepo?.indexFile === undefined && input?.includes('roles/worker.md\0'))).toHaveLength(1);
     });
 
     it('makes no commit when only a file outside the state repo changes', async () => {
@@ -3113,9 +3110,9 @@ describe('start:the setup text needs the owner', () => {
       const made = await changedWorker({ stateRepo: { commitExit: 1 } });
       const before = [made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)];
       const result = await startFactory(made.deps);
-      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot commit the state files') } });
+      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('The files are as they were.') } });
       expect([made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)]).toEqual(before);
-      expect(stateGit(made.deps)).toContain('reset -q -- roles/worker.md');
+      expect(stateGit(made.deps).filter((call) => call.startsWith('update-index '))).toHaveLength(3);
     });
   });
 
