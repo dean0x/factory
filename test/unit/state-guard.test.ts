@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
 import { setStateConfig } from '../../src/core/git.js';
-import { stateGuard } from '../../src/names.js';
+import { commands, maxFileBytes, stateGuard } from '../../src/names.js';
 import {
   guardHookText,
   guardPlanOf,
@@ -308,15 +308,42 @@ describe('the plan to write the guard', () => {
     expect(await guardPlanOf(deps, STATE)).toEqual({ ok: true, value: { action: 'current' } });
   });
 
-  it.each(['too large', 'invalid UTF-8'])('leaves a hook alone when its bytes cannot be compared: %s', async (fault) => {
+  it.each([
+    ['invalid UTF-8', 1],
+    ['over the text bound', stateGuard.maxPlanFileBytes + 1],
+    ['over the digest bound', maxFileBytes + 1],
+  ])('names and replaces a changed hook with bytes %s', async (kind, size) => {
     const { deps } = await installed();
-    const text = fault === 'too large' ? 'x'.repeat(stateGuard.maxPlanFileBytes + 1) : 'Owner hook.';
-    deps.seed(HOOK, text);
-    if (fault === 'invalid UTF-8') deps.invalidUtf8.add(HOOK);
-    expect(await guardPlanOf(deps, STATE)).toMatchObject({ ok: true, value: {
-      action: 'unsupported', why: expect.stringContaining('pre-commit'), remedy: expect.stringContaining('Move'),
-    } });
-    expect(deps.files.get(HOOK)).toBe(text);
+    deps.seed(HOOK, 'x'.repeat(size));
+    const extra = `${GUARD}/post-commit`;
+    deps.seed(extra, 'x'.repeat(size));
+    if (kind === 'invalid UTF-8') {
+      deps.invalidUtf8.add(HOOK);
+      deps.invalidUtf8.add(extra);
+    }
+    const plan = await guardPlanOf(deps, STATE);
+    expect(plan).toMatchObject({ ok: true, value: { action: 'install' } });
+    if (!plan.ok || plan.value.action !== 'install') return;
+    expect(guardPlanWarnings(plan.value)).toEqual([
+      expect.stringContaining('.factory/.git/factory-guard/pre-commit, .factory/.git/factory-guard/post-commit'),
+    ]);
+    expect(await installGuard(deps, STATE, STATE, { expected: plan.value.expected, command: commands.upgrade }))
+      .toEqual({ ok: true, value: null });
+    expect(deps.files.get(HOOK)).toBe(HOOK_TEXT);
+    expect(deps.files.has(extra)).toBe(false);
+  });
+
+  it('does not replace an unreadable hook that changed bytes but kept the same file facts', async () => {
+    const { deps } = await installed();
+    deps.seed(HOOK, 'old bytes');
+    deps.invalidUtf8.add(HOOK);
+    const plan = await guardPlanOf(deps, STATE);
+    expect(plan).toMatchObject({ ok: true, value: { action: 'install' } });
+    if (!plan.ok || plan.value.action !== 'install') return;
+    deps.files.set(HOOK, 'new bytes');
+    expect(await installGuard(deps, STATE, STATE, { expected: plan.value.expected, command: commands.upgrade }))
+      .toMatchObject({ ok: true, value: { action: 'unsupported', why: stateGuard.changed, remedy: expect.stringContaining('factory upgrade') } });
+    expect(deps.files.get(HOOK)).toBe('new bytes');
   });
 
   it('keeps the new guard and the original copy if a hook changes before undo', async () => {

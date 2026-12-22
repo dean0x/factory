@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
-import { stateGuard } from '../../src/names.js';
-import { guardFolderLabel, guardHookText, guardStateOf, installGuard, installGuardWithUndo } from '../../src/state/guard.js';
+import { commands, stateGuard } from '../../src/names.js';
+import { guardFolderLabel, guardHookText, guardPlanOf, guardPlanWarnings, guardStateOf, installGuard, installGuardWithUndo } from '../../src/state/guard.js';
 import { DIST, makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
@@ -111,6 +111,18 @@ describe('the guard that the install writes', () => {
     expect(await readdir(folder)).toEqual(SORTED_HOOKS);
     expect(await readdir(target)).toEqual(['hook-target', 'keep.txt']);
     expect(await readFile(join(target, 'keep.txt'), 'utf8')).toBe('keep');
+    expect(await guardStateOf(deps, stateDir)).toEqual({ ok: true, value: { on: true } });
+  });
+
+  it('names and replaces a hook with invalid UTF-8 bytes', async () => {
+    const hook = join(await realpath(stateDir), '.git', stateGuard.folder, PRE_COMMIT);
+    await writeFile(hook, Buffer.from([0xff]));
+    const plan = await guardPlanOf(deps, stateDir);
+    expect(plan).toMatchObject({ ok: true, value: { action: 'install' } });
+    if (!plan.ok || plan.value.action !== 'install') return;
+    expect(guardPlanWarnings(plan.value)).toEqual([expect.stringContaining(`${guardFolderLabel}/${PRE_COMMIT}`)]);
+    expect(await installGuard(deps, stateDir, stateDir, { expected: plan.value.expected, command: commands.upgrade }))
+      .toEqual({ ok: true, value: null });
     expect(await guardStateOf(deps, stateDir)).toEqual({ ok: true, value: { on: true } });
   });
 

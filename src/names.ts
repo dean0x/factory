@@ -3019,7 +3019,7 @@ export const stateGuard = {
   hooksPathKey: 'core.hooksPath',
   /** The most entries that an install removes from the guard folder; a folder with more is left alone. */
   maxEntries: 64,
-  /** The most bytes to read from each file in a guard folder plan. */
+  /** The most bytes to read as text from each file in a guard folder plan. */
   maxPlanFileBytes: 16_384,
   changed: 'the guard folder changed after the plan',
   /** The folder of the git folder that git reads hook files from when `core.hooksPath` is not set. */

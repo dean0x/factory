@@ -7,7 +7,7 @@ import { comparable } from '../core/paths.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
-import { commands, commandText, dirs, guardIds, program, stateCommands, stateGuard, type CommandName } from '../names.js';
+import { commands, commandText, dirs, guardIds, maxFileBytes, program, stateCommands, stateGuard, type CommandName } from '../names.js';
 
 /** The node program and the script: the two words that start this program again. */
 const PROGRAM_WORDS = 2;
@@ -182,6 +182,7 @@ interface GuardEntry {
   readonly name: string;
   readonly info: LinkInfo | null;
   readonly text: string | null;
+  readonly digest?: string;
 }
 
 type GuardSnapshot = readonly GuardEntry[] | null;
@@ -196,7 +197,7 @@ const guardChanged = (command: CommandName): GuardDeferral => ({
   action: 'unsupported', why: stateGuard.changed, remedy: `Run "${commandText(command)}" again.`,
 });
 
-/** Read bounded file text and the facts of each entry. Do not follow links. */
+/** Read entry facts and bounded text or a byte digest. Do not follow links. */
 const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder): Promise<CliResult<GuardSnapshot>> => {
   if (read.kind !== 'folder') return ok(null);
   const entries: GuardEntry[] = [];
@@ -212,7 +213,16 @@ const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder): Promis
     if (!opened.ok) return opened;
     const found = opened.value;
     const entry = found.state === 'absent' ? null : found.state === 'link' ? { kind: 'link' as const } : found.info;
-    entries.push({ name, info: entry, text: found.state === 'opened' ? found.text : null });
+    const text = found.state === 'opened' ? found.text : null;
+    if (text === null && entry?.kind === 'file' && entry.size <= maxFileBytes) {
+      const digest = await deps.fs.digestFile(path, 0, maxFileBytes, 'no-follow');
+      if (!digest.ok) return digest;
+      if (digest.value !== null) {
+        entries.push({ name, info: entry, text, digest: digest.value.sha256 });
+        continue;
+      }
+    }
+    entries.push({ name, info: entry, text });
   }
   return ok(entries);
 };
@@ -569,13 +579,6 @@ export const guardPlanOf = async (deps: Deps, stateDir: string): Promise<CliResu
   if (read.value.kind === 'blocked') return ok(guardChanged(commands.upgrade));
   const expected = await snapshotOf(deps, folder, read.value);
   if (!expected.ok) return expected;
-  // Equal size and time do not prove equal bytes. Never replace a file whose text we cannot compare.
-  const unchecked = expected.value?.find(({ info, text }) => info?.kind === 'file' && text === null);
-  if (unchecked !== undefined) {
-    const path = visibleLine(join(guardFolderLabel, unchecked.name));
-    return ok({ action: 'unsupported', why: `${path} is not readable UTF-8 within ${stateGuard.maxPlanFileBytes} bytes`,
-      remedy: `Move the file out of ${guardFolderLabel} and run the command again.` });
-  }
   const stops = await stoppedHooksOf(deps, stateDir, gitDir.value);
   if (!stops.ok) return stops;
   const text = guardHookText(deps.programArgv);
