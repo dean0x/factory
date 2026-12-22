@@ -1437,7 +1437,7 @@ For `coordinator`, `manager`, `work-rules` and `context`, Factory saves the rend
 
 For a supported version, if the marker hash matches the current rendered text, Factory keeps your edits and the marker. `upgrade` gives no warning for that block. `start` gives no update note, and `doctor` treats the block as current. If the hashes differ, the update note names `factory upgrade`. A newer version still stops `upgrade`, even with `--overwrite`.
 
-If the changes conflict, the base is absent, or a merge cannot pass its checks, `upgrade` keeps the edit. It warns without showing either text and names `factory upgrade --overwrite <block>`. A block under an old name, such as `protocol`, keeps that name if `upgrade` does not replace it.
+If the changes conflict or the base is absent, `upgrade` keeps the edit and writes a private merge packet. The packet has only the bodies and diff for that block. Find it under `.factory/merge/packets/`, which Git ignores. If the text exceeds its size limit, `upgrade` keeps the edit without a packet. A repeat with the same inputs leaves the packet as it is. If the inputs change, `upgrade` replaces the packet and backs up the old packet and its draft. `factory upgrade --overwrite <block>` replaces the block and closes its packet. A block under an old name keeps that name until `upgrade` replaces or merges it.
 
 `upgrade` puts back the text of an edited setup block from its setup file. It backs up the edit. `doctor` names the setup file. The `worker` and `worker-context` blocks never merge. If `upgrade` keeps an edit there, it warns that no session reads `.factory/roles/worker.md`. Put your worker text in `setup/roles/worker.md`.
 
