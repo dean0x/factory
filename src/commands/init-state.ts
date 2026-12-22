@@ -3,12 +3,31 @@ import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { commitAll, gitInit, hasIdentity, requireStateConfigSafe, requireWorkTreeTop } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { commands, commandText, dirs } from '../names.js';
+import { commands, commandText, dirs, maxFileBytes } from '../names.js';
+import { withStateLock } from '../state/state-lock.js';
 import { guardPlanOf, guardPlanWarnings, installGuard } from '../state/guard.js';
 import type { Layout } from '../state/layout.js';
 import type { StateFile } from './init.js';
 
 const FIRST_COMMIT_MESSAGE = 'chore: initialize the state';
+
+/** Do not remove a new state folder if another writer now owns the lock or changed a file. */
+export const discardNewState = async (
+  deps: Deps, layout: Layout, stateFiles: readonly StateFile[],
+): Promise<CliResult<void>> => {
+  const checked = await withStateLock(deps, layout, async () => {
+    for (const { rel, text } of stateFiles) {
+      const file = join(layout.stateDir, rel);
+      const read = await deps.fs.openChecked(file, { uid: null, access: 'content', maxBytes: maxFileBytes, decode: 'fatal' });
+      if (!read.ok) return read;
+      if (read.value.state !== 'opened' || read.value.text !== text) {
+        return failure(`${file} changed after the write. Check the file before you remove ${dirs.state}`);
+      }
+    }
+    return ok(undefined);
+  });
+  return checked.ok ? deps.fs.remove(layout.stateDir) : checked;
+};
 
 /**
  * The remedy of a key that names a program in the config of the new repository. The repository has only the settings that git copied

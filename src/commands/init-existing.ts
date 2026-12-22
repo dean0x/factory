@@ -52,6 +52,7 @@ import { STATE_LABEL } from '../state/load.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
+import { restoreFile, writeAll, type NewFile, type Written as FileWrite } from '../upgrade/apply.js';
 import { renderCoordinatorText, type CoordinatorRender } from '../upgrade/render.js';
 import { recordAcceptance, stateFilesOf, workerTextOf, type InitOptions, type PlannedAcceptance, type StateFile } from './init.js';
 import {
@@ -79,7 +80,7 @@ import {
   type CollectedSetup,
   type ReceivedRoot,
 } from './init-received.js';
-import { makeStateFolder } from './init-state.js';
+import { discardNewState, makeStateFolder } from './init-state.js';
 
 /**
  * `init` in a folder that holds both config files: a factory that `init` made or registered before, or a factory whose
@@ -163,7 +164,7 @@ const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> 
   const ready = await requireStateRepoReady(deps, layout.stateDir, [], commandText(commands.init), commands.init);
   if (!ready.ok) return ready;
   if (marker.value === null) return ok({ kind: 'marker', previous: null });
-  const previous = await deps.fs.readTextLimited(layout.nodeJson, maxFileBytes);
+  const previous = await deps.fs.readTextLimited(layout.nodeJson, maxFileBytes, 'fatal');
   return previous.ok ? ok({ kind: 'marker', previous: previous.value }) : previous;
 };
 
@@ -327,9 +328,9 @@ const localChangeOf = async (
 ): Promise<CliResult<LocalChange | null>> => {
   const { config, points, root } = checked;
   if (sameModes(points, config.core.approval, modes)) return ok(null);
-  const shared = await deps.fs.readTextLimited(root.layout.configFile, maxFileBytes);
+  const shared = await deps.fs.readTextLimited(root.layout.configFile, maxFileBytes, 'fatal');
   if (!shared.ok) return shared;
-  const local = await deps.fs.readTextLimited(root.layout.localConfigFile, maxFileBytes);
+  const local = await deps.fs.readTextLimited(root.layout.localConfigFile, maxFileBytes, 'fatal');
   if (!local.ok) return local;
   const edited = setApprovalText(local.value, modes);
   if (!edited.ok) return failure(`${files.localConfig}: ${edited.error}`);
@@ -521,31 +522,27 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
   const modeNotes = await settleLocalMode(deps, layout.home, true);
   if (!modeNotes.ok) return modeNotes;
 
+  const updates: NewFile[] = [];
   if (plan.local !== null) {
     const { text, previous } = plan.local;
-    const written = await deps.fs.writeTextAtomic(layout.localConfigFile, text, layout.home, localFileModes.private);
-    if (!written.ok) return rollback(written.error);
-    undo.push(() => deps.fs.writeTextAtomic(layout.localConfigFile, previous, layout.home, localFileModes.private));
+    updates.push({ path: layout.localConfigFile, text, expected: previous, mode: localFileModes.private });
   }
+  if (repair.kind === 'marker' && plan.marker !== null) {
+    updates.push({ path: layout.nodeJson, text: plan.marker, expected: repair.previous });
+  }
+  const written: FileWrite[] = [];
+  const saved = await writeAll(deps, layout.home, updates, written, commands.init);
+  for (const file of written) undo.push(() => restoreFile(deps, layout.home, file));
+  if (!saved.ok) return rollback(saved.error);
 
   let committed = false;
   const warnings: string[] = [...modeNotes.value];
-  if (repair.kind === 'marker' && plan.marker !== null) {
-    const written = await deps.fs.writeTextAtomic(layout.nodeJson, plan.marker, layout.stateDir);
-    if (!written.ok) return rollback(written.error);
-    const { previous } = repair;
-    undo.push(() =>
-      previous === null
-        ? deps.fs.remove(layout.nodeJson)
-        : deps.fs.writeTextAtomic(layout.nodeJson, previous, layout.stateDir),
-    );
-  }
   if (repair.kind === 'folder') {
     const staging = stagingDirOf(layout.home, deps.pid);
     undo.push(() => deps.fs.remove(staging));
     const made = await makeStateFolder(deps, layout, staging, plan.stateFiles);
     if (!made.ok) return rollback(made.error);
-    undo.push(() => deps.fs.remove(layout.stateDir));
+    undo.push(() => discardNewState(deps, layout, plan.stateFiles));
     committed = made.value.committed;
     warnings.push(...made.value.warnings);
     if (!committed) {

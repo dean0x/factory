@@ -72,7 +72,7 @@ import {
 import { rootGitignoreOf, shareDropWarning } from '../state/gitignore.js';
 import { layoutOf, stagingDirOf, stateRel, type Layout } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
-import { writeAll } from '../upgrade/apply.js';
+import { restoreFile, writeAll } from '../upgrade/apply.js';
 import { baseFilesFor } from '../upgrade/merge-store.js';
 import { nodeStateSchema, STATE_SCHEMA_VERSION } from '../state/schema.js';
 import { readSetupFile, renderableSetupText } from '../state/setup-text.js';
@@ -115,7 +115,7 @@ import {
 import { runExisting } from './init-existing.js';
 import { checkHookConsent, writeHookSettings } from './init-hook.js';
 import { acceptanceLines, CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
-import { makeStateFolder } from './init-state.js';
+import { discardNewState, makeStateFolder } from './init-state.js';
 import { oldFolderWarning, originCredentialsWarning, unsharedWarning } from './project-url.js';
 
 export interface InitOptions {
@@ -449,7 +449,7 @@ interface CheckedOptions extends CheckedValues {
 interface RootTexts {
   readonly gitignoreOriginal: string | null;
   readonly gitignoreText: string;
-  readonly shareWarning: string | null;
+  readonly dropped: readonly string[];
   /** The text init writes to `setup/coordinator.md`, or null when the file is there already. */
   readonly setupCoordinatorText: string | null;
   /** The text init writes to `setup/roles/worker.md`, or null when the file is there already. */
@@ -511,7 +511,7 @@ const rootTextsOf = async (deps: Deps, layout: Layout): Promise<CliResult<RootTe
   return ok({
     gitignoreOriginal: gitignore.value.original,
     gitignoreText: gitignore.value.text,
-    shareWarning: shareDropWarning(gitignore.value.dropped, true),
+    dropped: gitignore.value.dropped,
     setupCoordinatorText: coordinator.value.write,
     setupWorkerText: worker.value.write,
     setup: { coordinator: coordinator.value.use, worker: worker.value.use },
@@ -757,7 +757,6 @@ const planChecked = async (
         ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks.`]
         : []),
       ...leftover.value.map(tempFolderWarning),
-      ...(root.shareWarning === null ? [] : [root.shareWarning]),
       ...projects.value.warnings,
       ...own.warnings,
     ],
@@ -854,28 +853,20 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
     for (const folder of touched.listFolders) await undo(deps.fs.removeEmptyDir(folder));
     await undo(deps.fs.remove(staging));
     if (touched.rootGit) await undo(deps.fs.remove(join(plan.home, GIT_ENTRY)));
-    if (touched.config) await undo(deps.fs.remove(layout.configFile));
-    if (touched.local) await undo(deps.fs.remove(layout.localConfigFile));
-    if (touched.gitignore) {
-      await undo(
-        plan.gitignoreOriginal === null
-          ? deps.fs.remove(layout.gitignoreFile)
-          : deps.fs.writeTextAtomic(layout.gitignoreFile, plan.gitignoreOriginal, layout.home),
-      );
-    }
-    if (touched.setupWorkerFile) await undo(deps.fs.remove(layout.setupWorkerFile));
+    const restore = (path: string, text: string, previous: string | null = null) =>
+      restoreFile(deps, layout.home, { path, text, previous });
+    if (touched.config) await undo(restore(layout.configFile, plan.configText));
+    if (touched.local) await undo(restore(layout.localConfigFile, plan.localConfigText));
+    if (touched.gitignore) await undo(restore(layout.gitignoreFile, plan.gitignoreText, plan.gitignoreOriginal));
+    if (touched.setupWorkerFile && plan.setupWorkerText !== null) await undo(restore(layout.setupWorkerFile, plan.setupWorkerText));
     if (touched.setupRolesDir) await undo(deps.fs.removeEmptyDir(layout.setupRolesDir));
-    if (touched.setupFile) await undo(deps.fs.remove(layout.setupCoordinatorFile));
+    if (touched.setupFile && plan.setupCoordinatorText !== null) await undo(restore(layout.setupCoordinatorFile, plan.setupCoordinatorText));
     if (touched.setupDir) await undo(deps.fs.removeEmptyDir(layout.setupDir));
     if (touched.claude) {
-      await undo(
-        plan.claudeOriginal === null
-          ? deps.fs.remove(layout.claudeMd)
-          : deps.fs.writeTextAtomic(layout.claudeMd, plan.claudeOriginal, layout.home),
-      );
+      await undo(withStateLock(deps, layout, () => restore(layout.claudeMd, plan.claudeText, plan.claudeOriginal)));
     }
     if (touched.coordinatorDir) await undo(deps.fs.removeEmptyDir(layout.coordinatorDir));
-    if (touched.state) await undo(deps.fs.remove(layout.stateDir));
+    if (touched.state) await undo(discardNewState(deps, layout, plan.stateFiles));
     for (const folder of createdFolders(plan.home, plan.createdRoot)) await undo(deps.fs.removeEmptyDir(folder));
     return err({
       ...cause,
@@ -1161,6 +1152,10 @@ export const runInit = async (
   if (options.json !== true) await runHomeTrust(deps, home, plan.value.config.core.session.agent);
   const notes = truncated ? [`Only the first ${MAX_SCAN_ENTRIES} entries of ${deps.cwd} were read.`] : [];
   const warnings = [...plan.value.warnings, ...applied.value.warnings, ...hook.value.warnings, ...guards.value.warnings, ...notes];
+  const withShareWarning = (showLines: boolean): readonly string[] => {
+    const drop = shareDropWarning(answered.root.dropped, showLines);
+    return drop === null ? warnings : [...warnings, drop];
+  };
 
   const written = [
     files.config,
@@ -1197,9 +1192,9 @@ export const runInit = async (
       rootCommitted: applied.value.rootCommitted,
       approval: applied.value.approval,
       accepted: applied.value.accepted,
-      warnings,
+      warnings: withShareWarning(false),
     },
-    warnings,
+    warnings: withShareWarning(options.json !== true),
     failed: false,
   });
 };

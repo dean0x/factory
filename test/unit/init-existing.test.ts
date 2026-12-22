@@ -1377,6 +1377,21 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(stateGit(log).some((command) => command.includes('commit'))).toBe(false);
   });
 
+  it('keeps a later marker edit when the factory list write fails', async () => {
+    const { deps } = existing({ state: 'broken-marker' });
+    const failing = withFailingWrites(deps, (file) => {
+      if (file !== INDEX) return false;
+      expect(deps.files.get(MARKER)).not.toBe('{not json');
+      deps.seed(MARKER, 'Later edit.');
+      return true;
+    });
+    const result = await runInit(failing, options({ yes: true }));
+    expect(result.ok).toBe(false);
+    expect(messageOf(result)).toContain('node.json changed after the write');
+    expect(messageOf(result)).toContain('Check the file');
+    expect(deps.files.get(MARKER)).toBe('Later edit.');
+  });
+
   it('registers, writes the marker, makes no commit and warns when git has no identity', async () => {
     const { deps, log } = existing({ state: 'no-marker', fixture: { identity: false } });
     const result = await runInit(deps, options({ yes: true }));

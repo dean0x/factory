@@ -1744,6 +1744,25 @@ describe('init: rollback', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
+  it.each(['coordinator/CLAUDE.md', '.gitignore', 'setup/coordinator.md', '.factory/roles/worker.md'])(
+    'keeps a later owner edit in %s when the shared config write fails', async (file) => {
+      const { deps } = setup();
+      const target = `${HOME}/${file}`;
+      if (file === 'coordinator/CLAUDE.md' || file === '.gitignore') deps.seed(target, 'Before init.\n');
+      const failing = withFailingWrites(deps, (name) => {
+        if (!name.endsWith('/factory.yaml')) return false;
+        expect(deps.files.has(target)).toBe(true);
+        deps.seed(target, 'Later edit.\n');
+        return true;
+      });
+      const result = await runInit(failing, options());
+      expect(result.ok).toBe(false);
+      expect(messageOf(result)).toContain(`${file} changed after the write`);
+      expect(messageOf(result)).toContain('Check the file');
+      expect(deps.files.get(target)).toBe('Later edit.\n');
+    },
+  );
+
   it('removes the new home folder when the first write fails', async () => {
     const { deps } = setup();
     const before = snapshot(deps);
@@ -3233,6 +3252,17 @@ describe('init: the root .gitignore and the setup text', () => {
     deps.seed(GITIGNORE, '!/notes.md\n# mine\n');
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.files.get(GITIGNORE)).toBe(`${SHARE_LIST_PART}\n!/notes.md\n# mine\n`);
+  });
+
+  it('reports only the dropped count in JSON', async () => {
+    const { deps } = setup();
+    const rule = '/private-rule';
+    deps.seed(GITIGNORE, `${SHARE_LIST_BEGIN}\n${rule}\n${SHARE_LIST_END}\n`);
+    const result = await runInit(deps, options({ json: true }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.json['warnings']).toContainEqual(expect.stringContaining('drop 1 line. Put your lines after the end marker.'));
+    expect(JSON.stringify(result.value.json)).not.toContain(rule);
   });
 
   it('puts a changed share list right in its place, and keeps the lines around it', async () => {
