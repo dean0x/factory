@@ -1,7 +1,7 @@
 import { dirname, join, relative } from 'node:path';
 import { fileOfTarget, renamedFromOf } from '../blocks/status.js';
 import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, initRootRepo, stateHeadOf, type RepoPaths } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
@@ -15,7 +15,6 @@ import {
   commandText,
   dirs,
   files,
-  localFileModes,
   maxFileBytes,
   privateFile,
   program,
@@ -25,6 +24,7 @@ import {
   type CommandText,
 } from '../names.js';
 import { sharedRootPaths } from '../state/files.js';
+import { keepText, STAMP_PATTERN, timestampOf } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import type { BlockPlan, FilePlan, LocalPlan, MovePlan } from './plan.js';
 import type { UpgradeFile, UpgradeSpec } from './spec.js';
@@ -164,17 +164,9 @@ export const nextStateRaw = (migrated: unknown, changes: readonly BlockPlan[]): 
   return ok({ ...migrated, [stateKeys.blocks]: { ...Object.fromEntries(kept), ...versions } });
 };
 
-const timestampOf = (deps: Deps): string => deps.now().toISOString().replace(/[:.]/g, '-');
-
-const STAMP_PATTERN = '\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z';
-
 /** The name of a backup folder: a timestamp. Any other name in the backups folder is not ours. */
 const BACKUP_NAME = new RegExp(`^${STAMP_PATTERN}$`);
 export const BACKUPS_KEPT = 5;
-
-/** The name of the backup file of a block: the timestamp, the word block and the name of the block. */
-const BLOCK_BACKUP_NAME = new RegExp(`^${STAMP_PATTERN}-block-[a-z][a-z0-9-]{0,31}\\.md$`);
-export const BLOCK_BACKUPS_KEPT = 10;
 
 const copyIntoBackup = async (deps: Deps, layout: Layout, target: string, skipBases: readonly string[]): Promise<CliResult<void>> => {
   const copies: readonly (readonly [string, string, readonly string[]])[] = [
@@ -247,8 +239,7 @@ export interface BlockBackup {
 
 /**
  * Keep the old text of each edited block that the upgrade replaces, one new file for each block in the backups folder,
- * before anything is written. The create-only write never replaces a file and never follows a link, so a file or a link at
- * the path is a stop (exit 4). The text is the body, as it was in the block.
+ * before anything is written (`keepText`). The text is the body, as it was in the block.
  */
 export const backupBlocks = async (
   deps: Deps,
@@ -256,44 +247,15 @@ export const backupBlocks = async (
   plans: readonly BlockPlan[],
   command: CommandText = commands.upgrade,
 ): Promise<CliResult<readonly BlockBackup[]>> => {
-  const { backupsDir } = layoutOf(home);
-  const stamp = timestampOf(deps);
   const saved: BlockBackup[] = [];
   for (const plan of plans) {
     if ((plan.action !== 'replace' && plan.action !== blockMergeActions.merge) || plan.status.kind !== 'edited') continue;
     const block = renamedFromOf(plan.status) ?? plan.template.name;
-    const path = join(backupsDir, `${stamp}-block-${block}.md`);
-    const folder = await deps.fs.mkdir(backupsDir);
-    if (!folder.ok) return folder;
-    const created = await deps.fs.writeTextExclusive(path, `${plan.status.block.body}\n`, localFileModes.private);
-    if (!created.ok) return created;
-    if (!created.value) {
-      return safetyRefusal(
-        `${relative(home, path)} exists already, or is a link, so ${program} does not write the backup there`,
-        `Move it away, then run "${commandText(command)}" again.`,
-      );
-    }
-    saved.push({ block, path: relative(home, path) });
+    const path = await keepText(deps, home, `block-${block}.md`, `${plan.status.block.body}\n`, command);
+    if (!path.ok) return path;
+    saved.push({ block, path: relative(home, path.value) });
   }
   return ok(saved);
-};
-
-/**
- * Remove the oldest backup files of blocks, so that at most `BLOCK_BACKUPS_KEPT` stay. A file with another name stays.
- * Returns the messages of the failures.
- */
-export const pruneBlockBackups = async (deps: Deps, home: string): Promise<readonly string[]> => {
-  const { backupsDir } = layoutOf(home);
-  const names = await deps.fs.list(backupsDir);
-  if (!names.ok) return [names.error.message];
-  // The timestamp comes first in the name, so the sorted names run from the oldest to the newest.
-  const ours = names.value.filter((name) => BLOCK_BACKUP_NAME.test(name)).sort();
-  const problems: string[] = [];
-  for (const name of ours.slice(0, Math.max(0, ours.length - BLOCK_BACKUPS_KEPT))) {
-    const removed = await deps.fs.remove(join(backupsDir, name));
-    if (!removed.ok) problems.push(removed.error.message);
-  }
-  return problems;
 };
 
 /** A move that was done. The paths are absolute. */

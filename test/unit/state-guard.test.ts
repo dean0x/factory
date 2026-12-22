@@ -376,17 +376,53 @@ describe('the plan to write the guard', () => {
     const { deps } = await installed();
     const copy = `${GUARD}${stateGuard.copyWord}${deps.pid}`;
     deps.seed(`${copy}/notes`, 'Previous copy.');
-    deps.seed(HOOK, 'Current hook.');
+    const current = guardHookText(['/moved/node', '/moved/cli.js']);
+    if (!current.ok) throw new Error(current.error.message);
+    deps.seed(HOOK, current.value);
     const plan = await guardPlanOf(deps, STATE);
     expect(plan).toMatchObject({ ok: true, value: { action: 'install' } });
     if (!plan.ok || plan.value.action !== 'install') return;
     const change = await installGuardWithUndo(deps, STATE, plan.value.expected);
-    expect(change).toMatchObject({ ok: true, value: { undo: expect.any(Function) } });
+    expect(change).toMatchObject({ ok: true, value: { undo: expect.any(Function), saved: null } });
     if (!change.ok || !('undo' in change.value)) return;
     expect(deps.files.has(`${copy}/notes`)).toBe(false);
     expect(deps.files.get(HOOK)).toBe(HOOK_TEXT);
     expect((await change.value.undo()).ok).toBe(true);
-    expect(deps.files.get(HOOK)).toBe('Current hook.');
+    expect(deps.files.get(HOOK)).toBe(current.value);
+  });
+
+  it.each([
+    ['an edited line', HOOK_TEXT.replace('exit 1', 'exit 0')],
+    ['another command at the program path', HOOK_TEXT.replaceAll(FAKE_PROGRAM_ARGV[0] ?? '', '$(mine)')],
+    ['text after the last line', `${HOOK_TEXT}# mine\n`],
+  ])('keeps a hook with %s in the backups folder, also after keep, and undo puts it back', async (_name, hook) => {
+    const { deps } = await installed();
+    deps.seed(HOOK, hook);
+    const change = await installGuardWithUndo(deps, STATE);
+    if (!change.ok) throw new Error(change.error.message);
+    const { saved, keep, undo } = change.value;
+    expect(saved).toMatch(/^\.factory\/backups\/[0-9TZ-]+-delete-guard$/);
+    const copy = `${HOME}/${saved}/${stateGuard.hookFiles[0]}`;
+    expect((await keep()).ok).toBe(true);
+    expect(deps.files.get(copy)).toBe(hook);
+    expect((await undo()).ok).toBe(true);
+    expect(deps.files.get(HOOK)).toBe(hook);
+    expect(deps.files.has(copy)).toBe(false);
+  });
+
+  it('names the backup when the guard folder comes back before the install', async () => {
+    const { deps } = await installed();
+    deps.seed(HOOK, 'my hook');
+    const plan = await guardPlanOf(deps, STATE);
+    if (!plan.ok || plan.value.action !== 'install') throw new Error('the plan is not an install');
+    const rename: Deps['fs']['rename'] = async (from, to) => {
+      const moved = await deps.fs.rename(from, to);
+      if (from === GUARD) deps.seed(`${GUARD}/late`, 'late');
+      return moved;
+    };
+    const change = await installGuardWithUndo({ ...deps, fs: { ...deps.fs, rename } }, STATE, plan.value.expected, commands.upgrade);
+    expect(change).toMatchObject({ ok: true, value: { action: 'unsupported',
+      remedy: expect.stringMatching(/^The previous folder stays in \.factory\/backups\/[0-9TZ-]+-delete-guard\. /) } });
   });
 
   it('is install for a state repo that has no guard', async () => {

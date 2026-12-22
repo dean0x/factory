@@ -27,6 +27,8 @@ If something stops halfway
 - If `upgrade` cannot merge an edited block, it keeps your text and writes a merge packet in `.factory/merge/packets/`. The packet holds your text, the new text and the diff. Git ignores this folder. (#127)
 - Add `factory packet apply <block>`. It shows the full change, marks each line that is in neither text, and writes the draft only after a yes. `--dry-run` writes nothing. (#127)
 - `factory doctor` has the new check `packets`. (#127)
+- Before `init` or `upgrade` replaces a delete guard folder that holds your own hook text or files, it moves the folder to `.factory/backups/` and names the copy. (#128)
+- Before `upgrade` replaces your status line or a wrong idle value in a Claude settings file, it saves the old file in `.factory/backups/` with mode 600. The message names the replaced value and the copy. (#128)
 - `init` and `upgrade` name the lines that they drop from the share list in the root `.gitignore`. They also name the hook files that the delete guard replaces. `upgrade` also says when a config file loses its comments and key order. (#126)
 
 ### Changed
@@ -36,7 +38,7 @@ If something stops halfway
 - `start` adds the missing `merge/` rule to `.factory/.gitignore` before it writes a coordinator block, and commits only that file. If it cannot add or commit the rule, `start` stops, and the message tells you what to correct. (#126)
 - `start` and `upgrade` stop when a coordinator file or a config file is not valid UTF-8 or is too large. `init` stops when it must read such a file. The message names the file. (#126)
 - `upgrade` stops when a line in `.factory/.gitignore` includes the `merge` folder by name. It also stops when a merge folder is a link or when other users can write to it. The message tells you what to correct. (#126, #127)
-- `upgrade --json` keeps `factory.upgrade/v1`. `blocks[].action` has the new values `owner-text`, `merge`, `skip-merge` and `conflict`. The new keys are `packets`, `droppedShareLines` and `stateGuardAffectedPaths`. A tool with a fixed list of actions must accept the new values. (#126, #127)
+- `upgrade --json` keeps `factory.upgrade/v1`. `blocks[].action` has the new values `owner-text`, `merge`, `skip-merge` and `conflict`. The new keys are `packets`, `droppedShareLines`, `stateGuardAffectedPaths`, `stateGuardBackup` and `hookSettingsBackups`. A tool with a fixed list of actions must accept the new values. (#126, #127, #128)
 - `doctor --json` has one more check, `packets`. Some message texts of `init`, `upgrade` and `doctor` changed. (#126, #127)
 
 ### Known limits
@@ -46,7 +48,6 @@ If something stops halfway
 - If a text is too large or holds the owner prefix, `upgrade` keeps your edit, writes no packet and gives the reason.
 - `packet apply` stops when the draft has a new line with an `@` import, or when the review is too long to show. The message tells you what to do.
 - A merged block has LF line ends, also in a file with CRLF line ends. The text outside the block does not change.
-- If `upgrade` changes only the delete guard, it makes no backup. Before you run it, copy your own hook files from `.factory/.git/factory-guard/` to another folder.
 - `packet apply` is a review step. A session that can edit `coordinator/CLAUDE.md` can still change the block with no review.
 - With the `git-safety` guard off, `packet apply` does not check for other changes in the state repo. The output says so.
 - Factory keeps 200 records of `packet apply`. When the file is full, the command stops before the question and tells you what to do.

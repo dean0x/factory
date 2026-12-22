@@ -331,9 +331,16 @@ describe('upgrade --tree', () => {
     expect(stderr).toBe('');
     expect(stdout).toContain('The delete guard replaces or stops 1 path.');
     expect(stdout).not.toContain('owner-only-hook');
-    if (!dryRun) deps.seed(`${guard}/owner-only-hook`, 'owner hook');
+    const saved = '.factory/backups/2030-01-02T03-04-05-678Z-delete-guard';
+    expect(stdout.includes(`Kept the old text of the delete guard in ${saved}.`)).toBe(!dryRun);
+    if (!dryRun) {
+      deps.seed(`${guard}/owner-only-hook`, 'owner hook');
+      expect((await deps.fs.remove(`${LEAF}/${saved}`)).ok).toBe(true);
+    }
     const json = await documentOf(deps, ...args);
-    expect(json.doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({ result: { stateGuardAffectedPaths: 1 } });
+    expect(json.doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({
+      result: { stateGuardAffectedPaths: 1, ...(dryRun ? {} : { stateGuardBackup: saved }) },
+    });
     expect(json.stdout).not.toContain('owner-only-hook');
   });
 

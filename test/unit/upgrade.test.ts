@@ -1,6 +1,6 @@
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { inspectBlocks, recordedBlockNames, type BlockStatus } from '../../src/blocks/status.js';
@@ -970,6 +970,8 @@ describe('upgrade: the delete guard of the state repo', () => {
   const HOOKS = stateGuard.hookFiles.map((name) => `${GUARD}/${name}`);
   const SETTING = `config -- core.hooksPath ${GUARD}`;
   const COMMIT = '-c commit.gpgsign=false commit -q -m chore: upgrade the state';
+  const GUARD_BACKUP = `${HOME}/.factory/backups/2030-01-02T03-04-05-678Z-delete-guard`;
+  const KEPT_LINE = `Kept the old text of the delete guard in ${relative(HOME, GUARD_BACKUP)}.`;
   const GUARD_LINE = '.factory/.git/factory-guard: write the delete guard hook and point core.hooksPath at it';
   const newer = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
 
@@ -1030,6 +1032,74 @@ describe('upgrade: the delete guard of the state repo', () => {
     expect(gitSince().some((command) => command.startsWith('add') || command.includes('commit'))).toBe(false);
     expect(backupsOf(deps)).toEqual([]);
     expect(lineTexts(output)).toContain('Wrote the delete guard in .factory/.git/factory-guard.');
+  });
+
+  it('keeps each edited hook and each extra entry before it writes only the guard', async () => {
+    const { deps } = await makeNode();
+    const edited = `${hookText()}echo mine\n`;
+    deps.seed(HOOK, edited);
+    deps.seed(`${GUARD}/post-commit`, 'my hook');
+    const output = success(await upgrade(deps));
+    expect(output.json).toMatchObject({ stateGuard: 'install', backup: null, committed: false, stateGuardBackup: relative(HOME, GUARD_BACKUP) });
+    expect(lineTexts(output)).toContain(KEPT_LINE);
+    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe(edited);
+    expect(text(deps, `${GUARD_BACKUP}/post-commit`)).toBe('my hook');
+    expect(text(deps, HOOK)).toBe(hookText());
+    expect([...deps.files.keys()].some((path) => path.includes(stateGuard.copyWord))).toBe(false);
+  });
+
+  it('keeps the edited hook also when the state changes in the same run', async () => {
+    const { deps } = await makeNode();
+    deps.seed(HOOK, 'my hook');
+    const output = success(await upgrade(deps, newer));
+    expect(output.json).toMatchObject({ committed: true, stateGuardBackup: relative(HOME, GUARD_BACKUP) });
+    expect(lineTexts(output)).toContain(KEPT_LINE);
+    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('my hook');
+  });
+
+  it.each([
+    ['a plain path', ['/old/bin/node', '/old/lib/cli.js']],
+    ['a path with a space and a quote', ['/old bin/node', "/old/it's/cli.js"]],
+  ])('makes no backup of the hooks of the package for another program: %s', async (_name, argv) => {
+    const { deps } = await makeNode();
+    const old = guardHookText(argv);
+    if (!old.ok) throw new Error(old.error.message);
+    for (const hook of HOOKS) deps.seed(hook, old.value);
+    const output = success(await upgrade(deps));
+    expect(output.json).toMatchObject({ stateGuard: 'install' });
+    expect(output.json).not.toHaveProperty('stateGuardBackup');
+    expect(backupsOf(deps)).toEqual([]);
+    expect(text(deps, HOOK)).toBe(hookText());
+  });
+
+  it('stops with exit 4 and changes nothing when an entry stands at the backup path', async () => {
+    const { deps } = await makeNode();
+    deps.seed(HOOK, 'my hook');
+    deps.seed(`${GUARD_BACKUP}/mine`, 'mine');
+    const before = snapshot(deps);
+    const error = refusal(await upgrade(deps));
+    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(error.message).toContain(relative(HOME, GUARD_BACKUP));
+    expect(snapshot(deps)).toEqual(before);
+  });
+
+  it('keeps the 10 newest guard backups and the one of this run, and leaves each entry that is not ours', async () => {
+    const { deps } = await makeNode();
+    deps.seed(HOOK, 'my hook');
+    const folder = `${HOME}/.factory/backups`;
+    // Each of these backups is newer than the one of this run, because the clock of the machine went back.
+    const names = Array.from({ length: 11 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-delete-guard`);
+    for (const name of names) deps.seed(`${folder}/${name}/pre-commit`, 'old');
+    const file = `${folder}/2028-01-01T00-00-00-000Z-delete-guard`;
+    const foreign = [file, `${folder}/my-delete-guard/pre-commit`, `${file}.keep/pre-commit`];
+    for (const path of foreign) deps.seed(path, 'mine');
+    success(await upgrade(deps));
+    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('my hook');
+    for (const path of foreign) expect(text(deps, path)).toBe('mine');
+    const left = names.filter((name) => deps.files.has(`${folder}/${name}/pre-commit`));
+    expect(left).toContain(names.at(-1));
+    expect(left).not.toContain(names[0]);
+    expect(left).toHaveLength(9);
   });
 
   it('finds nothing to upgrade the second time', async () => {
@@ -1164,7 +1234,7 @@ describe('upgrade: the delete guard of the state repo', () => {
   it('names both folders when an undo cannot move the old guard back', async () => {
     const { deps } = await makeNode();
     deps.seed(HOOK, 'old hook');
-    const copy = `${GUARD}${stateGuard.copyWord}${deps.pid}`;
+    const copy = GUARD_BACKUP;
     const broken = withFailingWrites(deps, (path) => path === HOOKS[1]);
     const rename: FakeDeps['fs']['rename'] = async (from, to) =>
       from === copy ? failure('cannot move the old guard back') : deps.fs.rename(from, to);
@@ -1182,10 +1252,12 @@ describe('upgrade: the delete guard of the state repo', () => {
     const error = refusal(await upgrade(failing, newer));
     expect(error.message).toContain('The files are as they were.');
     expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
+    expect(error.message).toContain(KEPT_LINE);
     expect(error.message).toContain('The delete guard replaces or stops 1 path.');
     expect(error.message).not.toContain('post-commit');
     expect(JSON.stringify(error)).not.toContain('post-commit');
     expect(deps.files.has(extra)).toBe(false);
+    expect(text(deps, `${GUARD_BACKUP}/post-commit`)).toBe('old hook');
     for (const hook of HOOKS) expect(text(deps, hook)).toBe(hookText());
   });
 
@@ -6227,6 +6299,67 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(error.message).toContain('hooks.Stop');
     expect(error.hint).toContain('Fix the file, or move it away');
     expect(snapshot(deps)).toEqual(before);
+  });
+
+  const settingsBackup = (name: string): string => `${BACKUPS_DIR}/2030-01-02T03-04-05-678Z-claude-settings-${name}.json`;
+  const BACKUPS_DIR = `${HOME}/.factory/backups`;
+  const OWNER_LINE = { type: 'command', command: `my-status ${'x'.repeat(200)}` };
+
+  it('keeps the old settings file with mode 600 before it replaces an owner status line or idle value', async () => {
+    const { deps } = await olderFactory();
+    const status = settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE });
+    const idle = settingsText({ ...FOUR_EVENTS, idleCompaction: 'my value' });
+    deps.seed(COORDINATOR_SETTINGS, status);
+    deps.seed(copySettings('alpha'), idle);
+    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    expect(text(deps, settingsBackup('coordinator'))).toBe(status);
+    expect(text(deps, settingsBackup('worker-alpha'))).toBe(idle);
+    for (const name of ['coordinator', 'worker-alpha']) expect(deps.modes.get(settingsBackup(name))).toBe(0o600);
+    const paths = [settingsBackup('coordinator'), settingsBackup('worker-alpha')].map((path) => relative(HOME, path));
+    expect(lineTexts(output)).toContain(`Replaced your value of statusLine in ${COORDINATOR_SETTINGS}. Kept the old file in ${paths[0]}.`);
+    expect(lineTexts(output)).toContain(`Replaced your value of idleCompaction in ${copySettings('alpha')}. Kept the old file in ${paths[1]}.`);
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES, hookSettingsBackups: paths });
+    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
+  });
+
+  it('keeps no settings file when it only adds entries or sets another boolean, or when the answer is no', async () => {
+    const { deps } = await olderFactory();
+    deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, idleCompaction: !ownSettingsEntries.idleCompaction }));
+    const output = success(await upgrade(deps, currentSpec, { yes: true }));
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+    expect(output.json).not.toHaveProperty('hookSettingsBackups');
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    success(await upgrade(onTerminal(deps, ['n']).deps, currentSpec, { yes: false }));
+    expect([...deps.files.keys()].filter((path) => path.includes('claude-settings'))).toEqual([]);
+  });
+
+  it('stops with exit 4 and leaves the settings file when an entry stands at the backup path', async () => {
+    const { deps } = await olderFactory();
+    const old = settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE });
+    deps.seed(COORDINATOR_SETTINGS, old);
+    deps.seed(settingsBackup('coordinator'), 'mine');
+    const error = refusal(await upgrade(deps, currentSpec, { yes: true }));
+    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(error.message).toContain(relative(HOME, settingsBackup('coordinator')));
+    expect(text(deps, COORDINATOR_SETTINGS)).toBe(old);
+    expect(text(deps, settingsBackup('coordinator'))).toBe('mine');
+  });
+
+  it('names the kept settings file when a later settings write fails', async () => {
+    const { deps } = await olderFactory();
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    const error = refusal(await upgrade(renameFailing(deps, copySettings('alpha')), currentSpec, { yes: true }));
+    expect(error.message).toContain(`Kept the old file in ${relative(HOME, settingsBackup('coordinator'))}.`);
+  });
+
+  it('keeps the 10 newest settings backups and each one of this run', async () => {
+    const { deps } = await olderFactory();
+    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    const names = Array.from({ length: 10 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-a.json`);
+    for (const name of names) deps.seed(`${BACKUPS_DIR}/${name}`, 'old');
+    success(await upgrade(deps, currentSpec, { yes: true }));
+    expect(deps.files.has(settingsBackup('coordinator'))).toBe(true);
+    expect(names.filter((name) => !deps.files.has(`${BACKUPS_DIR}/${name}`))).toEqual([names[0]]);
   });
 
   const renameFailing = (deps: FakeDeps, target: string): FakeDeps => ({

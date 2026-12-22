@@ -178,10 +178,12 @@ export interface HookSettingsRequest {
   readonly deny?: { readonly rules: readonly string[]; readonly add: boolean };
   /** The value of `session.idle_compaction`. The file gets this value in the key `idleCompaction`. */
   readonly idleCompaction: boolean;
+  /** Keeps the old text of the file before a write that replaces an owner value, and gives its path. A failure stops the write. */
+  readonly keepOld?: (text: string) => Promise<CliResult<string>>;
 }
 
-/** The part of a request that the consent depends on: a call that never writes has no dry run. */
-export type HookConsentRequest = Omit<HookSettingsRequest, 'dryRun'>;
+/** The part of a request that the consent depends on: a call that never writes has no dry run and keeps no text. */
+export type HookConsentRequest = Omit<HookSettingsRequest, 'dryRun' | 'keepOld'>;
 
 /**
  * What the call did: it found the entries in place, wrote them, or the person answered no. A dry run that finds a change to
@@ -190,7 +192,8 @@ export type HookConsentRequest = Omit<HookSettingsRequest, 'dryRun'>;
  */
 export type HookSettingsOutcome =
   | { readonly kind: 'in-place'; readonly file: string }
-  | { readonly kind: 'written'; readonly file: string }
+  /** `kept` is the path of the old text and the keys whose owner value the write replaced. It is absent when `keepOld` did not run. */
+  | { readonly kind: 'written'; readonly file: string; readonly kept?: { readonly path: string; readonly replaced: readonly string[] } }
   | { readonly kind: 'declined'; readonly file: string; readonly onlyIdleCompaction: boolean }
   | { readonly kind: 'no-consent'; readonly file: string; readonly onlyIdleCompaction: true }
   | { readonly kind: 'would-write'; readonly file: string; readonly change: string; readonly onlyIdleCompaction: boolean };
@@ -379,6 +382,8 @@ interface Change {
   readonly settings: Settings;
   /** One line for each entry that the write adds or replaces. Empty when the entries are in place. */
   readonly lines: readonly string[];
+  /** The keys with an owner value that the write replaces: a status line, or an idle compaction value that is not a boolean. */
+  readonly replaced: readonly string[];
   /** True when the only line is the one of the idle compaction value: the hooks and the status line are in place. */
   readonly onlyIdleCompaction: boolean;
 }
@@ -448,7 +453,7 @@ export const missingDenyRules = (settings: unknown, rules: readonly string[]): r
 };
 
 /** Add only absent rules. Refuse unknown shapes so no permission value gets replaced. */
-const addDenyRules = (existing: Settings, rules: readonly string[], file: string, command: CommandText): CliResult<Omit<Change, 'onlyIdleCompaction'>> => {
+const addDenyRules = (existing: Settings, rules: readonly string[], file: string, command: CommandText): CliResult<Pick<Change, 'settings' | 'lines'>> => {
   const missing = missingDenyRules(existing, rules);
   if (missing.length === 0) return ok({ settings: existing, lines: [] });
   const current = existing[claudeSettingKeys.permissions];
@@ -495,8 +500,10 @@ const idleCompactionLines = (current: unknown, wanted: boolean): readonly string
 const addOwnEntries = (existing: Settings, file: string, request: HookConsentRequest): CliResult<Change> => {
   const hooks = addHooks(existing[claudeSettingKeys.hooks], file, request.command);
   if (!hooks.ok) return hooks;
-  const statusLine = statusLineLines(existing[claudeSettingKeys.statusLine]);
-  const idle = idleCompactionLines(existing[claudeSettingKeys.idleCompaction], request.idleCompaction);
+  const oldStatusLine = existing[claudeSettingKeys.statusLine];
+  const oldIdle = existing[claudeSettingKeys.idleCompaction];
+  const statusLine = statusLineLines(oldStatusLine);
+  const idle = idleCompactionLines(oldIdle, request.idleCompaction);
   const lines = [...hooks.value.lines, ...statusLine, ...idle];
   const settings = {
     ...existing,
@@ -509,6 +516,10 @@ const addOwnEntries = (existing: Settings, file: string, request: HookConsentReq
   return deny.ok ? ok({
     settings: deny.value.settings,
     lines: [...lines, ...deny.value.lines],
+    replaced: [
+      ...(statusLine.length === 0 || oldStatusLine === undefined ? [] : [claudeSettingKeys.statusLine]),
+      ...(oldIdle === undefined || typeof oldIdle === 'boolean' ? [] : [claudeSettingKeys.idleCompaction]),
+    ],
     onlyIdleCompaction: hooks.value.lines.length === 0 && statusLine.length === 0 && deny.value.lines.length === 0 && idle.length > 0,
   }) : deny;
 };
@@ -758,12 +769,16 @@ export const ensureHookSettings = async (
   if (!current.ok) return current;
   const info = current.value.text === null ? ok(null) : await deps.fs.statInfo(target.file);
   if (!info.ok) return info;
+  const { settings, replaced } = current.value.change;
+  const keeps = request.keepOld !== undefined && current.value.text !== null && replaced.length > 0;
+  const path = keeps ? await request.keepOld(current.value.text) : ok(null);
+  if (!path.ok) return path;
   const written = await writeInFolder(
     deps,
     { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode: info.value?.mode ?? localFileModes.private },
-    `${JSON.stringify(current.value.change.settings, null, 2)}\n`,
+    `${JSON.stringify(settings, null, 2)}\n`,
   );
-  return written.ok ? ok({ kind: 'written', file: target.file }) : written;
+  return written.ok ? ok({ kind: 'written', file: target.file, ...(path.value === null ? {} : { kept: { path: path.value, replaced } }) }) : written;
 };
 
 /**

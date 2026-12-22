@@ -2127,6 +2127,9 @@ export const workCopyGit = { linkPrefix: 'gitdir:', adminFolder: 'worktrees', ba
 /** The session folders that get the hook settings: the folder of the coordinator, and the work copy of a worker. */
 export const hookSessions = { coordinator: roles.coordinator, workCopy: 'work-copy' } as const;
 
+/** The names after the timestamp of the old text that a run keeps in the backups folder, and the most entries of each kind that stay. */
+export const keptTexts = { guard: 'delete-guard', settings: 'claude-settings', maxEntries: 10 } as const;
+
 /** The kind of a session folder that gets the hook settings. */
 export type HookSession = (typeof hookSessions)[keyof typeof hookSessions];
 
