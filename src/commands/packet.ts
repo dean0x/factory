@@ -140,10 +140,13 @@ const nodeStateChange = async (deps: Deps, { layout, spec }: ApplyRequest, plan:
   return text.ok ? ok({ path: layout.nodeJson, text: text.value, expected: state.value.text }) : failure(text.error.message);
 };
 
-interface Applied {
+interface ApplyFacts {
   readonly backup: string;
-  readonly notes: readonly string[];
   readonly checks: ApplyChecks;
+}
+
+interface Applied extends ApplyFacts {
+  readonly notes: readonly string[];
 }
 
 /** Name the checks of one apply from the guard state and the results of the checks under the lock. */
@@ -271,7 +274,7 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   const review = packetReviewOf(draft.value, owner, plan.template.body, body, command);
   if (!review.ok) return review;
   const { packet } = stored.value;
-  const output = (action: 'preview' | 'declined' | 'applied', lines: CommandOutput['lines'], done?: Pick<Applied, 'backup' | 'checks'>): CliResult<CommandOutput> => ok({
+  const output = (action: 'preview' | 'declined' | 'applied', lines: CommandOutput['lines'], done?: ApplyFacts): CliResult<CommandOutput> => ok({
     lines, warnings: [], failed: false,
     json: { schema: schemaIds.packetApply, action, id: packet.id, block, baseHash: packet.binding.baseHash,
       ownerHash: packet.binding.ownerHash, newHash: packet.binding.newHash, draftHash: sha256Hex(draft.value.text),

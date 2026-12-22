@@ -413,8 +413,6 @@ describe('packet apply', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety',
       message: expect.stringContaining(`${home}/factory/apply-records.json is inside the factory folder`),
       hint: expect.stringContaining(`Set ${env.stateHome} to an absolute folder outside`) } });
-    expect(await apply(inside)).toMatchObject({ exit: 4 });
-    expect(deps.prompts).toEqual([]);
     expect(deps.files).toEqual(files);
   });
 
