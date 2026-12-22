@@ -177,18 +177,20 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
   const backup = entry.path;
   const written: Written[] = [];
   const moved: Moved[] = [];
+  let recordNote: string | null = null;
+  const allNotes = (): readonly string[] => [...new Set([...notes, ...(recordNote === null ? [] : [recordNote])])];
   const abort = async (error: CliError, attempt: CommitAttempt | null = null): Promise<CliResult<never>> => {
     const problems: string[] = [];
     if (attempt !== null) {
       const removed = await removeApplyRecord(deps, record);
       if (!removed.ok) problems.push(`Cannot remove this apply record: ${removed.error.message}`);
-      else if (removed.value.warning !== null) notes.push(removed.value.warning);
+      else recordNote = removed.value.warning;
     }
     const restored = await restoreWithOutcome(deps, home, written, moved, command);
     problems.push(...restored.problems);
     const unstaged = attempt === null ? ok(undefined) : await unstagePaths(deps, stateDir, attempt.paths);
     if (!unstaged.ok) problems.push(unstaged.error.message);
-    return err(withRetry(withErrorFacts(error, [...notes, `The backup is in ${backup}.`], problems), command));
+    return err(withRetry(withErrorFacts(error, [...allNotes(), `The backup is in ${backup}.`], problems), command));
   };
 
   const ready = await preparePacketStore(deps, layout, true, command);
@@ -208,7 +210,7 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
   }
   const recorded = await saveApplyRecord(deps, record);
   if (!recorded.ok) return abort(recorded.error);
-  if (recorded.value.warning !== null) notes.push(recorded.value.warning);
+  recordNote = recorded.value.warning;
 
   if (attempt !== null) {
     const committed = await commitOnlyStatePath(deps, stateDir, files.nodeState, 'chore: apply the packet');
@@ -216,14 +218,14 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
       const outcome = await commitOutcomeOf(deps, stateDir, attempt);
       if (outcome.kind === 'none') return abort(withErrorFacts(failure(`cannot commit the ${roles.node} state`).error, [], [committed.error.message]), attempt);
       if (outcome.kind === 'unknown') return failure(
-        `Git cannot confirm the apply commit. The files stay. The backup is in ${backup}. ${notes.join(' ')}`.trim(),
+        `Git cannot confirm the apply commit. The files stay. The backup is in ${backup}. ${allNotes().join(' ')}`.trim(),
         `Run "git log -1 --stat" in ${dirs.state} to check the commit. If it is not there, check the backup before you run "${commandText(command)}" again.`);
       notes.push(`Git reported an error, but HEAD changed. Run "git log -1 --stat" in ${dirs.state} to check the commit.`);
     }
   }
   const cleared = await clearClosedPackets(deps, layout, closed.value, command);
   if (!cleared.ok) notes.push(packetCloseWarning(backup), cleared.error.message);
-  return ok({ backup, notes: [...new Set(notes)] });
+  return ok({ backup, notes: allNotes() });
 };
 
 export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {

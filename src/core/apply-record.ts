@@ -100,7 +100,7 @@ interface ApplyRecordChange {
 }
 
 const changeRecord = async (
-  deps: Deps, { path, record }: PreparedApplyRecord, change: (current: string | null) => Result<string, string>,
+  deps: Deps, { path, record }: PreparedApplyRecord, what: string, change: (current: string | null) => Result<string, string>,
 ): Promise<CliResult<ApplyRecordChange>> => {
   const checked = await storePathOf(deps, record.root);
   if (!checked.ok) return checked;
@@ -108,17 +108,17 @@ const changeRecord = async (
   const result = await changePrivateFile(deps, path, applyRecords.maxBytes, async (current) => change(current), { recheckLock: true });
   if (result.ok) return ok({ warning: null });
   return result.error.writeState === 'saved-lock-left'
-    ? ok({ warning: `The apply record: ${result.error.message}` })
+    ? ok({ warning: `${what}: ${result.error.message}` })
     : storeFault(path, result.error.message);
 };
 
 export const saveApplyRecord = (deps: Deps, prepared: PreparedApplyRecord): Promise<CliResult<ApplyRecordChange>> => {
   const record = { ...prepared.record, at: deps.now().toISOString() };
-  return changeRecord(deps, prepared, (current) => textWithRecord(current, record));
+  return changeRecord(deps, prepared, 'The apply record', (current) => textWithRecord(current, record));
 };
 
 export const removeApplyRecord = (deps: Deps, prepared: PreparedApplyRecord): Promise<CliResult<ApplyRecordChange>> =>
-  changeRecord(deps, prepared, (current) => {
+  changeRecord(deps, prepared, 'The removal of the apply record', (current) => {
     const records = recordsOf(current);
     if (!records.ok) return records;
     const remaining = records.value.filter(({ id }) => id !== prepared.record.id);

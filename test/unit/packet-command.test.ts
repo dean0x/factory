@@ -9,7 +9,7 @@ import { userFileLockPath } from '../../src/core/private-file.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, env, guardIds, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
+import { blockNames, env, guardIds, maxFileBytes, mergeLimits, privateFile, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
@@ -475,6 +475,27 @@ describe('packet apply', () => {
     expect(result.out).toContain(`cannot remove the lock file ${recordLock}`);
     expect(recordRows(deps)).toHaveLength(1);
     expect(commits(deps)).toHaveLength(1);
+  });
+
+  it.each([false, true])('calls no removed apply record saved after a failed commit (lock of the removal stays: %s)', async (stays) => {
+    const { deps } = await packetNode();
+    deps.seed(recordStore, recordText([otherRecord]));
+    const recordLock = userFileLockPath(recordStore);
+    let attempted = false;
+    const source = withFailingRemoves({ ...deps, run: (tool, args, options) => {
+      const words = withoutStateWords(args);
+      if (words.includes('commit')) {
+        attempted = true;
+        deps.advance(privateFile.lockStaleMs + 1);
+        return Promise.resolve(exited(1, '', 'commit error'));
+      }
+      return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(0, 'a'.repeat(40))) : deps.run(tool, args, options);
+    } }, (path) => path === recordLock && (!attempted || (stays && recordRows(deps).length === 1)));
+    const result = await apply(source);
+    expect(result.exit).not.toBe(0);
+    expect(recordRows(deps)).toEqual([otherRecord]);
+    expect(result.err).not.toContain('The apply record: the change is saved');
+    expect(result.err.includes('The removal of the apply record: the change is saved')).toBe(stays);
   });
 
   it('refuses a draft that would make the coordinator file too large', async () => {
