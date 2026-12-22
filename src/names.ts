@@ -2474,6 +2474,8 @@ export const checkIds = {
   /** The node id against the other entries of the factory list: two nodes with one id give their sessions the same names. */
   nodeId: 'node-id',
   blocks: 'blocks',
+  /** The packets of the edited blocks: a warning for each one, with its state and the command to run. */
+  packets: 'packets',
   setupText: 'setup-text',
   roles: 'roles',
   tracker: 'tracker',

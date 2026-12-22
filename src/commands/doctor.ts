@@ -28,7 +28,7 @@ import { comparable, folderKeyOf } from '../core/paths.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../core/instruction-files.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { err, ok, type Result } from '../core/result.js';
-import { requireNoRootLinks } from '../core/root-paths.js';
+import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import {
   agentVersionOf,
   isAgentNewEnough,
@@ -84,7 +84,7 @@ import {
   treeReasons,
   values,
 } from '../names.js';
-import type { RecipeRegistry } from '../recipes/index.js';
+import type { ApprovalModes, RecipeRegistry } from '../recipes/index.js';
 import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import { findTokenPaths } from '../safety/secrets.js';
 import { locateShareList } from '../state/files.js';
@@ -94,12 +94,15 @@ import { inspectState, STATE_LABEL } from '../state/load.js';
 import { STATE_SCHEMA_VERSION, type NodeState } from '../state/schema.js';
 import { readSetupFile, readSetupTexts } from '../state/setup-text.js';
 import { blockInputOf, blockTemplatesFor, roleBlockRenames, workerFileTemplatesFor } from '../templates/index.js';
+import { inputHashOf } from '../upgrade/packet-data.js';
+import { openPacketRemedy, readPacketStatus, type CurrentInputs, type PacketReport } from '../upgrade/packet-status.js';
 import { planBlock } from '../upgrade/plan.js';
 import { resumeLine } from '../workers/launch.js';
 import { listWorkerRecords, workCopyOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultRefusal, type RoleRead } from '../workers/role-text.js';
 import { readHookSettings, startOverCommands, type HookSettingsRead } from '../workers/session-checks.js';
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
+import { requireConfirmedPrefix } from './launch-checks.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
 import { hasRootFailure, rootCheckResults, scanRoot } from './root-content.js';
 import { registrationFault, runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
@@ -111,6 +114,8 @@ export interface CheckResult {
   readonly level: CheckLevel;
   readonly text: string;
   readonly since?: Readonly<Record<string, string | null>>;
+  /** The stored packets of the node: the block, the id and the state of each one. */
+  readonly packets?: readonly PacketReport[];
 }
 
 export interface DoctorOptions {
@@ -425,11 +430,15 @@ interface BlockProblem {
 
 const UPGRADE_REMEDY = `Run "${commandText(commands.upgrade)}".`;
 
+/** Only an open packet can be applied. `upgrade` replaces or closes any other packet, and it makes one when there is none. */
+const packetRemedy = (name: string, openPackets: ReadonlySet<string>): string =>
+  openPackets.has(name) ? openPacketRemedy(name) : UPGRADE_REMEDY;
+
 /**
  * The remedy for an edited block. The safety block is a fixed rule: the owner replaces it, and the old text stays in a
  * backup file. The text of a setup block comes from its setup file, so `upgrade` puts the file text back by itself.
  */
-const editedRemedy = (name: string): string => {
+const editedRemedy = (name: string, openPackets: ReadonlySet<string>): string => {
   if (name === blockNames.safety) {
     return `Run "${overwriteCommand(name)}" to replace the text. It keeps the old text in a backup file.`;
   }
@@ -439,7 +448,7 @@ const editedRemedy = (name: string): string => {
       'It puts back the text of that file and keeps the old text in a backup file.'
     );
   }
-  if (mergeBlockNames.includes(name)) return UPGRADE_REMEDY;
+  if (mergeBlockNames.includes(name)) return packetRemedy(name, openPackets);
   return `Move your edits to the setup folder, then run "${overwriteCommand(name)}" to replace the text.`;
 };
 
@@ -447,14 +456,14 @@ const editedRemedy = (name: string): string => {
  * A block that needs attention. A block under an old name does not match the current layer.
  * An edited merge target with no pending update needs no action.
  */
-const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string> | null): BlockProblem[] => {
+const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string> | null, openPackets: ReadonlySet<string>): BlockProblem[] => {
   if (status.kind === 'edited' && planBlock(status, false).action === 'owner-text') return [];
   const name = status.template.name;
   const where = `${status.kind}, in ${status.file}`;
   const old = renamedFromOf(status);
   if (old !== undefined) {
     const replace = status.kind === 'edited' && !mergeBlockNames.includes(name);
-    const remedy = replace ? `Run "${overwriteCommand(old)}" to replace it.` : UPGRADE_REMEDY;
+    const remedy = replace ? `Run "${overwriteCommand(old)}" to replace it.` : packetRemedy(name, openPackets);
     return [{ text: `${old} (${where}): the layer of this ${roles.node} needs the block ${name}`, remedy }];
   }
   switch (status.kind) {
@@ -463,7 +472,7 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
         ? []
         : [{ text: `${name} (out of date, in ${status.file})`, remedy: UPGRADE_REMEDY }];
     case 'edited':
-      return [{ text: `${name} (${where})`, remedy: editedRemedy(name) }];
+      return [{ text: `${name} (${where})`, remedy: editedRemedy(name, openPackets) }];
     case 'missing': {
       // `upgrade` adds a setup block, and a block that the state never recorded when its file is there. It never adds the
       // safety block. A block that the state records was removed.
@@ -482,13 +491,15 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
 /**
  * A safety block that is edited, missing or malformed fails the check while the guard of the safety block is on. Any other block
  * problem is a warning. `recorded` holds the names that the node state records. With null, every block counts as recorded.
+ * `openPackets` holds the names of the blocks whose packet `packet apply` can use now.
  */
 export const checkBlocks = (
   statuses: readonly BlockStatus[],
   recorded: ReadonlySet<string> | null = null,
   guards: GuardValues = allOn,
+  openPackets: ReadonlySet<string> = new Set(),
 ): CheckResult => {
-  const problems = statuses.flatMap((status) => describeBlockProblem(status, recorded));
+  const problems = statuses.flatMap((status) => describeBlockProblem(status, recorded, openPackets));
   if (problems.length === 0) {
     const verdict = statuses.some(({ kind }) => kind === 'edited') ? 'need no update' : 'are intact';
     return check(checkIds.blocks, 'ok', `${statuses.length} managed blocks ${verdict}`);
@@ -546,6 +557,25 @@ export const checkInstructionFiles = async (deps: Deps, home: string): Promise<C
 const failedFrom = (id: string, error: CliError): CheckResult =>
   check(id, 'fail', `${error.message}.${error.hint === undefined ? '' : ` ${error.hint}`}`);
 
+/** The managed blocks on disk, the names that the node state records, and the modes that the block texts use. */
+interface NodeBlocks {
+  readonly statuses: readonly BlockStatus[];
+  readonly recorded: ReadonlySet<string> | null;
+  readonly modes: ApprovalModes;
+}
+
+const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig, guards: GuardValues): Promise<CliResult<NodeBlocks>> => {
+  const setup = await readSetupTexts(deps, layoutOf(home), commands.doctor);
+  if (!setup.ok) return setup;
+  const modes = await effectiveModes(deps, home, config);
+  const input = blockInputOf(config, setup.value, modes, guards);
+  const pending = { ...NO_PENDING_FILES, renames: [...blockRenamesOf(fileSteps), ...roleBlockRenames(input.recipe, input.layer)] };
+  // A node state that is not valid gives no record, and every block then counts as recorded.
+  const nodeState = await inspectState(deps, home);
+  const recorded = nodeState.kind === 'valid' ? recordedBlockNames(nodeState.raw, pending.renames) : null;
+  return ok({ statuses: await inspectBlocks(deps, home, blockTemplatesFor(input), pending), recorded, modes });
+};
+
 /**
  * The blocks come from the config of the node and from the setup texts, so a config that is not valid gives no block
  * list. A link in the paths that the check reads fails the check, and nothing is read through it. While the guard of file and
@@ -555,21 +585,52 @@ export const checkNodeBlocks = async (
   deps: Deps,
   home: string,
   state: DocState<FactoryConfig>,
-  guards?: GuardValues,
+  guards: GuardValues = allOn,
+  openPackets?: ReadonlySet<string>,
 ): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.blocks, `${files.config} is not valid`);
-  const layout = layoutOf(home);
-  const plain = await requireNoRootLinks(deps, layout, { allowLinks: !isGuardOn(guards ?? allOn, guardIds.fileLinkSafety) });
+  const plain = await requireNoRootLinks(deps, layoutOf(home), { allowLinks: !isGuardOn(guards, guardIds.fileLinkSafety) });
   if (!plain.ok) return failedFrom(checkIds.blocks, plain.error);
-  const setup = await readSetupTexts(deps, layout, commands.doctor);
-  if (!setup.ok) return failedFrom(checkIds.blocks, setup.error);
-  const input = blockInputOf(state.value, setup.value, await effectiveModes(deps, home, state.value), guards ?? allOn);
-  const pending = { ...NO_PENDING_FILES, renames: [...blockRenamesOf(fileSteps), ...roleBlockRenames(input.recipe, input.layer)] };
-  // A node state that is not valid gives no record, and every block then counts as recorded.
-  const nodeState = await inspectState(deps, home);
-  const recorded = nodeState.kind === 'valid' ? recordedBlockNames(nodeState.raw, pending.renames) : null;
-  return checkBlocks(await inspectBlocks(deps, home, blockTemplatesFor(input), pending), recorded, guards ?? allOn);
+  const blocks = await readNodeBlocks(deps, home, state.value, guards);
+  if (!blocks.ok) return failedFrom(checkIds.blocks, blocks.error);
+  return checkBlocks(blocks.value.statuses, blocks.value.recorded, guards, openPackets);
 };
+
+/**
+ * The inputs that `upgrade` would use for a packet now. Null when one of them has no proof: `upgrade` stops at the same faults, so
+ * no packet can count as open. It stops at a link and at a prefix that differs from its record too.
+ */
+const currentInputsOf = async (
+  deps: Deps, home: string, state: DocState<FactoryConfig>, guards: GuardReadState | null,
+): Promise<CurrentInputs | null> => {
+  if (state.kind !== 'valid' || guards === null || !requireConfirmedPrefix(state.value, guards).ok) return null;
+  if (!(await requireNoRootLinks(deps, layoutOf(home))).ok) return null;
+  const read = await readNodeBlocks(deps, home, state.value, guards.values);
+  if (!read.ok) return null;
+  const { statuses, recorded, modes } = read.value;
+  const hash = inputHashOf(state.value, modes, guards);
+  if (!hash.ok) return null;
+  const blocks = statuses.map((status) => planBlock(status, false, isBlockRecorded(recorded, status.template.name), guards.values));
+  return { blocks, hash: hash.value };
+};
+
+/**
+ * The stored packets of the edited blocks, judged with the match of `upgrade` and of `packet apply`. Each packet is a warning, because
+ * a person must act on it. The check reads nothing through a link of the state folder, and it writes nothing.
+ */
+export const checkPackets = async (
+  deps: Deps, home: string, state: DocState<FactoryConfig>, guards: GuardReadState | null,
+): Promise<CheckResult> => {
+  const layout = layoutOf(home);
+  const plain = await requireNoLinks(deps, home, [layout.stateDir]);
+  if (!plain.ok) return notChecked(checkIds.packets, plain.error.message);
+  const { packets, lines } = await readPacketStatus(deps, layout, () => currentInputsOf(deps, home, state, guards));
+  if (lines.length === 0) return check(checkIds.packets, 'ok', 'no block has a packet');
+  return { ...check(checkIds.packets, 'warn', lines.join(' ')), ...(packets.length === 0 ? {} : { packets }) };
+};
+
+const openPacketsOf = ({ packets = [] }: CheckResult): ReadonlySet<string> =>
+  new Set(packets.filter(({ state }) => state === 'open').map(({ block }) => block));
 
 /** A rendered file, the setup file that its text comes from, and the names of both for the output. */
 interface RenderedPair {
@@ -1094,6 +1155,7 @@ const runChecks = async (
   const deps = read?.deps ?? withGuards(base, allGuardsOn);
   const state = await inspectState(deps, home);
   const rootScan = await scanRoot(deps, home, config.kind === 'valid' ? config.value : null);
+  const packets = await checkPackets(deps, home, config, guards);
   const [
     root,
     tempFolder,
@@ -1119,7 +1181,7 @@ const runChecks = async (
     checkTempFolders(deps, home),
     machine?.index() ?? checkIndex(deps),
     checkNodeId(deps, home, config, tree !== undefined),
-    checkNodeBlocks(deps, home, config, guards?.values),
+    checkNodeBlocks(deps, home, config, guards?.values, openPacketsOf(packets)),
     checkSetupText(deps, home),
     checkRoleDelivery(deps, home, config, guards?.values),
     checkIdleCompaction(deps, home, config),
@@ -1146,6 +1208,7 @@ const runChecks = async (
     index,
     nodeId,
     blocks,
+    packets,
     setupText,
     roleDelivery,
     checkRoles(config),

@@ -82,12 +82,16 @@ export type PacketChange =
   | { readonly action: 'replace'; readonly old: StoredPacket; readonly packet: MergePacket }
   | { readonly action: 'open' | 'close'; readonly old: StoredPacket };
 
+/** True when `upgrade` leaves no conflict in the block, so it closes the packet of the block. */
+export const closesPacket = (plan: BlockPlan): boolean =>
+  plan.action === 'current' || plan.action === blockMergeActions.ownerText || isChange(plan);
+
 export const planPacketChanges = async (deps: Deps, layout: Layout, blocks: readonly BlockPlan[]): Promise<CliResult<readonly PacketChange[]>> => {
   const changes: PacketChange[] = [];
   for (const block of blocks) {
     const { template, packet } = block;
     if (template.target !== 'claudeFile' || !mergeBlockNames.includes(template.name)) continue;
-    const closes = block.action === 'current' || block.action === blockMergeActions.ownerText || isChange(block);
+    const closes = closesPacket(block);
     if (packet === undefined && !closes) continue;
     const read = await readPacket(deps, layout, template.name);
     if (!read.ok) return read;
