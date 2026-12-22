@@ -1,6 +1,6 @@
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { withFolderLock } from '../core/safe-write.js';
+import { withFolderLock, type CheckLock } from '../core/safe-write.js';
 import { commandText, stateLock, type CommandText } from '../names.js';
 import type { Layout } from './layout.js';
 
@@ -15,7 +15,7 @@ import type { Layout } from './layout.js';
  * So the caller that holds the lock calls no other step that takes it.
  */
 export const withStateLock = <T>(
-  deps: Deps, layout: Layout, work: () => Promise<CliResult<T>>, command?: CommandText,
+  deps: Deps, layout: Pick<Layout, 'stateDir' | 'locksDir'>, work: (checkLock: CheckLock) => Promise<CliResult<T>>, command?: CommandText,
 ): Promise<CliResult<T>> =>
   withFolderLock(
     deps,

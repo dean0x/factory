@@ -1,8 +1,8 @@
 import { basename, join } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { commands, commandText, places } from '../names.js';
+import { commands, commandText, places, program } from '../names.js';
 import type { Deps } from './deps.js';
-import { freeLock, takeLock, type LivenessInput, type LockPolicy } from './file-lock.js';
+import { freeLock, holdsLock, takeLock, type LivenessInput, type LockPolicy } from './file-lock.js';
 import { comparable, isSameOrInside, realPathOf } from './paths.js';
 import { ok } from './result.js';
 
@@ -149,6 +149,9 @@ export interface FolderLock extends LockPolicy {
   readonly suffix: string;
 }
 
+/** Check that this call still holds its lock before a change. */
+export type CheckLock = () => Promise<CliResult<void>>;
+
 /**
  * Run `work` while this call holds a lock file beside the file of the target. The folder is checked and made as for
  * `writeInFolder`, and the lock file is made in that real folder. A lock path that is a link is a security stop (exit 4),
@@ -162,7 +165,7 @@ export const withFolderLock = async <T>(
   deps: Deps,
   target: FolderTarget,
   lock: FolderLock,
-  work: () => Promise<CliResult<T>>,
+  work: (checkLock: CheckLock) => Promise<CliResult<T>>,
   options: { readonly liveness?: LivenessInput; readonly onHeld?: (message: string) => CliResult<T> } = {},
 ): Promise<CliResult<T>> => {
   if (!isPlainName(target.name)) return notPlainName(target);
@@ -178,7 +181,13 @@ export const withFolderLock = async <T>(
   }
   const { token } = taken.value;
   try {
-    return await work();
+    return await work(async () => {
+      const held = await holdsLock(deps, lockPath, token);
+      if (held.ok && held.value) return ok(undefined);
+      const reason = held.ok ? 'this run no longer holds it' : `cannot check it: ${held.error}`;
+      return failure(`Lock ${lockPath}: ${reason}. Another ${program} command can work in this folder.`,
+        'Wait for the other command to finish.');
+    });
   } finally {
     await freeLock(deps, lockPath, token);
   }
