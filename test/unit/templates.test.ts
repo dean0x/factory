@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { parseBlocks, renderBlock, verifyBlock } from '../../src/blocks/managed.js';
+import { runCli } from '../../src/cli/run.js';
 import { isSlug } from '../../src/config/primitives.js';
 import { guardSourceFor } from '../../src/core/guard-source.js';
 import { effectiveModes, recordDelegation } from '../../src/core/owner-record.js';
@@ -22,7 +24,9 @@ import {
   guardValues,
   keys,
   lessonLimits,
+  mergeBlockNames,
   messageHeader,
+  packetApplyOf,
   program,
   relayWords,
   requestDeciders,
@@ -48,6 +52,7 @@ import {
 import { coordinatorValuesFor, fillTemplate, linesFor, workerValuesFor, type TextPart } from '../../src/templates/fill.js';
 import type { BlockInput, BlockTemplate } from '../../src/templates/types.js';
 import { WORK_RULES_LINES } from '../../src/templates/work-rules.js';
+import { packetHowTo } from '../../src/upgrade/packet-data.js';
 import {
   allBlocks,
   blockInput,
@@ -63,6 +68,7 @@ import { guardedNode, GUARDED_HOME } from '../helpers/guarded-node.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { jargonIn } from '../helpers/plain-words.js';
 import { sampleConfig } from '../helpers/sample-config.js';
+import { captureSink } from '../helpers/sink.js';
 
 const points = softwareRecipe.approvalPoints;
 const [owner, delegated] = values.approvalModes;
@@ -376,6 +382,33 @@ describe('the deny list: workflow triage words', () => {
     'does not match %s',
     (word) => {
       expect(denyMatches(`The item is ${word} until the owner answers.`)).toEqual([]);
+    },
+  );
+});
+
+describe('the deny list: the texts about a packet', () => {
+  it('finds no denied word in the help of the command', async () => {
+    const sink = captureSink();
+    expect(await runCli([commands.packet, '--help'], createFakeDeps(), sink)).toBe(0);
+    const help = sink.out.join('');
+    expect(help).toContain(commandText(packetApplyOf('<block>')));
+    expect(denyMatches(help)).toEqual([]);
+  });
+
+  it.each(mergeBlockNames)('finds no denied word in the text that tells how to use the packet of %s', (name) => {
+    const howTo = packetHowTo(name, 'f'.repeat(64));
+    expect(howTo).toContain(commandText(packetApplyOf(name)));
+    expect(denyMatches(howTo)).toEqual([]);
+  });
+
+  /** A paragraph, a table row and a list item are each one line in these files. */
+  it.each(['README.md', 'docs/design.md', 'docs/glossary.md', 'docs/roadmap-v2.md', 'docs/intent-trace.md'])(
+    'finds no denied word in the parts of %s about a packet',
+    (path) => {
+      const lines = readFileSync(join(__dirname, '..', '..', path), 'utf8').split('\n');
+      const parts = lines.filter((line) => /\bpackets?\b/i.test(line));
+      expect(parts.length).toBeGreaterThan(0);
+      expect(parts.filter((line) => denyMatches(line).length > 0)).toEqual([]);
     },
   );
 });
