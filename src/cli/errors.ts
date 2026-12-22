@@ -2,13 +2,13 @@ import { err, type Err, type Result } from '../core/result.js';
 
 export type CliErrorKind = 'usage' | 'failure' | 'not-ready' | 'safety';
 
+/** Local text only. JSON omits symbol keys, even after a spread. */
+export const localErrorDetails = Symbol('localErrorDetails');
+
 /**
  * An error of a command. The text after the reason is the remedy line: one line that names the fix. A security stop
  * has one always, so a stop with no remedy does not compile.
  */
-/** Local text only. JSON omits symbol keys, even after a spread. */
-export const localErrorDetails = Symbol();
-
 export type CliError = { readonly [localErrorDetails]?: readonly string[] } & (
   | { readonly kind: 'safety'; readonly message: string; readonly hint: string }
   | {
@@ -20,10 +20,12 @@ export type CliError = { readonly [localErrorDetails]?: readonly string[] } & (
       readonly exitCode?: number;
     });
 
-/** Add public facts and optional local details without changing the error kind or remedy. */
+const asSentence = (text: string): string => (/[.?!]$/.test(text) ? text : `${text}.`);
+
+/** Add public facts and optional local details without changing the error kind or remedy. Each fact is a sentence. */
 export const withErrorFacts = (error: CliError, facts: readonly string[], details: readonly string[] = []): CliError => ({
   ...error,
-  message: [error.message, ...facts].join(' '),
+  message: facts.length === 0 ? error.message : [error.message, ...facts].map(asSentence).join(' '),
   ...(details.length === 0 ? {} : { [localErrorDetails]: [...(error[localErrorDetails] ?? []), ...details] }),
 });
 

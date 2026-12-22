@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { localErrorDetails } from '../../src/cli/errors.js';
+import { localErrorDetails, withErrorFacts } from '../../src/cli/errors.js';
 import { foundHomeOption } from '../../src/cli/home-option.js';
 import type { Deps } from '../../src/core/deps.js';
 import { guardOn } from '../../src/guards/effective.js';
@@ -625,6 +625,13 @@ describe('control characters in error text', () => {
     expect(JSON.parse(renderJson({ schema: 'x/v1', error: { ...error } }))).toEqual({
       schema: 'x/v1', error: { kind: 'failure', message: '1 path changed.' },
     });
+  });
+
+  it('adds each fact to an error as its own sentence', () => {
+    const error = { kind: 'failure' as const, message: 'cannot write settings.json' };
+    expect(withErrorFacts(error, ['The guard stays', 'The backup is in x.']).message)
+      .toBe('cannot write settings.json. The guard stays. The backup is in x.');
+    expect(withErrorFacts(error, []).message).toBe('cannot write settings.json');
   });
 
   it('prints an error with no hint as one line', () => {

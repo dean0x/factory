@@ -787,11 +787,7 @@ const createdFolders = (home: string, createdRoot: string | null): readonly stri
 /** The mode of a file that the config repo shares. */
 const SHARED_FILE_MODE = 0o644;
 
-const withShareDrop = (error: CliError, drop: string | null): CliError => {
-  if (drop === null) return error;
-  const end = error.message.endsWith('.') ? '' : '.';
-  return { ...error, message: `${error.message}${end} ${drop}` };
-};
+const withShareDrop = (error: CliError, drop: string | null): CliError => withErrorFacts(error, drop === null ? [] : [drop]);
 
 /**
  * Write the node: first into a staging folder, then the state folder, the coordinator folder with its CLAUDE.md, the
