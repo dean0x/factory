@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, usageError, withErrorFacts, type CliResult } from '../cli/errors.js';
 import { printable } from '../cli/output.js';
 import { allOn, guardOn, guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
@@ -38,7 +38,7 @@ import { ACCEPT_ANSWER, type Deps } from './deps.js';
 import { inFactorySession } from './factory-session.js';
 import { comparable, isSameOrInside, isWrittenInside, realPathOf, userClaudeFolderOf } from './paths.js';
 import { userStatePlaceOf } from './private-file.js';
-import { ok } from './result.js';
+import { err, ok } from './result.js';
 import { writeInFolder } from './safe-write.js';
 
 /**
@@ -778,7 +778,9 @@ export const ensureHookSettings = async (
     { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode: info.value?.mode ?? localFileModes.private },
     `${JSON.stringify(settings, null, 2)}\n`,
   );
-  return written.ok ? ok({ kind: 'written', file: target.file, ...(path.value === null ? {} : { kept: { path: path.value, replaced } }) }) : written;
+  if (path.value === null) return written.ok ? ok({ kind: 'written', file: target.file }) : written;
+  if (!written.ok) return err(withErrorFacts(written.error, [`A copy of the file is in ${path.value}.`]));
+  return ok({ kind: 'written', file: target.file, kept: { path: path.value, replaced } });
 };
 
 /**

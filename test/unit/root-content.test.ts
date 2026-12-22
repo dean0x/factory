@@ -1101,8 +1101,8 @@ describe('settings files', () => {
       const deps = make();
       put(deps, 'coordinator', `${ownText},`);
       const found = await scan(deps);
-      expect(textOf(found, checkIds.permissionMode)).toContain('is a settings file in the coordinator folder');
       expect(textOf(found, checkIds.permissionMode)).toContain('not valid JSON');
+      expect(JSON.stringify(found)).not.toMatch(/Remove the file|Fix or remove/);
     });
 
     it('warns for a file that repeats a key, because a parser may keep the first value', async () => {

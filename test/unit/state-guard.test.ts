@@ -356,6 +356,7 @@ describe('the plan to write the guard', () => {
     const error = failureOf(await change.value.undo());
     expect(error.message).toContain('guard folder changed');
     expect(error.message).toContain('Check');
+    expect(error.message).toContain(`The old guard folder stays in ${HOME}/${change.value.saved}`);
     expect(deps.files.get(HOOK)).toBe('Later hook.');
     expect([...deps.files.values()]).toContain('Original hook.');
   });
@@ -422,6 +423,7 @@ describe('the plan to write the guard', () => {
     };
     const change = await installGuardWithUndo({ ...deps, fs: { ...deps.fs, rename } }, STATE, plan.value.expected, commands.upgrade);
     expect(change).toMatchObject({ ok: true, value: { action: 'unsupported',
+      saved: expect.stringMatching(/-delete-guard$/),
       remedy: expect.stringMatching(/^The previous folder stays in \.factory\/backups\/[0-9TZ-]+-delete-guard\. /) } });
   });
 

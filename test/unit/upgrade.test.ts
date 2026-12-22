@@ -1088,7 +1088,7 @@ describe('upgrade: the delete guard of the state repo', () => {
     deps.seed(HOOK, 'my hook');
     const folder = `${HOME}/.factory/backups`;
     // Each of these backups is newer than the one of this run, because the clock of the machine went back.
-    const names = Array.from({ length: 11 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-delete-guard`);
+    const names = Array.from({ length: 10 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-delete-guard`);
     for (const name of names) deps.seed(`${folder}/${name}/pre-commit`, 'old');
     const file = `${folder}/2028-01-01T00-00-00-000Z-delete-guard`;
     const foreign = [file, `${folder}/my-delete-guard/pre-commit`, `${file}.keep/pre-commit`];
@@ -1097,9 +1097,8 @@ describe('upgrade: the delete guard of the state repo', () => {
     expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('my hook');
     for (const path of foreign) expect(text(deps, path)).toBe('mine');
     const left = names.filter((name) => deps.files.has(`${folder}/${name}/pre-commit`));
-    expect(left).toContain(names.at(-1));
-    expect(left).not.toContain(names[0]);
-    expect(left).toHaveLength(9);
+    // The file with the name of a guard backup is not ours, so it does not count.
+    expect(left).toEqual(names.slice(1));
   });
 
   it('finds nothing to upgrade the second time', async () => {
@@ -6345,11 +6344,16 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(text(deps, settingsBackup('coordinator'))).toBe('mine');
   });
 
-  it('names the kept settings file when a later settings write fails', async () => {
+  it.each([
+    ['a later settings write', copySettings('alpha'), `Kept the old file in ${relative(HOME, settingsBackup('coordinator'))}.`],
+    ['the write of that file', COORDINATOR_SETTINGS, `A copy of the file is in ${settingsBackup('coordinator')}.`],
+  ])('names the kept settings file when %s fails', async (_name, target, line) => {
     const { deps } = await olderFactory();
-    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
-    const error = refusal(await upgrade(renameFailing(deps, copySettings('alpha')), currentSpec, { yes: true }));
-    expect(error.message).toContain(`Kept the old file in ${relative(HOME, settingsBackup('coordinator'))}.`);
+    const old = settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE });
+    deps.seed(COORDINATOR_SETTINGS, old);
+    const error = refusal(await upgrade(renameFailing(deps, target), currentSpec, { yes: true }));
+    expect(error.message).toContain(line);
+    expect(text(deps, settingsBackup('coordinator'))).toBe(old);
   });
 
   it('keeps the 10 newest settings backups and each one of this run', async () => {

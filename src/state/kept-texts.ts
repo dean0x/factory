@@ -74,13 +74,15 @@ export const pruneKeptTexts = async (deps: Deps, home: string, current: readonly
   const problems: string[] = [];
   for (const { name: pattern, kind } of KEPT_KINDS) {
     // The timestamp comes first in the name, so the sorted names run from the oldest to the newest.
-    const ours = names.value.filter((name) => pattern.test(name)).sort();
+    const ours: string[] = [];
+    for (const name of names.value.filter((entry) => pattern.test(entry)).sort()) {
+      const found = await deps.fs.lstat(join(backupsDir, name));
+      if (!found.ok) problems.push(found.error.message);
+      else if (found.value === kind) ours.push(name);
+    }
     const older = ours.filter((name) => !current.includes(relative(home, join(backupsDir, name))));
     for (const name of older.slice(0, Math.max(0, ours.length - keptTexts.maxEntries))) {
-      const path = join(backupsDir, name);
-      const found = await deps.fs.lstat(path);
-      if (found.ok && found.value !== kind) continue;
-      const removed = found.ok ? await deps.fs.remove(path) : found;
+      const removed = await deps.fs.remove(join(backupsDir, name));
       if (!removed.ok) problems.push(removed.error.message);
     }
   }

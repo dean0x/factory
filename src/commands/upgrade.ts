@@ -284,7 +284,7 @@ const writeGuard = async (deps: Deps, stateDir: string, plan: StateGuardPlan): P
   if (plan.action !== 'install') return ok({ plan, notes: [], saved: null });
   const installed = await installGuardWithUndo(deps, stateDir, plan.expected, commands.upgrade);
   if (!installed.ok) return installed;
-  if ('action' in installed.value) return ok({ plan: installed.value, notes: guardPlanWarnings(installed.value, false), saved: null });
+  if ('action' in installed.value) return ok({ plan: installed.value, notes: guardPlanWarnings(installed.value, false), saved: installed.value.saved ?? null });
   const kept = await installed.value.keep();
   const notes = kept.ok ? [] : ['The copy of the old guard folder stays. Remove it by hand.'];
   return ok({ plan, notes, saved: installed.value.saved });

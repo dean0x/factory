@@ -206,6 +206,8 @@ export interface GuardDeferral {
   readonly action: 'unsupported';
   readonly why: string;
   readonly remedy: string;
+  /** The old guard folder in the backups folder, when the run moved it there before the stop. */
+  readonly saved?: string;
 }
 
 const guardChanged = (command: CommandName): GuardDeferral => ({
@@ -387,9 +389,10 @@ const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore, c
   if (before.changesFolder) {
     const removed = await removeGuardFolder(deps, before.folder, command);
     note(removed);
-    if (removed.ok && before.copy !== null) {
-      const back = await deps.fs.rename(before.copy, before.folder);
-      note(back);
+    if (before.copy !== null) {
+      const back = removed.ok ? await deps.fs.rename(before.copy, before.folder) : removed;
+      if (removed.ok) note(back);
+      if (!back.ok) problems.push(`The old guard folder stays in ${before.copy}`);
       // The folder that the run made is empty now. Removing it is only tidiness.
       if (back.ok && before.madeDir !== null) await deps.fs.removeEmptyDir(before.madeDir);
     }
@@ -506,7 +509,7 @@ export async function installGuardWithUndo(
     // Leave the new folder alone. If we moved the old folder, keep its copy too.
     const remedy = copy === null ? installed.value.remedy
       : `The previous folder stays in ${visibleLine(saved ?? basename(copy))}. ${installed.value.remedy}`;
-    return ok({ ...installed.value, remedy });
+    return ok({ ...installed.value, remedy, ...(saved === null ? {} : { saved }) });
   }
   return ok({ undo, saved, keep: async () => (copy === null || saved !== null ? ok(undefined) : deps.fs.remove(copy)) });
 }

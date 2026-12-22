@@ -1505,7 +1505,7 @@ factory upgrade --overwrite coordinator
 
 A full backup goes to `.factory/backups/<timestamp>/`. It holds the existing `factory.yaml`, `factory.local.yaml`, root `.gitignore`, and `CLAUDE.md` at the old and new paths. It also holds `.factory/`, including any `.factory/merge/` data, but leaves out `state/`, `locks/` and `backups/` inside `.factory/`. The root `.gitignore` copy keeps the exact old bytes.
 
-`upgrade` keeps the last 5 full backups. After a successful upgrade it removes the older ones. A folder in `.factory/backups/` whose name is not a timestamp stays. If the state write fails, `upgrade` removes no older backup.
+`upgrade` keeps the last 5 full backups. After a successful upgrade it removes the older ones. This step removes no folder in `.factory/backups/` whose name is not a timestamp. The other backups have their own limits, as the next paragraph says. If the state write fails, `upgrade` removes no older backup.
 
 Before `upgrade` merges or replaces an edited block, it saves the old text in `.factory/backups/<timestamp>-block-<name>.md`, with mode 600. `upgrade` names the backup file. A file or link at that path stops the command with exit code 4. `upgrade` keeps the last 10 block backups, the last 10 delete guard backups and the last 10 settings backups. It never removes a backup of the present run. With `FACTORY_SESSION` set, `--overwrite safety` exits with code 4 and writes nothing, also with `--yes` or `--dry-run`.
 

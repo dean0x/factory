@@ -667,8 +667,8 @@ const judgeSettings = async (
   if (!checked) return stop;
   return [
     ...stop,
-    ...(facts.valid ? [] : [finding(id, 'warn', `${shown} is not valid JSON, so Claude Code does not read it`, `Fix or remove ${shown}.`)]),
-    ...(source.presence === null ? [] : presenceFindings(await ownSettingsStateAt(deps, text, rules), shown, source.presence)),
+    ...(facts.valid ? [] : [finding(id, 'warn', `${shown} is not valid JSON, so Claude Code does not read it`, `Fix ${shown}, or move it away.`)]),
+    ...(source.presence === null || !facts.valid ? [] : presenceFindings(await ownSettingsStateAt(deps, text, rules), shown, source.presence)),
     ...(source.presence !== null || facts.runsCommands.length === 0
       ? []
       : [
