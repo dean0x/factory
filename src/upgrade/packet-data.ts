@@ -40,6 +40,7 @@ export const draftNameOf = (template: string, id: string): string => `${template
 
 export const packetHowTo = (template: string, id: string): string =>
   `Read these block bodies and the diff. Put only the new body in ${join(dirs.state, dirs.merge, dirs.mergePackets, draftNameOf(template, id))}. ` +
+  'One line end at the end of the file is not part of the body. ' +
   `Run "${commandText(packetApplyOf(template))}" to review it.`;
 
 const packetShape = z.strictObject({

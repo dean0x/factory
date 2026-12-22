@@ -665,8 +665,10 @@ export const planLines = (
         return {
           level: 'warn',
           text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
-            `See the merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}. ` +
-            `Run "${commandText(packetApplyOf(name))}" to review the draft file.`]
+            dryRun
+              ? `A real run keeps a merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}.`
+              : `See the merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}. ` +
+                `Run "${commandText(packetApplyOf(name))}" to review the draft file.`]
             .filter((part) => part !== undefined).join(' '),
         };
       case blockMergeActions.skipMerge:

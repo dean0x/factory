@@ -94,6 +94,7 @@ const valueOf = <T>(result: { ok: true; value: T } | { ok: false; error: { messa
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
 };
+const textOf = (output: { readonly lines: readonly { readonly text: string }[] }): string => output.lines.map(({ text }) => text).join('\n');
 const errorOf = (result: Awaited<ReturnType<typeof upgrade>>) => {
   if (result.ok) throw new Error('Expected a refusal');
   return result.error;
@@ -299,7 +300,11 @@ describe('upgrade merge', () => {
     const preview = valueOf(await upgrade(deps, spec, { dryRun: true }));
     expect(preview.json?.['packets']).toEqual([expect.objectContaining({ action: 'write' })]);
     expect(deps.files.has(packetPath)).toBe(false);
-    valueOf(await upgrade(deps, spec));
+    expect(textOf(preview)).toContain('A real run keeps a merge packet for block coordinator in .factory/merge/packets.');
+    expect(textOf(preview)).not.toContain('packet apply');
+    const written = valueOf(await upgrade(deps, spec));
+    expect(textOf(written)).toContain('Run "factory packet apply coordinator" to review the draft file.');
+    expect(textOf(written)).not.toMatch(/old merge packet/);
     const draft = join(packetsDir, `${target}-${packetId(deps)}.md`);
     deps.seed(draft, 'My draft.');
     const before = new Map(deps.files);
@@ -328,12 +333,18 @@ describe('upgrade merge', () => {
       seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: `Note: ${config.core.owner.prefix}` } } });
     }
     const next = change === 'incoming' ? specWith(`${conflicted}\nMore package text.`) : spec;
+    const preview = valueOf(await upgrade(laterRun(deps), next, { dryRun: true }));
+    expect(textOf(preview)).toContain('block coordinator: a real run replaces the old merge packet. An old draft goes to the backup folder.');
+    expect(read(deps, draft)).toBe('My draft.');
     const output = valueOf(await upgrade(laterRun(deps), next));
     expect(output.json?.['packets']).toEqual([expect.objectContaining({ action: 'replace' })]);
     expect(packetId(deps)).not.toBe(id);
     expect(deps.files.has(draft)).toBe(false);
     const backup = String(output.json?.['backup']);
-    expect(read(deps, join(HOME, backup, '.factory/merge/packets', `${target}-${id}.md`))).toBe('My draft.');
+    const savedDraft = `${backup}/.factory/merge/packets/${target}-${id}.md`;
+    expect(textOf(output)).toContain(`block coordinator: replaced the old merge packet. The old draft is in ${savedDraft}.`);
+    expect(output.warnings.join()).not.toContain('old merge packet');
+    expect(read(deps, join(HOME, savedDraft))).toBe('My draft.');
     expect(deps.modes.get(join(HOME, backup))).toBe(0o700);
     expect(read(deps, packetPath)).not.toContain('Note: [From');
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(owner);
@@ -351,13 +362,29 @@ describe('upgrade merge', () => {
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(owner);
   });
 
+  it.each(['overwrite', 'package text that takes the edit'] as const)('closes the packet and keeps the draft in the named backup file (%s)', async (cause) => {
+    const deps = await editedNode();
+    valueOf(await upgrade(deps, specWith(conflicted)));
+    const name = `${target}-${packetId(deps)}.md`;
+    deps.seed(join(packetsDir, name), 'My draft.');
+    const options = { home: HOME, dryRun: false, overwrite: cause === 'overwrite' ? [target] : [], yes: false };
+    const spec = specWith(cause === 'overwrite' ? conflicted : incoming);
+    const preview = valueOf(await runUpgrade(laterRun(deps), { ...options, dryRun: true }, spec));
+    expect(textOf(preview)).toContain('block coordinator: a real run closes the old merge packet. An old draft goes to the backup folder.');
+    const output = valueOf(await runUpgrade(laterRun(deps), options, spec));
+    const saved = `${String(output.json?.['backup'])}/.factory/merge/packets/${name}`;
+    expect(textOf(output)).toContain(`block coordinator: closed the old merge packet. The old draft is in ${saved}.`);
+    expect(read(deps, join(HOME, saved))).toBe('My draft.');
+    expect(deps.files.has(join(packetsDir, name))).toBe(false);
+  });
+
   it('closes the packet and saves the owner body on overwrite', async () => {
     const deps = await editedNode();
     const spec = specWith(conflicted);
     valueOf(await upgrade(deps, spec));
     const draft = join(packetsDir, `${target}-${packetId(deps)}.md`);
-    deps.seed(draft, 'My draft.');
     const output = valueOf(await runUpgrade(laterRun(deps), { home: HOME, dryRun: false, overwrite: [target], yes: false }, spec));
+    expect(textOf(output)).toContain('block coordinator: closed the old merge packet. It had no draft.');
     expect(output.json).toMatchObject({ packets: [expect.objectContaining({ action: 'close' })],
       blockBackups: [expect.stringContaining('-block-coordinator.md')] });
     expect(read(deps, join(HOME, String((output.json?.['blockBackups'] as readonly string[])[0])))).toBe(`${owner}\n`);

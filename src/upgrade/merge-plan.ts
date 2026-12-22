@@ -1,22 +1,26 @@
+import { join, relative } from 'node:path';
 import { holdsBlockMarker } from '../blocks/managed.js';
 import { diffText, mergeText, type DiffLine, type MergeFault } from '../blocks/merge-text.js';
 import { type CliResult } from '../cli/errors.js';
 import { ok } from '../core/result.js';
 import { renamedFromOf } from '../blocks/status.js';
-import { printable } from '../cli/output.js';
+import { printable, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { shellWord } from '../core/shell-word.js';
 import { blockMergeActions, blockNames, commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program, roles } from '../names.js';
 import type { Layout } from '../state/layout.js';
-import { packetBindingOf, packetStateOf, readBase, readPacket, type MergePacket, type StoredPacket } from './merge-store.js';
+import type { BlockTemplate } from '../templates/types.js';
+import { mergedPathOf, packetBindingOf, packetStateOf, readBase, readPacket, type MergePacket, type PacketClose, type StoredPacket } from './merge-store.js';
 import { mergePacketOf } from './packet-data.js';
 import { isChange, type BlockPlan } from './plan.js';
 
 export type CheckMergedRole = (name: string, body: string) => string | null;
 
-interface PacketInputs {
+/** The inputs that `packet apply` reads after this run. */
+export interface PacketInputs {
   readonly hash: string;
   readonly ownerPrefix: string;
+  readonly templates: readonly BlockTemplate[];
 }
 
 type Cap = Extract<MergeFault, { kind: 'over-cap' }>['cap'];
@@ -43,17 +47,18 @@ export const planMerge = async (
   const base = await readBase(deps, layout, status.block.sha);
   const overCap = (cap: Cap): BlockPlan => ({ ...plan, reason: `The merge text exceeds ${capText[cap]}.` });
   const conflict = (reason?: string, fullDiff?: readonly DiffLine[]): BlockPlan => {
-    const diff = fullDiff === undefined ? diffText(status.block.body, template.body) : ok(fullDiff);
+    const incoming = inputs?.templates.find(({ name, target }) => name === template.name && target === template.target);
+    if (inputs === null || incoming === undefined) return { ...plan, reason: 'The merge packet could not check its inputs.' };
+    const diff = fullDiff === undefined || incoming.body !== template.body ? diffText(status.block.body, incoming.body) : ok(fullDiff);
     let lines: readonly DiffLine[];
     if (diff.ok) lines = diff.value;
     else if (diff.error.kind === 'over-work') lines = diff.error.fullDiff;
     else return overCap(diff.error.cap);
-    if (inputs === null) return { ...plan, reason: 'The merge packet could not check its inputs.' };
-    if ([base, status.block.body, template.body].some((body) => body?.includes(inputs.ownerPrefix))) {
+    if ([base, status.block.body, incoming.body].some((body) => body?.includes(inputs.ownerPrefix))) {
       return { ...plan, reason: `The merge packet cannot hold the ${roles.owner} prefix.` };
     }
-    const binding = packetBindingOf(status.block, template, base, inputs.hash);
-    const packet = mergePacketOf(binding, base, status.block.body, template.body, lines);
+    const binding = packetBindingOf(status.block, incoming, base, inputs.hash);
+    const packet = mergePacketOf(binding, base, status.block.body, incoming.body, lines);
     return { ...plan, action: blockMergeActions.conflict, packet, ...(reason === undefined ? {} : { reason }) };
   };
   if (base === null) return conflict('There is no stored base for this block.');
@@ -103,6 +108,25 @@ export const planPacketChanges = async (deps: Deps, layout: Layout, blocks: read
     else changes.push({ action: 'replace', old, packet });
   }
   return ok(changes);
+};
+
+const closeVerb = { replace: 'replaces', close: 'closes' } as const;
+
+/** The dry run names each packet that a real run replaces or closes. */
+export const dryPacketLines = (changes: readonly PacketChange[]): readonly OutLine[] => changes.flatMap((change) =>
+  change.action !== 'replace' && change.action !== 'close' ? [] : [{
+    level: 'text' as const,
+    text: `block ${change.old.packet.binding.template}: a real run ${closeVerb[change.action]} the old merge packet. An old draft goes to the backup folder.`,
+  }]);
+
+/** Name the packet that the run replaced or closed, and the copy of its draft in the full backup. A draft is always a file of the owner. */
+export const closedPacketLine = (
+  layout: Layout, { stored, draftInfo }: PacketClose, changes: readonly PacketChange[], backupPath: string,
+): OutLine => {
+  const replaced = changes.some((change) => change.action === 'replace' && change.old === stored);
+  const draft = draftInfo === null ? 'It had no draft.'
+    : `The old draft is in ${join(backupPath, relative(layout.home, mergedPathOf(layout, stored.packet)))}.`;
+  return { level: 'ok', text: `block ${stored.packet.binding.template}: ${replaced ? 'replaced' : 'closed'} the old merge packet. ${draft}` };
 };
 
 export const packetSummaryOf = (change: PacketChange) => {

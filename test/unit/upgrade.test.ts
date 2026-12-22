@@ -2878,7 +2878,7 @@ describe('upgrade: the blocks of a layer', () => {
     const kept = success(await upgrade(deps, currentSpec, { dryRun: true }));
     expect(kept.lines).toContainEqual({
       level: 'warn',
-      text: 'block coordinator was edited, so factory keeps it. See the merge packet for block manager in .factory/merge/packets. Run "factory packet apply manager" to review the draft file.',
+      text: 'block coordinator was edited, so factory keeps it. A real run keeps a merge packet for block manager in .factory/merge/packets.',
     });
     expect(snapshot(deps)).toEqual(before);
 
