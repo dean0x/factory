@@ -105,6 +105,7 @@ export const terms = [
   'queue',
   'check',
   'guard',
+  'packet',
   'track',
   'stage',
 ] as const;
