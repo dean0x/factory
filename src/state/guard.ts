@@ -148,7 +148,7 @@ const readGuardFolder = async (deps: Deps, folder: string): Promise<CliResult<Gu
   if (kind.value === null) return ok({ kind: 'missing' });
   if (kind.value === 'link') return blocked({ kind: 'folder-not-plain', what: 'is a link' });
   if (kind.value !== 'dir') return blocked(NOT_A_FOLDER);
-  const names = await deps.fs.list(folder);
+  const names = await deps.fs.listLimited(folder, stateGuard.maxEntries + 1);
   if (!names.ok) return names;
   if (names.value.length > stateGuard.maxEntries) {
     return blocked({ kind: 'folder-too-big', what: `holds more than ${stateGuard.maxEntries} entries` });
@@ -156,7 +156,7 @@ const readGuardFolder = async (deps: Deps, folder: string): Promise<CliResult<Gu
   const real = await deps.fs.realpath(folder);
   if (!real.ok) return real;
   if (comparable(deps, real.value) !== comparable(deps, folder)) return blocked(NOT_AT_REAL_PATH);
-  return ok({ kind: 'folder', names: names.value });
+  return ok({ kind: 'folder', names: [...names.value].sort() });
 };
 
 /** The guard folder as `readGuardFolder` gives it, made first when it is not there. A link can take the place of the new folder, so the new folder is read again. */
@@ -208,10 +208,9 @@ const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder): Promis
       entries.push({ name, info: info.value, text: null });
       continue;
     }
-    const opened = await deps.fs.openChecked(path, { uid: null, access: 'content', maxBytes: stateGuard.maxPlanFileBytes });
+    const opened = await deps.fs.openChecked(path, { uid: null, access: 'content', maxBytes: stateGuard.maxPlanFileBytes, decode: 'fatal' });
     if (!opened.ok) return opened;
     const found = opened.value;
-    if (found.state === 'unreadable') return failure(`Cannot read ${visibleLine(join(guardFolderLabel, name))}.`);
     const entry = found.state === 'absent' ? null : found.state === 'link' ? { kind: 'link' as const } : found.info;
     entries.push({ name, info: entry, text: found.state === 'opened' ? found.text : null });
   }
@@ -291,20 +290,26 @@ export const installGuard = async (
   return saved.ok ? ok(null) : saved;
 };
 
-/**
- * Remove the guard folder. The folder is checked first: a link is removed itself and never followed, and a folder is removed only at
- * its real path. A path that is not there is as wanted already.
- */
+/** Undo a complete or partial install only if the folder still holds just our hooks. */
 const removeGuardFolder = async (deps: Deps, folder: string): Promise<CliResult<void>> => {
-  const kind = await deps.fs.lstat(folder);
-  if (!kind.ok) return kind;
-  if (kind.value === null) return ok(undefined);
-  if (kind.value === 'dir') {
-    const real = await deps.fs.realpath(folder);
-    if (!real.ok) return real;
-    if (comparable(deps, real.value) !== comparable(deps, folder)) return folderRefusal(folder, NOT_AT_REAL_PATH);
+  const read = await readGuardFolder(deps, folder);
+  if (!read.ok) return read;
+  if (read.value.kind === 'missing') return ok(undefined);
+  if (read.value.kind === 'blocked') return folderRefusal(folder, read.value.block);
+  const current = await snapshotOf(deps, folder, read.value);
+  if (!current.ok) return current;
+  const hook = guardHookText(deps.programArgv);
+  if (!hook.ok) return hook;
+  const entries = current.value ?? [];
+  if (entries.some(({ name, info, text }) => !hookFiles.includes(name) || info?.kind !== 'file' ||
+      info.mode !== stateGuard.hookMode || text !== hook.value)) {
+    return failure(`${stateGuard.changed}. Check ${guardFolderLabel} before you restore it`);
   }
-  return deps.fs.remove(folder);
+  for (const { name } of entries) {
+    const removed = await deps.fs.removeFile(join(folder, name));
+    if (!removed.ok) return removed;
+  }
+  return deps.fs.removeEmptyDir(folder);
 };
 
 /** The two parts of an install that a failed run puts back. */
@@ -340,7 +345,9 @@ const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore): 
   }
   const now = await stateConfigValue(deps, stateDir, stateGuard.hooksPathKey, 'local');
   if (!now.ok) note(now);
-  else if (now.value !== before.hooksPath) {
+  else if (now.value !== before.hooksPath && now.value !== before.folder) {
+    problems.push(`${stateGuard.hooksPathKey} changed after the write. Check the setting before you restore it`);
+  } else if (now.value !== before.hooksPath) {
     note(
       before.hooksPath === null
         ? await unsetStateConfig(deps, stateDir, stateGuard.hooksPathKey)
@@ -350,16 +357,23 @@ const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore): 
   return problems.length === 0 ? ok(undefined) : failure(problems.join('; '));
 };
 
-/**
- * Move the real guard folder to its copy name, after the same checks as the install makes: a folder with too many entries or at
- * another real path is a stop (exit 4) before any change. A copy of an earlier run that is still there is removed first.
- */
-const setFolderAside = async (deps: Deps, folder: string, copy: string): Promise<CliResult<void>> => {
+/** Keep a previous copy for the owner. Check the plan at the last read before the move. */
+const setFolderAside = async (
+  deps: Deps, folder: string, copy: string, expected?: GuardSnapshot,
+): Promise<CliResult<GuardDeferral | null>> => {
+  const stale = await deps.fs.lstat(copy);
+  if (!stale.ok) return stale;
+  if (stale.value !== null) return failure(`Move the previous copy ${visibleLine(copy)} away before you run the command again.`);
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
+  if (expected !== undefined) {
+    const matches = await checkGuardSnapshot(deps, folder, read.value, expected);
+    if (!matches.ok) return matches;
+    if (!matches.value) return ok(guardChanged(commands.init));
+  }
   if (read.value.kind === 'blocked') return folderRefusal(folder, read.value.block);
-  const stale = await deps.fs.remove(copy);
-  return stale.ok ? deps.fs.rename(folder, copy) : stale;
+  const moved = await deps.fs.rename(folder, copy);
+  return moved.ok ? ok(null) : moved;
 };
 
 /**
@@ -385,17 +399,12 @@ export async function installGuardWithUndo(
   if (!hooksPath.ok) return hooksPath;
   const kind = await deps.fs.lstat(folder);
   if (!kind.ok) return kind;
-  if (expected !== undefined) {
-    const read = await readGuardFolder(deps, folder);
-    if (!read.ok) return read;
-    const matches = await checkGuardSnapshot(deps, folder, read.value, expected);
-    if (!matches.ok) return matches;
-    if (!matches.value || (kind.value === 'dir') !== (read.value.kind === 'folder')) return ok(guardChanged(commands.init));
-  }
   const copied = kind.value === 'dir';
+  if (expected !== undefined && kind.value !== (expected === null ? null : 'dir')) return ok(guardChanged(commands.init));
   if (copied) {
-    const aside = await setFolderAside(deps, folder, copy);
+    const aside = await setFolderAside(deps, folder, copy, expected);
     if (!aside.ok) return aside;
+    if (aside.value !== null) return ok(aside.value);
   }
   const before: GuardBefore = {
     folder,
@@ -560,6 +569,13 @@ export const guardPlanOf = async (deps: Deps, stateDir: string): Promise<CliResu
   if (read.value.kind === 'blocked') return ok(guardChanged(commands.upgrade));
   const expected = await snapshotOf(deps, folder, read.value);
   if (!expected.ok) return expected;
+  // Equal size and time do not prove equal bytes. Never replace a file whose text we cannot compare.
+  const unchecked = expected.value?.find(({ info, text }) => info?.kind === 'file' && text === null);
+  if (unchecked !== undefined) {
+    const path = visibleLine(join(guardFolderLabel, unchecked.name));
+    return ok({ action: 'unsupported', why: `${path} is not readable UTF-8 within ${stateGuard.maxPlanFileBytes} bytes`,
+      remedy: `Move the file out of ${guardFolderLabel} and run the command again.` });
+  }
   const stops = await stoppedHooksOf(deps, stateDir, gitDir.value);
   if (!stops.ok) return stops;
   const text = guardHookText(deps.programArgv);

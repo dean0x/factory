@@ -308,6 +308,53 @@ describe('the plan to write the guard', () => {
     expect(await guardPlanOf(deps, STATE)).toEqual({ ok: true, value: { action: 'current' } });
   });
 
+  it.each(['too large', 'invalid UTF-8'])('leaves a hook alone when its bytes cannot be compared: %s', async (fault) => {
+    const { deps } = await installed();
+    const text = fault === 'too large' ? 'x'.repeat(stateGuard.maxPlanFileBytes + 1) : 'Owner hook.';
+    deps.seed(HOOK, text);
+    if (fault === 'invalid UTF-8') deps.invalidUtf8.add(HOOK);
+    expect(await guardPlanOf(deps, STATE)).toMatchObject({ ok: true, value: {
+      action: 'unsupported', why: expect.stringContaining('pre-commit'), remedy: expect.stringContaining('Move'),
+    } });
+    expect(deps.files.get(HOOK)).toBe(text);
+  });
+
+  it('keeps the new guard and the original copy if a hook changes before undo', async () => {
+    const { deps } = await installed();
+    deps.seed(HOOK, 'Original hook.');
+    const change = await installGuardWithUndo(deps, STATE);
+    expect(change.ok).toBe(true);
+    if (!change.ok) return;
+    deps.seed(HOOK, 'Later hook.');
+    const error = failureOf(await change.value.undo());
+    expect(error.message).toContain('guard folder changed');
+    expect(error.message).toContain('Check');
+    expect(deps.files.get(HOOK)).toBe('Later hook.');
+    expect([...deps.files.values()]).toContain('Original hook.');
+  });
+
+  it('does not replace a later hooks path on undo', async () => {
+    const { deps, gitCommands } = make();
+    const change = await installGuardWithUndo(deps, STATE);
+    expect(change.ok).toBe(true);
+    if (!change.ok) return;
+    expect((await setStateConfig(deps, STATE, stateGuard.hooksPathKey, '/team/hooks')).ok).toBe(true);
+    const error = failureOf(await change.value.undo());
+    expect(error.message).toContain('core.hooksPath changed after the write');
+    expect(error.message).toContain('Check the setting');
+    expect(gitCommands()).not.toContain('config --unset core.hooksPath');
+  });
+
+  it('leaves a previous copy of the guard folder in place', async () => {
+    const { deps } = await installed();
+    const copy = `${GUARD}${stateGuard.copyWord}${deps.pid}`;
+    deps.seed(`${copy}/notes`, 'Keep this file.');
+    const error = failureOf(await installGuardWithUndo(deps, STATE));
+    expect(error.message).toContain(`Move the previous copy ${copy}`);
+    expect(deps.files.get(`${copy}/notes`)).toBe('Keep this file.');
+    expect(deps.files.get(HOOK)).toBe(HOOK_TEXT);
+  });
+
   it('is install for a state repo that has no guard', async () => {
     const { deps } = make();
     expect(await guardPlanOf(deps, STATE)).toEqual({ ok: true, value: { action: 'install', stops: [], replaces: [], expected: null } });

@@ -1405,6 +1405,8 @@ The guard install uses the package hooks. It does not merge the files. It replac
 
 `init`, `upgrade` and `upgrade --dry-run` give one warning if an install changes files, removes extra entries or stops other hooks. The warning lists up to five affected paths with escapes and gives the count of the other paths. If the guard folder changes after the plan, `init` or `upgrade` skips the install and warns. Run the command again.
 
+If Factory cannot read a guard file as UTF-8 within 16,384 bytes, it skips the install and names the file. Move the file out of the guard folder. Run the command again.
+
 Some cases are `unsupported`: only a person can repair the guard. They are `.factory/.git` as a file, a link or another folder; a program path that factory does not know; and a guard folder that is a link, is not a folder, is not at its real path, or holds more than 64 entries. Then `init` and `upgrade` warn with the cause and a manual step, and go on with exit code 0. `doctor` and `start` warn with the same step.
 
 The hooks run the Node program and the script of factory by their absolute paths. A Node update, a second install or a moved package changes a path. If a path is gone, each commit that the hooks check stops with one line that names `factory upgrade`. `doctor` and `start` warn that the guard is off. Run `factory upgrade` to write the hooks again.
