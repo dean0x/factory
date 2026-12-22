@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { relative } from 'node:path';
-import { parseBlocks, sha256Hex, verifyBlock } from '../blocks/managed.js';
+import { parseBlocks, sha256Hex, verifyBlock, type ParsedBlock } from '../blocks/managed.js';
 import { failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
@@ -219,6 +219,18 @@ const applyLocked = async (
   if (!bases.ok) return withBackup(bases.error);
   const writes = [...bases.value, file, ...(state.value === null ? [] : [state.value])];
 
+  const readBlock = async () => {
+    const current = await readSaveText(deps, home, file.path);
+    if (!current.ok || current.value === null) return undefined;
+    const parsed = parseBlocks(current.value);
+    if (!parsed.ok) return undefined;
+    const blocks = parsed.value.filter(({ name }) => name === plan.template.name || name === oldName);
+    return blocks.length === 1 ? blocks[0] : undefined;
+  };
+  const reviewedBlock = (block: ParsedBlock | undefined) => block?.name === plan.template.name &&
+    block.version === plan.template.version && block.sha === stored.packet.binding.newHash && block.body === body;
+  const wroteBlock = () => journal.written.some(({ path }) => path === file.path);
+
   let recordState: 'saved' | 'not saved' | 'not certain' = 'not saved';
   let recordNote: string | null = null;
   const changeRecord = async (action: 'save' | 'remove') => {
@@ -233,14 +245,12 @@ const applyLocked = async (
       extraMoves: [...paths.value].map(([from, to]) => ({ from, to })),
       backups: [{ path: backup, contents: `the old text of block ${oldName}` }],
     });
-    const current = await readSaveText(deps, home, file.path);
-    const parsed = current.ok && current.value !== null ? parseBlocks(current.value) : null;
-    const block = parsed?.ok === true ? parsed.value.find(({ name }) => name === plan.template.name || name === oldName) : undefined;
-    const reviewed = block?.name === plan.template.name && block.version === plan.template.version && block.body === body;
+    const block = await readBlock();
+    const reviewed = reviewedBlock(block);
     const old = checked.value.block;
     if (!back.lockLost && recordState === 'saved' && block?.name === old.name && block.version === old.version &&
         block.body === old.body && block.sha === old.sha && (await checkLock()).ok) await changeRecord('remove');
-    if (!back.lockLost && recordState === 'not saved' && reviewed && journal.written.some(({ path }) => path === file.path) &&
+    if (!back.lockLost && recordState === 'not saved' && reviewed && wroteBlock() &&
         (await checkLock()).ok) await changeRecord('save');
 
     const facts = [...notes, `The apply record is ${recordState}.`, ...(recordNote === null ? [] : [recordNote])];
@@ -269,6 +279,9 @@ const applyLocked = async (
   const closed = await closePacket(deps, layout, { stored, draftInfo: draft.info }, journal.moved, command,
     { skipDraft: !draftMatches, notes, paths: paths.value }, check);
   if (!closed.ok) return abort(closed.error);
+  if (!wroteBlock() || !reviewedBlock(await readBlock())) {
+    return abort(failure(`The reviewed draft no longer matches block ${plan.template.name}.`).error);
+  }
   const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
   const beforeRecord = await checkHeld();
   if (!beforeRecord.ok) return abort(beforeRecord.error);

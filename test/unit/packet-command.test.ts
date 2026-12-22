@@ -710,7 +710,7 @@ describe('packet apply', () => {
     expect(recordRows(deps)).toEqual([...storedRecords(199), expect.objectContaining({ root: home })]);
   });
 
-  it('restores files and makes no commit when the apply record cannot be saved', async () => {
+  it.each([false, true])('reports a failed record save with no commit (lock lost: %s)', async (lost) => {
     const { deps, packet, packetPath, draftPath, draft } = await packetNode();
     const basePath = join(layout.mergeBasesDir, packet.binding.newHash);
     deps.files.delete(basePath);
@@ -720,12 +720,21 @@ describe('packet apply', () => {
       expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
       expect(read(deps, basePath)).toBe(packet.incoming);
       expect(deps.files.has(packetPath)).toBe(false);
+      if (lost) deps.seed(lock, 'Other run');
       return true;
     }));
     expect(result.err).toContain(`${recordStore} cannot be used`);
     expect(result.err).toContain('disk full');
     expect(result.err).toContain('holds the old text of block coordinator.');
     expect(commits(deps)).toEqual([]);
+    expect(result.err).toContain('The apply record is not certain.');
+    if (lost) {
+      expect(result).toMatchObject({ exit: 1, err: expect.stringContaining('A commit of node.json alone does not complete the apply.') });
+      expect(result.err).not.toContain('commit only');
+      expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+      expect(deps.files.has(recordStore)).toBe(false);
+      return;
+    }
     for (const path of [layout.nodeJson, layout.claudeMd, packetPath, draftPath, basePath, recordStore]) {
       expect(deps.files.get(path)).toBe(before.get(path));
     }
@@ -997,6 +1006,21 @@ describe('packet apply', () => {
     expect(read(deps, layout.claudeMd)).toBe(expectedFile);
     expect(read(deps, layout.nodeJson)).toBe(expectedState);
     expect(commits(deps)).toEqual([]);
+  });
+
+  it('does not save an apply record for a block that changed before the record write', async () => {
+    const { deps, draft, draftPath, packetPath } = await packetNode();
+    const changed = draft.replace(ownerLine, 'A later note.');
+    const result = await apply(withFsWatch(deps, (verb, path) => {
+      if (verb === 'rename' && path === draftPath) deps.rewrite(layout.claudeMd, read(deps, layout.claudeMd).replace(draft, changed));
+    }));
+    expect(result.exit).toBe(1);
+    expect(result.err).toContain('The apply record is not saved.');
+    expect(result.err).toContain('Do not commit yet.');
+    expect(result.err).not.toContain('again');
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(changed);
+    expect(deps.files.has(recordStore)).toBe(false);
+    expect(deps.files.has(packetPath)).toBe(true);
   });
 
   it('backs up the owner body, stores the package base and commits only node state', async () => {
