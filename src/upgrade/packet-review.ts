@@ -10,10 +10,11 @@ import type { Layout } from '../state/layout.js';
 import { plainSetupText } from '../state/setup-text.js';
 import type { PacketDraft } from './merge-store.js';
 
+/** The last line end closes the draft file, as editors write it. A block body has none, so it is not part of the body. */
 export const draftBodyOf = (layout: Layout, draft: PacketDraft, command: PacketApplyCommand): CliResult<string> => {
   const path = relative(layout.home, draft.path);
   const plain = plainSetupText(path, draft.text, command);
-  if (plain.ok && !removedByDisplay(plain.value)) return plain;
+  if (plain.ok && !removedByDisplay(plain.value)) return ok(plain.value.replace(/\n$/, ''));
   const line = draft.text.replace(/\r\n?/g, '\n').split('\n').findIndex((text) =>
     removedByDisplay(text) || !plainSetupText(path, text, command).ok);
   return safetyRefusal(`${path}: line ${line + 1} is not plain body text`,

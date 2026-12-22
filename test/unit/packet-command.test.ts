@@ -863,6 +863,18 @@ describe('packet apply', () => {
     expect(deps.prompts).toHaveLength(late ? 1 : 0);
   });
 
+  it.each(['\n', '\r\n'])('takes the last line end of the draft file (%j) as the end of the file, not as a blank line', async (end) => {
+    const same = await packetNode();
+    same.deps.seed(same.draftPath, `${same.packet.incoming.replaceAll('\n', end)}${end}`);
+    expect(await apply(same.deps)).toMatchObject({ exit: 0 });
+    expect(findBlock(read(same.deps, layout.claudeMd))).toMatchObject({ body: same.packet.incoming, sha: sha256Hex(same.packet.incoming) });
+
+    const blank = await packetNode();
+    blank.deps.seed(blank.draftPath, `${blank.draft}${end}${end}`);
+    expect(await apply(blank.deps)).toMatchObject({ exit: 0 });
+    expect(findBlock(read(blank.deps, layout.claudeMd)).body).toBe(`${blank.draft}\n`);
+  });
+
   it('keeps the safety block and each byte outside the block in a file with CRLF line ends', async () => {
     const { deps, draft } = await packetNode();
     const before = `Outside text.\n\n${read(deps, layout.claudeMd)}\nOutside end.\n`.replaceAll('\n', '\r\n');
