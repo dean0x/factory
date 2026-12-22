@@ -23,6 +23,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **check** (was: inspect): A check looks at one piece of finished work. It says READY or NOT READY, with the reasons.
 - **guard**: A guard is a group of code checks and rule texts that keep one thing safe. The guard list shows each guard.
 - **work item**: A work item is one unit of work on the board.
+- **merge base**: A merge base is a copy of the package text for a role block. It stays in `.factory/merge/bases/`, outside state commits.
 - **track**: A track is a named stream of work with its own roadmap. A worker is not a track.
 - **stage**: A stage is where a work item is on the board. It is not a step of the work cycle. It does not prove approval.
 - **epic**: An epic is a group of work items under one goal of the owner. Each work item belongs to one epic.
@@ -62,7 +63,6 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 
 ## Words of the software recipe
 
-- **merge base**: A merge base is a copy of the package text for a role block. It stays in `.factory/merge/bases/`, outside state commits. Before `start` writes a role block that needs a base, it adds and commits a missing `merge/` ignore rule.
 - **software project**: In the software recipe, a project is one git repo, and a work copy is a git work tree of it.
 - **pull request**: A pull request is a proposed change to a project that waits for a review. The merge check reads it.
 - **merge**: To merge is to add the change of a pull request to the main line of the project. The approval point `merge` guards it.
