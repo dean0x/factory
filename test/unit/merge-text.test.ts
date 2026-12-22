@@ -8,6 +8,8 @@ describe('mergeText', () => {
     ['one unchanged line between replacements', 'a\nb\nc', 'A\nb\nc', 'a\nb\nC', 'A\nb\nC'],
     ['blank additions at separate places', 'a\nb', 'a\n\nb', 'a\nb\n', 'a\n\nb\n'],
     ['the same insertion at the same place', 'a\nb', 'a\nx\nb', 'a\nx\nb', 'a\nx\nb'],
+    ['the same line added by both sides at two places', 'a\nb\nc', 'a\nx\nb\nx\nc', 'a\nx\nb\nx\nc', 'a\nx\nb\nx\nc'],
+    ['a shared addition that one side also makes at another place', 'a\nb\nc', 'a\nx\nb\nc', 'a\nx\nb\nx\nc', 'a\nx\nb\nx\nc'],
     ['an insertion in an empty body', '', 'x', '', 'x'],
     ['a removal of the whole body', 'x', '', 'x', ''],
     ['trailing blank lines', 'a\nb\nc\n\n', 'a\nb\nC\n\n', 'A\nb\nc\n\n', 'A\nb\nC\n\n'],

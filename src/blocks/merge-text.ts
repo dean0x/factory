@@ -193,10 +193,22 @@ const project = (base: readonly string[], start: number, end: number, changes: r
 const sameLines = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length && left.every((line, index) => line === right[index]);
 
+const isSameChange = (left: Change, right: Change): boolean =>
+  left.start === right.start && left.end === right.end && sameLines(left.lines, right.lines);
+
+/** The changes that the other side does not make at the same place. */
+const ownChanges = (changes: readonly Change[], other: readonly Change[]): readonly Change[] => {
+  const byStart = new Map(other.map((change) => [change.start, change]));
+  return changes.filter((change) => {
+    const match = byStart.get(change.start);
+    return match === undefined || !isSameChange(change, match);
+  });
+};
+
 const combine = (base: readonly string[], ownerEdits: readonly Change[], incomingEdits: readonly Change[]): TextMerge => {
   const edits = orderedChanges(ownerEdits, incomingEdits);
-  const ownerAdditions = additionsOf(ownerEdits);
-  const incomingAdditions = additionsOf(incomingEdits);
+  const ownerAdditions = additionsOf(ownChanges(ownerEdits, incomingEdits));
+  const incomingAdditions = additionsOf(ownChanges(incomingEdits, ownerEdits));
   const lines: string[] = [];
   const hunks: ConflictHunk[] = [];
   let cursor = 0;
@@ -220,9 +232,8 @@ const combine = (base: readonly string[], ownerEdits: readonly Change[], incomin
     const [left] = group.owner;
     const [right] = group.incoming;
     const touches = left !== undefined && right !== undefined;
-    const sameChange = touches && group.owner.length === 1 && group.incoming.length === 1 &&
-      left.start === right.start && left.end === right.end && sameLines(left.lines, right.lines);
-    if ((touches && !sameChange) || addsElsewhere(group.owner, incomingAdditions) || addsElsewhere(group.incoming, ownerAdditions)) {
+    const sameChange = touches && group.owner.length === 1 && group.incoming.length === 1 && isSameChange(left, right);
+    if (!sameChange && (touches || addsElsewhere(group.owner, incomingAdditions) || addsElsewhere(group.incoming, ownerAdditions))) {
       hunks.push({ start, end, base: base.slice(start, end), owner, incoming });
     } else {
       lines.push(...(left === undefined ? incoming : owner));
