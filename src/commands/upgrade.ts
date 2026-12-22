@@ -64,7 +64,7 @@ import {
   treeReasons,
   upgradeTreeFailureReason,
 } from '../names.js';
-import { requireNoLostIds } from '../state/board-commit.js';
+import { requireNoLostIds } from '../state/save.js';
 import { readGitignore, shareDropWarning } from '../state/gitignore.js';
 import { guardAffectedPaths, guardBackupText, guardFolderLabel, guardPlanWarnings, guardRecoveryOf, installGuardWithUndo } from '../state/guard.js';
 import { pruneKeptTexts } from '../state/kept-texts.js';

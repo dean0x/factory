@@ -160,7 +160,7 @@ const boardEditRows: readonly GuardRow[] = [
     name: 'A board commit takes plain relative paths with no link, valid text and at most one MiB',
     applies: 'Every board commit',
     harm: true,
-    sites: at('src/state/board-commit.ts', 'isPlainPath', 'currentTextOf', 'requireWithinCap'),
+    sites: [...at('src/state/save.ts', 'isPlainPath', 'requireWithinCap'), ...at('src/state/board-commit.ts', 'currentTextOf')],
   }),
   codeRow({
     id: 'active-machine-mark',
@@ -407,7 +407,7 @@ const deleteGuardRows: readonly GuardRow[] = [
     applies: 'Every board commit and upgrade',
     harm: true,
     sites: [
-      ...at('src/state/board-commit.ts', 'requireNoLostIds'),
+      ...at('src/state/save.ts', 'requireNoLostIds'),
       ...at('src/state/item-ids.ts', 'lostItemIds'),
       ...at('src/commands/upgrade.ts', 'runUpgrade'),
     ],

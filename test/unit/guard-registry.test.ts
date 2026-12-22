@@ -164,7 +164,7 @@ const unreadSiteExceptions: readonly { readonly row: string; readonly path: stri
   { row: 'delete-hook-install', path: 'src/state/guard.ts', symbol: 'folderRefusal', reason: 'A refusal text of installGuard, which runs only when guardPlanOf, which reads the value, plans an install.' },
   { row: 'delete-hook-install', path: 'src/state/guard.ts', symbol: 'gitFolderRefusal', reason: 'A refusal text of installGuard, which runs only when guardPlanOf, which reads the value, plans an install.' },
   { row: 'delete-hook-required', path: 'src/board/local.ts', symbol: 'createLocalBoard', reason: 'Calls requireGuardOn, which reads the value.' },
-  { row: 'delete-hook-required', path: 'src/state/board-commit.ts', symbol: 'commitLocked', reason: 'Calls requireGuardOn and requireNoLostIds, which read the value.' },
+  { row: 'delete-hook-required', path: 'src/state/board-commit.ts', symbol: 'commitLocked', reason: 'Calls requireGuardOn, which reads the value.' },
   { row: 'delete-hook-warning', path: 'src/commands/start.ts', symbol: 'runStart', reason: 'Calls guardWarning, which reads the value.' },
   { row: 'delete-hook-warning', path: 'src/state/guard.ts', symbol: 'guardPlanWarnings', reason: 'A pure text of the plan of guardPlanOf, which reads the value and gives no warning when the guard is off.' },
   { row: 'no-lost-item-ids', path: 'src/commands/upgrade.ts', symbol: 'runUpgrade', reason: 'Reaches requireNoLostIds through lockedBoardText, and requireNoLostIds reads the value.' },
@@ -1306,6 +1306,14 @@ describe('the rows of the registry', () => {
     expect(local?.applies).toContain(commandLines.itemDoc);
     const names = software.rows.find((row) => row.id === 'board-reserved-names');
     expect(names?.sites).toContainEqual({ path: 'src/names.ts', symbol: 'reservedFieldNames' });
+  });
+
+  it('pins state save checks to their shared module', () => {
+    const paths = software.rows.find((row) => row.id === 'board-commit-paths');
+    expect(paths?.sites).toContainEqual({ path: 'src/state/save.ts', symbol: 'isPlainPath' });
+    expect(paths?.sites).toContainEqual({ path: 'src/state/save.ts', symbol: 'requireWithinCap' });
+    const ids = software.rows.find((row) => row.id === 'no-lost-item-ids');
+    expect(ids?.sites).toContainEqual({ path: 'src/state/save.ts', symbol: 'requireNoLostIds' });
   });
 
   it('lists the token check under secrets at each command that uses it', () => {

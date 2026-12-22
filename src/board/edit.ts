@@ -41,7 +41,7 @@ import {
   type CommandText,
 } from '../names.js';
 import type { CheckedRecord, RecipeBoard } from '../recipes/entry.js';
-import { isPlainPath } from '../state/board-commit.js';
+import { isPlainPath } from '../state/save.js';
 import type {
   BoardItem,
   DecisionAskInput,
