@@ -461,7 +461,7 @@ factory start --yes
 
 Before `start` rewrites a role block that needs a merge base, it checks `.factory/.gitignore`. If the file lacks `merge/`, `start` adds the missing rules and commits only that file. It prints one line before the session starts. A dry run or a start with no such role change leaves the file as it is.
 
-A rule that includes the merge folder, a link, or a file that is not plain text or is too large still stops the render. When `start` must add `merge/`, it also stops for an uncommitted edit to the ignore file, other staged changes, a state repo that cannot be used, a held lock, or a failed commit. Follow the remedy in the message.
+A rule that includes the merge folder, a link, or a file that is not plain text or is too large still stops the render. When `start` must add `merge/`, it also stops for an uncommitted edit to the ignore file or for other staged changes. A state repo that cannot be used, a held lock or a failed commit stops it too. Follow the remedy in the message.
 
 Before a new coordinator starts, `start` can open one short Claude Code session in the factory folder. Claude Code can ask if you trust this folder. Answer in your terminal. Factory does not answer. Your SessionStart hooks and MCP servers run once in that short session.
 
@@ -1447,7 +1447,7 @@ If the packet is stale, run `factory upgrade` again. If the review exceeds the d
 
 `packet apply` is a review step, not a security boundary. A session that can edit `coordinator/CLAUDE.md` can still change the block with no review.
 
-A fault in the base folder stops apply before the question. Each apply adds a record with the time, the block, the versions and the hashes to `apply-records.json`, beside the factory list in the state folder of the user. The record does not say who wrote the text. If the store is full, `packet apply` stops before the question: move the file away to keep it as a copy, then run the command again.
+A fault in the base folder stops apply before the question. Each apply adds a record to `apply-records.json`, beside the factory list in the state folder of the user. The record holds the time, the block, the versions and the hashes. The record does not say who wrote the text. If the store is full, `packet apply` stops before the question: move the file away to keep it as a copy, then run the command again.
 
 After an apply, the output names the checks that ran, and each check that an off guard turned off. If Git cannot confirm the commit, the reviewed draft stays in the block. Run `git log -1 --stat` in `.factory` to check the commit. If it is absent, commit `node.json` in `.factory`. The message names the backup and tells you which files went to `.factory/merge/closing/`.
 

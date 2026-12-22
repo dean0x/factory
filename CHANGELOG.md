@@ -9,7 +9,7 @@ You can now change the text that factory puts into `coordinator/CLAUDE.md`, and 
 How to use it
 
 1. Edit the text of the `coordinator`, `manager`, `work-rules` or `context` block in `coordinator/CLAUDE.md`. Do not change the two marker lines. Do not edit the `safety` block. Write your setup text in `setup/coordinator.md`, because `upgrade` renders the `setup` block from that file.
-2. After a package update, run `factory upgrade --dry-run` to see the result, then run `factory upgrade`.
+2. After a package update, run `factory upgrade --dry-run` to see the result, then run `factory upgrade`. If you changed a file in `setup/`, the dry run stops. Run `factory upgrade` in a terminal window to accept that text.
 3. If `upgrade` names a merge packet, write the new block text in the draft file that the packet names. A session can write the draft for you.
 4. Run `factory packet apply <block>` in a terminal window outside a factory session. Read the changes, then answer yes or no.
 
@@ -32,9 +32,9 @@ If something stops halfway
 ### Changed
 
 - An edited coordinator block with no new package text gives no warning in `upgrade`, `start` and `doctor`. (#126)
-- `upgrade` asks for consent to one more edit rule in the session settings, for `apply-records.json`. Run `factory upgrade` in a terminal window after the package update, and answer yes. Until then, `doctor` gives two warnings, and one of them says to remove `coordinator/.claude/settings.local.json`. Keep this file: factory needs it, and `upgrade` corrects both warnings. (#127)
-- `start` adds the missing `merge/` rule to `.factory/.gitignore` before it writes a coordinator block, and commits only that file. (#126)
-- `init`, `start` and `upgrade` stop when a coordinator file or a config file is not valid UTF-8 or is too large. The message names the file. (#126)
+- `upgrade` asks for consent to one more edit rule in the session settings, for `apply-records.json`. Run `factory upgrade` in a terminal window after the package update, and answer yes. Until then, `doctor` gives two warnings, and one of them says to remove `coordinator/.claude/settings.local.json`. Keep this file: factory needs it, and `upgrade` corrects both warnings. With `--tree`, add `--yes` to agree to the rule. (#127)
+- `start` adds the missing `merge/` rule to `.factory/.gitignore` before it writes a coordinator block, and commits only that file. If it cannot add or commit the rule, `start` stops, and the message tells you what to correct. (#126)
+- `start` and `upgrade` stop when a coordinator file or a config file is not valid UTF-8 or is too large. `init` stops when it must read such a file. The message names the file. (#126)
 - `upgrade` stops when a line in `.factory/.gitignore` includes the `merge` folder by name. It also stops when a merge folder is a link or when other users can write to it. The message tells you what to correct. (#126, #127)
 - `upgrade --json` keeps `factory.upgrade/v1`. `blocks[].action` has the new values `owner-text`, `merge`, `skip-merge` and `conflict`. The new keys are `packets`, `droppedShareLines` and `stateGuardAffectedPaths`. A tool with a fixed list of actions must accept the new values. (#126, #127)
 - `doctor --json` has one more check, `packets`. Some message texts of `init`, `upgrade` and `doctor` changed. (#126, #127)
@@ -44,6 +44,9 @@ If something stops halfway
 - On an existing factory, factory does not have the earlier package text of a block until it writes that block again. Until then, `upgrade` cannot merge an edit of that block. It keeps your text and writes a packet with no earlier text.
 - The safety block, the worker file, the setup blocks, the share list and the delete guard get no merge packet. Put your worker text in `setup/roles/worker.md`.
 - If a text is too large or holds the owner prefix, `upgrade` keeps your edit, writes no packet and gives the reason.
+- `packet apply` stops when the draft has a new line with an `@` import, or when the review is too long to show. The message tells you what to do.
+- A merged block has LF line ends, also in a file with CRLF line ends. The text outside the block does not change.
+- If `upgrade` changes only the delete guard, it makes no backup. Before you run it, copy your own hook files from `.factory/.git/factory-guard/` to another folder.
 - `packet apply` is a review step. A session that can edit `coordinator/CLAUDE.md` can still change the block with no review.
 - With the `git-safety` guard off, `packet apply` does not check for other changes in the state repo. The output says so.
 - Factory keeps 200 records of `packet apply`. When the file is full, the command stops before the question and tells you what to do.
