@@ -353,6 +353,8 @@ export const files = {
   ownerDecisions: 'owner-decisions.json',
   /** The setup acceptances of the user. The per-user state folder holds the file, beside the factory list. */
   setupAcceptances: 'setup-acceptances.json',
+  /** Apply records of the user. The per-user state folder holds the file. */
+  mergeRecords: 'merge-records.json',
   /** The lock of the heavy runs of the user (`lock run`). The per-user state folder holds the file. */
   heavyLock: 'heavy-test.lock',
   /** The mark of a heavy run that goes first (`lock run --priority`), beside the lock. The per-user state folder holds the file. */
@@ -2563,6 +2565,13 @@ export const mergeLimits = {
   maxEdits: 256,
   maxReviewBytes: 32_768,
   maxPruneEntries: 256,
+} as const;
+
+export const mergeRecords = {
+  schema: `${program}.merge-records/v1`,
+  maxRecords: 200,
+  maxBytes: maxFileBytes,
+  idBytes: 16,
 } as const;
 
 /** The unit of the size that a refusal of a role text that is too large names. */

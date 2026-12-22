@@ -2,11 +2,13 @@ import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { runCli } from '../../src/cli/run.js';
+import { ownDenyRulesOf } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
+import { userFileLockPath } from '../../src/core/private-file.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, env, guardIds, mergeLimits, stateLock } from '../../src/names.js';
+import { blockNames, env, guardIds, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
@@ -27,6 +29,13 @@ const newLine = 'A new note for this node.';
 const oldBase = 'Earlier package text.';
 const command = ['packet', 'apply', name];
 const lock = join(layout.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+const recordStore = '/state/factory/merge-records.json';
+const recordText = (records: readonly unknown[]) => JSON.stringify({ schema: 'factory.merge-records/v1', records });
+const recordRows = (deps: FakeDeps) => JSON.parse(read(deps, recordStore)).records;
+const otherRecord = {
+  id: 'f'.repeat(32), at: '2026-01-01T00:00:00.000Z', root: '/nodes/other', target: 'coordinator/CLAUDE.md',
+  block: name, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
+};
 const git = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` } });
 
 const valueOf = <T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T => {
@@ -370,16 +379,115 @@ describe('packet apply', () => {
     expect(deps.sleeps.length > 0).toBe(part === 'config');
   });
 
-  it.each(['write', 'none', 'made', 'unknown'])('keeps a backup and handles the %s outcome', async (outcome) => {
+  it('saves only apply metadata after the packet closes and before the state commit', async () => {
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode({ guardConflict: true, record: true });
+    const source = { ...deps, run: (...args: Parameters<Deps['run']>) => {
+      if (withoutStateWords(args[1]).includes('commit')) {
+        expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
+        expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+        expect(deps.files.get(recordStore)).toContain(home);
+      }
+      return deps.run(...args);
+    } };
+    expect(await apply(afterQuestion(source, () => deps.advance(1000)))).toMatchObject({ exit: 0 });
+    expect(recordRows(deps)).toEqual([{
+      id: expect.stringMatching(/^[0-9a-f]{32}$/), at: deps.now().toISOString(), root: home, target: packet.binding.file,
+      block: name, from: packet.binding.from, to: packet.binding.to, baseHash: packet.binding.baseHash,
+      writtenHash: sha256Hex(draft),
+    }]);
+  });
+
+  it('denies session edits of the apply record outside the node', async () => {
+    const { deps } = await packetNode();
+    expect(valueOf(await ownDenyRulesOf(deps, home, layout.coordinatorDir)).rules).toContain(`Edit(/${recordStore})`);
+    const inside = { ...deps, env: { ...deps.env, [env.stateHome]: home } };
+    const before = new Map(deps.files);
+    const result = await apply(inside);
+    expect(result.err).toContain(`${home}/factory/merge-records.json`);
+    expect(result.err).toContain(`Set ${env.stateHome} to an absolute folder outside`);
+    expect(deps.prompts).toEqual([]);
+    expect(deps.files).toEqual(before);
+  });
+
+  it.each(['invalid', 'record cap', 'byte cap'])('refuses the %s apply record store before the question', async (fault) => {
+    const full = Array.from({ length: 200 }, (_, i) => ({ ...otherRecord, id: i.toString(16).padStart(32, '0') }));
+    const store = fault === 'record cap' ? recordText(full) : fault === 'byte cap' ? recordText([otherRecord]).padEnd(maxFileBytes + 1) :
+      recordText([{ ...otherRecord, at: 'not a date' }]);
+    await caseWithFault(({ deps }) => deps.seed(recordStore, store), `${recordStore} cannot be used`, 'Move the file away');
+  });
+
+  it('restores files and makes no commit when the apply record cannot be saved', async () => {
+    const { deps, packet, packetPath, draftPath } = await packetNode();
+    const basePath = join(layout.mergeBasesDir, packet.binding.newHash);
+    deps.files.delete(basePath);
+    const before = new Map(deps.files);
+    const result = await apply(withFailingWrites(deps, (path) => path === recordStore));
+    expect(result.err).toContain(`${recordStore} cannot be used`);
+    expect(result.err).toContain('disk full');
+    expect(result.err).toContain('The backup is in');
+    expect(commits(deps)).toEqual([]);
+    for (const path of [layout.nodeJson, layout.claudeMd, packetPath, draftPath, basePath, recordStore]) {
+      expect(deps.files.get(path)).toBe(before.get(path));
+    }
+  });
+
+  it('keeps both packets if rollback finds a new packet at the old path', async () => {
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode();
+    const closedPath = join(layout.mergeClosingDir, `${packet.id}.json`);
+    const before = read(deps, packetPath);
+    const result = await apply(withFailingWrites(deps, (path) => {
+      if (path !== recordStore) return false;
+      deps.seed(packetPath, 'A later packet.');
+      return true;
+    }));
+    expect(result.err).toContain('disk full');
+    expect(result.err).toContain(packetPath.slice(home.length + 1));
+    expect(result.err).toContain(closedPath.slice(home.length + 1));
+    expect(deps.files.get(packetPath)).toBe('A later packet.');
+    expect(deps.files.get(closedPath)).toBe(before);
+    expect(deps.files.get(draftPath)).toBe(draft);
+  });
+
+  it('applies with a warning when the saved record lock stays', async () => {
+    const { deps } = await packetNode();
+    const recordLock = userFileLockPath(recordStore);
+    const result = await apply(withFailingRemoves(deps, (path) => path === recordLock));
+    expect(result.exit).toBe(0);
+    expect(result.out).toContain(`cannot remove the lock file ${recordLock}`);
+    expect(recordRows(deps)).toHaveLength(1);
+    expect(commits(deps)).toHaveLength(1);
+  });
+
+  it('refuses a draft that would make the coordinator file too large', async () => {
+    const { deps, draftPath, draft } = await packetNode();
+    const original = read(deps, layout.claudeMd);
+    deps.seed(layout.claudeMd, `${original}${' '.repeat(maxFileBytes - Buffer.byteLength(original))}`);
+    const files = new Map(deps.files);
+    expect(await apply(deps, [...command, '--dry-run'])).toMatchObject({ exit: 0 });
+    deps.seed(draftPath, `${draft}\n${'More text. '.repeat(64)}\nEnd.`);
+    files.set(draftPath, read(deps, draftPath));
+    const result = await apply(deps);
+    expect(result.err).toContain(`larger than ${maxFileBytes} bytes`);
+    expect(result.err).toContain('factory packet apply coordinator');
+    expect(deps.prompts).toEqual([]);
+    expect(deps.files).toEqual(files);
+  });
+
+  it.each(['write', 'none', 'made', 'unknown', 'remove-fails'])('keeps a backup and handles the %s outcome', async (outcome) => {
     const f = await packetNode();
     const { deps, draft, packet, packetPath, draftPath } = f;
     deps.files.delete(join(layout.mergeBasesDir, packet.binding.newHash));
+    deps.seed(recordStore, recordText([otherRecord]));
     const before = new Map(deps.files);
     let attempted = false;
     const source: Deps = outcome === 'write' ? withFailingWrites(deps, (path) => path === layout.claudeMd) : {
       ...deps, run: (tool, args, options) => {
         const words = withoutStateWords(args);
-        if (words.includes('commit')) { attempted = true; return Promise.resolve(exited(1, '', 'commit error')); }
+        if (words.includes('commit')) {
+          expect(deps.files.get(recordStore)).toContain(home);
+          attempted = true;
+          return Promise.resolve(exited(1, '', 'commit error'));
+        }
         if (words.includes('HEAD') && words.includes('rev-parse')) {
           return Promise.resolve(attempted && outcome === 'unknown' ? exited(128, '', 'bad HEAD') :
             exited(0, attempted && outcome === 'made' ? 'b'.repeat(40) : 'a'.repeat(40)));
@@ -387,22 +495,29 @@ describe('packet apply', () => {
         return deps.run(tool, args, options);
       },
     };
-    const result = await apply(source);
+    const result = await apply(outcome === 'remove-fails' ? withFailingWrites(source, (path, n) => path === recordStore && n === 2) : source);
     const backup = [...deps.files.keys()].find((path) => path.startsWith(`${layout.backupsDir}/`) && path.endsWith(`-block-${name}.md`));
     expect(backup).toBeDefined();
     expect(read(deps, backup ?? '')).toBe(`${packet.owner}\n`);
     expect(result.err + result.out).toContain(basename(backup ?? ''));
-    if (outcome === 'write' || outcome === 'none') {
+    if (outcome === 'write' || outcome === 'none' || outcome === 'remove-fails') {
       expect(result.exit).not.toBe(0);
       expect(deps.files.get(layout.claudeMd)).toBe(before.get(layout.claudeMd));
       expect(deps.files.get(layout.nodeJson)).toBe(before.get(layout.nodeJson));
       expect(deps.files.get(packetPath)).toBe(before.get(packetPath));
       expect(deps.files.get(draftPath)).toBe(draft);
       expect(deps.files.has(join(layout.mergeBasesDir, packet.binding.newHash))).toBe(false);
+      expect(recordRows(deps)).toEqual(outcome === 'remove-fails' ? [otherRecord, expect.objectContaining({ root: home })] : [otherRecord]);
+      if (outcome !== 'write') {
+        expect(deps.calls.some(({ args }) => withoutStateWords(args).join(' ') === 'reset -q -- node.json')).toBe(true);
+      }
+      if (outcome === 'remove-fails') expect(result.err).toContain(`Cannot remove this apply record: ${recordStore}`);
     } else {
-      expect(deps.files.has(packetPath)).toBe(false);
+      expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
       expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
-      expect(result.err + result.out).toContain(outcome === 'made' ? 'Applied' : 'git log -1 --stat');
+      expect(recordRows(deps)).toEqual([otherRecord, expect.objectContaining({ root: home })]);
+      expect(result.err + result.out).toContain('git log -1 --stat');
+      expect(result.exit === 0).toBe(outcome === 'made');
     }
   });
 

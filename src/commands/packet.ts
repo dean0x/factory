@@ -9,6 +9,7 @@ import { commitOnlyStatePath, requireStateRepoCommit, stateHeadOf, unstagePaths 
 import { inFactorySession } from '../core/factory-session.js';
 import { guardReadOf } from '../core/guard-source.js';
 import { locateHomeFolder } from '../core/home.js';
+import { prepareMergeRecord, removeMergeRecord, saveMergeRecord, type PreparedMergeRecord } from '../core/merge-record.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { err, ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
@@ -144,7 +145,7 @@ interface Applied {
 }
 
 /** The lock covers the fresh proof, the writes, the close and the state commit. */
-const applyLocked = async (base: Deps, request: ApplyRequest, body: string): Promise<CliResult<Applied>> => {
+const applyLocked = async (base: Deps, request: ApplyRequest, body: string, record: PreparedMergeRecord): Promise<CliResult<Applied>> => {
   const { layout, command, stored, draft } = request;
   const { home, stateDir } = layout;
   const folders = await checkPacketFolders(base, layout, command);
@@ -177,9 +178,16 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string): Pro
   const written: Written[] = [];
   const moved: Moved[] = [];
   const abort = async (error: CliError, attempt: CommitAttempt | null = null): Promise<CliResult<never>> => {
+    const problems: string[] = [];
+    if (attempt !== null) {
+      const removed = await removeMergeRecord(deps, record);
+      if (!removed.ok) problems.push(`Cannot remove this apply record: ${removed.error.message}`);
+      else if (removed.value.warning !== null) notes.push(removed.value.warning);
+    }
     const restored = await restoreWithOutcome(deps, home, written, moved, command);
+    problems.push(...restored.problems);
     const unstaged = attempt === null ? ok(undefined) : await unstagePaths(deps, stateDir, attempt.paths);
-    const problems = [...restored.problems, ...(unstaged.ok ? [] : [unstaged.error.message])];
+    if (!unstaged.ok) problems.push(unstaged.error.message);
     return err(withRetry(withErrorFacts(error, [...notes, `The backup is in ${backup}.`], problems), command));
   };
 
@@ -192,10 +200,17 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string): Pro
   const closed = await closePacket(deps, layout, { stored, draftInfo: draft.info }, moved, command, { skipDraft: !draftMatches, notes });
   if (!closed.ok) return abort(closed.error);
 
+  let attempt: CommitAttempt | null = null;
   if (state.value !== null) {
     const head = await stateHeadOf(deps, stateDir);
     if (!head.ok) return abort(head.error);
-    const attempt = { head: head.value, paths: { present: [files.nodeState], gone: [] } };
+    attempt = { head: head.value, paths: { present: [files.nodeState], gone: [] } };
+  }
+  const recorded = await saveMergeRecord(deps, record);
+  if (!recorded.ok) return abort(recorded.error);
+  if (recorded.value.warning !== null) notes.push(recorded.value.warning);
+
+  if (attempt !== null) {
     const committed = await commitOnlyStatePath(deps, stateDir, files.nodeState, 'chore: apply the packet');
     if (!committed.ok) {
       const outcome = await commitOutcomeOf(deps, stateDir, attempt);
@@ -203,7 +218,7 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string): Pro
       if (outcome.kind === 'unknown') return failure(
         `Git cannot confirm the apply commit. The files stay. The backup is in ${backup}. ${notes.join(' ')}`.trim(),
         `Run "git log -1 --stat" in ${dirs.state} to check the commit. If it is not there, check the backup before you run "${commandText(command)}" again.`);
-      notes.push('Git reported an error, but the apply commit was made.');
+      notes.push(`Git reported an error, but HEAD changed. Run "git log -1 --stat" in ${dirs.state} to check the commit.`);
     }
   }
   const cleared = await clearClosedPackets(deps, layout, closed.value, command);
@@ -245,10 +260,15 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
     { level: 'text', text: `Would apply the draft to block ${block}.` },
     ...(deps.stdoutIsTTY && !json ? review.value.lines : [review.value.count]).map((text) => ({ level: 'text' as const, text })),
   ]);
+  const { binding } = packet;
+  const record = await prepareMergeRecord(deps, layout.home, {
+    block, from: binding.from, to: binding.to, baseHash: binding.baseHash, writtenHash: sha256Hex(body),
+  });
+  if (!record.ok) return err(withRetry(record.error, command));
   const answer = await deps.prompt([...review.value.lines, '', `Apply this draft to block ${block}? [y/N] `].join('\n'));
   if (!answer.ok) return err(withRetry(answer.error, command));
   if (!ACCEPT_ANSWER.test(answer.value.trim())) return output('declined', [{ level: 'text', text: 'Nothing changed.' }]);
-  const applied = await withStateLock(deps, layout, () => applyLocked(deps, request, body), command);
+  const applied = await withStateLock(deps, layout, () => applyLocked(deps, request, body, record.value), command);
   if (!applied.ok) return err(withRetry(applied.error, command));
   if (json) for (const note of applied.value.notes) deps.warn(note);
   return output('applied', [

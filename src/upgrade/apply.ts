@@ -366,7 +366,7 @@ export const restoreWithOutcome = async (
     const plain = await requireNoLinks(deps, home, [move.from, move.to]);
     const back = plain.ok ? await moveToFreePath(deps, move.to, move.from, command) : plain;
     if (!back.ok) {
-      problems.push(back.error.message);
+      problems.push(`Cannot move ${relative(home, move.to)} back to ${relative(home, move.from)}: ${back.error.message}`);
       continue;
     }
     if (move.madeDir !== null) {
