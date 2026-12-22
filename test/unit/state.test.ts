@@ -335,16 +335,16 @@ describe('the .gitignore of the state repo: the merge folder', () => {
     expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
   });
 
-  it('names the folder but omits the owner rule from the refusal', async () => {
+  it('names the found rule with escapes and clips a long rule', async () => {
     const layout = layoutOf('/node');
     const deps = createFakeDeps();
-    const rule = '!/merge/private-rule';
+    const rule = `!/merge/\u001b${'a'.repeat(512)}`;
     deps.seed(layout.stateGitignoreFile, `${STATE_GITIGNORE}${rule}\n`);
     const result = await planStateGitignore(deps, layout);
     expect(result).toMatchObject({ ok: false, error: {
-      kind: 'safety', message: expect.stringContaining('merge folder'), hint: expect.stringContaining('factory upgrade'),
+      kind: 'safety', message: expect.stringMatching(/merge folder: !\/merge\/\\x1ba+…$/), hint: expect.stringContaining('factory upgrade'),
     } });
-    expect(JSON.stringify(result)).not.toContain('private-rule');
+    expect(JSON.stringify(result)).not.toContain('a'.repeat(512));
   });
 
   it.each(['!merge', '!/merge/', '!**/merge/**', '!/MERGE/', '!/m\\erge/'])('finds %s even before the ignore line', (line) => {

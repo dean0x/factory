@@ -406,11 +406,12 @@ describe('upgrade merge', () => {
 
   it('refuses a late ignore negation before the backup or a write', async () => {
     const deps = await editedNode();
-    const negated = `${read(deps, layout.stateGitignoreFile)}!${MERGE_GITIGNORE_LINE}\n`;
+    const rule = '!**/merge/**';
+    const negated = `${read(deps, layout.stateGitignoreFile)}${rule}\n`;
     const result = await upgrade(atLock(deps, () => deps.seed(layout.stateGitignoreFile, negated)));
     const error = errorOf(result);
     expect(exitCodeFor(error)).toBe(4);
-    expect(error.message).toContain(`!${MERGE_GITIGNORE_LINE}`);
+    expect(error.message).toContain(rule);
     expect(error.hint).toContain('factory upgrade');
     expect(read(deps, layout.stateGitignoreFile)).toBe(negated);
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(owner);

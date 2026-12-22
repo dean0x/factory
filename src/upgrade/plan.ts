@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { parseBlocks, sha256Hex } from '../blocks/managed.js';
 import { isAddedAsNewBlock, renamedFromOf, type BlockStatus } from '../blocks/status.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import type { OutLine } from '../cli/output.js';
+import { displayLine, visibleLine, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { localFileAccess, requireInit } from '../config/load.js';
@@ -26,6 +26,7 @@ import {
   flagText,
   guardIds,
   helpTopics,
+  maxDisplayWidth,
   maxFileBytes,
   mergeBlockNames,
   overwriteCommand,
@@ -323,8 +324,10 @@ export const planStateGitignore = async (deps: Deps, layout: Layout): Promise<Cl
   const negation = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
   if (negation !== undefined) {
     const file = join(dirs.state, files.gitignore);
+    const visible = visibleLine(negation);
+    const line = visible.length > maxDisplayWidth ? `${displayLine(visible, maxDisplayWidth - 1)}…` : visible;
     return safetyRefusal(
-      `${file} has a rule that includes the merge folder, such as !${MERGE_GITIGNORE_LINE} or !/${MERGE_GITIGNORE_LINE}`,
+      `${file} has a rule that includes the merge folder: ${line}`,
       `Remove that line, then run "${commandText(commands.upgrade)}" again.`,
     );
   }
