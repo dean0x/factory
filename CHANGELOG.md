@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+You can now change the text that factory puts into `coordinator/CLAUDE.md`, and you still get the updates of the package. `factory upgrade` combines your change and the package change. If both change the same lines, factory keeps your text, and you decide on the new text with `factory packet apply`.
+
+How to use it
+
+1. Edit the text of a factory block in `coordinator/CLAUDE.md`. Do not change the two marker lines, and do not edit the `safety` block.
+2. After a package update, run `factory upgrade --dry-run` to see the result, then run `factory upgrade`.
+3. If `upgrade` names a merge packet, write the new block text in the draft file that the packet names. A session can write the draft for you.
+4. Run `factory packet apply <block>` in a terminal window outside a factory session. Read the changes, then answer yes or no.
+
+If something stops halfway
+
+- Your text stays in the block until you answer yes. Before `upgrade` or `packet apply` changes an edited block, it saves the old text in `.factory/backups/`.
+- If the answer is not yes, nothing changes. The packet and the draft stay for the next run.
+- If the block, the package text, the config or the guards change after `upgrade` makes the packet, `packet apply` stops. Run `factory upgrade` again. If it replaces the packet, it names the saved draft.
+- If a step of `packet apply` fails, factory puts your block, the packet and the draft back. If git cannot confirm the commit, the new text stays, and the message tells you how to check the commit.
+- `factory doctor` shows each open packet and the command to run next.
+
+### Added
+
+- `factory upgrade` merges your edit of a coordinator block with a package change when at least one unchanged line is between them. It asks no question, and the dry run lists the merge. (#126)
+- If `upgrade` cannot merge an edited block, it keeps your text and writes a merge packet in `.factory/merge/packets/`. The packet holds your text, the new text and the diff. Git ignores this folder. (#127)
+- Add `factory packet apply <block>`. It shows the full change, marks each line that is in neither text, and writes the draft only after a yes. `--dry-run` writes nothing. (#127)
+- `factory doctor` has the new check `packets`. (#127)
+- `init` and `upgrade` name the lines that they drop from the share list in the root `.gitignore`, and the hook files that the delete guard replaces. `upgrade` also says when a config file loses its comments and key order. (#126)
+
+### Changed
+
+- An edited coordinator block with no new package text gives no warning in `upgrade`, `start` and `doctor`. (#126)
+- `upgrade` asks for consent to one more edit rule in the session settings, for `apply-records.json`. `doctor` gives a warning until the rule is there. (#127)
+- `start` adds the missing `merge/` rule to `.factory/.gitignore` before it writes a coordinator block, and commits only that file. (#126)
+- `init`, `start` and `upgrade` stop when a coordinator file or a config file is not valid UTF-8 or is too large. The message names the file. (#126)
+- `upgrade` stops when a line in `.factory/.gitignore` includes the `merge` folder by name, or when a folder in `.factory/merge/` is a link or other users can write to it. The message tells you what to correct. (#126, #127)
+- `upgrade --json` keeps `factory.upgrade/v1`. `blocks[].action` has the new values `owner-text`, `merge`, `skip-merge` and `conflict`. The new keys are `packets`, `droppedShareLines` and `stateGuardAffectedPaths`. A tool with a fixed list of actions must accept the new values. (#126, #127)
+- `doctor --json` has one more check, `packets`. Some message texts of `init`, `upgrade` and `doctor` changed. (#126, #127)
+
+### Known limits
+
+- On an existing factory, factory does not have the earlier package text of a block until it writes that block again. Until then, `upgrade` cannot merge an edit of that block. It keeps your text and writes a packet with no earlier text.
+- The safety block, the worker file, the setup blocks, the share list and the delete guard get no merge packet. Put your worker text in `setup/roles/worker.md`.
+- If a text is too large or holds the owner prefix, `upgrade` keeps your edit, writes no packet and gives the reason.
+- `packet apply` is a review step. A session that can edit `coordinator/CLAUDE.md` can still change the block with no review.
+- With the `git-safety` guard off, `packet apply` does not check for other changes in the state repo. The output says so.
+- Factory keeps 200 records of `packet apply`. When the file is full, the command stops before the question and tells you what to do.
+- A saved draft goes away with its full backup. `upgrade` keeps the five newest full backups.
+- If the process stops after `packet apply` writes `node.json` and before the commit, no command tells you. Your text is not lost. To complete the change, commit `node.json` in `.factory`.
+- `factory upgrade --tree` does not merge edited blocks. The warning names the command to run for each node. (#126)
+
 ## [0.4.0] - 2026-12-20
 
 ### Added
