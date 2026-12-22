@@ -373,6 +373,8 @@ export const dirs = {
   /** The folder of the resume notes of the coordinator in the state folder: one file for each node, named by the node id. */
   resume: 'resume',
   backups: 'backups',
+  merge: 'merge',
+  mergeBases: 'bases',
   runtime: 'state',
   /** The folder of the last-seen files, inside the run-time folder: one file for each session. */
   heartbeat: 'heartbeat',
@@ -411,6 +413,16 @@ export const reservedRootNames = [
 
 /** The label of the two marker lines around the part of the root `.gitignore` that the tool writes. */
 export const shareListLabel = 'share list';
+export const configValueWarning = 'The value rewrite does not keep comments or key order.';
+
+export const workerFileWarning = (): string =>
+  `No session reads ${inState(dirs.roles, files.worker)}. Put your text in ${setupFileOf(blockNames.setupWorker)}.`;
+
+export const shareListWarning = {
+  maxLines: 5,
+  maxWidth: 80,
+  remedy: 'Put your lines after the end marker.',
+} as const;
 
 /** The settings files of Claude Code in a project: `<prefix>*<suffix>` inside the `.claude` folder. */
 export const claudeSettings = { prefix: 'settings', suffix: '.json' } as const;
@@ -2029,7 +2041,15 @@ export const actionTreeStates = {
   unchanged: 'unchanged',
 } as const;
 
-/** Fixed reasons for a tree action. A reason has no text from a target. */
+const upgradeTreeFailure = `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`;
+export const removeMergeRule = `Remove that line, then run "${commandText(commands.upgrade)}" again.`;
+
+/** An upgrade may name the position of a rule, but not its text. */
+export const upgradeTreeFailureReason = (line?: number): typeof upgradeTreeFailure |
+  `Rule on line ${number} of ${typeof dirs.state}/${typeof files.gitignore} includes the ${typeof dirs.merge} folder. ${typeof removeMergeRule}` =>
+  line === undefined ? upgradeTreeFailure : `Rule on line ${line} of ${dirs.state}/${files.gitignore} includes the ${dirs.merge} folder. ${removeMergeRule}`;
+
+/** Reasons for a tree action. A reason has no text from a target. */
 export const treeReasons = {
   addressInvalid: childReasons.addressInvalid,
   realpathFailed: 'the real path of the node folder is not known',
@@ -2047,7 +2067,7 @@ export const treeReasons = {
   unregistered: `${actionTreeWords.unregisteredReason} ${actionTreeWords.unregisteredRemedy}`,
   registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
-  upgradeFailed: `Run "${program} ${commands.upgrade} --${flags.home} <path>" to check the upgrade failure.`,
+  upgradeFailed: upgradeTreeFailureReason(),
   setupConsent: `Accept the setup files with "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal.`,
   setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
   settingsConsent: `Add --${flags.yes} to agree to the Claude settings changes.`,
@@ -2510,6 +2530,29 @@ export const setupFileOf = (block: string): string =>
 
 /** The most bytes of a setup text that `init` and `upgrade` render into a session instruction file. A larger file is refused. */
 export const maxSetupTextBytes = 65_536;
+
+/** Only these coordinator blocks can take part in a merge. */
+export const mergeBlockNames: readonly string[] = [
+  blockNames.coordinator,
+  blockNames.manager,
+  blockNames.workRules,
+  blockNames.context,
+];
+
+/** The upgrade actions for an edited block that can take part in a merge. */
+export const blockMergeActions = {
+  ownerText: 'owner-text',
+  merge: 'merge',
+  skipMerge: 'skip-merge',
+} as const;
+
+export const mergeLimits = {
+  maxBytes: maxSetupTextBytes,
+  maxLines: 2_048,
+  maxLineBytes: 4_096,
+  maxEdits: 256,
+  maxPruneEntries: 256,
+} as const;
 
 /** The unit of the size that a refusal of a role text that is too large names. */
 export type RoleSizeUnit = 'bytes' | 'characters';
@@ -2984,6 +3027,9 @@ export const stateGuard = {
   hooksPathKey: 'core.hooksPath',
   /** The most entries that an install removes from the guard folder; a folder with more is left alone. */
   maxEntries: 64,
+  /** The most bytes to read as text from each file in a guard folder plan. */
+  maxPlanFileBytes: 16_384,
+  changed: 'the guard folder changed after the plan',
   /** The folder of the git folder that git reads hook files from when `core.hooksPath` is not set. */
   defaultHooksFolder: 'hooks',
   /** The end of the name of an example file in the default hooks folder: git does not run it. */

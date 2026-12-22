@@ -151,7 +151,7 @@ export const runCli = async (
     if (json && command.terminator === undefined) {
       await sink.stdout(renderJson({ schema: schemaIds.error, error: result.error }));
     }
-    await sink.stderr(renderError(result.error));
+    await sink.stderr(renderError(result.error, !json && !given.bool(flags.tree)));
     return exitCodeFor(result.error);
   }
 

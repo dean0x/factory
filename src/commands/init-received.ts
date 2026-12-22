@@ -632,6 +632,7 @@ const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult
     localConfigText: texts.local,
     claudeOriginal: blocks.value.original,
     claudeText: blocks.value.claudeText,
+    templates,
     gitignoreOriginal: null,
     gitignoreText: '',
     setupCoordinatorText: null,

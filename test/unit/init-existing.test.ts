@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { appendBlocks, renderBlock } from '../../src/blocks/managed.js';
+import { appendBlocks, parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { exitCodeOf, failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { InitOptions } from '../../src/commands/init.js';
@@ -12,8 +12,9 @@ import { locateHome } from '../../src/core/home.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { commands, env, guardIds, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, mergeBlockNames, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { inspectState } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
@@ -25,6 +26,7 @@ import {
   registerRoot,
   withFailingRemoves,
   withFailingWrites,
+  withFsWatch,
   type FakeDeps,
   type FakeOptions,
 } from '../helpers/fake-deps.js';
@@ -158,6 +160,7 @@ const stateFor = (deps: FakeDeps, state: StateKind): void => {
   if (state === 'file') return deps.seed(STATE, 'not a folder');
   deps.seedDir(STATE);
   deps.seed(`${STATE}/board.json`, '{"items":[]}\n');
+  deps.seed(`${STATE}/.gitignore`, STATE_GITIGNORE);
   if (state === 'valid') deps.seed(MARKER, NODE_MARKER);
   if (state === 'older') deps.seed(MARKER, NODE_MARKER.replace(`${STATE_SCHEMA_VERSION}`, `${STATE_SCHEMA_VERSION - 1}`));
   if (state === 'newer') deps.seed(MARKER, NODE_MARKER.replace(`${STATE_SCHEMA_VERSION}`, `${STATE_SCHEMA_VERSION + 1}`));
@@ -842,6 +845,36 @@ describe('init: the text of the coordinator follows a changed mode of a register
     expect(result.ok && result.value.json['files']).toContain('coordinator/CLAUDE.md');
   });
 
+  it('saves each changed role base and writes the coordinator file under the state lock during a mode change', async () => {
+    const old = textFor(OWNER);
+    const parsed = parseBlocks(old);
+    const settled = parseBlocks(textFor(DELEGATED));
+    if (!parsed.ok || !settled.ok) throw new Error('expected valid blocks');
+    const names: readonly string[] = [blockNames.coordinator, blockNames.context];
+    const roles = parsed.value.filter(({ name }) => names.includes(name));
+    expect(roles).toHaveLength(names.length);
+    const stale = [...roles].reverse().reduce((text, role) => {
+      const rendered = renderBlock({ ...role, body: `Earlier ${role.name} text.` });
+      if (!rendered.ok) throw new Error(rendered.error.message);
+      return replaceBlock(text, role, rendered.value);
+    }, old);
+    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) }, stale);
+    const lock = `${STATE}/locks/${stateLock.name}${stateLock.lock.suffix}`;
+    const baseDir = `${STATE}/merge/bases/`;
+    const coordinatorLocks: boolean[] = [];
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method !== 'writeTextAtomic') return;
+      if (path.startsWith(baseDir)) expect(deps.files.has(lock), path).toBe(true);
+      if (path === COORDINATOR_FILE) coordinatorLocks.push(deps.files.has(lock));
+    });
+    expect((await runInit(watched, options())).ok).toBe(true);
+    const changedAgain = settled.value.filter(({ name, sha }) => mergeBlockNames.includes(name) &&
+      !parsed.value.some((before) => before.name === name && before.sha === sha));
+    const expected = new Map([...roles, ...changedAgain].map(({ sha, body }) => [`${baseDir}${sha}`, body]));
+    expect(new Map([...deps.files].filter(([path]) => path.startsWith(baseDir)))).toEqual(expected);
+    expect(coordinatorLocks).toEqual([true, true]);
+  });
+
   it('writes the text again when the owner ends a delegation, and the text names the owner', async () => {
     const points = ['delegated', 'owner'];
     const { deps } = withText({}, { ...terminal, prompt: answering(points) });
@@ -1355,6 +1388,39 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(stateGit(log).some((command) => command.includes('commit'))).toBe(false);
   });
 
+  it.each([
+    ['factory.local.yaml', LOCAL, (text: string) => `${text}\n# Later owner note.\n`],
+    ['.factory/node.json', MARKER, () => `${NODE_MARKER}\n`],
+  ] as const)('keeps a late edit of %s before the planned write', async (name, path, edit) => {
+    const { deps, log } = existing({ state: 'broken-marker' }, { ...terminal, prompt: person({ points: ['delegated', 'owner'] }) });
+    const late = edit(deps.files.get(path) ?? '');
+    const expected = new Map(deps.files).set(path, late);
+    const lock = `${STATE}/locks/${stateLock.name}${stateLock.lock.suffix}`;
+    const result = await runInit(withFsWatch(deps, (method, file) => {
+      if (method === 'writeTextExclusive' && file === lock) deps.seed(path, late);
+    }), options());
+    expect(result).toEqual({ ok: false, error: { kind: 'failure',
+      message: `${name} changed during the run. Run "factory init" again (nothing was changed)`,
+    } });
+    expect(deps.files).toEqual(expected);
+    expect(stateGit(log).filter((command) => command.startsWith('add ') || command.includes('commit'))).toEqual([]);
+  });
+
+  it('keeps a later marker edit when the factory list write fails', async () => {
+    const { deps } = existing({ state: 'broken-marker' });
+    const failing = withFailingWrites(deps, (file) => {
+      if (file !== INDEX) return false;
+      expect(deps.files.get(MARKER)).not.toBe('{not json');
+      deps.seed(MARKER, 'Later edit.');
+      return true;
+    });
+    const result = await runInit(failing, options({ yes: true }));
+    expect(result.ok).toBe(false);
+    expect(messageOf(result)).toContain('node.json changed after the write');
+    expect(messageOf(result)).toContain('Check the file');
+    expect(deps.files.get(MARKER)).toBe('Later edit.');
+  });
+
   it('registers, writes the marker, makes no commit and warns when git has no identity', async () => {
     const { deps, log } = existing({ state: 'no-marker', fixture: { identity: false } });
     const result = await runInit(deps, options({ yes: true }));
@@ -1535,6 +1601,41 @@ describe('init: the delete guard of a state repo that exists', () => {
     expect(deps.atomicWrites.filter((path) => HOOKS.includes(path))).toEqual([]);
     expect(setting(log)).toEqual([]);
     expect(linesOf(result)).not.toContain('factory-guard');
+  });
+
+  it('keeps a late change to the guard folder and warns without an install', async () => {
+    let current: FakeDeps | undefined;
+    const { handler, log } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, hooksPath: { [STATE]: GUARD } });
+    const { deps } = existing({ state: 'valid' }, { run: (call) => {
+      if (call.args.includes('--show-scope')) current?.seed(`${GUARD}/late`, 'new entry');
+      return handler(call);
+    } });
+    current = deps;
+    repo(deps);
+    deps.seed(`${GUARD}/old`, 'old entry');
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result.ok).toBe(true);
+    expect(warningsOf(result)).toContainEqual(expect.stringMatching(/guard folder changed.*factory init/));
+    expect(deps.files.get(`${GUARD}/late`)).toBe('new entry');
+    expect(deps.files.get(`${GUARD}/old`)).toBe('old entry');
+    expect(deps.atomicWrites.filter((file) => HOOKS.includes(file))).toEqual([]);
+    expect(setting(log)).toEqual([]);
+  });
+
+  it('leaves changed hooks and extra files alone without a warning when the guard is off', async () => {
+    const { deps, log } = existing({ state: 'valid', fixture: { hooksPath: { [STATE]: GUARD } } });
+    const off = [guardIds.deleteGuard];
+    seedConfig(deps, ROOT, withGuardsOff(configOf({}), off));
+    deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, off, deps.now()));
+    repo(deps);
+    deps.seed(HOOK, 'owner hook');
+    deps.seed(`${GUARD}/extra`, 'extra file');
+    const sink = captureSink();
+    expect(await runCli(['init', '--home', ROOT, '--yes'], deps, sink), sink.errors.join('')).toBe(0);
+    expect(sink.errors.join('')).not.toContain('delete guard');
+    expect(deps.files.get(HOOK)).toBe('owner hook');
+    expect(deps.files.get(`${GUARD}/extra`)).toBe('extra file');
+    expect(setting(log)).toEqual([]);
   });
 
   it('repairs a guard whose hook text differs from the text of the package', async () => {
@@ -1767,6 +1868,40 @@ describe('init: the warning for another entry with the same node id', () => {
 
 describe('init: the hook settings of a registered root', () => {
   const settingsOf = (deps: FakeDeps): unknown => JSON.parse(deps.files.get(HOOK_FILE) ?? 'null');
+
+  it.each([false, true])('limits guard names to local text on a settings failure (JSON: %s)', async (json) => {
+    const guard = `${STATE}/.git/${stateGuard.folder}`;
+    const foreign = '/other/local-hooks';
+    const { deps } = existing({ hookInPlace: false, fixture: { hooksPath: { [STATE]: foreign } } });
+    const extra = `${guard}/owner-only-hook`;
+    deps.seed(extra, 'owner hook');
+    const sink = captureSink();
+    const args = ['init', '--home', ROOT, '--yes', ...(json ? ['--json'] : [])];
+    const write = deps.fs.writeTextExclusive;
+    const failing = { ...deps, fs: { ...deps.fs, writeTextExclusive: (path: string, text: string, mode: number) =>
+      path.includes('settings.local.json') ? Promise.resolve(failure('disk full')) : write(path, text, mode) } };
+    expect(await runCli(args, failing, sink)).toBe(1);
+    const stderr = sink.errors.join('');
+    expect(stderr).toContain('The delete guard replaces or stops 2 paths.');
+    expect(stderr.includes('owner-only-hook')).toBe(!json);
+    expect(stderr.includes(foreign)).toBe(!json);
+    expect(sink.out.join('')).not.toMatch(/owner-only-hook|local-hooks/);
+    expect(deps.files.has(extra)).toBe(false);
+  });
+
+  it('gives counts in the JSON warnings after a guard install', async () => {
+    const foreign = '/other/local-hooks';
+    const { deps } = existing({ fixture: { hooksPath: { [STATE]: foreign } } });
+    deps.seed(`${STATE}/.git/${stateGuard.folder}/owner-only-hook`, 'owner hook');
+    const sink = captureSink();
+    expect(await runCli(['init', '--home', ROOT, '--json', '--yes'], deps, sink)).toBe(0);
+    expect(sink.errors).toEqual([]);
+    const stdout = sink.out.join('');
+    expect(JSON.parse(stdout)).toMatchObject({ warnings: expect.arrayContaining([
+      'The delete guard replaces or stops 2 paths. Git runs only the hooks of .factory/.git/factory-guard, and factory runs no other hook.',
+    ]) });
+    expect(stdout).not.toMatch(/owner-only-hook|local-hooks/);
+  });
 
   it.each([false, true])('uses the config value %s in the pre-check and the write', async (idle) => {
     const { deps } = existing();

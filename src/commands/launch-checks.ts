@@ -30,6 +30,7 @@ import {
   guardIds,
   guardRoleWords,
   maxDisplayWidth,
+  mergeBlockNames,
   overwriteCommand,
   program,
   roles,
@@ -100,20 +101,20 @@ const roleTemplates = (config: FactoryConfig, modes: ApprovalModes, values: Guar
  * A record requires on H guard text. Without a record, only text unique to an off render conflicts. While the guard of the safety
  * block is off, no role block conflicts.
  */
-const conflictingRoleGuard = (
-  config: FactoryConfig, modes: ApprovalModes, guards: GuardReadState, status: Extract<BlockStatus, { readonly kind: 'intact' | 'edited' | 'missing' }>,
+export const conflictingRoleGuard = (
+  config: FactoryConfig, modes: ApprovalModes, guards: GuardReadState, name: string, body: string | null,
 ): string | null => {
   if (!isGuardOn(guards.values, guardIds.safetyBlock)) return null;
+  const found = new Set(body === null ? [] : body.split('\n'));
   for (const guard of guardsFor(config.entry)) {
     if ((guards.record && !guard.harm) || guards.values[guard.id] === 'off') continue;
-    const on = roleTemplates(config, modes, { ...guards.values, [guard.id]: 'on' }).find((block) => block.name === status.template.name);
-    const off = roleTemplates(config, modes, { ...guards.values, [guard.id]: 'off' }).find((block) => block.name === status.template.name);
+    const on = roleTemplates(config, modes, { ...guards.values, [guard.id]: 'on' }).find((block) => block.name === name);
+    const off = roleTemplates(config, modes, { ...guards.values, [guard.id]: 'off' }).find((block) => block.name === name);
     if (on === undefined || off === undefined) continue;
     const selected = guards.record ? on : off;
     const other = guards.record ? off : on;
     const otherLines = new Set(other.body.split('\n'));
     const guardLines = selected.body.split('\n').filter((line) => line.trim() !== '' && !otherLines.has(line));
-    const found = new Set(status.kind === 'missing' ? [] : status.block.body.split('\n'));
     const conflict = guards.record ? guardLines.some((line) => !found.has(line)) : guardLines.some((line) => found.has(line));
     if (conflict) return guard.id;
   }
@@ -145,7 +146,7 @@ export const requireRoleBlocks = async (
       return safetyRefusal(`the role block ${status.template.name} can not be read`, `Run "${overwriteCommand(status.template.name)}" to replace it.`);
     }
     if (!guards.record || status.kind === 'edited' || status.kind === 'missing') {
-      const conflict = conflictingRoleGuard(config, modes, guards, status);
+      const conflict = conflictingRoleGuard(config, modes, guards, status.template.name, status.kind === 'missing' ? null : status.block.body);
       if (conflict !== null) {
         if (!guards.record) {
           return safetyRefusal(guardRoleWords.offText(status.template.name, conflict), guardRoleWords.replace(status.template.name));
@@ -158,12 +159,16 @@ export const requireRoleBlocks = async (
   const plans = statuses.map((status) => planBlock(status, false));
   const notes: string[] = [];
   for (const plan of plans) {
+    const { name } = plan.template;
     if (plan.action === 'skip-edited') {
-      notes.push(`The block ${plan.template.name} was edited, so it stays. Run "${overwriteCommand(plan.template.name)}" to replace it.`);
+      const remedy = mergeBlockNames.includes(name)
+        ? `Run "${commandText(commands.upgrade)}" to check for updates.`
+        : `Run "${overwriteCommand(name)}" to replace it.`;
+      notes.push(`The block ${name} was edited, so it stays. ${remedy}`);
     } else if (plan.action === 'skip-missing') {
-      notes.push(`The block ${plan.template.name} is missing. Run "${overwriteCommand(plan.template.name)}" to add it.`);
-    } else if (plan.action !== 'current' && plan.action !== 'render') {
-      notes.push(`The block ${plan.template.name} stays. Run "${commandText(commands.upgrade)}" to update it.`);
+      notes.push(`The block ${name} is missing. Run "${overwriteCommand(name)}" to add it.`);
+    } else if (plan.action !== 'current' && plan.action !== 'owner-text' && plan.action !== 'render') {
+      notes.push(`The block ${name} stays. Run "${commandText(commands.upgrade)}" to update it.`);
     }
   }
   const changes = plans.filter((plan) => plan.action === 'render');

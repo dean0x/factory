@@ -1,5 +1,5 @@
 import { maxDisplayWidth } from '../names.js';
-import type { CliError } from './errors.js';
+import { localErrorDetails, type CliError } from './errors.js';
 
 export type LineLevel = 'text' | 'heading' | 'ok' | 'warn' | 'fail';
 
@@ -90,8 +90,9 @@ const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 /** Values from config and folder names reach the terminal as text. Control characters never go through as they are. */
 export const printable = (text: string): string => text.replace(CONTROL_CHARACTERS, '?');
 
-export const renderError = (error: CliError): string =>
-  `error: ${printable(error.message)}\n${error.hint === undefined ? '' : `${printable(error.hint)}\n`}`;
+export const renderError = (error: CliError, showLocal = true): string =>
+  `error: ${printable(error.message)}\n${error.hint === undefined ? '' : `${printable(error.hint)}\n`}` +
+  (showLocal ? renderWarnings(error[localErrorDetails] ?? []) : '');
 
 /** The text for an error that no command handled. Its message is filtered like any other error text. */
 export const renderInternalError = (cause: unknown): string =>
@@ -147,6 +148,9 @@ export const visibleTextCore = (value: string): string => value.replace(HIDDEN_C
 
 /** The text with each control character shown as an escape, so that the screen shows the text of the bytes. */
 export const visibleText = (value: string): string => visibleTextCore(value);
+
+/** Show a value on one line without treating its tabs or line breaks as layout. */
+export const visibleLine = (value: string): string => visibleText(value).replaceAll('\n', '\\n').replaceAll('\t', '\\t');
 
 const LINE_BREAKS_AND_TABS = /[\n\r\t]/g;
 

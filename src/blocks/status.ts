@@ -1,7 +1,7 @@
 import type { Deps } from '../core/deps.js';
 import type { BlockRename } from '../migrate/files.js';
 import { isRecord } from '../migrate/inspect.js';
-import { blockNames, stateKeys } from '../names.js';
+import { blockNames, maxFileBytes, stateKeys } from '../names.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import type { BlockTemplate, BlockTarget } from '../templates/types.js';
 import { parseBlocks, verifyBlock, type ParsedBlock } from './managed.js';
@@ -112,7 +112,7 @@ const readBlocks = async (deps: Deps, path: string): Promise<FileState> => {
   const kind = await deps.fs.stat(path);
   if (!kind.ok) return { kind: 'broken', message: kind.error.message };
   if (kind.value !== 'file') return { kind: 'absent' };
-  const text = await deps.fs.readText(path);
+  const text = await deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
   if (!text.ok) return { kind: 'broken', message: text.error.message };
   const parsed = parseBlocks(text.value);
   return parsed.ok ? { kind: 'parsed', blocks: parsed.value } : { kind: 'broken', message: parsed.error.message };

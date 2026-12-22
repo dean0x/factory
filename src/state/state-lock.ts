@@ -1,7 +1,7 @@
-import type { CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { withFolderLock } from '../core/safe-write.js';
-import { stateLock } from '../names.js';
+import { commandText, stateLock, type CommandName } from '../names.js';
 import type { Layout } from './layout.js';
 
 /**
@@ -14,7 +14,9 @@ import type { Layout } from './layout.js';
  * The lock is not re-entrant: a call of `withStateLock` inside `work` waits for the lock that its own caller holds, and then fails.
  * So the caller that holds the lock calls no other step that takes it.
  */
-export const withStateLock = <T>(deps: Deps, layout: Layout, work: () => Promise<CliResult<T>>): Promise<CliResult<T>> =>
+export const withStateLock = <T>(
+  deps: Deps, layout: Layout, work: () => Promise<CliResult<T>>, command?: CommandName,
+): Promise<CliResult<T>> =>
   withFolderLock(
     deps,
     {
@@ -26,4 +28,7 @@ export const withStateLock = <T>(deps: Deps, layout: Layout, work: () => Promise
     },
     stateLock.lock,
     work,
+    command === undefined ? {} : {
+      onHeld: (message) => failure(message, `Wait for the other process to finish, then run "${commandText(command)}" again.`),
+    },
   );

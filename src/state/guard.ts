@@ -1,12 +1,13 @@
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import type { Deps } from '../core/deps.js';
+import { failure, localErrorDetails, safetyRefusal, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { visibleLine } from '../cli/output.js';
+import type { Deps, LinkInfo } from '../core/deps.js';
 import { absoluteGitDirOf, GIT_ENTRY, setStateConfig, stateConfigValue, unsetStateConfig } from '../core/git.js';
 import { comparable } from '../core/paths.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
-import { commands, dirs, guardIds, program, stateCommands, stateGuard } from '../names.js';
+import { commands, commandText, dirs, guardIds, maxFileBytes, program, stateCommands, stateGuard, type CommandName } from '../names.js';
 
 /** The node program and the script: the two words that start this program again. */
 const PROGRAM_WORDS = 2;
@@ -147,7 +148,7 @@ const readGuardFolder = async (deps: Deps, folder: string): Promise<CliResult<Gu
   if (kind.value === null) return ok({ kind: 'missing' });
   if (kind.value === 'link') return blocked({ kind: 'folder-not-plain', what: 'is a link' });
   if (kind.value !== 'dir') return blocked(NOT_A_FOLDER);
-  const names = await deps.fs.list(folder);
+  const names = await deps.fs.listLimited(folder, stateGuard.maxEntries + 1);
   if (!names.ok) return names;
   if (names.value.length > stateGuard.maxEntries) {
     return blocked({ kind: 'folder-too-big', what: `holds more than ${stateGuard.maxEntries} entries` });
@@ -155,13 +156,12 @@ const readGuardFolder = async (deps: Deps, folder: string): Promise<CliResult<Gu
   const real = await deps.fs.realpath(folder);
   if (!real.ok) return real;
   if (comparable(deps, real.value) !== comparable(deps, folder)) return blocked(NOT_AT_REAL_PATH);
-  return ok({ kind: 'folder', names: names.value });
+  return ok({ kind: 'folder', names: [...names.value].sort() });
 };
 
 /** The guard folder as `readGuardFolder` gives it, made first when it is not there. A link can take the place of the new folder, so the new folder is read again. */
-const guardFolderMade = async (deps: Deps, folder: string): Promise<CliResult<GuardFolder>> => {
-  const read = await readGuardFolder(deps, folder);
-  if (!read.ok || read.value.kind !== 'missing') return read;
+const guardFolderMade = async (deps: Deps, folder: string, read: GuardFolder): Promise<CliResult<GuardFolder>> => {
+  if (read.kind !== 'missing') return ok(read);
   const made = await deps.fs.mkdir(folder, stateGuard.folderMode);
   if (!made.ok) return made;
   const again = await readGuardFolder(deps, folder);
@@ -178,14 +178,83 @@ const hooksPathOf = async (deps: Deps, stateDir: string, finalStateDir: string, 
   return parent.ok ? ok(join(parent.value, basename(finalStateDir), GIT_ENTRY, stateGuard.folder)) : parent;
 };
 
+interface GuardEntry {
+  readonly name: string;
+  readonly info: LinkInfo | null;
+  readonly text: string | null;
+  readonly digest?: string;
+}
+
+type GuardSnapshot = readonly GuardEntry[] | null;
+
+export interface GuardDeferral {
+  readonly action: 'unsupported';
+  readonly why: string;
+  readonly remedy: string;
+}
+
+const guardChanged = (command: CommandName): GuardDeferral => ({
+  action: 'unsupported', why: stateGuard.changed, remedy: `Run "${commandText(command)}" again.`,
+});
+
+const guardEntryError = (error: CliError, command: CommandName): CliResult<never> => err({
+  ...error,
+  message: `Could not check 1 entry in ${guardFolderLabel}.`,
+  hint: `Check the guard folder. Then run "${commandText(command)}" again.`,
+  [localErrorDetails]: [visibleLine(error.message), ...(error.hint === undefined ? [] : [visibleLine(error.hint)])],
+});
+
+/** Read entry facts and bounded text or a byte digest. Do not follow links. */
+const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder, command: CommandName): Promise<CliResult<GuardSnapshot>> => {
+  if (read.kind !== 'folder') return ok(null);
+  const entries: GuardEntry[] = [];
+  for (const name of read.names) {
+    const path = join(folder, name);
+    const info = await deps.fs.lstatInfo(path);
+    if (!info.ok) return guardEntryError(info.error, command);
+    if (info.value?.kind !== 'file') {
+      entries.push({ name, info: info.value, text: null });
+      continue;
+    }
+    const opened = await deps.fs.openChecked(path, { uid: null, access: 'content', maxBytes: stateGuard.maxPlanFileBytes, decode: 'fatal' });
+    if (!opened.ok) return guardEntryError(opened.error, command);
+    const found = opened.value;
+    const entry = found.state === 'absent' ? null : found.state === 'link' ? { kind: 'link' as const } : found.info;
+    const text = found.state === 'opened' ? found.text : null;
+    if (text === null && entry?.kind === 'file' && entry.size <= maxFileBytes) {
+      const digest = await deps.fs.digestFile(path, 0, maxFileBytes, 'no-follow');
+      if (!digest.ok) return guardEntryError(digest.error, command);
+      if (digest.value !== null) {
+        entries.push({ name, info: entry, text, digest: digest.value.sha256 });
+        continue;
+      }
+    }
+    entries.push({ name, info: entry, text });
+  }
+  return ok(entries);
+};
+
+const checkGuardSnapshot = async (
+  deps: Deps, folder: string, read: GuardFolder, expected: GuardSnapshot, command: CommandName,
+): Promise<CliResult<boolean>> => {
+  if (read.kind === 'blocked') return ok(false);
+  const current = await snapshotOf(deps, folder, read, command);
+  return current.ok ? ok(JSON.stringify(current.value) === JSON.stringify(expected)) : current;
+};
+
 /**
  * Make the guard folder hold the hook files and nothing else. The folder is checked first: a link, or anything that is not a folder, is
  * a stop (exit 4) before any entry is removed. A folder with many entries is a stop too. An entry is removed by its name inside the real
  * folder, and a link is removed itself, never followed. A hook file that is not a plain file is removed too.
  */
-const prepareGuardFolder = async (deps: Deps, folder: string): Promise<CliResult<void>> => {
-  const read = await guardFolderMade(deps, folder);
+const prepareGuardFolder = async (
+  deps: Deps, folder: string, before: GuardFolder, command?: CommandName,
+): Promise<CliResult<GuardDeferral | null>> => {
+  const read = await guardFolderMade(deps, folder, before);
   if (!read.ok) return read;
+  if (command !== undefined && before.kind === 'missing' && (read.value.kind !== 'folder' || read.value.names.length !== 0)) {
+    return ok(guardChanged(command));
+  }
   if (read.value.kind === 'blocked') return folderRefusal(folder, read.value.block);
   const names = read.value.kind === 'folder' ? read.value.names : [];
   for (const name of names) {
@@ -198,7 +267,7 @@ const prepareGuardFolder = async (deps: Deps, folder: string): Promise<CliResult
     const removed = await deps.fs.remove(entry);
     if (!removed.ok) return removed;
   }
-  return ok(undefined);
+  return ok(null);
 };
 
 /**
@@ -209,7 +278,10 @@ const prepareGuardFolder = async (deps: Deps, folder: string): Promise<CliResult
  * `.git` of the state folder, a guard folder that is a link or not a folder. A failed write or setting is exit 1; the next install
  * repairs the part that is left.
  */
-export const installGuard = async (deps: Deps, stateDir: string, finalStateDir: string): Promise<CliResult<void>> => {
+export const installGuard = async (
+  deps: Deps, stateDir: string, finalStateDir: string,
+  planned?: { readonly expected: GuardSnapshot; readonly command: CommandName },
+): Promise<CliResult<GuardDeferral | null>> => {
   const text = guardHookText(deps.programArgv);
   if (!text.ok) return text;
   const gitDir = await ownGitFolderOf(deps, stateDir);
@@ -218,29 +290,43 @@ export const installGuard = async (deps: Deps, stateDir: string, finalStateDir: 
   const folder = join(gitDir.value, stateGuard.folder);
   const hooksPath = await hooksPathOf(deps, stateDir, finalStateDir, gitDir.value);
   if (!hooksPath.ok) return hooksPath;
-  const prepared = await prepareGuardFolder(deps, folder);
-  if (!prepared.ok) return prepared;
+  const read = await readGuardFolder(deps, folder);
+  if (!read.ok) return read;
+  if (planned !== undefined) {
+    const matches = await checkGuardSnapshot(deps, folder, read.value, planned.expected, planned.command);
+    if (!matches.ok) return matches;
+    if (!matches.value) return ok(guardChanged(planned.command));
+  }
+  const prepared = await prepareGuardFolder(deps, folder, read.value, planned?.command);
+  if (!prepared.ok || prepared.value !== null) return prepared;
   for (const name of hookFiles) {
     const written = await deps.fs.writeTextAtomic(join(folder, name), text.value, gitDir.value, stateGuard.hookMode);
     if (!written.ok) return written;
   }
-  return setStateConfig(deps, stateDir, stateGuard.hooksPathKey, hooksPath.value);
+  const saved = await setStateConfig(deps, stateDir, stateGuard.hooksPathKey, hooksPath.value);
+  return saved.ok ? ok(null) : saved;
 };
 
-/**
- * Remove the guard folder. The folder is checked first: a link is removed itself and never followed, and a folder is removed only at
- * its real path. A path that is not there is as wanted already.
- */
-const removeGuardFolder = async (deps: Deps, folder: string): Promise<CliResult<void>> => {
-  const kind = await deps.fs.lstat(folder);
-  if (!kind.ok) return kind;
-  if (kind.value === null) return ok(undefined);
-  if (kind.value === 'dir') {
-    const real = await deps.fs.realpath(folder);
-    if (!real.ok) return real;
-    if (comparable(deps, real.value) !== comparable(deps, folder)) return folderRefusal(folder, NOT_AT_REAL_PATH);
+/** Undo a complete or partial install only if the folder still holds just our hooks. */
+const removeGuardFolder = async (deps: Deps, folder: string, command: CommandName): Promise<CliResult<void>> => {
+  const read = await readGuardFolder(deps, folder);
+  if (!read.ok) return read;
+  if (read.value.kind === 'missing') return ok(undefined);
+  if (read.value.kind === 'blocked') return folderRefusal(folder, read.value.block);
+  const current = await snapshotOf(deps, folder, read.value, command);
+  if (!current.ok) return current;
+  const hook = guardHookText(deps.programArgv);
+  if (!hook.ok) return hook;
+  const entries = current.value ?? [];
+  if (entries.some(({ name, info, text }) => !hookFiles.includes(name) || info?.kind !== 'file' ||
+      info.mode !== stateGuard.hookMode || text !== hook.value)) {
+    return failure(`${stateGuard.changed}. Check ${guardFolderLabel} before you restore it`);
   }
-  return deps.fs.remove(folder);
+  for (const { name } of entries) {
+    const removed = await deps.fs.removeFile(join(folder, name));
+    if (!removed.ok) return removed;
+  }
+  return deps.fs.removeEmptyDir(folder);
 };
 
 /** The two parts of an install that a failed run puts back. */
@@ -264,19 +350,26 @@ interface GuardBefore {
   readonly hooksPath: string | null;
 }
 
-const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore): Promise<CliResult<void>> => {
+const guardRecovery = Symbol();
+
+export const guardRecoveryOf = (error: CliError): string | null =>
+  guardRecovery in error && typeof error[guardRecovery] === 'string' ? error[guardRecovery] : null;
+
+const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore, command: CommandName): Promise<CliResult<void>> => {
   const problems: string[] = [];
   const note = (result: CliResult<unknown>): void => {
     if (!result.ok) problems.push(result.error.message);
   };
   if (before.changesFolder) {
-    const removed = await removeGuardFolder(deps, before.folder);
+    const removed = await removeGuardFolder(deps, before.folder, command);
     note(removed);
     if (removed.ok && before.copy !== null) note(await deps.fs.rename(before.copy, before.folder));
   }
   const now = await stateConfigValue(deps, stateDir, stateGuard.hooksPathKey, 'local');
   if (!now.ok) note(now);
-  else if (now.value !== before.hooksPath) {
+  else if (now.value !== before.hooksPath && now.value !== before.folder) {
+    problems.push(`${stateGuard.hooksPathKey} changed after the write. Check the setting before you restore it`);
+  } else if (now.value !== before.hooksPath) {
     note(
       before.hooksPath === null
         ? await unsetStateConfig(deps, stateDir, stateGuard.hooksPathKey)
@@ -286,16 +379,22 @@ const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore): 
   return problems.length === 0 ? ok(undefined) : failure(problems.join('; '));
 };
 
-/**
- * Move the real guard folder to its copy name, after the same checks as the install makes: a folder with too many entries or at
- * another real path is a stop (exit 4) before any change. A copy of an earlier run that is still there is removed first.
- */
-const setFolderAside = async (deps: Deps, folder: string, copy: string): Promise<CliResult<void>> => {
+/** Check the plan before the move. Replace any copy from an earlier run. */
+const setFolderAside = async (
+  deps: Deps, folder: string, copy: string, command: CommandName, expected?: GuardSnapshot,
+): Promise<CliResult<GuardDeferral | null>> => {
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
+  if (expected !== undefined) {
+    const matches = await checkGuardSnapshot(deps, folder, read.value, expected, command);
+    if (!matches.ok) return matches;
+    if (!matches.value) return ok(guardChanged(command));
+  }
   if (read.value.kind === 'blocked') return folderRefusal(folder, read.value.block);
   const stale = await deps.fs.remove(copy);
-  return stale.ok ? deps.fs.rename(folder, copy) : stale;
+  if (!stale.ok) return stale;
+  const moved = await deps.fs.rename(folder, copy);
+  return moved.ok ? ok(null) : moved;
 };
 
 /**
@@ -304,7 +403,11 @@ const setFolderAside = async (deps: Deps, folder: string, copy: string): Promise
  * too. An install that fails undoes itself. A refusal (exit 4) comes before any change. The undo follows the rules of the install:
  * a link is never followed, and a folder is removed only at its real path.
  */
-export const installGuardWithUndo = async (deps: Deps, stateDir: string): Promise<CliResult<GuardChange>> => {
+export function installGuardWithUndo(deps: Deps, stateDir: string): Promise<CliResult<GuardChange>>;
+export function installGuardWithUndo(deps: Deps, stateDir: string, expected: GuardSnapshot, command?: CommandName): Promise<CliResult<GuardChange | GuardDeferral>>;
+export async function installGuardWithUndo(
+  deps: Deps, stateDir: string, expected?: GuardSnapshot, command: CommandName = commands.init,
+): Promise<CliResult<GuardChange | GuardDeferral>> {
   // The program path is checked before the old guard folder moves aside, so this refusal changes nothing.
   const text = guardHookText(deps.programArgv);
   if (!text.ok) return text;
@@ -318,9 +421,11 @@ export const installGuardWithUndo = async (deps: Deps, stateDir: string): Promis
   const kind = await deps.fs.lstat(folder);
   if (!kind.ok) return kind;
   const copied = kind.value === 'dir';
+  if (expected !== undefined && kind.value !== (expected === null ? null : 'dir')) return ok(guardChanged(command));
   if (copied) {
-    const aside = await setFolderAside(deps, folder, copy);
+    const aside = await setFolderAside(deps, folder, copy, command, expected);
     if (!aside.ok) return aside;
+    if (aside.value !== null) return ok(aside.value);
   }
   const before: GuardBefore = {
     folder,
@@ -328,16 +433,32 @@ export const installGuardWithUndo = async (deps: Deps, stateDir: string): Promis
     changesFolder: kind.value === null || copied,
     hooksPath: hooksPath.value,
   };
-  const undo = (): Promise<CliResult<void>> => putGuardBack(deps, stateDir, before);
-  const installed = await installGuard(deps, stateDir, stateDir);
+  const undo = (): Promise<CliResult<void>> => putGuardBack(deps, stateDir, before, command);
+  const installed = await installGuard(deps, stateDir, stateDir,
+    expected === undefined ? undefined : { expected: null, command });
   if (!installed.ok) {
     const undone = await undo();
-    return undone.ok
-      ? installed
-      : err({ ...installed.error, message: `${installed.error.message}. Putting the guard back failed too: ${undone.error.message}` });
+    if (undone.ok) {
+      if (command !== commands.upgrade || !before.changesFolder) return installed;
+      const restored = copied ? 'The old guard folder is back.' : 'The new guard folder was removed.';
+      return err({ ...withErrorFacts(installed.error, [restored]), [guardRecovery]: restored });
+    }
+    const saved = before.copy === null ? ok(null) : await deps.fs.lstat(before.copy);
+    const now = await deps.fs.lstat(folder);
+    const copyFact = saved.ok && saved.value === 'dir' && before.copy !== null
+      ? ` The old guard folder stays in ${before.copy}.` : '';
+    const folderFact = !now.ok ? 'Check the guard folder.'
+      : now.value === null ? 'The new guard folder is absent.' : 'A guard folder stays in place.';
+    const state = `Putting the guard back failed. ${folderFact}${copyFact}`;
+    return err({ ...withErrorFacts(installed.error, [state], [visibleLine(undone.error.message)]), [guardRecovery]: state });
+  }
+  if (installed.value !== null) {
+    // Leave the new folder alone. If we moved the old folder, keep its copy too.
+    const remedy = copied ? `The previous folder stays in ${visibleLine(basename(copy))}. ${installed.value.remedy}` : installed.value.remedy;
+    return ok({ ...installed.value, remedy });
   }
   return ok({ undo, keep: async () => (copied ? deps.fs.remove(copy) : ok(undefined)) });
-};
+}
 
 /** Whether one hook file is as the package writes it: a plain file with mode 755 and the text `expected`. */
 const hookStateOf = async (deps: Deps, hook: string, name: string, expected: string): Promise<CliResult<GuardState>> => {
@@ -382,8 +503,8 @@ export const guardStateOf = async (deps: Deps, stateDir: string): Promise<CliRes
   const configured = await stateConfigValue(deps, stateDir, stateGuard.hooksPathKey);
   if (!configured.ok) return configured;
   if (configured.value !== folder) {
-    const found = configured.value === null ? 'is not set' : `is ${JSON.stringify(configured.value)}`;
-    return off('hooks-path', `${stateGuard.hooksPathKey} ${found}, not the guard folder`);
+    const found = configured.value === null ? 'is not set, not the guard folder' : 'names 1 path other than the guard folder';
+    return off('hooks-path', `${stateGuard.hooksPathKey} ${found}`);
   }
 
   if (read.value.kind === 'missing') return off('folder-missing', `the guard folder ${folder} is missing`);
@@ -419,16 +540,13 @@ const guardOffOf = async (deps: Deps, stateDir: string): Promise<CliResult<Guard
  * (only while no setting names another folder), the hooks in the folder that another setting of `core.hooksPath` names (the local
  * config or a global or system config), and the entries of the guard folder that the install removes. It reads only and starts no hook.
  */
-const stoppedHooksOf = async (deps: Deps, stateDir: string): Promise<CliResult<readonly string[]>> => {
-  const gitDir = await ownGitFolderOf(deps, stateDir);
-  if (!gitDir.ok) return gitDir;
-  if (gitDir.value === null) return ok([]);
-  const guardFolder = join(gitDir.value, stateGuard.folder);
+const stoppedHooksOf = async (deps: Deps, stateDir: string, gitDir: string): Promise<CliResult<string[]>> => {
+  const guardFolder = join(gitDir, stateGuard.folder);
   const active = await stateConfigValue(deps, stateDir, stateGuard.hooksPathKey);
   if (!active.ok) return active;
   const stops: string[] = [];
   if (active.value === null) {
-    const hooksFolder = join(gitDir.value, stateGuard.defaultHooksFolder);
+    const hooksFolder = join(gitDir, stateGuard.defaultHooksFolder);
     const kind = await deps.fs.lstat(hooksFolder);
     if (!kind.ok) return kind;
     if (kind.value === 'dir') {
@@ -441,12 +559,6 @@ const stoppedHooksOf = async (deps: Deps, stateDir: string): Promise<CliResult<r
   } else if (active.value !== guardFolder) {
     stops.push(`the hooks in ${active.value}, which ${stateGuard.hooksPathKey} names`);
   }
-  const guard = await readGuardFolder(deps, guardFolder);
-  if (!guard.ok) return guard;
-  if (guard.value.kind === 'folder') {
-    const extra = guard.value.names.filter((name) => !hookFiles.includes(name));
-    stops.push(...extra.map((name) => join(guardFolderLabel, name)));
-  }
   return ok(stops);
 };
 
@@ -456,16 +568,20 @@ const stoppedHooksOf = async (deps: Deps, stateDir: string): Promise<CliResult<r
  * running because of it (`stoppedHooksOf`), so the tool can warn before it writes. The last case carries the cause and the step (the
  * install would stop with exit 4), so the tool warns and goes on with its other work.
  */
-export type GuardPlan =
-  | { readonly action: 'current' }
-  | { readonly action: 'install'; readonly stops: readonly string[] }
-  | { readonly action: 'unsupported'; readonly why: string; readonly remedy: string };
+interface GuardInstall {
+  readonly action: 'install';
+  readonly stops: readonly string[];
+  readonly replaces: readonly string[];
+  readonly expected: GuardSnapshot;
+}
+
+export type GuardPlan = { readonly action: 'current' } | GuardInstall | GuardDeferral;
 
 /**
  * The plan of a tool that writes the guard in the state folder `stateDir`. It reads only. A read that fails is an error. While the
  * delete guard of the node is off, the plan is `current`: no tool writes the hook or warns about it, and the installed hook stays.
  */
-export const guardPlanOf = async (deps: Deps, stateDir: string): Promise<CliResult<GuardPlan>> => {
+export const guardPlanOf = async (deps: Deps, stateDir: string, command: CommandName = commands.upgrade): Promise<CliResult<GuardPlan>> => {
   const found = await guardOffOf(deps, stateDir);
   // Only a hook that is not on asks for the guard value, so the plan of a hook that is on reads no value.
   if (!found.ok || found.value !== null) {
@@ -475,8 +591,26 @@ export const guardPlanOf = async (deps: Deps, stateDir: string): Promise<CliResu
   if (found.value === null) return ok({ action: 'current' });
   const { repair, why, remedy } = found.value;
   if (repair === 'hand') return ok({ action: 'unsupported', why, remedy });
-  const stops = await stoppedHooksOf(deps, stateDir);
-  return stops.ok ? ok({ action: 'install', stops: stops.value }) : stops;
+  const gitDir = await ownGitFolderOf(deps, stateDir);
+  if (!gitDir.ok) return gitDir;
+  if (gitDir.value === null) return ok(guardChanged(command));
+  const folder = join(gitDir.value, stateGuard.folder);
+  const read = await readGuardFolder(deps, folder);
+  if (!read.ok) return read;
+  if (read.value.kind === 'blocked') return ok(guardChanged(command));
+  const expected = await snapshotOf(deps, folder, read.value, command);
+  if (!expected.ok) return expected;
+  const stops = await stoppedHooksOf(deps, stateDir, gitDir.value);
+  if (!stops.ok) return stops;
+  const text = guardHookText(deps.programArgv);
+  if (!text.ok) return text;
+  const entries = expected.value ?? [];
+  const replaces = hookFiles.flatMap((name) => {
+    const entry = entries.find((file) => file.name === name);
+    return entry !== undefined && entry.info !== null && entry.text !== text.value ? [join(guardFolderLabel, name)] : [];
+  });
+  const extra = entries.filter(({ name }) => !hookFiles.includes(name)).map(({ name }) => join(guardFolderLabel, name));
+  return ok({ action: 'install', stops: [...stops.value, ...extra], replaces, expected: expected.value });
 };
 
 /**
@@ -484,20 +618,29 @@ export const guardPlanOf = async (deps: Deps, stateDir: string): Promise<CliResu
  * and the step; for an install, one line that names the hooks that stop running (none when no hook stops). The tool shows them before
  * it writes, also in a dry run.
  */
-export const guardPlanWarnings = (plan: GuardPlan): readonly string[] => {
+export const guardAffectedPaths = (plan: GuardPlan): number =>
+  plan.action === 'install' ? plan.replaces.length + plan.stops.length : 0;
+
+export const guardPlanWarnings = (plan: GuardPlan, showNames = true): readonly string[] => {
   switch (plan.action) {
     case 'current':
       return [];
     case 'unsupported':
       return [`The delete guard of ${dirs.state} is off, and ${program} can not write it: ${plan.why}. ${plan.remedy}`];
     case 'install': {
-      if (plan.stops.length === 0) return [];
+      const count = guardAffectedPaths(plan);
+      if (count === 0) return [];
+      const ending = `Git runs only the hooks of ${guardFolderLabel}, and ${program} runs no other hook.`;
+      if (!showNames) return [`The delete guard replaces or stops ${count === 1 ? '1 path' : `${count} paths`}. ${ending}`];
+      const files = [...plan.replaces, ...plan.stops];
       const { maxShownStops } = stateGuard;
-      const shown = plan.stops.slice(0, maxShownStops).join(', ');
-      const rest = plan.stops.length > maxShownStops ? ` and ${plan.stops.length - maxShownStops} more` : '';
+      const shown = files.slice(0, maxShownStops).map(visibleLine).join(', ');
+      const rest = files.length > maxShownStops ? ` and ${files.length - maxShownStops} more` : '';
+      const lead = plan.replaces.length === 0
+        ? `These hooks of ${dirs.state} stop running when ${program} writes the delete guard`
+        : `These files change or stop running when ${program} writes the delete guard`;
       return [
-        `These hooks of ${dirs.state} stop running when ${program} writes the delete guard: ${shown}${rest}. ` +
-          `Git runs only the hooks of ${guardFolderLabel}, and ${program} runs no other hook.`,
+        `${lead}: ${shown}${rest}. ${ending}`,
       ];
     }
     default: {

@@ -156,6 +156,18 @@ const safetyBlockRows: readonly GuardRow[] = [
     harm: false,
     sites: at('src/commands/init.ts', 'blockTexts'),
   }),
+  alwaysOnRow({
+    id: 'safety-block-no-merge',
+    guard: guardIds.safetyBlock,
+    name: 'The safety block is never a merge base or a merge target',
+    applies: `${commands.init}, ${commands.start} and ${commands.upgrade}`,
+    harm: true,
+    sites: [
+      ...at('src/names.ts', 'mergeBlockNames'),
+      ...at('src/upgrade/merge-store.ts', 'baseFilesFor'),
+      ...at('src/upgrade/merge-plan.ts', 'planMerge', 'planMerges'),
+    ],
+  }),
 ];
 
 const secretRows: readonly GuardRow[] = [

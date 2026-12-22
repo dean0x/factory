@@ -92,7 +92,7 @@ export const readFileState = async <T>(
   if (!kind.ok) return { state: { kind: 'unparsable', message: kind.error.message }, text: null };
   if (kind.value !== 'file') return { state: { kind: 'missing' }, text: null };
 
-  const text = await deps.fs.readTextLimited(path, maxFileBytes);
+  const text = await deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
   if (!text.ok) return { state: { kind: 'unparsable', message: text.error.message }, text: null };
   const raw = parse(text.value);
   if (!raw.ok) return { state: { kind: 'unparsable', message: raw.error }, text: null };

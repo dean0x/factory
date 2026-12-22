@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { localErrorDetails, withErrorFacts } from '../../src/cli/errors.js';
 import { foundHomeOption } from '../../src/cli/home-option.js';
 import type { Deps } from '../../src/core/deps.js';
 import { guardOn } from '../../src/guards/effective.js';
@@ -615,6 +616,22 @@ describe('control characters in error text', () => {
   it('replaces them in the message and in the hint', () => {
     const text = renderError({ kind: 'failure', message: 'bad \u001b[2J folder', hint: 'try \u0007 again\u009b' });
     expect(text).toBe('error: bad ?[2J folder\ntry ? again?\n');
+  });
+
+  it('does not serialize local details, even after an error copy', () => {
+    const error = { kind: 'failure' as const, message: '1 path changed.', [localErrorDetails]: ['Affected path: local-only.'] };
+    expect(renderError(error)).toBe('error: 1 path changed.\nwarning: Affected path: local-only.\n');
+    expect(renderError(error, false)).toBe('error: 1 path changed.\n');
+    expect(JSON.parse(renderJson({ schema: 'x/v1', error: { ...error } }))).toEqual({
+      schema: 'x/v1', error: { kind: 'failure', message: '1 path changed.' },
+    });
+  });
+
+  it('adds each fact to an error as its own sentence', () => {
+    const error = { kind: 'failure' as const, message: 'cannot write settings.json' };
+    expect(withErrorFacts(error, ['The guard stays', 'The backup is in x.']).message)
+      .toBe('cannot write settings.json. The guard stays. The backup is in x.');
+    expect(withErrorFacts(error, []).message).toBe('cannot write settings.json');
   });
 
   it('prints an error with no hint as one line', () => {

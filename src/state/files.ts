@@ -20,9 +20,12 @@ export const INBOX_GITIGNORE_LINE = `${dirs.inbox}/`;
 /** The line that keeps the report file of a node out of its state repo. */
 export const OUTBOX_GITIGNORE_LINE = `${dirs.outbox}/`;
 
+/** The line that keeps machine-local merge data out of the state repo. */
+export const MERGE_GITIGNORE_LINE = `${dirs.merge}/`;
+
 /**
  * The lines that a later version added to `STATE_GITIGNORE`: the registry of the workers, the inbox of the messages from a parent
- * node, the outbox that holds the report file, and the folder of the review results. A state repo from before lacks them, and
+ * node, the outbox, the review results and the merge store. An old state repo can lack these lines, and
  * `upgrade` adds each one that is missing. A later version adds its line to this list.
  */
 export const ADDED_GITIGNORE_LINES: readonly string[] = [
@@ -30,9 +33,10 @@ export const ADDED_GITIGNORE_LINES: readonly string[] = [
   INBOX_GITIGNORE_LINE,
   OUTBOX_GITIGNORE_LINE,
   `${dirs.reviews}/`,
+  MERGE_GITIGNORE_LINE,
 ];
 
-/** The runtime folders, the backups, the registry of the workers, the inbox, the outbox and the reviews are not part of the state repository. */
+/** Machine data, such as backups and merge bases, is not part of the state repository. */
 export const STATE_GITIGNORE: string = [...FIRST_IGNORED_DIRS.map((dir) => `${dir}/`), ...ADDED_GITIGNORE_LINES]
   .map((line) => `${line}\n`)
   .join('');
@@ -46,6 +50,18 @@ const gitLineOf = (candidate: string): string => {
   return candidate.slice(0, end);
 };
 
+const folderNameOf = (line: string): string => (line.endsWith('/') ? line.slice(0, -1) : line);
+
+/** The one-based line of the first negation that names the folder, even if a later line ignores it again. */
+export const negatedLineByName = (text: string, line: string): number | undefined => {
+  const name = folderNameOf(line);
+  const index = text.split('\n').findIndex((candidate) => {
+    const pattern = gitLineOf(candidate);
+    return pattern.startsWith('!') && pattern.slice(1).replace(/\\(.)/g, '$1').toLowerCase().split('/').includes(name);
+  });
+  return index < 0 ? undefined : index + 1;
+};
+
 /**
  * True when git ignores the path of `line` by this text: the last line that is `line`, or a negation that can match its name,
  * decides. A comment, a longer name and the name inside another line do not count. As in git, the CR of a CRLF line end and the
@@ -55,7 +71,7 @@ const gitLineOf = (candidate: string): string => {
  * the path back into the repo, so it counts as a negation. A `!` line that is for another name does not.
  */
 export const ignoresLine = (text: string, line: string): boolean => {
-  const name = line.endsWith('/') ? line.slice(0, -1) : line;
+  const name = folderNameOf(line);
   let ignored = false;
   for (const candidate of text.split('\n')) {
     const trimmed = gitLineOf(candidate);
@@ -134,6 +150,15 @@ export const locateShareList = (text: string): ShareListAt => {
   }
   const current = lines.slice(first, last + 1).join('\n') === SHARE_LIST_LINES.join('\n');
   return { kind: 'found', first, last, current };
+};
+
+/** The lines that a render removes, in their order inside the markers. */
+export const droppedShareLines = (existing: string | null): readonly string[] => {
+  if (existing === null) return [];
+  const at = locateShareList(existing);
+  return at.kind === 'found'
+    ? existing.split('\n').slice(at.first + 1, at.last).filter((line) => !SHARE_LIST_LINES.includes(line))
+    : [];
 };
 
 /**

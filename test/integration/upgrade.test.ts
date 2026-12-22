@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process';
-import { chmod, cp, lstat, mkdir, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { boardKeys, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
+import { boardKeys, defaultOwnerPrefix, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, withoutHookNotice, withoutTmux, type RunResult, type Sandbox } from './harness.js';
@@ -90,6 +90,80 @@ describe('factory upgrade (built binary)', () => {
     const result = await box.run(['upgrade', '--home', box.node]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('Nothing to upgrade.');
+  });
+
+  it('keeps bases out of the initial state commit and later upgrade commits', async () => {
+    await initNode();
+    const state = join(box.node, '.factory');
+    const merge = join(state, 'merge');
+    const bases = join(merge, 'bases');
+    const [name] = await readdir(bases);
+    expect(name).toMatch(/^[0-9a-f]{64}$/);
+    expect((await stat(merge)).mode & 0o777).toBe(0o700);
+    expect((await stat(join(bases, name ?? ''))).mode & 0o777).toBe(0o600);
+    expect((await box.git(state, ['check-ignore', `merge/bases/${name}`])).code).toBe(0);
+    const ignore = join(state, '.gitignore');
+    await writeFile(ignore, `${(await box.read(ignore)).replace('merge/\n', '')}!*\n`);
+    expect((await box.git(state, ['add', '--', '.gitignore'])).code).toBe(0);
+    expect((await box.git(state, ['commit', '-q', '-m', 'Use the old ignore rules'])).code).toBe(0);
+    expect((await box.git(state, ['check-ignore', `merge/bases/${name}`])).code).toBe(1);
+    expect((await box.run(['upgrade', '--home', box.node])).code).toBe(0);
+    expect((await box.git(state, ['check-ignore', `merge/bases/${name}`])).code).toBe(0);
+    const history = await box.git(state, ['log', '--format=', '--name-only', '--all', '--', 'merge']);
+    expect(history.code).toBe(0);
+    expect(history.stdout).toBe('');
+  });
+
+  it('keeps the owner prefix out of tracked state at init and through a clean merge', async () => {
+    await initNode();
+    const state = join(box.node, '.factory');
+    const search = ['grep', '-q', '-F', '-e', defaultOwnerPrefix];
+    const claude = join(box.node, ...COORDINATOR_FILE);
+    const text = await box.read(claude);
+    expect(text).toContain(defaultOwnerPrefix);
+    expect((await box.git(state, [...search, '--'])).code).toBe(1);
+
+    const end = '<!-- factory:end coordinator -->';
+    const ownerLine = 'Use the team notes.';
+    expect(text).toContain(end);
+    await writeFile(claude, text.replace(end, `${ownerLine}\n${end}`));
+    const source = await box.read(DIST);
+    const packageLine = 'Coordinate the work. Do not produce.';
+    const next = source.replace('Coordinate. Do not produce.', packageLine);
+    expect(next).not.toBe(source);
+    const copy = join(box.root, 'factory-next.js');
+    await writeFile(copy, next);
+
+    // Give upgrade a state change to commit in the same run as the merge.
+    const ignore = join(state, '.gitignore');
+    await writeFile(ignore, (await box.read(ignore)).replace('merge/\n', ''));
+    expect((await box.git(state, ['add', '--', '.gitignore'])).code).toBe(0);
+    expect((await box.git(state, ['commit', '-q', '-m', 'Use the old ignore rules'])).code).toBe(0);
+
+    const result = await run('node', [copy, 'upgrade', '--home', box.node, '--json'], box.root, withoutTmux(box.env));
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ committed: true, blocks: expect.arrayContaining([
+      expect.objectContaining({ name: 'coordinator', action: 'merge' }),
+    ]) });
+    const updated = await box.read(claude);
+    expect(updated).toContain(packageLine);
+    expect(updated).toContain(ownerLine);
+    expect(updated).toContain(defaultOwnerPrefix);
+    const parsed = parseBlocks(updated);
+    const role = parsed.ok ? parsed.value.find(({ name }) => name === 'coordinator') : undefined;
+    if (role === undefined) throw new Error('expected the merged coordinator block');
+    expect(await readdir(join(state, 'merge', 'bases'))).toContain(role.sha);
+    const mergeHistory = await box.git(state, ['log', '--all', '--format=', '--name-only', '--', 'merge']);
+    expect(mergeHistory).toMatchObject({ code: 0, stdout: '' });
+    expect((await box.git(state, [...search, '--'])).code).toBe(1);
+    const history = await box.git(state, ['rev-list', '--all']);
+    expect(history.code).toBe(0);
+    const commits = history.stdout.trim().split('\n');
+    expect(commits).toHaveLength(3);
+    expect((await box.git(state, [...search, ...commits, '--'])).code).toBe(1);
+    const messages = await box.git(state, ['log', '--all', '--format=%B']);
+    expect(messages.code).toBe(0);
+    expect(messages.stdout).not.toContain(defaultOwnerPrefix);
   });
 
   describe('the delete guard of the state repo', () => {
@@ -561,13 +635,15 @@ describe('factory upgrade (built binary)', () => {
     expect(JSON.parse(result.stdout)).toMatchObject({ schema: 'factory.upgrade/v1', changed: false, dryRun: true });
   });
 
-  it('keeps an edited role block with a warning that names the flag, exits 0 and leaves the file as it is', async () => {
+  it('keeps owner text without a warning when the marker hash matches', async () => {
     await initNode();
     const edited = await editCoordinator();
+
     const result = await box.run(['upgrade', '--home', box.node]);
+
     expect(result.code).toBe(0);
-    expect(result.stderr).toContain('block coordinator was edited');
-    expect(result.stderr).toContain('--overwrite coordinator');
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('block coordinator: owner text needs no update');
     expect(await box.read(join(box.node, ...COORDINATOR_FILE))).toBe(edited);
   });
 
@@ -867,7 +943,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect(changes.stdout).toContain('protocol.md');
     expect(changes.stdout).toContain('roles/worker.md');
     expect(changes.stdout).toContain('roadmaps/README.md');
-    expect(await box.read(join(state, '.gitignore'))).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\n');
+    expect(await box.read(join(state, '.gitignore'))).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\n');
     expect(changes.stdout).toContain('.gitignore');
     expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
     // The old state repo had no guard: the run wrote it into the git folder, and git does not track it.
@@ -924,11 +1000,18 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
 
     const stale = (await box.read(path)).replace('!/factory.yaml', '!/old-name.yaml');
     expect(stale).not.toBe(await box.read(path));
-    await writeFile(path, `${stale}!/notes.md\n`);
-    const again = await box.run(['upgrade', '--home', box.node]);
-    expect(again.code).toBe(0);
-    expect(again.stdout).toContain('.gitignore: render the share list again. Your lines stay as they are.');
-    expect(await box.read(path)).toBe(`${part}\n${mine}!/notes.md\n`);
+    const old = Buffer.from(`${stale}# café\r\n!/notes.md`, 'utf8');
+    await writeFile(path, old);
+    const dry = await box.run(['upgrade', '--home', box.node, '--dry-run']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stderr).toContain('.gitignore: render the share list again and drop 1 line: "!/old-name.yaml".');
+    const again = await box.run(['upgrade', '--home', box.node, '--json']);
+    expect(again.code, again.stderr).toBe(0);
+    expect(again.stdout).not.toContain('old-name.yaml');
+    const result = JSON.parse(again.stdout);
+    expect(result).toMatchObject({ droppedShareLines: 1, committed: false });
+    expect(await readFile(join(box.node, result.backup, '.gitignore'))).toEqual(old);
+    expect(await box.read(path)).toBe(`${part}\n${mine}# café\r\n!/notes.md`);
     expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
   });
 
@@ -942,7 +1025,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
 
     const upgraded = await box.run(['upgrade', '--home', box.node, '--yes']);
     expect(upgraded.code).toBe(0);
-    expect(upgraded.stderr).toBe('');
+    expect(upgraded.stderr).toMatch(/^warning: factory\.yaml: The value rewrite does not keep comments or key order\. The backup is in \.factory\/backups\/.+\.\n$/);
 
     expect(await oldWordsByFile(box.node)).toEqual({});
     const fresh = await freshNode();

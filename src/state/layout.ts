@@ -16,6 +16,8 @@ export const stateRel = {
   ordersKeep: join(dirs.orders, files.ordersKeep),
   gitignore: files.gitignore,
   backups: dirs.backups,
+  merge: dirs.merge,
+  mergeBases: join(dirs.merge, dirs.mergeBases),
   workers: dirs.workers,
   inbox: dirs.inbox,
   reviews: dirs.reviews,
@@ -47,10 +49,12 @@ export interface Layout {
   readonly workCopiesDir: string;
   readonly stateDir: string;
   readonly nodeJson: string;
-  /** The `.gitignore` of the state repo: it keeps the run-time folders, the backups, the workers, the inbox, the outbox and the reviews out of the repo. */
+  /** The `.gitignore` of the state repo keeps machine data out of the repo. */
   readonly stateGitignoreFile: string;
   readonly workerMd: string;
   readonly backupsDir: string;
+  readonly mergeDir: string;
+  readonly mergeBasesDir: string;
   /** The folder of the workers: one folder for each worker. Git ignores it. */
   readonly workersDir: string;
   /** The folder of the message files that a parent node writes for this node. Git ignores it. */
@@ -102,6 +106,8 @@ export const layoutOf = (home: string): Layout => {
     stateGitignoreFile: join(stateDir, stateRel.gitignore),
     workerMd: join(stateDir, stateRel.worker),
     backupsDir: join(stateDir, stateRel.backups),
+    mergeDir: join(stateDir, stateRel.merge),
+    mergeBasesDir: join(stateDir, stateRel.mergeBases),
     workersDir: join(stateDir, stateRel.workers),
     inboxDir: join(stateDir, stateRel.inbox),
     reviewsDir: join(stateDir, stateRel.reviews),

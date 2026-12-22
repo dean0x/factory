@@ -34,6 +34,35 @@ const GIT_HOOK_NAMES: ReadonlySet<string> = new Set(['pre-merge-commit']);
 /** The name of the flag of the release group of a queue row. The owner chose this name, so it is a flag name and not a word of the recipe. */
 const QUEUE_ROW_FLAG_NAMES: ReadonlySet<string> = new Set(['release-group']);
 
+/** The core uses "merge" for the text merge of an owner edit and a package change. The recipe uses it for a pull request. */
+const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
+  [join('commands', 'init.ts'), ['../upgrade/merge-store.js']],
+  [
+    join('commands', 'upgrade.ts'),
+    ['../upgrade/merge-plan.js', '../upgrade/merge-store.js', 'Old merge bases could not be removed:  .'],
+  ],
+  [
+    join('guards', 'content-rows.ts'),
+    [
+      'safety-block-no-merge',
+      'The safety block is never a merge base or a merge target',
+      'src/upgrade/merge-store.ts',
+      'src/upgrade/merge-plan.ts',
+    ],
+  ],
+  ['names.ts', ['merge', 'skip-merge']],
+]);
+
+const BRANCH_MERGE = /\b(?:branch\s+merge|merge\s+(?:the|a)\s+branch)\b/i;
+
+const coreSoftwareWordsIn = (path: string, literal: string): string[] => {
+  if (GIT_HOOK_NAMES.has(literal) || QUEUE_ROW_FLAG_NAMES.has(literal)) return [];
+  const allowsMerge = path.startsWith(`upgrade${sep}`)
+    ? !BRANCH_MERGE.test(literal)
+    : TEXT_MERGE_LITERALS.get(path)?.includes(literal) === true;
+  return softwareWordsIn(literal).filter((word) => word !== 'merge' || !allowsMerge);
+};
+
 describe('the word list of the software recipe', () => {
   it('holds the words of the recipe, with the abbreviations', () => {
     expect([...softwareWordList]).toEqual([
@@ -97,8 +126,10 @@ describe('the word list of the software recipe', () => {
 });
 
 describe('no software word in the core', () => {
+  const literalsByFile = new Map(coreFiles().map((path) => [relative(SRC, path), literalsOf(readFileSync(path, 'utf8'))]));
+
   it('scans the names file, the glossary, the state files and the templates', () => {
-    const scanned = coreFiles().map((path) => relative(SRC, path));
+    const scanned = [...literalsByFile.keys()];
     expect(scanned).toEqual(
       expect.arrayContaining(['names.ts', 'glossary.ts', 'state/files.ts', 'templates/safety.ts', 'templates/index.ts', 'core/result.ts']),
     );
@@ -106,14 +137,45 @@ describe('no software word in the core', () => {
   });
 
   it('finds no word of the list in the string literals of src outside src/recipes', () => {
-    const found = coreFiles().flatMap((path) =>
-      literalsOf(readFileSync(path, 'utf8'))
-        .filter((literal) => !GIT_HOOK_NAMES.has(literal) && !QUEUE_ROW_FLAG_NAMES.has(literal))
-        .flatMap((literal) =>
-        softwareWordsIn(literal).map((word) => `${relative(SRC, path)}: "${word}" in "${literal.slice(0, 80)}"`),
+    const found = [...literalsByFile].flatMap(([path, literals]) =>
+      literals.flatMap((literal) =>
+        coreSoftwareWordsIn(path, literal).map((word) => `${path}: "${word}" in "${literal.slice(0, 80)}"`),
       ),
     );
     expect(found).toEqual([]);
+  });
+
+  it('requires each listed text merge literal to exist in its file', () => {
+    for (const [path, allowed] of TEXT_MERGE_LITERALS) {
+      const literals = literalsByFile.get(path) ?? [];
+      for (const literal of allowed) {
+        expect(literals.includes(literal), `${join('src', path)}: missing literal ${JSON.stringify(literal)}`).toBe(true);
+      }
+    }
+  });
+
+  it('permits plain text merge in an upgrade file', () => {
+    expect(coreSoftwareWordsIn(join('upgrade', 'plan.ts'), 'The text merge is complete.')).toEqual([]);
+  });
+
+  it.each([
+    ['pull request', 'pull request'],
+    ['a PR', 'PR'],
+    ['a merged change', 'merged'],
+    ['finish merging', 'merging'],
+    ['the branch merge', 'merge'],
+    ['merge the Branch', 'merge'],
+    ['merge a BRANCH', 'merge'],
+    ['the text Merge', 'Merge'],
+    ['release', 'release'],
+    ['the text merge uses CI', 'CI'],
+  ])('finds the recipe word in an upgrade literal: %s', (literal, word) => {
+    expect(coreSoftwareWordsIn(join('upgrade', 'plan.ts'), literal)).toEqual([word]);
+  });
+
+  it('finds merge outside the upgrade folder unless the exact literal is on the list for its file', () => {
+    expect(coreSoftwareWordsIn('names.ts', 'a text merge')).toEqual(['merge']);
+    expect(coreSoftwareWordsIn(join('commands', 'init.ts'), 'skip-merge')).toEqual(['merge']);
   });
 
   it('finds no word of the list in the core part of docs/glossary.md', () => {

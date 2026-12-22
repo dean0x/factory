@@ -1,7 +1,7 @@
 import { dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { describeIssues } from '../../src/core/zod.js';
-import { maxFileBytes } from '../../src/names.js';
+import { blockNames, commands, maxFileBytes } from '../../src/names.js';
 import {
   ignoresLine,
   INBOX_GITIGNORE_LINE,
@@ -10,6 +10,7 @@ import {
   initialWaitingText,
   jsonText,
   locateShareList,
+  negatedLineByName,
   SHARE_LIST_BEGIN,
   SHARE_LIST_END,
   SHARE_LIST_PART,
@@ -21,6 +22,8 @@ import {
 import { layoutOf, stagingDirOf } from '../../src/state/layout.js';
 import { inspectState, loadState, parseJsonText } from '../../src/state/load.js';
 import { nodeStateSchema, STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
+import { baseFilesFor } from '../../src/upgrade/merge-store.js';
+import { planStateGitignore } from '../../src/upgrade/plan.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 
@@ -151,6 +154,8 @@ describe('layout', () => {
       stateGitignoreFile: '/h/node/.factory/.gitignore',
       workerMd: '/h/node/.factory/roles/worker.md',
       backupsDir: '/h/node/.factory/backups',
+      mergeDir: '/h/node/.factory/merge',
+      mergeBasesDir: '/h/node/.factory/merge/bases',
       workersDir: '/h/node/.factory/workers',
       inboxDir: '/h/node/.factory/inbox',
       reviewsDir: '/h/node/.factory/reviews',
@@ -296,16 +301,69 @@ describe('ignoresLine: when git ignores the inbox by the state .gitignore', () =
   });
 });
 
-describe('the .gitignore of the state repo: the reviews folder', () => {
-  const BEFORE_REVIEWS = 'state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\n';
+describe('the .gitignore of the state repo: the merge folder', () => {
+  const BEFORE_MERGE = 'state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\n';
 
-  it('ignores the reviews folder from the start', () => {
-    expect(STATE_GITIGNORE).toBe(`${BEFORE_REVIEWS}reviews/\n`);
-    expect(ignoresLine(STATE_GITIGNORE, 'reviews/')).toBe(true);
+  it('ignores the merge folder from the start', () => {
+    expect(STATE_GITIGNORE).toBe(`${BEFORE_MERGE}merge/\n`);
+    expect(ignoresLine(STATE_GITIGNORE, 'merge/')).toBe(true);
   });
 
-  it('adds the reviews line to a text from before, and no other line', () => {
-    expect(withAddedLines(BEFORE_REVIEWS)).toEqual({ text: `${BEFORE_REVIEWS}reviews/\n`, added: ['reviews/'] });
+  it('adds only the missing merge line', () => {
+    expect(withAddedLines(BEFORE_MERGE)).toEqual({ text: `${BEFORE_MERGE}merge/\n`, added: ['merge/'] });
+  });
+
+  it('plans the merge line after a wildcard negation', async () => {
+    const layout = layoutOf('/node');
+    const deps = createFakeDeps();
+    const original = `${BEFORE_MERGE}!*\n`;
+    deps.seed(layout.stateGitignoreFile, original);
+    const plan = await planStateGitignore(deps, layout);
+    const text = `${original}workers/\ninbox/\noutbox/\nreviews/\nmerge/\n`;
+    expect(plan).toMatchObject({ ok: true, value: { action: 'add', text, added: ['workers/', 'inbox/', 'outbox/', 'reviews/', 'merge/'] } });
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
+    if (!plan.ok || plan.value.text === null) throw new Error('expected planned ignore text');
+    const body = 'Role text.';
+    const blocks = [{ name: blockNames.coordinator, body, version: 1 }];
+    expect(await baseFilesFor(deps, layout, blocks, commands.upgrade)).toEqual({ ok: false, error: {
+      kind: 'safety', message: 'cannot use .factory/.gitignore: it must ignore merge/',
+      hint: 'Make sure .factory/.gitignore is plain text and ignores merge/, then run "factory upgrade" again.',
+    } });
+    expect(deps.dirs.has(layout.mergeDir)).toBe(false);
+    deps.seed(layout.stateGitignoreFile, plan.value.text);
+    expect(await baseFilesFor(deps, layout, blocks, commands.upgrade)).toMatchObject({ ok: true, value: [{ text: body }] });
+  });
+
+  it('refuses a named merge negation without a write', async () => {
+    const layout = layoutOf('/node');
+    const deps = createFakeDeps();
+    const original = `${BEFORE_MERGE}!/merge/\nmerge/\n`;
+    deps.seed(layout.stateGitignoreFile, original);
+    expect(await planStateGitignore(deps, layout)).toMatchObject({
+      ok: false,
+      error: { kind: 'safety', message: '.factory/.gitignore has a rule on line 8 that includes the merge folder', hint: 'Remove that line, then run "factory upgrade" again.' },
+    });
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
+  });
+
+  it('names the first rule by its position in a CRLF file', async () => {
+    const layout = layoutOf('/node');
+    const deps = createFakeDeps();
+    const original = `${STATE_GITIGNORE}\n!/merge/local-only\r\n!merge/\n`.replace(/(?<!\r)\n/g, '\r\n');
+    deps.seed(layout.stateGitignoreFile, original);
+    expect(await planStateGitignore(deps, layout)).toMatchObject({ ok: false, error: {
+      kind: 'safety', message: '.factory/.gitignore has a rule on line 10 that includes the merge folder',
+      hint: 'Remove that line, then run "factory upgrade" again.',
+    } });
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
+  });
+
+  it.each(['!merge', '!/merge/', '!**/merge/**', '!/MERGE/', '!/m\\erge/'])('finds %s even before the ignore line', (line) => {
+    expect(negatedLineByName(`${BEFORE_MERGE}${line} \r\nmerge/\n`, 'merge/')).toBe(8);
+  });
+
+  it.each(['#!merge/', '\\!merge/', '!unrelated/', '!m*', '!merger/'])('does not count %s as a negation by name', (line) => {
+    expect(negatedLineByName(`${BEFORE_MERGE}${line}\nmerge/\n`, 'merge/')).toBeUndefined();
   });
 
   it('adds nothing to a text that has the line', () => {

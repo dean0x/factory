@@ -7,7 +7,7 @@ import {
   renamedFromOf,
   type BlockStatus,
 } from '../blocks/status.js';
-import { exitCodeFor, exitCodeOf, failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { exitCodeFor, exitCodeOf, failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { agreeWithLister, agreeWithOwner, requireTreeOutsideSession, trustTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, withGuards, type Deps } from '../core/deps.js';
@@ -24,22 +24,25 @@ import {
   type RepoPaths,
 } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
-import type { RecipeRegistry } from '../recipes/index.js';
+import type { ApprovalModes, RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { recordExactRoot } from '../core/guard-records.js';
 import { guardReadOf, guardSourceFor, type GuardRead } from '../core/guard-source.js';
-import { requireConfirmedPrefix } from './launch-checks.js';
+import { conflictingRoleGuard, requireConfirmedPrefix } from './launch-checks.js';
 import { isRecord } from '../migrate/inspect.js';
 import { allGuardsOn, allOn } from '../guards/effective.js';
 import { err, ok } from '../core/result.js';
+import { isSameOrInside } from '../core/paths.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
   actionTreeStates,
+  blockMergeActions,
   blockNames,
   commands,
   commandText,
+  configValueWarning,
   dirs,
   flags,
   flagText,
@@ -57,9 +60,11 @@ import {
   rootRepo,
   schemaIds,
   treeReasons,
+  upgradeTreeFailureReason,
 } from '../names.js';
 import { requireNoLostIds } from '../state/board-commit.js';
-import { guardFolderLabel, installGuard } from '../state/guard.js';
+import { readGitignore, shareDropWarning } from '../state/gitignore.js';
+import { guardAffectedPaths, guardFolderLabel, guardPlanWarnings, guardRecoveryOf, installGuardWithUndo } from '../state/guard.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { workerFileTemplatesFor } from '../templates/index.js';
@@ -75,7 +80,7 @@ import {
   makeRootRepo,
   pruneBackups,
   pruneBlockBackups,
-  restore,
+  restoreWithOutcome,
   stateFileText,
   writeAll,
   type BlockBackup,
@@ -84,6 +89,8 @@ import {
   type NewFile,
   type Written,
 } from '../upgrade/apply.js';
+import { planMerge, planMerges, type CheckMergedRole } from '../upgrade/merge-plan.js';
+import { baseFilesFor, checkBaseFolders, planBaseWrites, pruneBases, skipBaseCopies } from '../upgrade/merge-store.js';
 import {
   isChange,
   migratedFile,
@@ -97,6 +104,7 @@ import {
   planRoot,
   planRootMoves,
   planStateGitignore,
+  mergeIgnoreRuleLine,
   planStateGuard,
   refusalOf,
   settleSetupBlocks,
@@ -210,8 +218,8 @@ interface Applied {
   readonly stateChanged: boolean;
   /** The root repo that this run made, or null. */
   readonly rootMade: MadeRootRepo | null;
-  /** The line for the delete guard that the run wrote, or none. */
-  readonly guardLines: readonly OutLine[];
+  readonly guardWrite: GuardWrite;
+  readonly pruneLines: readonly OutLine[];
 }
 
 /**
@@ -258,16 +266,35 @@ const rootRepoLine = (made: MadeRootRepo): OutLine =>
 const requireGuardWritable = async (deps: Deps, stateDir: string, plan: StateGuardPlan): Promise<CliResult<void>> =>
   plan.action === 'install' ? requireStateConfigSafe(deps, stateDir, commands.upgrade) : ok(undefined);
 
-/** Write the delete guard when the plan says so, and give the line for it. */
-const writeGuard = async (deps: Deps, stateDir: string, plan: StateGuardPlan): Promise<CliResult<readonly OutLine[]>> => {
-  if (plan.action !== 'install') return ok([]);
-  const installed = await installGuard(deps, stateDir, stateDir);
-  return installed.ok ? ok([{ level: 'ok', text: `Wrote the delete guard in ${guardFolderLabel}.` }]) : installed;
+interface GuardWrite {
+  readonly plan: StateGuardPlan;
+  readonly notes: readonly string[];
+}
+
+/** Report a write only when the folder still matches the plan. */
+const writeGuard = async (deps: Deps, stateDir: string, plan: StateGuardPlan): Promise<CliResult<GuardWrite>> => {
+  if (plan.action !== 'install') return ok({ plan, notes: [] });
+  const installed = await installGuardWithUndo(deps, stateDir, plan.expected, commands.upgrade);
+  if (!installed.ok) return installed;
+  if ('action' in installed.value) return ok({ plan: installed.value, notes: guardPlanWarnings(installed.value, false) });
+  const kept = await installed.value.keep();
+  const notes = kept.ok ? [] : ['The copy of the old guard folder stays. Remove it by hand.'];
+  return ok({ plan, notes });
 };
 
-/** The guard lines as one text for a failure, which says that the guard stays. It is empty when the run wrote no guard. */
-const guardStays = (guardLines: readonly OutLine[]): string =>
-  guardLines.length === 0 ? '' : ` ${guardLines.map((line) => line.text).join(' ')} It stays.`;
+const guardWriteLines = ({ plan, notes }: GuardWrite, showNames: boolean, stays = false): readonly OutLine[] => {
+  const lines = notes.map((text): OutLine => ({ level: 'warn', text }));
+  if (plan.action === 'install') {
+    lines.unshift(...guardPlanWarnings(plan, showNames).map((text): OutLine => ({ level: 'warn', text })));
+    lines.push({ level: 'ok', text: `Wrote the delete guard in ${guardFolderLabel}.${stays ? ' It stays.' : ''}` });
+  }
+  return lines;
+};
+
+const guardFailureLines = (write: GuardWrite): readonly OutLine[] => guardWriteLines(write, false, true);
+
+const pathDetailsOf = ({ plan }: GuardWrite): readonly string[] =>
+  plan.action === 'install' ? guardPlanWarnings(plan, true) : [];
 
 /**
  * The new text of the board file for the queue key, read again inside the state lock: the file may have changed since the plan, and
@@ -276,7 +303,7 @@ const guardStays = (guardLines: readonly OutLine[]): string =>
  * A refusal (exit 4 for a lost id, exit 1 for a board that can not be read) changes no file. The text is null when the plan has no
  * rename, and when the file is current by now.
  */
-const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPlan): Promise<CliResult<string | null>> => {
+const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPlan): Promise<CliResult<NewFile | null>> => {
   if (plan.action !== 'rename') return ok(null);
   const again = await planBoardQueueKey(deps, layout, plan.queueKey);
   if (!again.ok) return again;
@@ -285,7 +312,7 @@ const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPl
   const head = await stateHeadOf(deps, layout.stateDir);
   if (!head.ok) return head;
   const kept = await requireNoLostIds(deps, layout.stateDir, head.value !== null, text, commands.upgrade);
-  return kept.ok ? ok(text) : kept;
+  return kept.ok ? ok({ path: plan.filePath, text, expected: again.value.original }) : kept;
 };
 
 interface UpgradeGuardRead {
@@ -402,13 +429,24 @@ const upgradeAt = async (
   const guardReadFor = async (parsed: FactoryConfig): Promise<GuardRead> =>
     (guardRead.value ??= await upgradeGuardRead(base, home, parsed, options.dryRun)).read;
   const prefix: { result: CliResult<void> | null } = { result: null };
+  const role: { modes?: ApprovalModes; check?: CheckMergedRole } = {};
   const blockSet = await planBlockSet(
     config.value, local.value, upgrade, setupPlan.value.texts,
-    async (parsed) => effectiveModes((await guardReadFor(parsed)).deps, home, parsed),
+    async (parsed) => {
+      const modes = await effectiveModes((await guardReadFor(parsed)).deps, home, parsed);
+      role.modes = modes;
+      return modes;
+    },
     async (parsed) => {
       allOnPackage = workerFileTemplatesFor(parsed, null, allOn);
       const guards = (await guardReadFor(parsed)).state;
       prefix.result = requireConfirmedPrefix(parsed, guards);
+      // A merge must pass the launch check, and it must keep the required guard text also when no guard record exists.
+      role.check = (name, body) => {
+        const modes = role.modes ?? parsed.core.approval;
+        return conflictingRoleGuard(parsed, modes, guards, name, body)
+          ?? conflictingRoleGuard(parsed, modes, { ...guards, record: true }, name, body);
+      };
       return guards.values;
     },
   );
@@ -440,14 +478,16 @@ const upgradeAt = async (
   const migratedState = migratedFile(state.value, upgrade.state);
   const recorded = migratedState.ok ? recordedBlockNames(migratedState.value, renames) : null;
   const guards = guardRead.value?.read.state.values ?? allOn;
-  const blocks = settleSetupBlocks(
+  const blockPlans = settleSetupBlocks(
     (await inspectBlocks(deps, home, blockSet.value.templates, pending)).map((status) =>
       planBlock(status, named(status), isBlockRecorded(recorded, status.template.name), guards),
     ),
   );
 
-  const refused = refusalOf(blocks);
+  const refused = refusalOf(blockPlans);
   if (!refused.ok) return refused;
+  const checkRole = role.check ?? null;
+  const blocks = await planMerges(deps, layout, blockPlans, checkRole, tree);
 
   // The board is read with no lock. A board with both keys, or one that can not be read, stops the run before any file changes.
   const boardKey = await planBoardQueueKey(deps, layout, blockSet.value.queueKey);
@@ -464,6 +504,8 @@ const upgradeAt = async (
   if (!guard.ok) return guard;
 
   const changes = blocks.filter(isChange);
+  const preview = await blockFileTexts(deps, home, changes, files.moves);
+  if (!preview.ok) return preview;
   const stateChanges =
     config.value.kind === 'migrate' ||
     local.value.kind !== 'current' ||
@@ -475,8 +517,8 @@ const upgradeAt = async (
     root.value.repo ||
     changes.length > 0;
   // The guard is written inside the git folder, so it is no change of the saved state: it needs no backup and no commit.
-  const guardChange = guard.value.action === 'install';
-  const changed = stateChanges || hooks.value.length > 0 || guardChange || recordLines.length > 0 || (tree && modeNotes.value.length > 0);
+  const otherChanges = stateChanges || hooks.value.length > 0 || recordLines.length > 0 || (tree && modeNotes.value.length > 0);
+  const changed = otherChanges || guard.value.action === 'install';
 
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
   const stateText = stateFileText(state.value, upgrade, changes);
@@ -485,6 +527,14 @@ const upgradeAt = async (
   if (!configText.ok) return configText;
   const localText = localFileText(config.value, local.value, upgrade);
   if (!localText.ok) return localText;
+  const valueFiles = [
+    ...(configText.value?.path === 'value' ? [upgrade.config.spec.file] : []),
+    ...(localText.value?.path === 'value' && local.value.kind === 'migrate' ? [upgrade.local.spec.file] : []),
+  ];
+  const valueLines = (backupPath?: string): OutLine[] => valueFiles.map((file) => ({
+    level: 'warn',
+    text: `${file}: ${configValueWarning}${backupPath === undefined ? '' : ` The backup is in ${backupPath}.`}`,
+  }));
   let localNotices: readonly string[] = [];
   if (localText.value !== null && upgrade.local.notices !== undefined) {
     const raw = local.value.kind === 'create'
@@ -509,7 +559,7 @@ const upgradeAt = async (
   const lines: OutLine[] = [
     ...(options.dryRun && noGuardKey ? [{ level: 'ok' as const, text: guardDoctorWords.noKey }] : []),
     ...recordLines,
-    ...planLines(config.value, local.value, state.value, files, stateGitignore.value, boardKey.value, guard.value, root.value, blocks, upgrade),
+    ...planLines(config.value, local.value, state.value, files, stateGitignore.value, boardKey.value, guard.value, root.value, blocks, upgrade, !tree, options.dryRun),
     ...resumeLines(changes),
     ...[...localNotices, ...configNotices].map((text): OutLine => ({ level: 'ok', text })),
     ...modeNotes.value.map((text): OutLine => ({ level: 'warn', text })),
@@ -528,8 +578,8 @@ const upgradeAt = async (
     replaces: files.replaces.map((replace) => ({ path: replace.path, action: replace.action })),
     stateGitignore: stateGitignore.value.action,
     boardQueueKey: boardKey.value.action,
-    stateGuard: guard.value.action,
     gitignore: root.value.gitignore.action,
+    ...(root.value.gitignore.dropped.length === 0 ? {} : { droppedShareLines: root.value.gitignore.dropped.length }),
     rootRepo: root.value.repo,
     blocks: blocks.map((plan) => ({
       name: plan.template.name,
@@ -546,6 +596,8 @@ const upgradeAt = async (
     blockBackups: readonly BlockBackup[] = [],
     hookSettings: readonly string[] = [],
     hookFailure?: CliError,
+    guardPlan = guard.value,
+    changesStay = otherChanges,
   ): CliResult<UpgradeOutput> =>
     ok({
       lines: [...(tree ? lines.filter((line) => line.level === 'warn') : lines), ...extra],
@@ -553,8 +605,10 @@ const upgradeAt = async (
         schema: schemaIds.upgrade,
         home,
         dryRun: options.dryRun,
-        changed,
+        changed: changesStay || guardPlan.action === 'install',
         ...summary,
+        stateGuard: guardPlan.action,
+        ...(guardAffectedPaths(guardPlan) === 0 ? {} : { stateGuardAffectedPaths: guardAffectedPaths(guardPlan) }),
         backup: backupPath,
         blockBackups: blockBackups.map((saved) => saved.path),
         committed,
@@ -570,26 +624,32 @@ const upgradeAt = async (
 
   if (!changed) return done(tree ? [] : [{ level: 'text', text: 'Nothing to upgrade.' }], null, false);
   if (options.dryRun) {
-    const dryLines = [...hookPlanLines(hooks.value, { yes: options.yes, tree }), { level: 'text' as const, text: 'Dry run: no file was changed.' }];
+    const dryLines = [...valueLines(), ...hookPlanLines(hooks.value, { yes: options.yes, tree }), { level: 'text' as const, text: 'Dry run: no file was changed.' }];
     return done(dryLines, null, false, [], hooks.value.map((change) => change.file));
   }
+
+  const guardFailed = (error: CliError, backupPath: string | null): CliResult<UpgradeOutput> => {
+    const backupLine = backupPath === null ? [] : [`The backup is in ${backupPath}.`];
+    if (!tree) return err(withErrorFacts(error, backupLine));
+    const why = guardRecoveryOf(error) ?? 'The delete guard was not installed.';
+    const lines = [why, ...backupLine].map((text): OutLine => ({ level: 'warn', text }));
+    return done(lines, backupPath, false, [], [], error, { action: 'unsupported', why, remedy: '' }, false);
+  };
 
   if (!stateChanges) {
     // Only the guard and the hook settings change: the run makes no backup and no commit. A refusal of the guard check changes no file.
     const writable = await requireGuardWritable(deps, layout.stateDir, guard.value);
     if (!writable.ok) return writable;
     const guarded = await writeGuard(deps, layout.stateDir, guard.value);
-    if (!guarded.ok) return guarded;
+    if (!guarded.ok) return guardFailed(guarded.error, null);
     const applied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
     if (!applied.ok) {
-      const stays = guardStays(guarded.value);
       if (tree) {
-        const facts: OutLine[] = stays === '' ? [] : [{ level: 'ok', text: stays.trim() }];
-        return done(facts, null, false, [], writtenSettings, applied.error);
+        return done(guardFailureLines(guarded.value), null, false, [], writtenSettings, applied.error, guarded.value.plan);
       }
-      return stays === '' ? applied : err({ ...applied.error, message: `${applied.error.message}${stays}` });
+      return err(withErrorFacts(applied.error, guardFailureLines(guarded.value).map(({ text }) => text), pathDetailsOf(guarded.value)));
     }
-    return done([...guarded.value, ...applied.value.lines], null, false, [], applied.value.changed);
+    return done([...guardWriteLines(guarded.value, !tree), ...applied.value.lines], null, false, [], applied.value.changed, undefined, guarded.value.plan);
   }
 
   const replacements = files.replaces.filter((replace) => replace.action === 'replace');
@@ -605,9 +665,10 @@ const upgradeAt = async (
     ...changes.map((change) => fileOfTarget(layout, change.template.target)),
   ]);
 
-  // The steps from the ready check of the state repo to its commit. A run that can change a file of the state repo makes them
-  // inside the state lock, so no other writer takes its change or loses its own.
-  const applyChanges = async (): Promise<CliResult<Applied>> => {
+  const rootIgnore = root.value.gitignore;
+  // Block, base and root ignore writes need the lock even when the state commit has no paths.
+  const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null;
+  const applyChanges = async (): Promise<CliResult<Applied | UpgradeOutput>> => {
     // The ready check of the state repo includes the check of its git config. A run that does not use that check makes the one of the guard.
     const ready = touchesState
       ? await requireStateRepoCommit(deps, layout.stateDir, touched, 'the upgrade', commands.upgrade)
@@ -617,52 +678,87 @@ const upgradeAt = async (
     // The paths are checked once more before the first write, because a path can change while the command plans.
     const stillPlain = await requireNoRootLinks(deps, layout);
     if (!stillPlain.ok) return stillPlain;
+    if (rootIgnore.text !== null) {
+      const label = relative(home, rootIgnore.filePath);
+      const current = await readGitignore(deps, rootIgnore.filePath, label, commands.upgrade, 'fatal');
+      if (!current.ok) return current;
+      if (current.value !== rootIgnore.original) return failure(`${label} changed during the run. Run "${commandText(commands.upgrade)}" again`);
+    }
     // The board is read again here, inside the lock. A refusal of the board comes before the backup, so it changes no file.
     const boardText = await lockedBoardText(deps, layout, boardKey.value);
     if (!boardText.ok) return boardText;
-    const backupDir = await backup(deps, home);
+    const ignore = stateGitignore.value;
+    if (ignore.text !== null || changes.length > 0) {
+      const current = await planStateGitignore(deps, layout);
+      if (!current.ok) return current;
+      if (current.value.original !== ignore.original) {
+        return failure(`${relative(home, ignore.filePath)} changed during the run. Run "${commandText(commands.upgrade)}" again`);
+      }
+    }
+    // Read move sources before the backup. Compare the same text at the destination before each write.
+    const blockTexts = await blockFileTexts(deps, home, changes, files.moves, commands.upgrade, async (plan, block) => {
+      const { status } = plan;
+      if (status.kind !== 'edited') return undefined;
+      const locked = await planMerge(deps, layout, { ...plan, action: 'skip-edited', status: { ...status, block } }, checkRole);
+      return locked.action === blockMergeActions.merge ? locked.merged : undefined;
+    });
+    if (!blockTexts.ok) return blockTexts;
+    const folders = await checkBaseFolders(deps, layout);
+    if (!folders.ok) return folders;
+    const baseWrites = await planBaseWrites(deps, layout, changes.map(({ template }) => template), commands.upgrade);
+    if (!baseWrites.ok) return baseWrites;
+    const backupDir = await backup(deps, home, skipBaseCopies(baseWrites.value));
     if (!backupDir.ok) return backupDir;
     const backupPath = relative(home, backupDir.value);
     // The old text of a block that this run replaces is kept before the first write. A stop here changed no file.
+    const withBackup = (error: CliError): CliResult<never> => err(withErrorFacts(error, [`The backup is in ${backupPath}.`]));
     const savedBlocks = await backupBlocks(deps, home, changes);
-    if (!savedBlocks.ok) return savedBlocks;
+    if (!savedBlocks.ok) {
+      return tree ? done([{ level: 'ok', text: `The backup is in ${backupPath}.` }], backupPath, false, [], [], savedBlocks.error,
+        { action: 'current' }, false) : withBackup(savedBlocks.error);
+    }
 
     // The guard comes after every check that can refuse the run, so a refusal changes nothing (not the guard folder and not the
     // setting). It comes before the first file change, so the commit of this run runs with the guard in place. A later stop
     // leaves the guard as written, and the failure text says so.
     const guarded = await writeGuard(deps, layout.stateDir, guard.value);
-    if (!guarded.ok) return guarded;
-    const guardLines = guarded.value;
-    const stays = guardStays(guardLines);
+    if (!guarded.ok) return guardFailed(guarded.error, backupPath);
+    const guardWrite = guarded.value;
+    const afterGuard = (error: CliError, committed = false): CliResult<UpgradeOutput> => {
+      const details = guardFailureLines(guardWrite);
+      if (!tree) return err(withErrorFacts(error, details.map(({ text }) => text), pathDetailsOf(guardWrite)));
+      return done([{ level: 'ok', text: `The backup is in ${backupPath}.` }, ...details], backupPath, committed,
+        savedBlocks.value, [], error, guardWrite.plan, committed);
+    };
 
     const written: Written[] = [];
     const moved: Moved[] = [];
     let commit: CommitAttempt | null = null;
     // The root repo that this run made, which a later failure removes.
     let rootMade: MadeRootRepo | null = null;
-    const abort = async (error: string): Promise<CliResult<never>> => {
+    const abort = async (error: string, cause?: CliError): Promise<CliResult<UpgradeOutput>> => {
       const attempt = commit;
       if (attempt !== null) {
         // The commit may have landed although git reported an error, for example when the time limit stopped git.
         const head = await stateHeadOf(deps, layout.stateDir);
         if (!head.ok) {
-          return failure(
+          return afterGuard(failure(
             `${error}. ${head.error.message}, so the files are not put back. ` +
               `Run "git log -1 --stat" in ${dirs.state} to see whether the upgrade commit is there. ` +
-              `If it is not, restore the files from ${backupPath}.${stays}`,
-          );
+              `If it is not, restore the files from ${backupPath}.`,
+          ).error);
         }
         if (head.value !== attempt.head) {
-          return failure(
+          return afterGuard(failure(
             `${error}. The upgrade commit was made in ${dirs.state}, so the files stay upgraded. ` +
               `Run "git log -1 --stat" in ${dirs.state} to check it. ` +
               `Then run "${commandText(commands.upgrade)}" again: it must say that there is nothing to upgrade. ` +
-              `The backup is in ${backupPath}.${stays}`,
-          );
+              `The backup is in ${backupPath}.`,
+          ).error, true);
         }
       }
       const repoGone = rootMade === null ? ok(undefined) : await deps.fs.remove(join(home, GIT_ENTRY));
-      const problems = await restore(deps, home, written, moved);
+      const { problems, editKept } = await restoreWithOutcome(deps, home, written, moved);
       const unstaged = attempt === null ? ok(undefined) : await unstagePaths(deps, layout.stateDir, attempt.paths);
       const notes: string[] = [];
       if (!repoGone.ok) {
@@ -670,39 +766,43 @@ const upgradeAt = async (
       }
       if (problems.length > 0) {
         const many = problems.length > 1;
-        notes.push(
-          `${problems.length} ${many ? 'files' : 'file'} could not be restored: ${problems.join('; ')}. ` +
-            `Restore ${many ? 'them' : 'it'} from ${backupPath}.`,
-        );
+        const remedy = editKept
+          ? `Compare ${many ? 'each kept file' : 'the kept file'} with ${backupPath}.`
+          : `Restore ${many ? 'them' : 'it'} from ${backupPath}.`;
+        notes.push(`${problems.length} ${many ? 'files' : 'file'} could not be restored: ${problems.join('; ')}. ${remedy}`);
       }
       if (!unstaged.ok) {
         notes.push(`${unstaged.error.message}. Run "git reset" in ${dirs.state} to clear the staged files.`);
       }
-      return failure(
-        notes.length === 0
-          ? `${error}. The files are as they were. The backup is in ${backupPath}.${stays}`
-          : `${error}. ${notes.join(' ')}${stays}`,
-      );
+      const restored = notes.length === 0 ? 'The files are as they were.' : notes.join(' ');
+      const message = `${error}. ${restored} The backup is in ${backupPath}.`;
+      return afterGuard(cause === undefined ? failure(message).error : { ...cause, message });
     };
+
+    if (ignore.text !== null) {
+      const saved = await writeAll(deps, home, [{ path: ignore.filePath, text: ignore.text, expected: ignore.original }], written, commands.upgrade);
+      if (!saved.ok) return abort(saved.error.message, saved.error);
+    }
+    const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), commands.upgrade);
+    if (!bases.ok) return abort(bases.error.message, bases.error);
 
     const movedFiles = await applyMoves(deps, files.moves, moved);
     if (!movedFiles.ok) return abort(movedFiles.error.message);
-    const blockTexts = await blockFileTexts(deps, home, changes);
-    if (!blockTexts.ok) return abort(blockTexts.error.message);
 
     const newFiles: NewFile[] = [
+      ...bases.value,
       ...blockTexts.value,
-      ...replacements.map((replace) => ({ path: replace.filePath, text: replace.text })),
-      ...(stateText.value === null ? [] : [{ path: layout.nodeJson, text: stateText.value }]),
-      ...(stateGitignore.value.text === null ? [] : [{ path: stateGitignore.value.filePath, text: stateGitignore.value.text }]),
-      ...(boardText.value === null ? [] : [{ path: boardKey.value.filePath, text: boardText.value }]),
-      ...(root.value.gitignore.text === null ? [] : [{ path: root.value.gitignore.filePath, text: root.value.gitignore.text }]),
+      ...replacements.map((replace) => ({ path: replace.filePath, text: replace.text, expected: replace.original })),
+      ...(stateText.value === null ? [] : [{ path: layout.nodeJson, text: stateText.value, expected: state.value.text }]),
+      ...(boardText.value === null ? [] : [boardText.value]),
+      ...(rootIgnore.text === null ? [] : [{ path: rootIgnore.filePath, text: rootIgnore.text, expected: rootIgnore.original }]),
       // The local file comes before the shared file, which is the last to change. A run that stops between the two leaves
       // the old shared file with all its keys.
       ...(localText.value === null
         ? []
-        : [{ path: layout.localConfigFile, text: localText.value, mode: localFileModes.private }]),
-      ...(configText.value === null ? [] : [{ path: layout.configFile, text: configText.value }]),
+        : [{ path: layout.localConfigFile, text: localText.value.text, mode: localFileModes.private,
+            expected: local.value.kind === 'create' ? null : local.value.text }]),
+      ...(configText.value === null ? [] : [{ path: layout.configFile, text: configText.value.text, expected: config.value.text }]),
     ];
     const wrote = await writeAll(deps, home, newFiles, written, commands.upgrade);
     if (!wrote.ok) return abort(wrote.error.message);
@@ -726,19 +826,23 @@ const upgradeAt = async (
       const committed = await commitPaths(deps, layout.stateDir, paths, COMMIT_MESSAGE);
       if (!committed.ok) return abort(committed.error.message);
     }
+    const pruned = needsLock ? await pruneBases(deps, layout) : ok(undefined);
     return ok({
       backupDir: backupDir.value,
       backupPath,
       savedBlocks: savedBlocks.value,
-      count: written.length + moved.length,
+      count: written.filter(({ path }) => !isSameOrInside(layout.mergeDir, path)).length + moved.length,
       stateChanged,
       rootMade,
-      guardLines,
+      guardWrite,
+      pruneLines: pruned.ok ? [] : [{ level: 'warn', text: `Old merge bases could not be removed: ${printable(pruned.error.message)}.` }],
     });
   };
-  const applied = touched.length > 0 ? await withStateLock(deps, layout, applyChanges) : await applyChanges();
+  const applied = needsLock ? await withStateLock(deps, layout, applyChanges) : await applyChanges();
   if (!applied.ok) return applied;
-  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, guardLines } = applied.value;
+  if (!('guardWrite' in applied.value)) return ok(applied.value);
+  const { backupDir, backupPath, savedBlocks, count, stateChanged, rootMade, guardWrite, pruneLines } = applied.value;
+  const guardLines = guardWriteLines(guardWrite, !tree);
 
   const pruned = [...(await pruneBackups(deps, home, backupDir)), ...(await pruneBlockBackups(deps, home))];
   const indexed = await indexUpgraded(deps, home, origin, registry, tree);
@@ -751,18 +855,20 @@ const upgradeAt = async (
   if (!hookApplied.ok) {
     const stateFact = `The state upgrade is done${stateChanged ? ' and committed' : ''}. The backup is in ${backupPath}.`;
     if (tree) {
-      const stays = guardStays(guardLines);
-      const facts: OutLine[] = [{ level: 'ok', text: stateFact }];
-      if (stays !== '') facts.push({ level: 'ok', text: stays.trim() });
-      facts.push(...keptLines, ...indexed);
-      return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error);
+      const facts: OutLine[] = [{ level: 'ok', text: stateFact }, ...guardFailureLines(guardWrite)];
+      facts.push(...valueLines(backupPath), ...keptLines, ...pruneLines, ...indexed);
+      return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error, guardWrite.plan);
     }
-    // Keep the error kind and include only the facts of this upgrade after its message.
-    const facts = [stateFact, ...guardLines.map((line) => line.text), ...keptLines.map((line) => line.text)];
-    return err({ ...hookApplied.error, message: `${hookApplied.error.message} ${facts.join(' ')}` });
+    // Keep counts in the error. Only the local renderer shows the affected paths and lines.
+    const drop = shareDropWarning(rootIgnore.dropped, false);
+    const details = shareDropWarning(rootIgnore.dropped, true);
+    const facts = [stateFact, ...(drop === null ? [] : [drop]),
+      ...[...valueLines(backupPath), ...guardFailureLines(guardWrite), ...keptLines, ...pruneLines].map(({ text }) => text)];
+    return err(withErrorFacts(hookApplied.error, facts, [...pathDetailsOf(guardWrite), ...(details === null ? [] : [details])]));
   }
   return done(
     [
+      ...valueLines(backupPath),
       ...guardLines,
       ...keptLines,
       ...(rootMade === null ? [] : [rootRepoLine(rootMade)]),
@@ -770,6 +876,7 @@ const upgradeAt = async (
       ...(pruned.length === 0
         ? []
         : [{ level: 'warn' as const, text: `Old ${dirs.backups} could not be removed: ${pruned.join('; ')}.` }]),
+      ...pruneLines,
       ...indexed,
       ...hookApplied.value.lines,
     ],
@@ -777,10 +884,14 @@ const upgradeAt = async (
     stateChanged,
     savedBlocks,
     hookApplied.value.changed,
+    undefined,
+    guardWrite.plan,
   );
 };
 
 const upgradeFault = (error: CliError): TreeFault => {
+  const line = mergeIgnoreRuleLine in error ? error[mergeIgnoreRuleLine] : undefined;
+  if (typeof line === 'number') return treeFaultOf(error, upgradeTreeFailureReason(line));
   const { message } = error;
   switch (message) {
     case treeReasons.settingsConsent:

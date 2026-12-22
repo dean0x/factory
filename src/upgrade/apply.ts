@@ -1,19 +1,22 @@
 import { dirname, join, relative } from 'node:path';
 import { fileOfTarget, renamedFromOf } from '../blocks/status.js';
-import { appendBlocks, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, type ParsedBlock } from '../blocks/managed.js';
+import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, initRootRepo } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
 import { ok } from '../core/result.js';
+import { requireNoLinks } from '../core/root-paths.js';
 import { inspectParsed, isRecord, requireValid } from '../migrate/inspect.js';
 import { isTextMigration, runMigrations, runTextMigrations, type TextMigration } from '../migrate/runner.js';
 import {
+  blockMergeActions,
   commands,
   commandText,
   dirs,
   files,
   localFileModes,
+  maxFileBytes,
   program,
   rootRepo,
   setupBlockNames,
@@ -27,28 +30,77 @@ import type { UpgradeFile, UpgradeSpec } from './spec.js';
 
 export interface Written {
   readonly path: string;
+  readonly text: string;
   /** The text before the change, or null when the file did not exist. */
   readonly previous: string | null;
 }
 
+/** A rollback must not replace an edit that came after our write, or remove a new file in its place. */
+const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<CliResult<'restored' | 'changed'>> => {
+  const { path, text, previous } = entry;
+  const plain = await requireNoLinks(deps, home, [path]);
+  if (!plain.ok) return plain;
+  const current = await readIfFile(deps, path);
+  if (!current.ok) return current;
+  if (current.value !== text) return ok('changed');
+  const restored = await (previous === null ? deps.fs.removeFile(path) : deps.fs.writeTextAtomic(path, previous, home));
+  return restored.ok ? ok('restored') : restored;
+};
+
+const keptEdit = (home: string, path: string): string => `${relative(home, path)} changed after the write. Your edit stays`;
+
+export const restoreFile = async (deps: Deps, home: string, entry: Written): Promise<CliResult<void>> => {
+  const result = await restoreEntry(deps, home, entry);
+  if (!result.ok) return result;
+  return result.value === 'changed'
+    ? failure(`${relative(home, entry.path)} changed after the write. Check the file before you restore it`)
+    : ok(undefined);
+};
+
 /** The paths of `paths` that are in the state repo, relative to it, each one once. */
 export const inStateRepo = (layout: Layout, paths: readonly string[]): readonly string[] => [
-  ...new Set(paths.filter((path) => isSameOrInside(layout.stateDir, path)).map((path) => relative(layout.stateDir, path))),
+  ...new Set(paths.filter((path) => isSameOrInside(layout.stateDir, path) && !isSameOrInside(layout.mergeDir, path))
+    .map((path) => relative(layout.stateDir, path))),
 ];
 
 const readIfFile = async (deps: Deps, path: string): Promise<CliResult<string | null>> => {
   const kind = await deps.fs.stat(path);
   if (!kind.ok) return kind;
-  return kind.value === 'file' ? deps.fs.readText(path) : ok(null);
+  return kind.value === 'file' ? deps.fs.readTextLimited(path, maxFileBytes, 'fatal') : ok(null);
 };
 
+/** The marker and body must still match the plan. A block that the run adds must still be absent. */
+const matchesPlan = (blocks: readonly ParsedBlock[], plan: BlockPlan): boolean => {
+  const oldName = renamedFromOf(plan.status);
+  const matches = blocks.filter(({ name }) => name === plan.template.name || name === oldName);
+  if (plan.action === 'add') return matches.length === 0;
+  const [found] = matches;
+  const { status } = plan;
+  if (matches.length !== 1 || found === undefined || (status.kind !== 'intact' && status.kind !== 'edited')) return false;
+  const { block } = status;
+  return found.name === block.name && found.version === block.version && found.sha === block.sha && found.body === block.body;
+};
+
+const changedDuringRun = (path: string, command: CommandName): CliResult<never> =>
+  failure(`${path} changed during the run. Run "${commandText(command)}" again`);
+
 /** The new text of a file that holds managed blocks. A block that the run adds goes before the setup block of the file. */
-const editBlockFile = (text: string, changes: readonly BlockPlan[]): CliResult<string> => {
+const editBlockFile = async (
+  text: string, changes: readonly BlockPlan[], path: string, command: CommandName, remerge?: Remerge,
+): Promise<CliResult<string>> => {
   const parsed = parseBlocks(text);
-  if (!parsed.ok) return parsed;
+  if (!parsed.ok || changes.some((plan) => !matchesPlan(parsed.value, plan))) return changedDuringRun(path, command);
   const rendered = new Map<string, string>();
   for (const change of changes) {
-    const block = renderBlock(change.template);
+    const { template } = change;
+    let merged = change.merged;
+    if (change.action === blockMergeActions.merge && remerge !== undefined) {
+      const block = parsed.value.find(({ name }) => name === (renamedFromOf(change.status) ?? template.name));
+      if (block === undefined) return changedDuringRun(path, command);
+      merged = await remerge(change, block);
+      if (merged === undefined || merged !== change.merged) return changedDuringRun(path, command);
+    }
+    const block = merged === undefined ? renderBlock(template) : renderBlock({ ...template, body: merged }, sha256Hex(template.body));
     if (!block.ok) return block;
     rendered.set(change.template.name, block.value);
   }
@@ -111,14 +163,15 @@ export const BACKUPS_KEPT = 5;
 const BLOCK_BACKUP_NAME = new RegExp(`^${STAMP_PATTERN}-block-[a-z][a-z0-9-]{0,31}\\.md$`);
 export const BLOCK_BACKUPS_KEPT = 10;
 
-const copyIntoBackup = async (deps: Deps, layout: Layout, target: string): Promise<CliResult<void>> => {
+const copyIntoBackup = async (deps: Deps, layout: Layout, target: string, skipBases: readonly string[]): Promise<CliResult<void>> => {
   const copies: readonly (readonly [string, string, readonly string[]])[] = [
     [layout.configFile, join(target, files.config), []],
     [layout.localConfigFile, join(target, files.localConfig), []],
+    [layout.gitignoreFile, join(target, files.gitignore), []],
     // The file of the old layout, which a move can take to the coordinator folder.
     [join(layout.home, files.claudeMd), join(target, files.claudeMd), []],
     [layout.claudeMd, join(target, dirs.coordinator, files.claudeMd), []],
-    [layout.stateDir, join(target, dirs.state), [layout.backupsDir, layout.runtimeDir, layout.locksDir]],
+    [layout.stateDir, join(target, dirs.state), [layout.backupsDir, layout.runtimeDir, layout.locksDir, ...skipBases]],
   ];
   for (const [from, to, skip] of copies) {
     const kind = await deps.fs.stat(from);
@@ -138,7 +191,7 @@ const copyIntoBackup = async (deps: Deps, layout: Layout, target: string): Promi
  * A link to a file is copied as a regular file with the content of its target.
  * If a copy fails, the folder that this run made is removed, so that no part-copied backup stays.
  */
-export const backup = async (deps: Deps, home: string): Promise<CliResult<string>> => {
+export const backup = async (deps: Deps, home: string, skipBases: readonly string[] = []): Promise<CliResult<string>> => {
   const layout = layoutOf(home);
   const target = join(layout.backupsDir, timestampOf(deps));
   const exists = await deps.fs.stat(target);
@@ -147,7 +200,7 @@ export const backup = async (deps: Deps, home: string): Promise<CliResult<string
   const made = await deps.fs.mkdir(target);
   if (!made.ok) return made;
 
-  const copied = await copyIntoBackup(deps, layout, target);
+  const copied = await copyIntoBackup(deps, layout, target, skipBases);
   if (copied.ok) return ok(target);
   const removed = await deps.fs.remove(target);
   if (removed.ok) return copied;
@@ -193,7 +246,7 @@ export const backupBlocks = async (
   const stamp = timestampOf(deps);
   const saved: BlockBackup[] = [];
   for (const plan of plans) {
-    if (plan.action !== 'replace' || plan.status.kind !== 'edited') continue;
+    if ((plan.action !== 'replace' && plan.action !== blockMergeActions.merge) || plan.status.kind !== 'edited') continue;
     const block = renamedFromOf(plan.status) ?? plan.template.name;
     const path = join(backupsDir, `${stamp}-block-${block}.md`);
     const folder = await deps.fs.mkdir(backupsDir);
@@ -237,6 +290,14 @@ export interface Moved {
   readonly madeDir: string | null;
 }
 
+/** Both a move and its undo require a free destination. Rename alone can replace a later owner file. */
+const moveToFreePath = async (deps: Deps, from: string, to: string): Promise<CliResult<void>> => {
+  const target = await deps.fs.lstat(to);
+  if (!target.ok) return target;
+  if (target.value !== null) return changedDuringRun(to, commands.upgrade);
+  return deps.fs.rename(from, to);
+};
+
 /** Move the files and the folders. Each move goes to `moved` as soon as it is done. */
 export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: Moved[]): Promise<CliResult<void>> => {
   for (const move of moves) {
@@ -246,7 +307,7 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
     const made = await deps.fs.mkdir(parent);
     if (!made.ok) return made;
     const madeDir = parentKind.value === null ? parent : null;
-    const result = await deps.fs.rename(move.fromPath, move.toPath);
+    const result = await moveToFreePath(deps, move.fromPath, move.toPath);
     if (!result.ok) {
       // The move did not happen, so the folder that it made is empty. Removing it is only tidiness.
       if (madeDir !== null) await deps.fs.removeEmptyDir(madeDir);
@@ -259,22 +320,35 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
 
 /**
  * Put the old state back, newest change first: the old texts, then the moves back, then the folders that a move made.
- * Every file is inside the node home `home`. Returns the messages of the failures.
+ * Every file is inside the node home `home`. Base writes precede the coordinator write in the journal.
  */
-export const restore = async (
+export const restoreWithOutcome = async (
   deps: Deps,
   home: string,
   written: readonly Written[],
   moved: readonly Moved[] = [],
-): Promise<readonly string[]> => {
+): Promise<{ readonly problems: readonly string[]; readonly editKept: boolean }> => {
+  const layout = layoutOf(home);
   const problems: string[] = [];
+  const kept = new Set<string>();
+  let editKept = false;
   for (const entry of [...written].reverse()) {
-    const result =
-      entry.previous === null ? await deps.fs.remove(entry.path) : await deps.fs.writeTextAtomic(entry.path, entry.previous, home);
-    if (!result.ok) problems.push(result.error.message);
+    // The coordinator file that stays can name the new bases.
+    if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeDir, entry.path)) continue;
+    const result = await restoreEntry(deps, home, entry);
+    if (!result.ok) {
+      kept.add(entry.path);
+      problems.push(result.error.message);
+    } else if (result.value === 'changed') {
+      kept.add(entry.path);
+      editKept = true;
+      problems.push(keptEdit(home, entry.path));
+    }
   }
   for (const move of [...moved].reverse()) {
-    const back = await deps.fs.rename(move.to, move.from);
+    if (kept.has(move.to)) continue;
+    const plain = await requireNoLinks(deps, home, [move.from, move.to]);
+    const back = plain.ok ? await moveToFreePath(deps, move.to, move.from) : plain;
     if (!back.ok) {
       problems.push(back.error.message);
       continue;
@@ -284,18 +358,23 @@ export const restore = async (
       if (!removed.ok) problems.push(removed.error.message);
     }
   }
-  return problems;
+  return { problems, editKept };
 };
+
+export const restore = async (deps: Deps, home: string, written: readonly Written[]): Promise<readonly string[]> =>
+  (await restoreWithOutcome(deps, home, written)).problems;
 
 export interface NewFile {
   readonly path: string;
   readonly text: string;
   /** The mode of a file that the write makes. Else the file keeps the mode of the file it replaces. */
   readonly mode?: number;
+  /** Require this full text before a write, or null when the file must be absent. */
+  readonly expected?: string | null;
 }
 
 /**
- * Write the files whose text changes. Each file is inside the node home `home`. Each old text goes to `written` first.
+ * Write the files whose text changes. Each file is inside the node home `home`. Record only successful atomic writes.
  * A path that is not a plain file is a stop before the write, a link to a file also, because `restore` removes a path that
  * the run made.
  * `command` is the command that the person runs again after the stop.
@@ -316,16 +395,18 @@ export const writeAll = async (
           `Move it away, then run "${commandText(command)}" again`,
       );
     }
+    if (file.expected === null && entry.value !== null) return changedDuringRun(relative(home, file.path), command);
     const previous = await readIfFile(deps, file.path);
     if (!previous.ok) return previous;
+    if (file.expected !== undefined && previous.value !== file.expected) return changedDuringRun(relative(home, file.path), command);
     if (previous.value === file.text) continue;
     if (previous.value === null) {
       const folder = await deps.fs.mkdir(dirname(file.path));
       if (!folder.ok) return folder;
     }
-    written.push({ path: file.path, previous: previous.value });
     const result = await deps.fs.writeTextAtomic(file.path, file.text, home, file.mode);
     if (!result.ok) return result;
+    written.push({ path: file.path, text: file.text, previous: previous.value });
   }
   return ok(undefined);
 };
@@ -361,23 +442,35 @@ export const makeRootRepo = async (deps: Deps, home: string): Promise<CliResult<
     : failure(`${made.error.message}. ${removed.error.message}`, `Remove ${GIT_ENTRY} in ${home}, then run "${commandText(commands.upgrade)}" again.`);
 };
 
+type Remerge = (plan: BlockPlan, block: ParsedBlock) => Promise<string | undefined>;
+
 export const blockFileTexts = async (
   deps: Deps,
   home: string,
   changes: readonly BlockPlan[],
+  moves: readonly MovePlan[] = [],
+  command: CommandName = commands.upgrade,
+  remerge?: Remerge,
 ): Promise<CliResult<readonly NewFile[]>> => {
   const layout = layoutOf(home);
   const paths = [...new Set(changes.map((change) => fileOfTarget(layout, change.template.target)))];
   const result: NewFile[] = [];
   for (const path of paths) {
-    const text = await readIfFile(deps, path);
+    const source = moves.find((move) => move.toPath === path)?.fromPath ?? path;
+    const text = await readIfFile(deps, source);
     if (!text.ok) return text;
-    const edited = editBlockFile(
+    const label = relative(home, path);
+    const edited = await editBlockFile(
       text.value ?? '',
       changes.filter((change) => fileOfTarget(layout, change.template.target) === path),
+      label,
+      command,
+      remerge,
     );
-    if (!edited.ok) return failure(`${relative(home, path)}: ${edited.error.message}`);
-    result.push({ path, text: edited.value });
+    if (!edited.ok) return edited;
+    const size = checkBlockFileSize(label, edited.value);
+    if (!size.ok) return size;
+    result.push({ path, text: edited.value, expected: text.value });
   }
   return ok(result);
 };
@@ -410,17 +503,25 @@ const editedText = (text: string, steps: readonly TextMigration[], file: Upgrade
   return finished.ok ? checkedText(finished.value, file) : failure(`${label}: ${finished.error.message}`);
 };
 
+type ConfigTextPath = 'text' | 'value';
+
 /**
- * The new text of the config file. When every step can work on the text, the steps edit the text of the owner, so that
- * the comments and the order of the keys stay. Else the steps migrate the value and the file is written from it.
- * Either way, the new text is checked before the caller writes it.
+ * The new config text and the path that produced it. The text path keeps comments and key order.
  */
+interface ConfigFileText {
+  readonly text: string;
+  readonly path: ConfigTextPath;
+}
+
+const taggedText = (result: CliResult<string>, path: ConfigTextPath): CliResult<ConfigFileText> =>
+  result.ok ? ok({ text: result.value, path }) : result;
+
 export const configFileText = async (
   deps: Deps,
   path: string,
   config: FilePlan,
   upgrade: UpgradeSpec,
-): Promise<CliResult<string | null>> => {
+): Promise<CliResult<ConfigFileText | null>> => {
   if (config.kind === 'current') return ok(null);
   const file = upgrade.config;
   const label = file.spec.file;
@@ -430,13 +531,13 @@ export const configFileText = async (
     const migrated = runMigrations(config.raw, config.steps);
     if (!migrated.ok) return failure(`${label}: ${migrated.error.message}`);
     const text = file.finish(migrated.value);
-    return text.ok ? ok(text.value) : failure(`${label}: ${text.error.message}`);
+    return text.ok ? ok({ text: text.value, path: 'value' }) : failure(`${label}: ${text.error.message}`);
   }
 
   const original = await readIfFile(deps, path);
   if (!original.ok) return original;
   if (original.value === null) return failure(`${label} not found`);
-  return editedText(original.value, textSteps, file);
+  return taggedText(editedText(original.value, textSteps, file), 'text');
 };
 
 /**
@@ -445,7 +546,7 @@ export const configFileText = async (
  * When every step can work on the text and the finisher has a text step, the steps edit the text that the plan read after
  * the checks of the private file, so that a comment of the owner stays. Else the file is written from its migrated value.
  */
-export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: UpgradeSpec): CliResult<string | null> => {
+export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: UpgradeSpec): CliResult<ConfigFileText | null> => {
   const file = upgrade.local;
   const label = file.spec.file;
   switch (local.kind) {
@@ -456,17 +557,17 @@ export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: Upgra
       const migrated = runMigrations(config.raw, config.steps);
       if (!migrated.ok) return failure(`${upgrade.config.spec.file}: ${migrated.error.message}`);
       const text = file.finish(upgrade.localPartOf(migrated.value));
-      return text.ok ? ok(text.value) : failure(`${label}: ${text.error.message}`);
+      return text.ok ? ok({ text: text.value, path: 'value' }) : failure(`${label}: ${text.error.message}`);
     }
     case 'migrate': {
       const textSteps = local.steps.filter(isTextMigration);
       if (file.finishText !== undefined && local.text !== null && textSteps.length === local.steps.length) {
-        return editedText(local.text, textSteps, file);
+        return taggedText(editedText(local.text, textSteps, file), 'text');
       }
       const migrated = runMigrations(local.raw, local.steps);
       if (!migrated.ok) return failure(`${label}: ${migrated.error.message}`);
       const text = file.finish(migrated.value);
-      return text.ok ? ok(text.value) : failure(`${label}: ${text.error.message}`);
+      return text.ok ? ok({ text: text.value, path: 'value' }) : failure(`${label}: ${text.error.message}`);
     }
     default: {
       const unreachable: never = local;

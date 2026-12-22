@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
 import { setStateConfig } from '../../src/core/git.js';
-import { stateGuard } from '../../src/names.js';
+import { commands, maxFileBytes, stateGuard } from '../../src/names.js';
 import {
   guardHookText,
   guardPlanOf,
@@ -308,9 +308,90 @@ describe('the plan to write the guard', () => {
     expect(await guardPlanOf(deps, STATE)).toEqual({ ok: true, value: { action: 'current' } });
   });
 
+  it.each([
+    ['invalid UTF-8', 1],
+    ['over the text bound', stateGuard.maxPlanFileBytes + 1],
+    ['over the digest bound', maxFileBytes + 1],
+  ])('names and replaces a changed hook with bytes %s', async (kind, size) => {
+    const { deps } = await installed();
+    deps.seed(HOOK, 'x'.repeat(size));
+    const extra = `${GUARD}/post-commit`;
+    deps.seed(extra, 'x'.repeat(size));
+    if (kind === 'invalid UTF-8') {
+      deps.invalidUtf8.add(HOOK);
+      deps.invalidUtf8.add(extra);
+    }
+    const plan = await guardPlanOf(deps, STATE);
+    expect(plan).toMatchObject({ ok: true, value: { action: 'install' } });
+    if (!plan.ok || plan.value.action !== 'install') return;
+    expect(guardPlanWarnings(plan.value)).toEqual([
+      expect.stringContaining('.factory/.git/factory-guard/pre-commit, .factory/.git/factory-guard/post-commit'),
+    ]);
+    expect(await installGuard(deps, STATE, STATE, { expected: plan.value.expected, command: commands.upgrade }))
+      .toEqual({ ok: true, value: null });
+    expect(deps.files.get(HOOK)).toBe(HOOK_TEXT);
+    expect(deps.files.has(extra)).toBe(false);
+  });
+
+  it('does not replace an unreadable hook that changed bytes but kept the same file facts', async () => {
+    const { deps } = await installed();
+    deps.seed(HOOK, 'old bytes');
+    deps.invalidUtf8.add(HOOK);
+    const plan = await guardPlanOf(deps, STATE);
+    expect(plan).toMatchObject({ ok: true, value: { action: 'install' } });
+    if (!plan.ok || plan.value.action !== 'install') return;
+    deps.files.set(HOOK, 'new bytes');
+    expect(await installGuard(deps, STATE, STATE, { expected: plan.value.expected, command: commands.upgrade }))
+      .toMatchObject({ ok: true, value: { action: 'unsupported', why: stateGuard.changed, remedy: expect.stringContaining('factory upgrade') } });
+    expect(deps.files.get(HOOK)).toBe('new bytes');
+  });
+
+  it('keeps the new guard and the original copy if a hook changes before undo', async () => {
+    const { deps } = await installed();
+    deps.seed(HOOK, 'Original hook.');
+    const change = await installGuardWithUndo(deps, STATE);
+    expect(change.ok).toBe(true);
+    if (!change.ok) return;
+    deps.seed(HOOK, 'Later hook.');
+    const error = failureOf(await change.value.undo());
+    expect(error.message).toContain('guard folder changed');
+    expect(error.message).toContain('Check');
+    expect(deps.files.get(HOOK)).toBe('Later hook.');
+    expect([...deps.files.values()]).toContain('Original hook.');
+  });
+
+  it('does not replace a later hooks path on undo', async () => {
+    const { deps, gitCommands } = make();
+    const change = await installGuardWithUndo(deps, STATE);
+    expect(change.ok).toBe(true);
+    if (!change.ok) return;
+    expect((await setStateConfig(deps, STATE, stateGuard.hooksPathKey, '/team/hooks')).ok).toBe(true);
+    const error = failureOf(await change.value.undo());
+    expect(error.message).toContain('core.hooksPath changed after the write');
+    expect(error.message).toContain('Check the setting');
+    expect(gitCommands()).not.toContain('config --unset core.hooksPath');
+  });
+
+  it('replaces a previous guard copy with the folder from this run', async () => {
+    const { deps } = await installed();
+    const copy = `${GUARD}${stateGuard.copyWord}${deps.pid}`;
+    deps.seed(`${copy}/notes`, 'Previous copy.');
+    deps.seed(HOOK, 'Current hook.');
+    const plan = await guardPlanOf(deps, STATE);
+    expect(plan).toMatchObject({ ok: true, value: { action: 'install' } });
+    if (!plan.ok || plan.value.action !== 'install') return;
+    const change = await installGuardWithUndo(deps, STATE, plan.value.expected);
+    expect(change).toMatchObject({ ok: true, value: { undo: expect.any(Function) } });
+    if (!change.ok || !('undo' in change.value)) return;
+    expect(deps.files.has(`${copy}/notes`)).toBe(false);
+    expect(deps.files.get(HOOK)).toBe(HOOK_TEXT);
+    expect((await change.value.undo()).ok).toBe(true);
+    expect(deps.files.get(HOOK)).toBe('Current hook.');
+  });
+
   it('is install for a state repo that has no guard', async () => {
     const { deps } = make();
-    expect(await guardPlanOf(deps, STATE)).toEqual({ ok: true, value: { action: 'install', stops: [] } });
+    expect(await guardPlanOf(deps, STATE)).toEqual({ ok: true, value: { action: 'install', stops: [], replaces: [], expected: null } });
   });
 
   it.each(OFF_CASES.filter(([, kind]) => !HAND_KINDS.has(kind) && kind !== 'extra-entry'))('is install for %s', async (_name, _kind, mutate) => {
@@ -440,13 +521,27 @@ describe('the hooks that stop running when the guard is written', () => {
 });
 
 describe('the warnings of a plan to write the guard', () => {
+  it('warns once for changed hook bytes and extra files, with escaped names and a count', async () => {
+    const { deps } = await installed();
+    deps.files.set(HOOK, 'owner hook');
+    deps.seed(`${GUARD}/extra\t\x1b`, 'x');
+    for (let n = 1; n <= stateGuard.maxShownStops; n += 1) deps.seed(`${GUARD}/extra-${n}`, 'x');
+    const plan = await guardPlanOf(deps, STATE);
+    if (!plan.ok) throw new Error(plan.error.message);
+    const warnings = guardPlanWarnings(plan.value);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('pre-commit');
+    expect(warnings[0]).toContain('extra\\t\\x1b');
+    expect(warnings[0]).toContain('and 2 more');
+    expect(warnings[0]).not.toMatch(/[\t\x1b]|extra-5|owner hook/);
+  });
   it('is none for a guard that is on and none for an install that stops no hook', () => {
     expect(guardPlanWarnings({ action: 'current' })).toEqual([]);
-    expect(guardPlanWarnings({ action: 'install', stops: [] })).toEqual([]);
+    expect(guardPlanWarnings({ action: 'install', stops: [], replaces: [], expected: null })).toEqual([]);
   });
 
   it('is one line that names each hook that stops, and the folder that git runs instead', () => {
-    expect(guardPlanWarnings({ action: 'install', stops: ['.factory/.git/hooks/pre-push', '.factory/.git/hooks/commit-msg'] })).toEqual([
+    expect(guardPlanWarnings({ action: 'install', stops: ['.factory/.git/hooks/pre-push', '.factory/.git/hooks/commit-msg'], replaces: [], expected: null })).toEqual([
       'These hooks of .factory stop running when factory writes the delete guard: .factory/.git/hooks/pre-push, .factory/.git/hooks/commit-msg. ' +
         'Git runs only the hooks of .factory/.git/factory-guard, and factory runs no other hook.',
     ]);
@@ -454,7 +549,7 @@ describe('the warnings of a plan to write the guard', () => {
 
   it('counts the hooks past the five that it names', () => {
     const stops = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
-    const [line] = guardPlanWarnings({ action: 'install', stops });
+    const [line] = guardPlanWarnings({ action: 'install', stops, replaces: [], expected: null });
     expect(line).toContain('a, b, c, d, e and 2 more.');
   });
 
@@ -466,6 +561,13 @@ describe('the warnings of a plan to write the guard', () => {
 });
 
 describe('the warning for a guard that is off', () => {
+  it('counts a different hooks path without its value', async () => {
+    const { deps } = await installed();
+    expect((await setStateConfig(deps, STATE, 'core.hooksPath', '/other/local-hooks')).ok).toBe(true);
+    expect(await guardWarning(deps, STATE)).toBe(
+      `The delete guard of .factory is off: core.hooksPath names 1 path other than the guard folder. ${stateGuard.remedy}`,
+    );
+  });
   it('names the remedy factory upgrade for a guard that the install repairs', async () => {
     const made = await installed();
     made.deps.files.delete(HOOK);

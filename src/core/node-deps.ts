@@ -110,11 +110,11 @@ const decodeStrict = (path: string, bytes: Buffer): CliResult<string> => {
  * Hash every byte of the file as a stream, or give null when the file holds more than `maxBytes`. At most `maxBytes` plus
  * one byte is read. The bytes stay in memory only while the file is within `textLimit`.
  */
-const digestBytes = async (path: string, textLimit: number, maxBytes: number): Promise<FileDigest | null> => {
+const digestBytes = async (stream: Readable, textLimit: number, maxBytes: number): Promise<FileDigest | null> => {
   const hash = createHash('sha256');
   const kept: Buffer[] = [];
   let size = 0;
-  for await (const chunk of createReadStream(path, { start: 0, end: maxBytes })) {
+  for await (const chunk of stream) {
     const bytes = chunk as Buffer;
     hash.update(bytes);
     size += bytes.length;
@@ -441,7 +441,17 @@ const nodeFs: Fs = {
     if (bytes.value === null) return failure(`cannot read ${path}: larger than ${maxBytes} bytes`);
     return decode === 'fatal' ? decodeStrict(path, bytes.value) : ok(bytes.value.toString('utf8'));
   },
-  digestFile: (path, textLimit, maxBytes) => guard('read', path, () => digestBytes(path, textLimit, maxBytes)),
+  digestFile: (path, textLimit, maxBytes, access) => guard('read', path, async () => {
+    const range = { start: 0, end: maxBytes };
+    if (access !== 'no-follow') return digestBytes(createReadStream(path, range), textLimit, maxBytes);
+    const handle = await open(path, CHECKED_OPEN_FLAGS);
+    try {
+      if (!(await handle.stat()).isFile()) return null;
+      return await digestBytes(handle.createReadStream({ ...range, autoClose: false }), textLimit, maxBytes);
+    } finally {
+      await handle.close();
+    }
+  }),
   writeText: (path, text) => guard('write', path, () => writeFile(path, text, 'utf8')),
   writeTextExclusive: (path, text, mode) => guard('write', path, () => createExclusive(path, text, mode)),
   writeTextAtomic: (path, text, within, mode) => writeAtomic(path, text, within, mode),

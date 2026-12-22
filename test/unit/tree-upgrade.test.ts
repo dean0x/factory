@@ -88,6 +88,17 @@ const specWithMigratedChild = () => {
 };
 
 describe('upgrade --tree', () => {
+  it('names the state ignore file and line without its text', async () => {
+    const deps = await setup();
+    const file = layoutOf(ROOT).stateGitignoreFile;
+    deps.seed(file, 'state/\r\nmerge/\r\n!merge/local-only\r\n');
+    const reason = 'Rule on line 3 of .factory/.gitignore includes the merge folder. Remove that line, then run "factory upgrade" again.';
+    const json = await documentOf(deps, '--dry-run');
+    expect(json.doc.nodes[0]).toMatchObject({ state: 'refused', reason });
+    const text = await cli(deps, '--dry-run');
+    expect(text.stdout.split('\n')).toContain(reason);
+    expect(deps.files.get(file)).toBe('state/\r\nmerge/\r\n!merge/local-only\r\n');
+  });
   it('returns one tree document and a fixed refusal with no result for a linked child', async () => {
     const deps = await setup();
     const lstatInfo: FakeDeps['fs']['lstatInfo'] = async (path) => path === BRANCH ? ok({ kind: 'link' }) : deps.fs.lstatInfo(path);
@@ -310,6 +321,40 @@ describe('upgrade --tree', () => {
     expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'changed' });
   });
 
+  it.each([false, true])('counts affected guard paths without their names (dry run: %s)', async (dryRun) => {
+    const deps = await setup();
+    const guard = `${layoutOf(LEAF).stateDir}/.git/${stateGuard.folder}`;
+    deps.seed(`${guard}/owner-only-hook`, 'owner hook');
+    const args = ['--yes', ...(dryRun ? ['--dry-run'] : [])];
+    const { exitCode, stdout, stderr } = await cli(deps, ...args);
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(stdout).toContain('The delete guard replaces or stops 1 path.');
+    expect(stdout).not.toContain('owner-only-hook');
+    if (!dryRun) deps.seed(`${guard}/owner-only-hook`, 'owner hook');
+    const json = await documentOf(deps, ...args);
+    expect(json.doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({ result: { stateGuardAffectedPaths: 1 } });
+    expect(json.stdout).not.toContain('owner-only-hook');
+  });
+
+  it.each([false, true])('gives the backup after a write fails (guard installed: %s)', async (guardInstalled) => {
+    const deps = await setup();
+    const layout = layoutOf(LEAF);
+    const extra = `${layout.stateDir}/.git/${stateGuard.folder}/owner-local-hook`;
+    deps.seed(extra, 'owner hook');
+    stateOld(deps, LEAF);
+    const file = guardInstalled ? layout.stateGitignoreFile : `${layout.stateDir}/.git/${stateGuard.folder}/${stateGuard.hookFiles[1]}`;
+    const failing = withFailingWrites(deps, (path, attempt) => path === file && attempt === 1);
+    const json = await documentOf(failing, '--yes');
+    expect(json.exitCode).toBe(1);
+    expect(json.doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({
+      state: 'fail', result: { backup: '.factory/backups/2030-01-02T03-04-05-678Z',
+        ...(guardInstalled ? { stateGuard: 'install', stateGuardAffectedPaths: 1 } : { stateGuard: 'unsupported' }) },
+    });
+    expect(json.stdout).not.toContain('owner-local-hook');
+    expect(deps.files.has(extra)).toBe(!guardInstalled);
+  });
+
   it('names settings already written if a later settings write fails', async () => {
     const deps = await setup();
     const copy = `${LEAF}/work-copies/web/alpha`;
@@ -410,7 +455,9 @@ describe('upgrade --tree', () => {
     const first = await documentOf(withFailingWrites(deps, (path) => path === layoutOf(BRANCH).stateGitignoreFile), '--yes');
     expect(first.exitCode).toBe(1);
     expect(first.doc.nodes).toMatchObject([
-      { id: 'root' }, { id: 'branch', state: 'fail', result: null }, { id: 'branch', state: 'not reached', reason: treeReasons.notReached },
+      { id: 'root' },
+      { id: 'branch', state: 'fail', result: { changed: false, committed: false, backup: expect.stringMatching(/^\.factory\/backups\//) } },
+      { id: 'branch', state: 'not reached', reason: treeReasons.notReached },
       { id: 'sibling', state: 'changed', result: { backup: expect.stringMatching(/^\.factory\/backups\//) } },
     ]);
     const siblingBackup = first.doc.nodes.at(-1)?.result?.backup;

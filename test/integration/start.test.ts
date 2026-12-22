@@ -7,7 +7,8 @@ import { hookNames } from '../../src/names.js';
 import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { runInTerminal, scriptGate } from './fake-terminal.js';
-import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
+import { parseBlocks, renderBlock, replaceBlock, verifyBlock } from '../../src/blocks/managed.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { expectShortOutput } from '../helpers/short-output.js';
 import { loadNote, scaled } from './load.js';
 
@@ -176,7 +177,157 @@ const initNode = async ({ hookSettings = true }: { hookSettings?: boolean } = {}
   return [join(box.node, 'web'), join(box.node, 'api')];
 };
 
+const oldNode = async () => {
+  await initNode();
+  const state = join(box.node, '.factory');
+  const ignore = join(state, '.gitignore');
+  const oldIgnore = STATE_GITIGNORE.replace('merge/\n', '');
+  const roleFile = join(box.node, 'coordinator', 'CLAUDE.md');
+  const current = await box.read(roleFile);
+  const blocks = parseBlocks(current);
+  const role = blocks.ok ? blocks.value.find(({ name }) => name === 'coordinator') : undefined;
+  if (role === undefined) throw new Error('coordinator block is absent');
+  const oldRole = renderBlock({ ...role, body: 'Old role text.\n' });
+  if (!oldRole.ok) throw new Error(oldRole.error.message);
+  const oldText = replaceBlock(current, role, oldRole.value);
+  await writeFile(roleFile, oldText);
+  await writeFile(ignore, oldIgnore);
+  const git = async (...args: string[]) => {
+    const result = await box.git(state, args);
+    expect(result.code, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'old state ignore file', '--', '.gitignore');
+  return { state, ignore, oldIgnore, roleFile, oldText, current, role, git, head: await git('rev-parse', 'HEAD') };
+};
+
+const ignoreNotice = 'warning: Added merge/ to .factory/.gitignore, so Git ignores the stored package texts.';
+
 describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', () => {
+  it('starts an old node and commits only the ignore file, then makes no second change', async () => {
+    const { state, ignore, roleFile, role, current, git, head } = await oldNode();
+    await writeFile(join(state, 'tracked'), 'original\n');
+    await git('add', '--', 'tracked');
+    await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'track a separate file', '--', 'tracked');
+    await writeFile(join(state, 'tracked'), 'owner change\n');
+    await writeFile(join(state, 'untracked'), 'owner text\n');
+
+    const started = await startFactory('--yes');
+    expect(started.code, started.stderr).toBe(0);
+    expect(started.stderr.split('\n').filter((line) => line.startsWith('warning: Added '))).toEqual([ignoreNotice]);
+    expect(await waitForLaunch()).toEqual(['launched']);
+    expect(await box.read(ignore)).toBe(STATE_GITIGNORE);
+    expect(await box.read(roleFile)).toBe(current);
+    const base = join(state, 'merge', 'bases', role.sha);
+    expect(await box.read(base)).toBe(role.body);
+    const commits = (await git('log', '--format=%H', `${head.trim()}..HEAD`, '--', '.gitignore')).trim().split('\n');
+    expect(commits).toHaveLength(1);
+    expect(await git('diff-tree', '--no-commit-id', '--name-only', '-r', commits[0] ?? '')).toBe('.gitignore\n');
+    expect(await git('status', '--porcelain')).toBe(' M tracked\n?? untracked\n');
+
+    const firstHead = await git('rev-parse', 'HEAD');
+    const second = await startFactory('--json');
+    expect(second.code, second.stderr).toBe(0);
+    expect(JSON.parse(second.stdout)).toMatchObject({ started: false });
+    expect(second.stderr).not.toContain(ignoreNotice);
+    expect(await git('rev-parse', 'HEAD')).toBe(firstHead);
+    expect(await box.read(ignore)).toBe(STATE_GITIGNORE);
+    expect(await box.read(roleFile)).toBe(current);
+    expect(await box.read(base)).toBe(role.body);
+  });
+
+  it('commits a worker render and keeps all merge files out of state history', async () => {
+    const { state, git, role, head } = await oldNode();
+    const workerPath = 'roles/worker.md';
+    const worker = join(state, workerPath);
+    const current = await box.read(worker);
+    const parsed = parseBlocks(current);
+    const block = parsed.ok ? parsed.value.find(({ name }) => name === 'worker') : undefined;
+    if (block === undefined) throw new Error('worker block is absent');
+    const stale = renderBlock({ ...block, body: `${block.body}\nOld worker text.` });
+    if (!stale.ok) throw new Error(stale.error.message);
+    await writeFile(worker, replaceBlock(current, block, stale.value));
+    await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'old worker text', '--', workerPath);
+
+    const started = await startFactory('--yes');
+
+    expect(started.code, started.stderr).toBe(0);
+    expect(await box.read(worker)).toBe(current);
+    expect(await git('show', `HEAD:${workerPath}`)).toBe(current);
+    expect(await git('log', '-1', '--format=%s', `${head.trim()}..HEAD`, '--', workerPath)).toBe('chore: render the state text\n');
+    expect(await git('log', '--all', '--format=', '--name-only', '--', 'merge')).toBe('');
+    expect(await box.read(join(state, 'merge', 'bases', role.sha))).toBe(role.body);
+  });
+
+  it.each(['node', 'coordinator', 'web'] as const)('refuses an uncommitted ignore file change from the %s folder', async (origin) => {
+    const { ignore, oldIgnore, roleFile, oldText, git, head } = await oldNode();
+    await writeFile(ignore, `${oldIgnore}# owner text\n`);
+    const cwd = origin === 'node' ? box.node : join(box.node, origin);
+    const refused = await box.run(['start', '--yes'], { cwd, env: tmuxEnv });
+    expect(refused.code, refused.stderr).toBe(1);
+    expect(refused.stderr.trim().split('\n').slice(-2)).toEqual([
+      'error: .factory/.gitignore has uncommitted changes',
+      'Commit the change in .factory, then run "factory start" again.',
+    ]);
+    expect(await box.read(ignore)).toBe(`${oldIgnore}# owner text\n`);
+    expect(await box.read(roleFile)).toBe(oldText);
+    expect(await git('rev-parse', 'HEAD')).toBe(head);
+    expect(await git('diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it('starts with an uncommitted ignore edit when merge/ is present, and keeps the edit', async () => {
+    const { ignore, roleFile, current, git } = await oldNode();
+    await writeFile(ignore, STATE_GITIGNORE);
+    await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'current state ignore file', '--', '.gitignore');
+    const head = await git('rev-parse', 'HEAD');
+    const edited = `${STATE_GITIGNORE}# owner text\n`;
+    await writeFile(ignore, edited);
+    const started = await startFactory('--yes');
+    expect(started.code, started.stderr).toBe(0);
+    expect(started.stderr).not.toContain(ignoreNotice);
+    expect(await box.read(ignore)).toBe(edited);
+    expect(await box.read(roleFile)).toBe(current);
+    expect(await git('log', '--format=%H', `${head.trim()}..HEAD`, '--', '.gitignore')).toBe('');
+    expect(await git('status', '--porcelain')).toBe(' M .gitignore\n');
+  });
+
+  it('leaves unrelated staged work in the index and stops', async () => {
+    const { state, ignore, oldIgnore, roleFile, oldText, git, head } = await oldNode();
+    await writeFile(join(state, 'mine'), 'staged by the owner\n');
+    await git('add', '--', 'mine');
+    const index = await git('ls-files', '--stage');
+    const refused = await startFactory('--yes');
+    expect(refused.code, refused.stderr).toBe(1);
+    expect(refused.stderr.trim().split('\n').slice(-2)).toEqual([
+      'error: .factory has 1 other staged change',
+      'Commit the staged changes in .factory, then run "factory start" again.',
+    ]);
+    expect(await git('ls-files', '--stage')).toBe(index);
+    expect(await git('rev-parse', 'HEAD')).toBe(head);
+    expect(await box.read(ignore)).toBe(oldIgnore);
+    expect(await box.read(roleFile)).toBe(oldText);
+    await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'owner commit');
+    expect((await startFactory('--yes')).code).toBe(0);
+  });
+
+  it('restores the ignore file, index entry and HEAD after a failed commit', async () => {
+    const { state, ignore, oldIgnore, roleFile, oldText, git, head } = await oldNode();
+    const index = await git('ls-files', '--stage');
+    const lock = join(state, '.git', 'index.lock');
+    await writeFile(lock, 'another git command\n');
+    const refused = await startFactory('--yes');
+    expect(refused.code, refused.stderr).toBe(1);
+    expect(refused.stderr.trim().split('\n').slice(0, 2)).toEqual([
+      'error: cannot commit the state files: .factory/.gitignore. The Git index is locked.',
+      'Wait for Git to finish. If no Git process runs, remove .factory/.git/index.lock. Run "factory start" again.',
+    ]);
+    expect(await git('ls-files', '--stage')).toBe(index);
+    expect(await git('rev-parse', 'HEAD')).toBe(head);
+    expect(await box.read(ignore)).toBe(oldIgnore);
+    expect(await box.read(roleFile)).toBe(oldText);
+    await unlink(lock);
+    expect((await startFactory('--yes')).code).toBe(0);
+  });
   it.skipIf(scriptGate() !== 'run')('first start replaces intact init blocks with the off text and prints one notice', async () => {
     const argv = ['--home', box.node];
     const init = await runInTerminal(box, [process.execPath, DIST, 'init', '--yes', ...argv,

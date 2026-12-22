@@ -4,7 +4,7 @@ import { isAddedAsNewBlock, renamedFromOf, type BlockStatus } from '../blocks/st
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
-import { ok } from '../core/result.js';
+import { err, ok } from '../core/result.js';
 import { localFileAccess, requireInit } from '../config/load.js';
 import { mixConfigValue, SPLIT_SCHEMA_VERSION } from '../config/schema.js';
 import { GIT_ENTRY } from '../core/git.js';
@@ -15,6 +15,7 @@ import { stepsBetween, type FileStep, type RootMove } from '../migrate/files.js'
 import { readFileState, refuse } from '../migrate/inspect.js';
 import { planMigrations, runMigrations, type Migration } from '../migrate/runner.js';
 import {
+  blockMergeActions,
   blockNames,
   boardKeys,
   commands,
@@ -25,27 +26,30 @@ import {
   flagText,
   guardIds,
   helpTopics,
+  maxFileBytes,
+  mergeBlockNames,
   overwriteCommand,
+  removeMergeRule,
   places,
   program,
+  roles,
   setupBlockNames,
   setupFileOf,
   stateGuard,
+  workerFileWarning,
+  type CommandName,
 } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
-import { locateShareList } from '../state/files.js';
-import { rootGitignoreOf, stateGitignoreOf } from '../state/gitignore.js';
+import { locateShareList, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
+import { rootGitignoreOf, shareDropWarning, stateGitignoreOf } from '../state/gitignore.js';
 import { guardFolderLabel, guardPlanOf, guardPlanWarnings, type GuardPlan } from '../state/guard.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
 import type { BlockSet, GuardsOf, ModesOf, UpgradeFile, UpgradeSpec } from './spec.js';
 
-const MAX_DIFF_LINES = 3;
-const MAX_DIFF_WIDTH = 100;
-
 export type FilePlan =
-  | { readonly kind: 'current'; readonly version: number; readonly raw: unknown }
+  | { readonly kind: 'current'; readonly version: number; readonly raw: unknown; readonly text: string | null }
   | {
       readonly kind: 'migrate';
       readonly from: number;
@@ -57,13 +61,13 @@ export type FilePlan =
     };
 
 /**
- * What the upgrade does with a block. An edited block of the fixed rules (the safety block) stops the command
- * (`refuse-edited`): an edited one can remove a rule. An edited setup block is put back (`replace`), because the setup
- * file holds its text. Any other edited block is kept, with a warning (`skip-edited`), until a person names it. A block
- * that `replace` writes over has its old text in a backup file. An intact block of the current version whose text differs
- * from the text that the package and the settings render is rendered again (`render`).
+ * What the upgrade does with a block. An edit of the safety block stops the command (`refuse-edited`) while its guard is on.
+ * An edited setup block goes back to the text of its setup file (`replace`).
+ * An edited merge target stays without a warning if its marker hash matches the rendered text (`owner-text`).
+ * An intact block of the current version that differs from the rendered text gets the rendered text (`render`).
  */
 export type BlockAction =
+  | (typeof blockMergeActions)[keyof typeof blockMergeActions]
   | 'current'
   | 'update'
   | 'render'
@@ -80,11 +84,13 @@ export interface BlockPlan {
   readonly action: BlockAction;
   /** The version in the file, or null when the block is missing. */
   readonly from: number | null;
+  /** The merged body, when both the owner and the package changed the block. */
+  readonly merged?: string;
   /** Why the block cannot be changed. */
   readonly reason?: string;
 }
 
-const CHANGING: readonly BlockAction[] = ['update', 'render', 'replace', 'add'];
+const CHANGING: readonly BlockAction[] = ['update', 'render', 'replace', blockMergeActions.merge, 'add'];
 
 export const isChange = (plan: BlockPlan): boolean => CHANGING.includes(plan.action);
 
@@ -97,7 +103,7 @@ export const planFile = async (deps: Deps, path: string, file: UpgradeFile): Pro
   switch (state.kind) {
     case 'valid':
       return ok((file.notices?.(state.raw) ?? []).length === 0
-        ? { kind: 'current', version: state.version, raw: state.raw }
+        ? { kind: 'current', version: state.version, raw: state.raw, text }
         : { kind: 'migrate', from: state.version, to: state.version, steps: [], raw: state.raw, text });
     case 'older': {
       const steps = planMigrations(state.version, file.spec.supported, file.migrations);
@@ -192,6 +198,7 @@ export interface MovePlan {
 export interface ReplacePlan {
   readonly path: string;
   readonly filePath: string;
+  readonly original: string;
   readonly action: 'replace' | 'keep';
   readonly text: string;
 }
@@ -223,7 +230,7 @@ export const planRootMoves = async (
     const source = await deps.fs.stat(fromPath);
     if (!source.ok) return source;
     if (source.value !== 'file') continue;
-    const text = await deps.fs.readText(fromPath);
+    const text = await deps.fs.readTextLimited(fromPath, maxFileBytes, 'fatal');
     if (!text.ok) return text;
     const blocks = parseBlocks(text.value);
     if (blocks.ok && blocks.value.length === 0) continue;
@@ -249,6 +256,8 @@ export type GitignoreAction = 'create' | 'add' | 'render' | 'current';
 export interface GitignorePlan {
   readonly action: GitignoreAction;
   readonly filePath: string;
+  readonly original: string | null;
+  readonly dropped: readonly string[];
   /** The text to write. It is null when the file holds the current share list. */
   readonly text: string | null;
 }
@@ -274,12 +283,12 @@ const gitignoreActionOf = (original: string | null, text: string): GitignoreActi
 export const planRoot = async (deps: Deps, layout: Layout): Promise<CliResult<RootPlan>> => {
   const current = await rootGitignoreOf(deps, layout, commands.upgrade);
   if (!current.ok) return current;
-  const { original, text } = current.value;
+  const { original, text, dropped } = current.value;
   const action = gitignoreActionOf(original, text);
   const entry = await deps.fs.lstat(join(layout.home, GIT_ENTRY));
   if (!entry.ok) return entry;
   return ok({
-    gitignore: { action, filePath: layout.gitignoreFile, text: action === 'current' ? null : text },
+    gitignore: { action, filePath: layout.gitignoreFile, original, dropped, text: action === 'current' ? null : text },
     repo: entry.value === null,
   });
 };
@@ -294,7 +303,10 @@ export interface StateGitignorePlan {
   readonly text: string | null;
   /** The lines that the run adds to an existing file, in the order of the list. Empty for the other actions. */
   readonly added: readonly string[];
+  readonly original: string | null;
 }
+
+export const mergeIgnoreRuleLine = Symbol();
 
 const stateGitignoreActionOf = (original: string | null, text: string): StateGitignoreAction => {
   if (original === null) return 'create';
@@ -306,27 +318,38 @@ const stateGitignoreActionOf = (original: string | null, text: string): StateGit
  * lacks a line: the plan adds each missing line and keeps every other line as it is. A link at the path stops the plan
  * (exit 4), and a path that is not a file stops it too (exit 1). The plan reads only.
  */
-export const planStateGitignore = async (deps: Deps, layout: Layout): Promise<CliResult<StateGitignorePlan>> => {
-  const plain = await requireNoLinks(deps, layout.home, [layout.stateGitignoreFile]);
+export const planStateGitignore = async (
+  deps: Deps, layout: Layout, command: CommandName = commands.upgrade,
+): Promise<CliResult<StateGitignorePlan>> => {
+  const again = `then run "${commandText(command)}" again.`;
+  const commit = `Commit any change in ${dirs.state}, ${again}`;
+  const plain = await requireNoLinks(deps, layout.home, [layout.stateGitignoreFile],
+    `Replace the link with a plain file. ${commit}`);
   if (!plain.ok) return plain;
-  const current = await stateGitignoreOf(deps, layout, commands.upgrade);
-  if (!current.ok) return current;
+  const current = await stateGitignoreOf(deps, layout, command);
+  const file = join(dirs.state, files.gitignore);
+  const remedy = `Put back a plain UTF-8 file within the size limit. ${commit}`;
+  if (!current.ok) return err({ ...current.error, hint: remedy });
   const { original, text, added } = current.value;
+  if (original?.includes('\0')) return failure(`${file} has a NUL byte`, remedy);
+  const line = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
+  if (line !== undefined) {
+    const hint = command === commands.upgrade ? removeMergeRule : `Remove that line. Commit the change in ${dirs.state}, ${again}`;
+    return err({ kind: 'safety', message: `${file} has a rule on line ${line} that includes the merge folder`,
+      hint, [mergeIgnoreRuleLine]: line });
+  }
   const action = stateGitignoreActionOf(original, text);
-  return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added });
+  return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added, original });
 };
 
 /** What the run does to the queue key of the board file: rename it to the key of the recipe (`rename`), or nothing (`current`). */
-export type BoardQueueKeyAction = 'rename' | 'current';
-
-export interface BoardQueueKeyPlan {
-  readonly action: BoardQueueKeyAction;
+export type BoardQueueKeyPlan = {
   readonly filePath: string;
-  /** The key that the recipe gives for the queue. */
   readonly queueKey: string;
-  /** The new text of the board file. It is null when the key is current. */
-  readonly text: string | null;
-}
+} & (
+  | { readonly action: 'current'; readonly text: null }
+  | { readonly action: 'rename'; readonly text: string; readonly original: string }
+);
 
 /**
  * The plan for the queue key of `board.json`. An old board holds the queue under the default key of the core, and the recipe may give
@@ -345,7 +368,7 @@ export const planBoardQueueKey = async (deps: Deps, layout: Layout, queueKey: st
   if (text === null || text === undefined) return ok(current);
   const renamed = renameQueueKey(text, queueKey);
   if (!renamed.ok) return renamed;
-  return ok(renamed.value === null ? current : { action: 'rename', filePath, queueKey, text: renamed.value });
+  return ok(renamed.value === null ? current : { action: 'rename', filePath, queueKey, text: renamed.value, original: text });
 };
 
 /** What the run does to the delete guard of the state repo: write it again (`install`), nothing (`current`), or only warn (`unsupported`). */
@@ -401,7 +424,7 @@ export const planFiles = async (
     const current = await deps.fs.readText(filePath);
     if (!current.ok) return current;
     const action = sha256Hex(current.value) === replace.oldSha256 ? 'replace' : 'keep';
-    replaces.push({ path: join(dirs.state, replace.path), filePath, action, text: replace.text });
+    replaces.push({ path: join(dirs.state, replace.path), filePath, action, text: replace.text, original: current.value });
   }
   return ok({ moves, replaces });
 };
@@ -446,11 +469,13 @@ export const planBlock = (status: BlockStatus, overwrite: boolean, recorded = tr
         };
       }
       if (status.kind === 'edited') {
-        // The text of a setup block comes from its setup file, so the setup file is where a person edits it. An edit in
-        // the rendered file is put back, and the old text goes to a backup file.
-        if (setupBlockNames.includes(template.name)) return { template, status, action: 'replace', from };
+        // A setup block takes its text from the setup file. The old text goes to a backup file.
+        if (overwrite || setupBlockNames.includes(template.name)) return { template, status, action: 'replace', from };
+        if (mergeBlockNames.includes(template.name) && status.block.sha === sha256Hex(template.body)) {
+          return { template, status, action: blockMergeActions.ownerText, from };
+        }
         const kept = template.name === blockNames.safety && isGuardOn(guards, guardIds.safetyBlock) ? 'refuse-edited' : 'skip-edited';
-        return { template, status, action: overwrite ? 'replace' : kept, from };
+        return { template, status, action: kept, from };
       }
       if (from < template.version || renamed) return { template, status, action: 'update', from };
       // The text depends on the package, on the settings and on the setup text. An intact block of this version that
@@ -475,18 +500,6 @@ export const settleSetupBlocks = (plans: readonly BlockPlan[]): readonly BlockPl
     return waiting && fileComes ? { ...plan, action: 'add' } : plan;
   });
 
-const clip = (line: string): string =>
-  line.length > MAX_DIFF_WIDTH ? `${line.slice(0, MAX_DIFF_WIDTH)}...` : line;
-
-/** The first lines that differ between the text in the file and the template. */
-const shortDiff = (found: string, wanted: string): string[] => {
-  const foundLines = found.split('\n');
-  const wantedLines = wanted.split('\n');
-  const removed = foundLines.filter((line) => !wantedLines.includes(line)).slice(0, MAX_DIFF_LINES);
-  const added = wantedLines.filter((line) => !foundLines.includes(line)).slice(0, MAX_DIFF_LINES);
-  return [...removed.map((line) => `    file:     ${clip(line)}`), ...added.map((line) => `    template: ${clip(line)}`)];
-};
-
 /** The name that the file holds for the block: the old name, when the block is about to get a new name. */
 const labelOf = (plan: BlockPlan): string => renamedFromOf(plan.status) ?? plan.template.name;
 
@@ -496,10 +509,7 @@ export const refusalOf = (blocks: readonly BlockPlan[]): CliResult<void> => {
 
   const edited = blocks.filter((plan) => plan.action === 'refuse-edited');
   if (edited.length === 0) return ok(undefined);
-  const lines = edited.flatMap((plan) => [
-    `block ${labelOf(plan)} was edited. ${program} did not change it.`,
-    ...(plan.status.kind === 'edited' ? shortDiff(plan.status.block.body, plan.template.body) : []),
-  ]);
+  const lines = edited.map((plan) => `block ${labelOf(plan)} was edited. ${program} did not change it.`);
   return safetyRefusal(
     lines.join('\n'),
     `Run "${commandText(commands.upgrade)} ${flagText(flags.overwrite)} ${blockNames.safety}" to replace the text with the template. ` +
@@ -508,7 +518,7 @@ export const refusalOf = (blocks: readonly BlockPlan[]): CliResult<void> => {
 };
 
 /** The lines for the root files. A current `.gitignore` and a root that holds a repo already give no line. */
-const rootLines = (root: RootPlan): OutLine[] => {
+const rootLines = (root: RootPlan, showShareLines: boolean): OutLine[] => {
   const ignore = files.gitignore;
   const gitignore: Readonly<Record<GitignoreAction, readonly string[]>> = {
     create: [`${ignore}: new file, with the share list`],
@@ -516,8 +526,13 @@ const rootLines = (root: RootPlan): OutLine[] => {
     render: [`${ignore}: render the share list again. Your lines stay as they are.`],
     current: [],
   };
-  const repo = root.repo ? [`make the ${places.folder} a git repo, with a first commit of the shared files`] : [];
-  return [...gitignore[root.gitignore.action], ...repo].map((text): OutLine => ({ level: 'text', text }));
+  const warning = shareDropWarning(root.gitignore.dropped, showShareLines);
+  return [
+    ...(warning === null
+      ? gitignore[root.gitignore.action].map((text): OutLine => ({ level: 'text', text }))
+      : [{ level: 'warn' as const, text: warning }]),
+    ...(root.repo ? [{ level: 'text' as const, text: `make the ${places.folder} a git repo, with a first commit of the shared files` }] : []),
+  ];
 };
 
 /** The lines for the `.gitignore` of the state repo: one for each added line. A current file gives no line. */
@@ -543,8 +558,9 @@ const boardQueueKeyLines = (plan: BoardQueueKeyPlan): OutLine[] =>
     : [];
 
 /** The lines for the delete guard of the state repo. A guard that is on gives no line. A guard that only a person can repair gives a warning. */
-const stateGuardLines = (plan: StateGuardPlan): OutLine[] => {
-  const warnings = guardPlanWarnings(plan).map((text): OutLine => ({ level: 'warn', text }));
+const stateGuardLines = (plan: StateGuardPlan, dryRun: boolean, showNames: boolean): OutLine[] => {
+  if (plan.action === 'install' && !dryRun) return [];
+  const warnings = guardPlanWarnings(plan, showNames).map((text): OutLine => ({ level: 'warn', text }));
   if (plan.action === 'install') {
     const write = `${guardFolderLabel}: write the delete guard hook and point ${stateGuard.hooksPathKey} at it`;
     return [{ level: 'text', text: write }, ...warnings];
@@ -563,6 +579,8 @@ export const planLines = (
   root: RootPlan,
   blocks: readonly BlockPlan[],
   upgrade: UpgradeSpec,
+  showOwnerDetails: boolean,
+  dryRun: boolean,
 ): OutLine[] => {
   const currentLine = (file: UpgradeFile, version: number): OutLine =>
     ({ level: 'ok', text: `${file.spec.file}: ${file.spec.key} ${version} is current` });
@@ -594,6 +612,13 @@ export const planLines = (
     switch (plan.action) {
       case 'current':
         return { level: 'ok', text: `block ${name}: version ${version} is current` };
+      case blockMergeActions.ownerText:
+        return { level: 'ok', text: `block ${old ?? name}: ${roles.owner} text needs no update` };
+      case blockMergeActions.merge:
+        return {
+          level: 'text',
+          text: `block ${old ?? name}: merge the ${roles.owner} text with block ${name}, version ${version}. The edited text goes to a backup file.`,
+        };
       case 'update':
         return {
           level: 'text',
@@ -628,7 +653,14 @@ export const planLines = (
       case 'skip-edited':
         return {
           level: 'warn',
-          text: `block ${old ?? name} was edited, so ${program} keeps it. Run "${overwriteCommand(old ?? name)}" to replace it.`,
+          text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
+            plan.template.target === 'workerFile' ? workerFileWarning() : undefined,
+            `Run "${overwriteCommand(old ?? name)}" to replace it.`].filter((part) => part !== undefined).join(' '),
+        };
+      case blockMergeActions.skipMerge:
+        return {
+          level: 'warn',
+          text: plan.reason ?? `block ${old ?? name} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)}" on this ${roles.node} to merge it.`,
         };
       case 'refuse-edited':
         return { level: 'fail', text: `block ${old ?? name} was edited` };
@@ -658,8 +690,8 @@ export const planLines = (
     ...files.replaces.map(replaceLine),
     ...stateGitignoreLines(stateGitignore),
     ...boardQueueKeyLines(boardKey),
-    ...stateGuardLines(guard),
-    ...rootLines(root),
+    ...stateGuardLines(guard, dryRun, showOwnerDetails),
+    ...rootLines(root, showOwnerDetails),
     ...blocks.map(blockLine),
   ];
 };
