@@ -37,6 +37,7 @@ import {
   setupFileOf,
   stateGuard,
   workerFileWarning,
+  packetApplyOf,
   type CommandName,
 } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
@@ -664,7 +665,8 @@ export const planLines = (
         return {
           level: 'warn',
           text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
-            `See the merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}.`]
+            `See the merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}. ` +
+            `Run "${commandText(packetApplyOf(name))}" to review the draft file.`]
             .filter((part) => part !== undefined).join(' '),
         };
       case blockMergeActions.skipMerge:

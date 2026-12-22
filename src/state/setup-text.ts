@@ -5,7 +5,7 @@ import type { Deps } from '../core/deps.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
 import { holdsInvisibleFiller } from '../core/setup-acceptance.js';
-import { commandText, maxSetupTextBytes, type CommandName } from '../names.js';
+import { commandText, maxSetupTextBytes, type CommandText } from '../names.js';
 import type { SetupTexts } from '../templates/types.js';
 import type { Layout } from './layout.js';
 
@@ -13,7 +13,7 @@ import type { Layout } from './layout.js';
 const CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
 /** The end of a remedy line: the person runs the command that stopped, by name. */
-const again = (command: CommandName): string => `then run "${commandText(command)}" again.`;
+const again = (command: CommandText): string => `then run "${commandText(command)}" again.`;
 
 /**
  * The text of one setup file, or null when the file is absent. The caller gets the text with LF line ends. The read is
@@ -25,7 +25,7 @@ export const readSetupFile = async (
   deps: Deps,
   layout: Layout,
   path: string,
-  command: CommandName,
+  command: CommandText,
 ): Promise<CliResult<string | null>> => {
   const linked = await requireNoLinks(deps, layout.home, [path]);
   if (!linked.ok) return linked;
@@ -49,7 +49,7 @@ export const readSetupFile = async (
  * `init` hashes the bytes of a setup file and renders them from one read, so it takes the text from the digest of the
  * file and gives it to this function. `shown` is the path of the file for the message.
  */
-export const plainSetupText = (shown: string, raw: string, command: CommandName): CliResult<string> => {
+export const plainSetupText = (shown: string, raw: string, command: CommandText): CliResult<string> => {
   if (CONTROL_CHARACTER.test(raw) || holdsInvisibleFiller(raw)) {
     return failure(
       `${shown} is not plain text: it holds a control character or a hidden character`,
@@ -69,7 +69,7 @@ export const plainSetupText = (shown: string, raw: string, command: CommandName)
 export const renderableSetupText = (text: string | null): string | null => (text === null || text.trim() === '' ? null : text);
 
 /** The setup texts of a factory folder as the blocks need them. A file that is absent or empty gives null. */
-export const readSetupTexts = async (deps: Deps, layout: Layout, command: CommandName): Promise<CliResult<SetupTexts>> => {
+export const readSetupTexts = async (deps: Deps, layout: Layout, command: CommandText): Promise<CliResult<SetupTexts>> => {
   const coordinator = await readSetupFile(deps, layout, layout.setupCoordinatorFile, command);
   if (!coordinator.ok) return coordinator;
   const worker = await readSetupFile(deps, layout, layout.setupWorkerFile, command);

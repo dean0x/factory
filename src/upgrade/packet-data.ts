@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { z } from 'zod';
 import { sha256Hex } from '../blocks/managed.js';
 import type { DiffLine } from '../blocks/merge-text.js';
@@ -5,7 +6,7 @@ import type { FactoryConfig } from '../config/schema.js';
 import type { GuardReadState } from '../core/guard-records.js';
 import { canonicalRequestText } from '../core/request-hash.js';
 import { ok, type Result } from '../core/result.js';
-import { blockNames, dirs, files, mergeBlockNames, mergeLimits, program } from '../names.js';
+import { blockNames, commandText, dirs, files, mergeBlockNames, mergeLimits, packetApplyOf } from '../names.js';
 import type { ApprovalModes } from '../recipes/index.js';
 
 const PACKET_FILE = `${dirs.coordinator}/${files.claudeMd}`;
@@ -35,10 +36,13 @@ const packetIdOf = (b: PacketBinding): string => sha256Hex(JSON.stringify([
   b.file, b.block, b.template, b.from, b.to, b.markerHash, b.baseHash, b.ownerHash, b.newHash, b.inputHash,
 ]));
 
-export const packetHowTo =
-  `Read these block bodies and the diff. Put only the new body in the draft file. Run "${program} packet apply <block>" to review it.`;
+export const draftNameOf = (template: string, id: string): string => `${template}-${id}.md`;
 
-export const mergePacketSchema = z.strictObject({
+export const packetHowTo = (template: string, id: string): string =>
+  `Read these block bodies and the diff. Put only the new body in ${join(dirs.state, dirs.merge, dirs.mergePackets, draftNameOf(template, id))}. ` +
+  `Run "${commandText(packetApplyOf(template))}" to review it.`;
+
+const packetShape = z.strictObject({
   version: z.literal(1),
   id: hash,
   binding: bindingSchema,
@@ -47,10 +51,14 @@ export const mergePacketSchema = z.strictObject({
   incoming: body,
   diff: z.array(diffLine).max(2 * mergeLimits.maxLines),
   howTo: z.string().max(1_000),
-}).refine((packet) => {
+});
+
+/** Apply trusts only the binding. The packet bodies and diff are for the reader of the packet. */
+export const applyPacketSchema = packetShape.refine(({ id, binding }) => id === packetIdOf(binding));
+
+export const mergePacketSchema = applyPacketSchema.refine((packet) => {
   const { binding, base, owner, incoming, diff } = packet;
-  return packet.id === packetIdOf(binding) &&
-    binding.baseHash === (base === null ? null : sha256Hex(base)) &&
+  return binding.baseHash === (base === null ? null : sha256Hex(base)) &&
     (binding.baseHash === null || binding.baseHash === binding.markerHash) &&
     binding.ownerHash === sha256Hex(owner) && binding.newHash === sha256Hex(incoming) &&
     diff.filter(({ kind }) => kind !== 'insert').map(({ line }) => line).join('\n') === owner &&
@@ -98,4 +106,7 @@ export const packetStateOf = (packet: MergePacket, current: PacketBinding | null
 
 export const mergePacketOf = (
   binding: PacketBinding, base: string | null, owner: string, incoming: string, diff: readonly DiffLine[],
-): MergePacket => ({ version: 1, id: packetIdOf(binding), binding, base, owner, incoming, diff, howTo: packetHowTo });
+): MergePacket => {
+  const id = packetIdOf(binding);
+  return { version: 1, id, binding, base, owner, incoming, diff, howTo: packetHowTo(binding.template, id) };
+};

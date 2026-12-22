@@ -139,6 +139,8 @@ const closedProofReason = 'dismissClosed reads the value and does not call it wh
  * enforces a check that stays on.
  */
 const unreadSiteExceptions: readonly { readonly row: string; readonly path: string; readonly symbol: string; readonly reason: string }[] = [
+  { row: 'owner-prefix-record', path: 'src/commands/packet.ts', symbol: 'planApply', reason: 'Calls requireConfirmedPrefix, which reads the value.' },
+  { row: 'role-block-edits', path: 'src/commands/launch-checks.ts', symbol: 'conflictingMergedRoleGuard', reason: 'Calls conflictingRoleGuard, which reads the value, for both guard record states.' },
   { row: 'admin-merge-proof', path: 'src/recipes/software/pr-merge.ts', symbol: 'mergeProofOf', reason: 'Applies the proof rule from proofNeedOf, which reads the guard value.' },
   { row: 'delegation-record', path: 'src/config/schema.ts', symbol: 'mergeConfig', reason: 'Merges the mode of the local file; delegationReport reads the value and gives the mode that counts.' },
   { row: 'delegation-store-fallback', path: 'src/core/owner-record.ts', symbol: 'newestModes', reason: 'A pure helper of the store read; delegationReport reads the value before it reads the store.' },
@@ -1189,6 +1191,7 @@ describe('the rows of the registry', () => {
     const row = software.rows.find((candidate) => candidate.id === 'safety-block-no-merge');
     expect(row).toMatchObject({ guard: guardIds.safetyBlock, kind: guardKinds.code, harm: true, alwaysOn: true });
     expect(row?.sites).toEqual([
+      { path: 'src/commands/packet.ts', symbol: 'runPacketApply' },
       { path: 'src/names.ts', symbol: 'mergeBlockNames' },
       { path: 'src/upgrade/merge-store.ts', symbol: 'baseFilesFor' },
       { path: 'src/upgrade/merge-plan.ts', symbol: 'planMerge' },
@@ -1197,15 +1200,17 @@ describe('the rows of the registry', () => {
   });
 
   it.each([
-    { id: 'owner-prefix-record', symbols: ['requireConfirmedPrefix'], alwaysOn: false },
+    { id: 'owner-prefix-record', symbols: ['requireConfirmedPrefix'], alwaysOn: false,
+      extra: [{ path: 'src/commands/packet.ts', symbol: 'planApply' }] },
     { id: 'role-block-render', symbols: ['requireRoleBlocks'], alwaysOn: true },
-    { id: 'role-block-edits', symbols: ['conflictingRoleGuard'], alwaysOn: false },
-  ])('lists the launch check $id under the safety block guard with its called sites', ({ id, symbols, alwaysOn }) => {
+    { id: 'role-block-edits', symbols: ['conflictingRoleGuard'], alwaysOn: false,
+      extra: [{ path: 'src/commands/launch-checks.ts', symbol: 'conflictingMergedRoleGuard' }] },
+  ])('lists the launch check $id under the safety block guard with its called sites', ({ id, symbols, alwaysOn, extra = [] }) => {
     const path = 'src/commands/launch-checks.ts';
     const source = readFileSync(join(REPO, path), 'utf8');
     const row = software.rows.find((candidate) => candidate.id === id);
     expect(row).toMatchObject({ guard: guardIds.safetyBlock, kind: guardKinds.code, harm: true, alwaysOn });
-    expect(row?.sites).toEqual(symbols.map((symbol) => ({ path, symbol })));
+    expect(row?.sites).toEqual([...symbols.map((symbol) => ({ path, symbol })), ...extra]);
     for (const symbol of symbols) {
       expect(sourceScan.callsOf(source, symbol).length, symbol).toBeGreaterThan(0);
     }

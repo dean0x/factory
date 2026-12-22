@@ -77,6 +77,8 @@ import {
   backupBlocks,
   blockFileTexts,
   configFileText,
+  commitOutcomeOf,
+  type CommitAttempt,
   inStateRepo,
   localFileText,
   makeRootRepo,
@@ -205,12 +207,6 @@ const originBeforeRun = async (deps: Deps, home: string, unregistered: boolean):
   const entry = await deps.fs.lstat(join(home, GIT_ENTRY));
   return entry.ok && entry.value === null ? homeIndex.origins.own : homeIndex.origins.received;
 };
-
-/** The commit of the upgrade: the id of HEAD before it, and the paths that it staged. */
-interface CommitAttempt {
-  readonly head: string | null;
-  readonly paths: RepoPaths;
-}
 
 /** What the steps from the ready check to the commit leave for the steps after them. */
 interface Applied {
@@ -784,15 +780,15 @@ const upgradeAt = async (
       const attempt = commit;
       if (attempt !== null) {
         // The commit may have landed although git reported an error, for example when the time limit stopped git.
-        const head = await stateHeadOf(deps, layout.stateDir);
-        if (!head.ok) {
+        const outcome = await commitOutcomeOf(deps, layout.stateDir, attempt);
+        if (outcome.kind === 'unknown') {
           return afterGuard(failure(
-            `${error}. ${head.error.message}, so the files are not put back. ` +
+            `${error}. ${outcome.reason}, so the files are not put back. ` +
               `Run "git log -1 --stat" in ${dirs.state} to see whether the upgrade commit is there. ` +
               `If it is not, restore the files from ${backupPath}.`,
           ).error);
         }
-        if (head.value !== attempt.head) {
+        if (outcome.kind === 'made') {
           return afterGuard(failure(
             `${error}. The upgrade commit was made in ${dirs.state}, so the files stay upgraded. ` +
               `Run "git log -1 --stat" in ${dirs.state} to check it. ` +

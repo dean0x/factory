@@ -71,6 +71,7 @@ export const commands = {
   self: 'self',
   layout: 'layout',
   upgrade: 'upgrade',
+  packet: 'packet',
   hook: 'hook',
   state: 'state',
   guard: 'guard',
@@ -176,8 +177,11 @@ export const stateCommands = { guard: 'guard' } as const;
 /** The subcommands of `guard`. */
 export const guardCommands = { list: 'list', set: 'set', confirm: 'confirm' } as const;
 
+export const packetCommands = { apply: 'apply' } as const;
+
 /** The commands with a subcommand that a remedy line names, without the program name. */
 export const commandLines = {
+  packetApply: `${commands.packet} ${packetCommands.apply}`,
   usageRefresh: `${commands.usage} ${commands.refresh}`,
   nodeSend: `${commands.node} ${nodeCommands.send}`,
   workerNew: `${commands.worker} ${workerCommands.new}`,
@@ -217,7 +221,10 @@ export const commandLines = {
 } as const;
 
 /** What a remedy line names as the command to run again: a command, or a command with its subcommand. */
-export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines];
+export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines] | PacketApplyCommand;
+
+export type PacketApplyCommand = `${typeof commandLines.packetApply} ${string}`;
+export const packetApplyOf = (block: string): PacketApplyCommand => `${commandLines.packetApply} ${block}`;
 
 export const flags = {
   home: 'home',
@@ -2554,6 +2561,7 @@ export const mergeLimits = {
   maxLines: 2_048,
   maxLineBytes: 4_096,
   maxEdits: 256,
+  maxReviewBytes: 32_768,
   maxPruneEntries: 256,
 } as const;
 
@@ -2709,6 +2717,7 @@ export const schemaIds = {
   selfReset: `${program}.self-reset/v1`,
   layout: `${program}.layout/v1`,
   upgrade: `${program}.upgrade/v1`,
+  packetApply: `${program}.packet-apply/v1`,
   upgradeTree: `${program}.${commands.upgrade}-tree/v1`,
   hook: `${program}.hook/v1`,
   item: `${program}.item/v1`,

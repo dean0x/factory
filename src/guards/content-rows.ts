@@ -94,10 +94,10 @@ const safetyBlockRows: readonly GuardRow[] = [
   codeRow({
     id: 'owner-prefix-record',
     guard: guardIds.safetyBlock,
-    name: `A launch requires a readable guard store and an ${owner} prefix that matches its record`,
-    applies: `${commands.start}, ${commands.reboot}, ${commands.restart}, ${commandLines.workerNew} and ${commandLines.workerResume}`,
+    name: `A launch or a packet review requires a readable guard store and an ${owner} prefix that matches its record`,
+    applies: `${commands.start}, ${commands.reboot}, ${commands.restart}, ${commandLines.workerNew}, ${commandLines.workerResume} and ${commandLines.packetApply}`,
     harm: true,
-    sites: at('src/commands/launch-checks.ts', 'requireConfirmedPrefix'),
+    sites: [...at('src/commands/launch-checks.ts', 'requireConfirmedPrefix'), ...at('src/commands/packet.ts', 'planApply')],
   }),
   alwaysOnRow({
     id: 'role-block-render',
@@ -110,10 +110,10 @@ const safetyBlockRows: readonly GuardRow[] = [
   codeRow({
     id: 'role-block-edits',
     guard: guardIds.safetyBlock,
-    name: 'A launch stops when an edited or missing role block lacks the text of an on H guard',
-    applies: `${commands.start}, ${commands.reboot}, ${commands.restart}, ${commandLines.workerNew} and ${commandLines.workerResume}`,
+    name: 'A launch or a packet review stops when a role block lacks required text of an on H guard',
+    applies: `${commands.start}, ${commands.reboot}, ${commands.restart}, ${commandLines.workerNew}, ${commandLines.workerResume} and ${commandLines.packetApply}`,
     harm: true,
-    sites: at('src/commands/launch-checks.ts', 'conflictingRoleGuard'),
+    sites: at('src/commands/launch-checks.ts', 'conflictingRoleGuard', 'conflictingMergedRoleGuard'),
   }),
   codeRow({
     id: 'safety-block-intact',
@@ -160,9 +160,10 @@ const safetyBlockRows: readonly GuardRow[] = [
     id: 'safety-block-no-merge',
     guard: guardIds.safetyBlock,
     name: 'The safety block is never a merge base or a merge target',
-    applies: `${commands.init}, ${commands.start} and ${commands.upgrade}`,
+    applies: `${commands.init}, ${commands.start}, ${commands.upgrade} and ${commandLines.packetApply}`,
     harm: true,
     sites: [
+      ...at('src/commands/packet.ts', 'runPacketApply'),
       ...at('src/names.ts', 'mergeBlockNames'),
       ...at('src/upgrade/merge-store.ts', 'baseFilesFor'),
       ...at('src/upgrade/merge-plan.ts', 'planMerge', 'planMerges'),

@@ -25,6 +25,7 @@ import { runStart } from '../commands/start.js';
 import { runState } from '../commands/state.js';
 import { runStatus } from '../commands/status.js';
 import { runTrack } from '../commands/track.js';
+import { runPacketApply } from '../commands/packet.js';
 import { runUpgrade } from '../commands/upgrade.js';
 import { runUsageRefresh } from '../commands/usage-refresh.js';
 import { runUsage } from '../commands/usage.js';
@@ -40,6 +41,8 @@ import {
   boardWords,
   commandLines,
   commands,
+  packetApplyOf,
+  packetCommands,
   commandText,
   decideWords,
   files,
@@ -680,6 +683,23 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         },
         registry,
       ),
+  },
+  {
+    name: commands.packet,
+    summary: 'Review and apply the draft of a packet.',
+    usage: `${commandText(packetApplyOf('<block>'))} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}]`,
+    positionals: true,
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.dryRun]: { type: 'boolean', description: 'Show what would change. Change no file.' },
+    },
+    run: async (given, deps) => {
+      const [action, block, extra] = given.positionals();
+      if (action !== packetCommands.apply || block === undefined || extra !== undefined) {
+        return usageError(`expected ${commandText(packetApplyOf('<block>'))}`);
+      }
+      return runPacketApply(deps, { block, home: given.string(flags.home), dryRun: given.bool(flags.dryRun), json: given.bool(flags.json) }, registry);
+    },
   },
   {
     name: commands.item,
