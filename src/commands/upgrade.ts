@@ -841,6 +841,7 @@ const upgradeAt = async (
     const packetWrites = packetChanges.flatMap((change) => change.action === 'write' || change.action === 'replace'
       ? [packetFileOf(layout, change.packet)] : []);
     let baseFiles: readonly NewFile[] = [];
+    const registerNote: OutLine = { level: 'warn', text: `Use "${commandText(commands.init)}" to add this folder to the factory list.` };
     const abort = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<UpgradeOutput>> => {
       const back = await undoSave(deps, { home, plan, journal, cause, ...(checkLock === undefined ? {} : { checkLock }),
         ...(land === undefined ? {} : { land }),
@@ -867,7 +868,7 @@ const upgradeAt = async (
       if (lock) {
         notes.push({ level: 'warn', text: 'This run did not change the factory list.' });
         if (unregistered && configStays && localStays && back.kind !== 'part') {
-          notes.push({ level: 'warn', text: `Use "${commandText(commands.init)}" to add this folder to the factory list.` });
+          notes.push(registerNote);
         }
       } else if (configStays) {
         notes.push(...await indexUpgraded(deps, home, origin, registry, tree));
@@ -921,10 +922,19 @@ const upgradeAt = async (
     if (land !== null && land.kind !== 'saved') return abort(land.cause, land);
     const stateChanged = land?.committed ?? false;
     const heldAfterLand = await checkHeld();
-    const finished = (): CliResult<UpgradeOutput> => afterGuard(failure(
-      `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}This run did not change the factory list. The backup is in ${backupPath}.`,
-      'Wait for the other command to finish.',
-    ).error, [], stateChanged);
+    const finished = async (): Promise<CliResult<UpgradeOutput>> => {
+      const notes: OutLine[] = [];
+      if (unregistered && configText.value !== null && localText.value !== null) {
+        const [shared, local] = await Promise.all([
+          readSaveText(deps, home, layout.configFile), readSaveText(deps, home, layout.localConfigFile),
+        ]);
+        if (shared.ok && shared.value === configText.value.text && local.ok && local.value === localText.value.text) notes.push(registerNote);
+      }
+      return afterGuard(failure(
+        `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}This run did not change the factory list. The backup is in ${backupPath}.`,
+        'Wait for the other command to finish.',
+      ).error, notes, stateChanged);
+    };
     if (heldAfterLand?.ok === false) return finished();
     const cleared = closedFiles.length > 0 ? await clearClosedPackets(deps, layout, closedFiles, commands.upgrade, checkHeld) : ok(undefined);
     const heldForPrune = await checkHeld();

@@ -3976,7 +3976,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(deps.files.has(INDEX)).toBe(false);
     });
 
-    it.each(['HEAD moved', 'list write failed', 'config restored', 'local stays', 'root undo refused'] as const)(
+    it.each(['HEAD moved', 'list write failed', 'config restored', 'local stays', 'root undo refused', 'lock lost after land'] as const)(
       'reports what stays and updates the factory list only when allowed: %s', async (fault) => {
         let deps: FakeDeps | undefined;
         let failed = false;
@@ -3986,6 +3986,10 @@ describe('upgrade: a node of schema 1', () => {
             return exited(1);
           }
           if (call.args.includes('update-ref')) {
+            if (fault === 'lock lost after land') {
+              deps?.seed(join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`), 'Other command\n');
+              return inner(call);
+            }
             failed = true;
             if (fault === 'local stays') deps?.seed(LOCAL, `${text(deps, LOCAL)}# Owner note\n`);
             return exited(1);
@@ -4006,6 +4010,13 @@ describe('upgrade: a node of schema 1', () => {
           expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
         } else expect(node.files.has(INDEX)).toBe(false);
         if (fault === 'list write failed') expect(error.message).toContain('was not updated');
+        if (fault === 'lock lost after land') {
+          expect(error.message).toContain('The state commit is saved.');
+          expect(error.message).toContain('This run did not change the factory list.');
+          expect(error.message).toContain('Use "factory init" to add this folder to the factory list.');
+          expect(text(node, CONFIG)).not.toBe(config);
+          expect(node.files.has(LOCAL)).toBe(true);
+        }
         if (fault === 'root undo refused') {
           expect(error.message).toContain('.git in /w/node stays.');
           expect(error.message).toContain('This run did not change the factory list.');
