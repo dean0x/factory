@@ -236,6 +236,29 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(await box.read(base)).toBe(role.body);
   });
 
+  it('commits a worker render and keeps all merge files out of state history', async () => {
+    const { state, git, role, head } = await oldNode();
+    const workerPath = 'roles/worker.md';
+    const worker = join(state, workerPath);
+    const current = await box.read(worker);
+    const parsed = parseBlocks(current);
+    const block = parsed.ok ? parsed.value.find(({ name }) => name === 'worker') : undefined;
+    if (block === undefined) throw new Error('worker block is absent');
+    const stale = renderBlock({ ...block, body: `${block.body}\nOld worker text.` });
+    if (!stale.ok) throw new Error(stale.error.message);
+    await writeFile(worker, replaceBlock(current, block, stale.value));
+    await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'old worker text', '--', workerPath);
+
+    const started = await startFactory('--yes');
+
+    expect(started.code, started.stderr).toBe(0);
+    expect(await box.read(worker)).toBe(current);
+    expect(await git('show', `HEAD:${workerPath}`)).toBe(current);
+    expect(await git('log', '-1', '--format=%s', `${head.trim()}..HEAD`, '--', workerPath)).toBe('chore: render the state text\n');
+    expect(await git('log', '--all', '--format=', '--name-only', '--', 'merge')).toBe('');
+    expect(await box.read(join(state, 'merge', 'bases', role.sha))).toBe(role.body);
+  });
+
   it.each(['node', 'coordinator', 'web'] as const)('refuses an uncommitted ignore file change from the %s folder', async (origin) => {
     const { ignore, oldIgnore, roleFile, oldText, git, head } = await oldNode();
     await writeFile(ignore, `${oldIgnore}# owner text\n`);

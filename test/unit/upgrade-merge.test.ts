@@ -5,9 +5,7 @@ import { inspectBlocks } from '../../src/blocks/status.js';
 import { exitCodeFor, failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
-import { requireRoleBlocks } from '../../src/commands/launch-checks.js';
-import { guardReadOf } from '../../src/core/guard-source.js';
-import { effectiveModes } from '../../src/core/owner-record.js';
+import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
 import { blockNames, commands, env, guardIds, maxFileBytes, mergeLimits, schemaIds, stateLock } from '../../src/names.js';
 import { checkReport } from '../../src/report/build.js';
@@ -20,9 +18,10 @@ import type { UpgradeSpec } from '../../src/upgrade/spec.js';
 import { createFakeDeps, exited, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
-import { currentSpec, loadConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
+import { currentSpec, loadConfig, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
+import { tmuxHandler } from '../helpers/tmux-fake.js';
 import { LEAF, ROOT, setup as makeTree } from '../helpers/tree.js';
 
 const HOME = '/nodes/demo';
@@ -709,23 +708,35 @@ describe('upgrade merge', () => {
     expect(deps.files).toEqual(before);
   });
 
-  it('keeps the owner text through a guard change, launch check and next upgrade', async () => {
+  it('keeps the exact owner text through a merge, start and the next upgrade', async () => {
     const deps = await makeNode();
     const original = blockOf(read(deps, layout.claudeMd));
     const first = `${original.body}\n\nPackage note.`;
-    seedBlock(deps, layout.claudeMd, target, original.body, `Local note.\n\n${original.body}`);
+    const local = 'Local note.\n\n';
+    const expectRole = (body: string, rendered: string) => {
+      const block = blockOf(read(deps, layout.claudeMd));
+      expect(block.body).toBe(body);
+      expect(block.sha).toBe(sha256Hex(rendered));
+    };
+    seedBlock(deps, layout.claudeMd, target, original.body, `${local}${original.body}`);
     valueOf(await upgrade(deps, specWith(first)));
+    expectRole(`${local}${first}`, first);
+
     const config = await configureGuards(deps, [guardIds.resumeRoutines]);
-    const guard = await guardReadOf(deps, HOME, config, 'always');
-    const modes = await effectiveModes(guard.deps, HOME, config);
-    const before = read(deps, layout.claudeMd);
-    const launch = valueOf(await requireRoleBlocks(guard.deps, HOME, config, guard.state, modes, false, 'start'));
-    expect(launch.notes).toContainEqual(expect.stringContaining('factory upgrade'));
-    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(blockOf(before).body);
+    const { handler } = tmuxHandler({ sessions: { demo: HOME } });
+    const startDeps = { ...deps, env: { ...deps.env, PATH: '/bin' }, run: (...args: Parameters<Deps['run']>) =>
+      args[0] === 'tmux' ? Promise.resolve(handler({ command: args[0], args: args[1], cwd: args[2]?.cwd })) : deps.run(...args) };
+    for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
+    expect(valueOf(await runStart(startDeps, { home: HOME, dryRun: false, yes: true })).failed).toBe(false);
+    expect(deps.warned).toContain('The block coordinator was edited, so it stays. Run "factory upgrade" to check for updates.');
+    expectRole(`${local}${first}`, first);
+
+    const second = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval,
+      { ...allOn, [guardIds.resumeRoutines]: 'off' })).find(({ name }) => name === target);
+    if (second === undefined) throw new Error('coordinator template is absent');
     const nextDay = { ...deps, now: () => new Date(deps.now().getTime() + 60_000) };
     valueOf(await upgrade(nextDay, currentSpec));
-    expect(blockOf(read(deps, layout.claudeMd)).body).toContain('Local note.');
-    expect(blockOf(read(deps, layout.claudeMd)).sha).not.toBe(sha256Hex(first));
+    expectRole(`${local}${second.body}`, second.body);
   });
 
   it('never stages a base during init, merge upgrade or a start render', async () => {

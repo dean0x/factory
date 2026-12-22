@@ -157,6 +157,58 @@ const isIgnoreCommit = (args: readonly string[]): boolean =>
   args[1] === layout.stateDir && args.includes('commit') && args.at(-1) === files.gitignore;
 const ignoreCommits = (deps: FakeDeps) => deps.calls.filter(({ command, args }) => command === 'git' && isIgnoreCommit(args));
 
+describe('start coordinator render limits', () => {
+  it.each([
+    ['too many bytes', `larger than ${maxFileBytes} bytes`],
+    ['invalid UTF-8', 'the bytes are not valid UTF-8'],
+  ])('refuses a coordinator file with %s', async (fault, reason) => {
+    const { deps, tmux } = await make('own', sampleConfig(), false);
+    if (fault === 'too many bytes') deps.seed(layout.claudeMd, `${deps.files.get(layout.claudeMd)}\n${'x'.repeat(maxFileBytes)}`);
+    else deps.invalidUtf8.add(layout.claudeMd);
+    const before = fileSnapshot(deps);
+
+    expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
+      kind: 'safety',
+      message: `the block safety in coordinator/CLAUDE.md can not be read: cannot read ${layout.claudeMd}: ${reason}`,
+      hint: 'Fix the marker lines in coordinator/CLAUDE.md, then run "factory doctor".',
+    } });
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+
+  it('refuses a coordinator-only render while the state lock is held', async () => {
+    const { deps, tmux } = await makeOldNode('own');
+    deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE);
+    const lockName = `${layout.locksDir}/${stateLock.name}`;
+    const lockFile = `${lockName}${stateLock.lock.suffix}`;
+    deps.seed(lockFile, 'busy');
+    const before = fileSnapshot(deps);
+
+    expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
+      kind: 'failure',
+      message: `cannot write ${lockName}: another process holds the lock ${lockFile}`,
+      hint: 'Wait for the other process to finish, then run "factory start" again.',
+    } });
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+
+  it('refuses a render that would make the coordinator file too large', async () => {
+    const { deps, tmux } = await makeOldNode('own');
+    deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE);
+    const text = `${deps.files.get(layout.claudeMd)}\n`;
+    deps.seed(layout.claudeMd, `${text}${'x'.repeat(maxFileBytes - Buffer.byteLength(text))}`);
+    const before = fileSnapshot(deps);
+
+    expect(await launch(deps, 'start')).toEqual({ ok: false, error: {
+      kind: 'failure', message: `coordinator/CLAUDE.md would be larger than ${maxFileBytes} bytes`,
+    } });
+    expect(fileSnapshot(deps)).toEqual(before);
+    expect(deps.dirs.has(layout.mergeBasesDir)).toBe(false);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+});
+
 describe('start without the merge ignore rule', () => {
   it('does not update the ignore file in a dry run that would render a role', async () => {
     const { deps, tmux } = await makeOldNode('own');

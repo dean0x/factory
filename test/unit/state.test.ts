@@ -323,10 +323,15 @@ describe('the .gitignore of the state repo: the merge folder', () => {
     expect(plan).toMatchObject({ ok: true, value: { action: 'add', text, added: ['workers/', 'inbox/', 'outbox/', 'reviews/', 'merge/'] } });
     expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
     if (!plan.ok || plan.value.text === null) throw new Error('expected planned ignore text');
-    deps.seed(layout.stateGitignoreFile, plan.value.text);
     const body = 'Role text.';
-    const result = await baseFilesFor(deps, layout, [{ name: blockNames.coordinator, body, version: 1 }], commands.upgrade);
-    expect(result).toMatchObject({ ok: true, value: [{ text: body }] });
+    const blocks = [{ name: blockNames.coordinator, body, version: 1 }];
+    expect(await baseFilesFor(deps, layout, blocks, commands.upgrade)).toEqual({ ok: false, error: {
+      kind: 'safety', message: 'cannot use .factory/.gitignore: it must ignore merge/',
+      hint: 'Make sure .factory/.gitignore is plain text and ignores merge/, then run "factory upgrade" again.',
+    } });
+    expect(deps.dirs.has(layout.mergeDir)).toBe(false);
+    deps.seed(layout.stateGitignoreFile, plan.value.text);
+    expect(await baseFilesFor(deps, layout, blocks, commands.upgrade)).toMatchObject({ ok: true, value: [{ text: body }] });
   });
 
   it('refuses a named merge negation without a write', async () => {
