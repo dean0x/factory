@@ -1,6 +1,7 @@
 import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock, sha256Hex } from '../../src/blocks/managed.js';
+import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { prepareApplyRecord } from '../../src/core/apply-record.js';
 import { ownDenyRulesOf } from '../../src/core/claude-settings.js';
@@ -9,18 +10,19 @@ import { userFileLockPath } from '../../src/core/private-file.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, env, guardIds, maxFileBytes, mergeLimits, privateFile, stateLock } from '../../src/names.js';
+import { blockNames, env, guardIds, guardRecords, maxFileBytes, mergeLimits, privateFile, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { maxPacketBytes, mergePacketOf, mergePacketSchema } from '../../src/upgrade/packet-data.js';
 import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
-import { createFakeDeps, exited, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { loadConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
+import { schema1Doc, schema1Paths, seedSchema1Node } from '../helpers/schema1.js';
 import { captureSink } from '../helpers/sink.js';
 
 const home = '/nodes/demo';
@@ -175,6 +177,33 @@ describe('packet apply', () => {
     if (words === undefined) throw new Error('The packet does not name a command');
     expect(packet.howTo).toContain(draftPath.slice(home.length + 1));
     expect(await apply(deps, words.slice(1))).toMatchObject({ exit: 0, out: expect.stringContaining('Applied') });
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+  });
+
+  it.each([
+    ['no off guard, from the command line', [], 'cli'],
+    ['an off guard, from the command line', [guardIds.taskFiles], 'cli'],
+    ['an off guard, from a direct call', [guardIds.taskFiles], 'direct'],
+  ] as const)('applies a new packet with no second upgrade when the upgrade also migrates the config (%s)', async (_label, off, route) => {
+    const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
+      stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
+    seedSchema1Node(deps, home, { ...schema1Doc(), guards: Object.fromEntries(off.map((id) => [id, 'off'])) });
+    deps.seed(GUARD_STORE, guardStoreText('demo', home, off, deps.now()));
+    const oldFile = schema1Paths(home).claude;
+    const before = findBlock(read(deps, oldFile));
+    const edited = valueOf(renderBlock({ ...before, body: `${before.body}\n${ownerLine}` }, sha256Hex(oldBase)));
+    deps.seed(oldFile, replaceBlock(read(deps, oldFile), before, edited));
+
+    if (route === 'cli') {
+      registerRoot(deps, home, 'demo');
+      expect(await apply(deps, ['upgrade'])).toMatchObject({ exit: 0 });
+    } else valueOf(await upgrade(deps));
+    const packet = mergePacketSchema.parse(JSON.parse(read(deps, join(layout.mergePacketsDir, `${name}.json`))));
+    const draft = `${packet.incoming}\n${ownerLine}`;
+    deps.seed(mergedPathOf(layout, packet), draft);
+    const next = valueOf(await runUpgrade(deps, { home, dryRun: true, overwrite: [], yes: false }));
+    expect(next.json?.['packets']).toEqual([expect.objectContaining({ action: 'open', id: packet.id })]);
+    expect(await apply(deps)).toMatchObject({ exit: 0, err: '' });
     expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
   });
 
@@ -601,6 +630,43 @@ describe('packet apply', () => {
       expect(result.err + result.out).toContain('git log -1 --stat');
       expect(result.exit === 0).toBe(outcome === 'made');
     }
+  });
+
+  it.each([
+    ['the question fails', 'the terminal closed'],
+    ['the prefix differs from its record', 'prefix differs from its record'],
+    ['the state repository is not ready', 'git has no user.name and user.email'],
+    ['the block backup cannot be written', 'disk full'],
+    ['HEAD cannot be read', 'cannot read the last commit'],
+  ])('keeps the owner file, the packet and the draft when %s', async (stop, reason) => {
+    const { deps, packetPath, draftPath, draft } = await packetNode();
+    if (stop.startsWith('the prefix')) {
+      const at = deps.now().toISOString();
+      deps.seed(GUARD_STORE, JSON.stringify({ schema: guardRecords.schema,
+        records: [{ node: 'demo', root: home, prefix: { hash: sha256Hex('Another prefix'), at }, values: {} }] }));
+    }
+    const kept = [layout.claudeMd, layout.nodeJson, packetPath, draftPath];
+    const before = kept.map((path) => read(deps, path));
+    const isBackup = (path: string) => path.startsWith(`${layout.backupsDir}/`) && path.endsWith('.md');
+    const sources: Record<string, Deps> = {
+      'the question fails': { ...deps, prompt: async () => failure('the terminal closed') },
+      'the state repository is not ready': { ...deps, run: (tool, args, options) =>
+        args.includes('user.name') || args.includes('user.email') ? Promise.resolve(exited(1)) : deps.run(tool, args, options) },
+      'the block backup cannot be written': { ...deps, fs: { ...deps.fs, writeTextExclusive: async (path, text, mode) =>
+        isBackup(path) ? failure('disk full') : deps.fs.writeTextExclusive(path, text, mode) } },
+      'HEAD cannot be read': { ...deps, run: (tool, args, options) => {
+        const words = withoutStateWords(args);
+        return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(128, '', 'bad HEAD')) : deps.run(tool, args, options);
+      } },
+    };
+    const result = await apply(sources[stop] ?? deps);
+    expect(result.exit).not.toBe(0);
+    expect(result.err).toContain(reason);
+    expect(kept.map((path) => read(deps, path))).toEqual(before);
+    expect(read(deps, draftPath)).toBe(draft);
+    expect(commits(deps)).toEqual([]);
+    expect(deps.files.has(recordStore)).toBe(false);
+    expect(deps.files.has(lock)).toBe(false);
   });
 
   it('backs up the owner body, stores the package base and commits only node state', async () => {
