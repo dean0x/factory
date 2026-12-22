@@ -3,7 +3,7 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { commitPaths, requireStateRepoCommit, stateHeadOf, unstagePaths, type RepoPaths } from '../core/git.js';
-import { ok } from '../core/result.js';
+import { err, ok } from '../core/result.js';
 import { allOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
 import { setupBlockNames, type CommandName } from '../names.js';
@@ -13,7 +13,7 @@ import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { blockFileTexts, inStateRepo, restore, writeAll, type Written } from './apply.js';
-import { baseFilesFor } from './merge-store.js';
+import { baseFilesFor, mergeStoreRemedy } from './merge-store.js';
 import { planBlock, type BlockPlan } from './plan.js';
 
 /** The blocks of the coordinator file leave out the setup texts: a render of the modes never carries a text that is not accepted. */
@@ -53,7 +53,10 @@ const writeAndCommit = async (
   const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), command);
   if (!bases.ok) return bases;
   const written: Written[] = [];
-  const wrote = await writeAll(deps, home, [...bases.value, ...texts.value], written, command);
+  const stored = await writeAll(deps, home, bases.value, written, command);
+  const wrote = stored.ok
+    ? await writeAll(deps, home, texts.value, written, command)
+    : err({ ...stored.error, hint: mergeStoreRemedy });
   const paths: RepoPaths = { present: inStateRepo(layout, written.map((entry) => entry.path)), gone: [] };
   const committed = wrote.ok && paths.present.length > 0 ? await commitPaths(deps, layout.stateDir, paths, COMMIT_MESSAGE) : wrote;
   if (committed.ok) return ok(written.length > 0);
@@ -68,7 +71,7 @@ const writeAndCommit = async (
   const problems = await restore(deps, home, written);
   const unstaged = wrote.ok ? await unstagePaths(deps, layout.stateDir, paths) : ok(undefined);
   const notes = [...problems, ...(unstaged.ok ? [] : [unstaged.error.message])];
-  return notes.length === 0 ? committed : failure(`${committed.error.message}. ${notes.join('; ')}`);
+  return notes.length === 0 ? committed : err({ ...committed.error, message: `${committed.error.message}. ${notes.join('; ')}` });
 };
 
 /**

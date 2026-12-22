@@ -10,10 +10,10 @@ import { ignoresLine, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/f
 import type { Layout } from '../state/layout.js';
 import type { NewFile } from './apply.js';
 
-const RUN_UPGRADE = `Run "${commandText(commands.upgrade)}" to check the merge store.`;
+export const mergeStoreRemedy = `Run "${commandText(commands.upgrade)}" to check the merge store.`;
 
 const storeRefusal = (path: string, reason: string): CliResult<never> =>
-  safetyRefusal(`cannot use ${path}: ${reason}`, RUN_UPGRADE);
+  safetyRefusal(`cannot use ${path}: ${reason}`, mergeStoreRemedy);
 
 /** Use the ignore file on disk, not the planned text or its presence in the Git index. */
 export const canStoreBases = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {

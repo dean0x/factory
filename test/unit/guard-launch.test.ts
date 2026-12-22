@@ -264,6 +264,24 @@ for (const origin of origins) {
       expect(paneStarts(tmux)).toEqual([]);
     });
 
+    it(`start stops and names upgrade if a base write fails in the ${origin} folder`, async () => {
+      const { deps, tmux, config } = await make(origin, sampleConfig(), false);
+      const changed = { ...config, core: { ...config.core, guards: { 'approval-merge': 'off' as const } } };
+      seedConfig(deps, HOME, changed);
+      must(await recordValues(deps, changed));
+      const layout = layoutOf(HOME);
+      const before = fileSnapshot(deps);
+      const failing = withFailingWrites(deps, (file) => file.startsWith(`${layout.mergeBasesDir}/`));
+      const result = await launch(failing, 'start');
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(exitCodeFor(result.error)).toBe(1);
+      expect(result.error.message).toContain('disk full');
+      expect(result.error.hint).toContain('factory upgrade');
+      expect(fileSnapshot(deps)).toEqual(before);
+      expect(paneStarts(tmux)).toEqual([]);
+    });
+
     it(`start renders role text without a base read in the ${origin} folder`, async () => {
       const { deps, config } = await make(origin, sampleConfig(), false);
       const effective = { ...allOn, 'approval-merge': 'off' as const };
