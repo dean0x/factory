@@ -79,7 +79,7 @@ import {
   makeRootRepo,
   pruneBackups,
   pruneBlockBackups,
-  restore,
+  restoreWithOutcome,
   stateFileText,
   writeAll,
   type BlockBackup,
@@ -89,7 +89,7 @@ import {
   type Written,
 } from '../upgrade/apply.js';
 import { planMerge, planMerges, type CheckMergedRole } from '../upgrade/merge-plan.js';
-import { baseFilesFor, checkBaseFolders, pruneBases } from '../upgrade/merge-store.js';
+import { baseFilesFor, checkBaseFolders, planBaseWrites, pruneBases, skipBaseCopies } from '../upgrade/merge-store.js';
 import {
   isChange,
   migratedFile,
@@ -682,7 +682,9 @@ const upgradeAt = async (
     if (!blockTexts.ok) return blockTexts;
     const folders = await checkBaseFolders(deps, layout);
     if (!folders.ok) return folders;
-    const backupDir = await backup(deps, home);
+    const baseWrites = await planBaseWrites(deps, layout, changes.map(({ template }) => template), commands.upgrade);
+    if (!baseWrites.ok) return baseWrites;
+    const backupDir = await backup(deps, home, skipBaseCopies(baseWrites.value));
     if (!backupDir.ok) return backupDir;
     const backupPath = relative(home, backupDir.value);
     // The old text of a block that this run replaces is kept before the first write. A stop here changed no file.
@@ -724,7 +726,7 @@ const upgradeAt = async (
         }
       }
       const repoGone = rootMade === null ? ok(undefined) : await deps.fs.remove(join(home, GIT_ENTRY));
-      const { problems, editKept } = await restore(deps, home, written, moved);
+      const { problems, editKept } = await restoreWithOutcome(deps, home, written, moved);
       const unstaged = attempt === null ? ok(undefined) : await unstagePaths(deps, layout.stateDir, attempt.paths);
       const notes: string[] = [];
       if (!repoGone.ok) {

@@ -6,7 +6,7 @@ import { blockNames, commands, maxFileBytes, mergeLimits, stateLock } from '../.
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
-import { baseFilesFor, readBase } from '../../src/upgrade/merge-store.js';
+import { baseFilesFor, pruneBases, readBase } from '../../src/upgrade/merge-store.js';
 import { planBlock } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
@@ -80,6 +80,47 @@ describe('the private merge store', () => {
     expect(await readBase(deps, layout, hash)).toBeNull();
   });
 
+  it.each(['wrong text', 'invalid UTF-8', 'over the size limit'])('repairs an existing base with %s', async (fault) => {
+    const { deps, changes } = await make();
+    deps.seed(basePath, fault === 'over the size limit' ? 'x'.repeat(mergeLimits.maxBytes + 1) : 'Old base text.');
+    if (fault === 'invalid UTF-8') deps.invalidUtf8.add(basePath);
+    const fs = { ...deps.fs, writeTextAtomic: async (...args: Parameters<typeof deps.fs.writeTextAtomic>) => {
+      const wrote = await deps.fs.writeTextAtomic(...args);
+      if (wrote.ok) deps.invalidUtf8.delete(args[0]);
+      return wrote;
+    } };
+    expect(await writeBlockPlans({ ...deps, fs }, HOME, changes, commands.init)).toEqual({ ok: true, value: true });
+    expect(await readBase(deps, layout, sha256Hex(entry.body))).toBe(entry.body);
+    expect(deps.modes.get(basePath)).toBe(0o600);
+  });
+
+  it.each(['link', 'folder', 'other owner'])('names the item to remove when a base is a %s', async (fault) => {
+    const deps = fault === 'link' ? createFakeDeps({ links: { [basePath]: '/elsewhere' } }) : createFakeDeps();
+    const { changes, before } = await make(deps);
+    if (fault === 'folder') deps.seedDir(basePath);
+    else deps.seed(basePath, entry.body);
+    if (fault === 'other owner') deps.owners.set(basePath, (deps.uid ?? 0) + 1);
+    expect(await writeBlockPlans(deps, HOME, changes, commands.init)).toEqual({ ok: false, error: {
+      kind: 'safety',
+      message: `cannot use .factory/merge/bases/${sha256Hex(entry.body)}: it is not a plain file of this user`,
+      hint: 'Remove this item, then run "factory init" again.',
+    } });
+    expect(deps.files.get(layout.claudeMd)).toBe(before);
+    expect(deps.atomicWrites).toEqual([]);
+  });
+
+  it('keeps a repaired base if the next write fails', async () => {
+    const { deps, changes, before } = await make();
+    deps.seed(basePath, entry.body);
+    deps.modes.set(basePath, 0o644);
+    const fs = { ...deps.fs, writeTextAtomic: async (...args: Parameters<typeof deps.fs.writeTextAtomic>) =>
+      args[0] === layout.claudeMd ? { ok: false, error: { kind: 'failure', message: 'disk full' } } as const : deps.fs.writeTextAtomic(...args) };
+    expect(await writeBlockPlans({ ...deps, fs }, HOME, changes, commands.init)).toEqual({ ok: false, error: { kind: 'failure', message: 'disk full' } });
+    expect(deps.files.get(layout.claudeMd)).toBe(before);
+    expect(deps.files.get(basePath)).toBe(entry.body);
+    expect(deps.modes.get(basePath)).toBe(0o600);
+  });
+
   it('refuses a role render when the state ignore file negates the merge folder', async () => {
     const { deps, changes, before } = await make();
     deps.seed(layout.stateGitignoreFile, `${STATE_GITIGNORE}!/merge/\n`);
@@ -144,6 +185,44 @@ describe('the private merge store', () => {
     expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(`larger than ${maxFileBytes} bytes`) } });
     expect(deps.files.get(layout.claudeMd)).toBe(padded);
     expect(deps.files.has(basePath)).toBe(false);
+  });
+
+  it('keeps every base when the coordinator file is absent', async () => {
+    const { deps } = await make();
+    deps.seed(basePath, entry.body);
+    deps.seed(layout.workerMd, 'Worker text.');
+    await deps.fs.removeFile(layout.claudeMd);
+    expect(await pruneBases(deps, layout)).toEqual({ ok: true, value: undefined });
+    expect(deps.files.get(basePath)).toBe(entry.body);
+  });
+
+  it('prunes unused bases when only the worker file is absent', async () => {
+    const { deps, changes } = await make();
+    expect(await startWrites(deps, changes)).toEqual({ ok: true, value: true });
+    const unused = join(layout.mergeBasesDir, sha256Hex('Unused body.'));
+    deps.seed(unused, 'Unused body.');
+    expect(await pruneBases(deps, layout)).toEqual({ ok: true, value: undefined });
+    expect(deps.files.has(unused)).toBe(false);
+    expect(deps.files.get(basePath)).toBe(entry.body);
+  });
+
+  it('names a way to reduce the store without loss of bases that markers name', async () => {
+    const { deps, changes } = await make();
+    expect(await startWrites(deps, changes)).toEqual({ ok: true, value: true });
+    const extras = Array.from({ length: mergeLimits.maxPruneEntries }, (_, index) => `Old body ${index}.`);
+    for (const text of extras) deps.seed(join(layout.mergeBasesDir, sha256Hex(text)), text);
+    expect(await pruneBases(deps, layout)).toEqual({ ok: false, error: { kind: 'failure', message:
+      '.factory/merge/bases exceeds the prune limit of 256 entries. ' +
+      'Check the marker hashes in coordinator/CLAUDE.md and in .factory/roles/worker.md if present. ' +
+      'Move entries that match no marker hash out of the base folder until 256 or fewer remain',
+    } });
+    const saved = extras[0] ?? '';
+    const aside = join(HOME, sha256Hex(saved));
+    expect((await deps.fs.rename(join(layout.mergeBasesDir, sha256Hex(saved)), aside)).ok).toBe(true);
+    expect(await pruneBases(deps, layout)).toEqual({ ok: true, value: undefined });
+    expect(await deps.fs.list(layout.mergeBasesDir)).toEqual({ ok: true, value: [sha256Hex(entry.body)] });
+    expect(deps.files.get(basePath)).toBe(entry.body);
+    expect(deps.files.get(aside)).toBe(saved);
   });
 
   it('keeps an owner edit between the locked parse and the write', async () => {

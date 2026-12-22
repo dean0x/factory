@@ -19,9 +19,9 @@ import { writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { noSetupTexts } from '../helpers/blocks.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
-import { DEFAULT_GIT_VERSION, withoutStateWords } from '../helpers/git-fake.js';
+import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { guardStoreText } from '../helpers/guarded-node.js';
-import { runReboot, runRestart, runStart, runWorker } from '../helpers/package-registry.js';
+import { runReboot, runRestart, runStart, runUpgrade, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { acceptFiles } from '../helpers/setup-acceptance.js';
@@ -332,6 +332,35 @@ for (const origin of origins) {
       expect(must(await launch(counted.deps, 'start')).failed).toBe(false);
       expect(deps.files.get(layoutOf(HOME).claudeMd)).toContain(must(renderBlock(role)));
       expect(counted.count()).toBe(0);
+    });
+
+    it(`start runs after upgrade repairs the base mode in the ${origin} folder`, async () => {
+      const { deps, config, tmux } = await make(origin, sampleConfig(), false);
+      const effective = { ...allOn, 'approval-merge': 'off' as const };
+      const changed = { ...config, core: { ...config.core, guards: { 'approval-merge': 'off' as const } } };
+      seedConfig(deps, HOME, changed);
+      must(await recordValues(deps, changed));
+      const { mergeBasesDir } = layoutOf(HOME);
+      const role = templates(changed, effective).find(({ name }) => name === blockNames.coordinator);
+      if (role === undefined) throw new Error('role block is absent');
+      const path = `${mergeBasesDir}/${sha256Hex(role.body)}`;
+      deps.seed(path, role.body);
+      deps.modes.set(path, 0o644);
+      const counted = countReadsOf(deps, path);
+
+      const first = await launch(counted.deps, 'start');
+      expect(first).toMatchObject({ ok: false, error: { kind: 'safety', hint: 'Run "factory upgrade" to check the merge store.' } });
+      expect(counted.count()).toBe(0);
+      expect(paneStarts(tmux)).toEqual([]);
+      const { stateDir } = layoutOf(HOME);
+      const git = gitHandler({ repos: { [HOME]: {}, [stateDir]: {} }, hooksPath: { [stateDir]: `${stateDir}/.git/factory-guard` } });
+      const repair = { ...deps, run: async (command: string, args: readonly string[], options: Parameters<typeof deps.run>[2]) =>
+        command === 'git' ? git.handler({ command, args, ...options, cwd: options?.cwd }) : deps.run(command, args, options) };
+      must(await runUpgrade(repair, { home: HOME, dryRun: false, overwrite: [], yes: true }));
+      expect(deps.modes.get(path)).toBe(0o600);
+      expect(deps.files.get(path)).toBe(role.body);
+      expect(must(await launch(deps, 'start')).failed).toBe(false);
+      expect(paneStarts(tmux)).not.toEqual([]);
     });
 
     it(`start dry run refuses a changed prefix before a block read in the ${origin} folder`, async () => {

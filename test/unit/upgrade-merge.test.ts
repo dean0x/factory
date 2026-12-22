@@ -388,6 +388,24 @@ describe('upgrade merge', () => {
     expect(read(deps, layout.stateGitignoreFile)).toContain(MERGE_GITIGNORE_LINE);
   });
 
+  it('repairs a base even when its old mode prevents a backup copy', async () => {
+    const deps = await editedNode();
+    const path = basePath(incoming);
+    deps.seed(path, incoming);
+    deps.modes.set(path, 0o000);
+    const fs = { ...deps.fs, copyTree: async (...args: Parameters<Deps['fs']['copyTree']>) => {
+      const [source, , skip] = args;
+      if (source === layout.stateDir && !skip.includes(path) && deps.modes.get(path) === 0o000) {
+        return failure('cannot copy the old base');
+      }
+      return deps.fs.copyTree(...args);
+    } };
+    valueOf(await upgrade({ ...deps, fs }));
+    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
+    expect(read(deps, path)).toBe(incoming);
+    expect(deps.modes.get(path)).toBe(0o600);
+  });
+
   it('restores the ignore file if its read-back fails before a merge', async () => {
     const deps = await editedNode();
     const original = read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, '');

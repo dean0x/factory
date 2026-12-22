@@ -163,7 +163,7 @@ export const BACKUPS_KEPT = 5;
 const BLOCK_BACKUP_NAME = new RegExp(`^${STAMP_PATTERN}-block-[a-z][a-z0-9-]{0,31}\\.md$`);
 export const BLOCK_BACKUPS_KEPT = 10;
 
-const copyIntoBackup = async (deps: Deps, layout: Layout, target: string): Promise<CliResult<void>> => {
+const copyIntoBackup = async (deps: Deps, layout: Layout, target: string, skipBases: readonly string[]): Promise<CliResult<void>> => {
   const copies: readonly (readonly [string, string, readonly string[]])[] = [
     [layout.configFile, join(target, files.config), []],
     [layout.localConfigFile, join(target, files.localConfig), []],
@@ -171,7 +171,7 @@ const copyIntoBackup = async (deps: Deps, layout: Layout, target: string): Promi
     // The file of the old layout, which a move can take to the coordinator folder.
     [join(layout.home, files.claudeMd), join(target, files.claudeMd), []],
     [layout.claudeMd, join(target, dirs.coordinator, files.claudeMd), []],
-    [layout.stateDir, join(target, dirs.state), [layout.backupsDir, layout.runtimeDir, layout.locksDir]],
+    [layout.stateDir, join(target, dirs.state), [layout.backupsDir, layout.runtimeDir, layout.locksDir, ...skipBases]],
   ];
   for (const [from, to, skip] of copies) {
     const kind = await deps.fs.stat(from);
@@ -191,7 +191,7 @@ const copyIntoBackup = async (deps: Deps, layout: Layout, target: string): Promi
  * A link to a file is copied as a regular file with the content of its target.
  * If a copy fails, the folder that this run made is removed, so that no part-copied backup stays.
  */
-export const backup = async (deps: Deps, home: string): Promise<CliResult<string>> => {
+export const backup = async (deps: Deps, home: string, skipBases: readonly string[] = []): Promise<CliResult<string>> => {
   const layout = layoutOf(home);
   const target = join(layout.backupsDir, timestampOf(deps));
   const exists = await deps.fs.stat(target);
@@ -200,7 +200,7 @@ export const backup = async (deps: Deps, home: string): Promise<CliResult<string
   const made = await deps.fs.mkdir(target);
   if (!made.ok) return made;
 
-  const copied = await copyIntoBackup(deps, layout, target);
+  const copied = await copyIntoBackup(deps, layout, target, skipBases);
   if (copied.ok) return ok(target);
   const removed = await deps.fs.remove(target);
   if (removed.ok) return copied;
@@ -322,7 +322,7 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
  * Put the old state back, newest change first: the old texts, then the moves back, then the folders that a move made.
  * Every file is inside the node home `home`. Base writes precede the coordinator write in the journal.
  */
-export const restore = async (
+export const restoreWithOutcome = async (
   deps: Deps,
   home: string,
   written: readonly Written[],
@@ -360,6 +360,9 @@ export const restore = async (
   }
   return { problems, editKept };
 };
+
+export const restore = async (deps: Deps, home: string, written: readonly Written[]): Promise<readonly string[]> =>
+  (await restoreWithOutcome(deps, home, written)).problems;
 
 export interface NewFile {
   readonly path: string;

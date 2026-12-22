@@ -68,7 +68,7 @@ const writeAndCommit = async (
       return failure(`${committed.error.message}. The files stay. Run "git log -1 --stat" in ${layout.stateDir} to check the commit.`);
     }
   }
-  const { problems } = await restore(deps, home, written);
+  const problems = await restore(deps, home, written);
   const unstaged = wrote.ok ? await unstagePaths(deps, layout.stateDir, paths) : ok(undefined);
   const notes = [...problems, ...(unstaged.ok ? [] : [unstaged.error.message])];
   return notes.length === 0 ? committed : err({ ...committed.error, message: `${committed.error.message}. ${notes.join('; ')}` });
