@@ -439,7 +439,8 @@ export const closePacket = async (
   ];
   const result: ClosedPacketFile[] = [];
   for (const { fromPath, toPath, info, label } of targets) {
-    const refusal = () => packetFault(layout, fromPath, `the ${label} changed during the run`, command);
+    // An apply with no packet cannot run, so the remedy names the command that makes a new one.
+    const refusal = () => packetFault(layout, fromPath, `the ${label} changed during the run`);
     const isDraft = label === 'draft file';
     if (isDraft && review?.skipDraft === true) continue;
     const note = `${relative(layout.home, fromPath)} changed during the run. That file stays.`;

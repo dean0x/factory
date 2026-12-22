@@ -366,7 +366,7 @@ describe('upgrade merge', () => {
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(conflicted);
   });
 
-  it.each(['write', 'commit'] as const)('writes a packet under the lock and removes it if the later state %s fails', async (step) => {
+  it.each(['write', 'commit', 'commit (with a later owner edit)'] as const)('writes a packet under the lock and removes it if the later state %s fails', async (step) => {
     const deps = await editedNode();
     const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
     const spec = specWith(context.body, layout, context.name, context.version + 1);
@@ -376,6 +376,7 @@ describe('upgrade merge', () => {
         template.name === target ? { ...template, body: conflicted } : template) }) : result;
     } };
     const before = read(deps, layout.claudeMd);
+    let kept = before;
     const stopHere = (): void => {
       expect(deps.files.has(packetPath)).toBe(true);
       expect(deps.files.has(lock)).toBe(true);
@@ -389,6 +390,10 @@ describe('upgrade merge', () => {
       if (words.includes('commit')) {
         stopHere();
         expect(read(deps, layout.claudeMd)).not.toBe(before);
+        if (step !== 'commit') {
+          kept = `${read(deps, layout.claudeMd)}\nLater owner text.\n`;
+          deps.seed(layout.claudeMd, kept);
+        }
         return Promise.resolve(exited(1, '', 'commit error'));
       }
       return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(0, 'a'.repeat(40))) : deps.run(tool, args, options);
@@ -396,7 +401,7 @@ describe('upgrade merge', () => {
     const error = errorOf(await upgrade(broken, changesBoth));
     expect(error.message).toMatch(step === 'write' ? /disk full.*backup/ : /cannot commit the state files.*backup/s);
     expect(deps.files.has(packetPath)).toBe(false);
-    expect(read(deps, layout.claudeMd)).toBe(before);
+    expect(read(deps, layout.claudeMd)).toBe(kept);
     valueOf(await upgrade(laterRun(deps), changesBoth));
     expect(deps.files.has(packetPath)).toBe(true);
   });

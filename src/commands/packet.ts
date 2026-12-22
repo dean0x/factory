@@ -71,7 +71,8 @@ interface ApplyRequest {
 const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: string) => {
   const { layout, command, stored, draft, registry, spec } = request;
   const { home, claudeMd } = layout;
-  const plain = await requireNoLinks(deps, home, [layout.stateDir, claudeMd]);
+  // The block backup holds owner text, so it must not go out of the node through a link either.
+  const plain = await requireNoLinks(deps, home, [claudeMd, layout.backupsDir]);
   if (!plain.ok) return plain;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;

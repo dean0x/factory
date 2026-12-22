@@ -790,6 +790,8 @@ describe('packet apply', () => {
     const result = await apply(watched);
     expect(result.err + result.out).toContain(basename(path));
     expect(result.err + result.out).toContain('changed');
+    // With the packet moved away, only an upgrade makes a new one.
+    if (key === 'packetPath') expect(result.err).toContain('Move this item away, then run "factory upgrade" again.');
     expect(readPaths).toEqual([f.packetPath, f.draftPath]);
     expect(f.deps.files.has(path)).toBe(true);
     expect(read(f.deps, layout.claudeMd) === ownerFile).toBe(key === 'packetPath');
@@ -848,5 +850,55 @@ describe('packet apply', () => {
     const files = new Map(deps.files);
     expect(await apply(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('factory upgrade') });
     expect(deps.files).toEqual(files);
+  });
+
+  it.each([false, true])('refuses a link at the backup folder and keeps the owner text in the node (link after the question: %s)', async (late) => {
+    const { deps } = await packetNode();
+    let linked = !late;
+    const source: Deps = { ...afterQuestion(deps, () => { linked = true; }), fs: { ...deps.fs,
+      lstat: async (path) => linked && path === layout.backupsDir ? ok('link') : deps.fs.lstat(path) } };
+    const result = await stopped(deps, source);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('.factory/backups is a link') });
+    expect(result.err).toContain('Replace the link');
+    expect(deps.prompts).toHaveLength(late ? 1 : 0);
+  });
+
+  it('keeps the safety block and each byte outside the block in a file with CRLF line ends', async () => {
+    const { deps, draft } = await packetNode();
+    const before = `Outside text.\n\n${read(deps, layout.claudeMd)}\nOutside end.\n`.replaceAll('\n', '\r\n');
+    deps.seed(layout.claudeMd, before);
+    expect(await apply(deps)).toMatchObject({ exit: 0 });
+    const after = read(deps, layout.claudeMd);
+    const [old, now, safety] = [findBlock(before), findBlock(after), findBlock(before, blockNames.safety)];
+    expect(now.body).toBe(draft);
+    expect(after.slice(0, now.start)).toBe(before.slice(0, old.start));
+    expect(after.slice(now.end)).toBe(before.slice(old.end));
+    expect(after).toContain(before.slice(safety.start, safety.end));
+  });
+
+  it('keeps a later owner edit and its base, and puts the packet and the draft back, after a failed commit', async () => {
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode();
+    const base = join(layout.mergeBasesDir, packet.binding.newHash);
+    deps.files.delete(base);
+    const saved = [layout.nodeJson, packetPath].map((path) => read(deps, path));
+    let later = '';
+    const result = await apply({ ...deps, run: (tool, args, options) => {
+      const words = withoutStateWords(args);
+      if (words.includes('commit')) {
+        later = `${read(deps, layout.claudeMd)}\nLater owner text.\n`;
+        deps.seed(layout.claudeMd, later);
+        return Promise.resolve(exited(1, '', 'commit error'));
+      }
+      return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(0, 'a'.repeat(40))) : deps.run(tool, args, options);
+    } });
+    expect(result.exit).not.toBe(0);
+    expect(result.err).toContain('coordinator/CLAUDE.md changed after the write. Your edit stays');
+    expect(result.err).toContain('The backup is in');
+    expect(later).toContain(draft);
+    expect(read(deps, layout.claudeMd)).toBe(later);
+    expect(read(deps, base)).toBe(packet.incoming);
+    expect([layout.nodeJson, packetPath].map((path) => read(deps, path))).toEqual(saved);
+    expect(read(deps, draftPath)).toBe(draft);
+    expect(recordRows(deps)).toEqual([]);
   });
 });
