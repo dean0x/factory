@@ -210,7 +210,7 @@ export const planBaseWrites = async (
       if (old.ok && old.value.state === 'opened' && old.value.info.mode === privateFile.fileMode && old.value.text === body) continue;
     }
     if (isPacketApply(command)) {
-      return storeRefusal(relative(layout.home, path), 'the stored package text must be repaired', mergeStoreRemedy);
+      return storeRefusal(relative(layout.home, path), 'the stored package text cannot be used', `Move this item away, ${runAgain(command)}`);
     }
     result.push({ file, repair: info });
   }

@@ -524,6 +524,20 @@ describe('packet apply', () => {
     expect(f.deps.files.has(f.packetPath)).toBe(false);
   });
 
+  it('keeps unusable package text in place and names the file to move away', async () => {
+    const { deps, packet, packetPath, draftPath } = await packetNode();
+    const base = join(layout.mergeBasesDir, packet.binding.newHash);
+    deps.seed(base, 'Wrong package text.');
+    const files = new Map(deps.files);
+    const result = await apply(deps);
+    expect(result.exit).toBe(4);
+    expect(result.err).toContain(basename(base));
+    expect(result.err).toContain('Move this item away, then run "factory packet apply coordinator"');
+    for (const path of [base, packetPath, draftPath, layout.claudeMd, layout.nodeJson]) {
+      expect(deps.files.get(path)).toBe(files.get(path));
+    }
+  });
+
   it('refuses to write if Git does not ignore the store and names upgrade', async () => {
     const { deps } = await packetNode();
     deps.seed(layout.stateGitignoreFile, read(deps, layout.stateGitignoreFile).replace(MERGE_GITIGNORE_LINE, ''));
