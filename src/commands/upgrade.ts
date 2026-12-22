@@ -144,6 +144,7 @@ const upgradeHome = (deps: Deps, home: string | undefined, registry: RecipeRegis
 };
 
 const COMMIT_MESSAGE = 'chore: upgrade the state';
+const registrationUnchanged = `This run did not change the ${program} list.`;
 
 /**
  * Put the upgraded home in the home index, as init does, so that a command finds the home from a project folder.
@@ -820,13 +821,13 @@ const upgradeAt = async (
     // leaves the guard as written, and the failure text says so.
     const held = await checkLock?.();
     if (held?.ok === false) {
-      const error = withErrorFacts(held.error, ['This run did not change the factory list.']);
+      const error = withErrorFacts(held.error, [registrationUnchanged]);
       return tree ? done([{ level: 'warn', text: error.message }, { level: 'ok', text: `The backup is in ${backupPath}.` }],
         backupPath, false, savedBlocks.value, [], error, { action: 'current' }, false) : withBackup(error);
     }
     const guarded = await writeGuard(deps, layout.stateDir, guard.value, check);
     if (!guarded.ok) return guardFailed(journal.stop?.lockLost === true
-      ? withErrorFacts(guarded.error, [journal.stop.error.message, 'This run did not change the factory list.']) : guarded.error, backupPath);
+      ? withErrorFacts(guarded.error, [journal.stop.error.message, registrationUnchanged]) : guarded.error, backupPath);
     const guardWrite = guarded.value;
     guardSaved = guardWrite.saved;
     const afterGuard = (error: CliError, extra: readonly OutLine[] = [], committed = false, changesStay = true): CliResult<UpgradeOutput> => {
@@ -842,7 +843,7 @@ const upgradeAt = async (
       ? [packetFileOf(layout, change.packet)] : []);
     let baseFiles: readonly NewFile[] = [];
     const repairedPaths: string[] = [];
-    const registerNote: OutLine = { level: 'warn', text: `Use "${commandText(commands.init)}" to add this folder to the factory list.` };
+    const registerNote: OutLine = { level: 'warn', text: `Use "${commandText(commands.init)}" to add this folder to the ${program} list.` };
     const abort = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<UpgradeOutput>> => {
       const back = await undoSave(deps, { home, plan, journal, cause, ...(checkLock === undefined ? {} : { checkLock }),
         ...(land === undefined ? {} : { land }),
@@ -868,7 +869,7 @@ const upgradeAt = async (
       const localStays = localText.value !== null && localNow.ok && localNow.value === localText.value.text;
       const lock = back.lockLost || (configStays && (await checkLock?.())?.ok === false);
       if (lock) {
-        notes.push({ level: 'warn', text: 'This run did not change the factory list.' });
+        notes.push({ level: 'warn', text: registrationUnchanged });
         if (unregistered && configStays && localStays && back.kind !== 'part') {
           notes.push(registerNote);
         }
@@ -933,7 +934,7 @@ const upgradeAt = async (
         if (shared.ok && shared.value === configText.value.text && local.ok && local.value === localText.value.text) notes.push(registerNote);
       }
       return afterGuard(failure(
-        `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}This run did not change the factory list. The backup is in ${backupPath}.`,
+        `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}${registrationUnchanged} The backup is in ${backupPath}.`,
         'Wait for the other command to finish.',
       ).error, notes, stateChanged);
     };

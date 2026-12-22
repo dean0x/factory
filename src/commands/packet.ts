@@ -18,7 +18,7 @@ import type { CheckLock } from '../core/safe-write.js';
 import { allGuardsOn, isGuardOn } from '../guards/effective.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import { blockMergeActions, blockNames, commandText, commands, dirs, files, guardIds, maxDisplayWidth, maxFileBytes, mergeBlockNames,
-  packetApplyOf, places, roles, schemaIds, type PacketApplyCommand } from '../names.js';
+  packetApplyOf, places, roles, schemaIds, stateSaveWords, type PacketApplyCommand } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
@@ -264,11 +264,11 @@ const applyLocked = async (
       facts.push(`The apply of block ${plan.template.name} is not complete.`, ...await blockVersionMismatches(deps, layout, request.spec, [plan]));
     } else if (back.kind === 'stays') {
       if (reviewed) facts.push('The reviewed draft is in the block.');
-      const inspect = `In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to inspect the files. Use "git log -1 --stat" to check the last commit.`;
+      const check = `${stateSaveWords.checkFiles}. Use "git log -1 --stat" to check the last commit.`;
       const next = recordState === 'saved' && save?.commit != null && reviewed
         ? ` If ${files.nodeState} still needs its commit, commit only that file in ${dirs.state}.`
         : ` A commit of ${files.nodeState} alone does not complete the apply.`;
-      error = { ...error, hint: `${back.lockLost ? 'Wait for the other command to finish. ' : ''}${inspect}${next}` };
+      error = { ...error, hint: `${back.lockLost ? 'Wait for the other command to finish. ' : ''}${check}${next}` };
     }
     return ok({ kind: 'commit-unknown', error: withErrorFacts(error, facts) });
   };

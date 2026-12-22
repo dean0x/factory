@@ -855,6 +855,7 @@ describe('git: the state paths of a save', () => {
     for (const word of [namedPath, '.factory', '"git status"', '"git diff"', '"git diff --cached"', '"factory init"']) {
       expect(text).toContain(word);
     }
+    expect(text).toContain('to check the files before you commit.');
     expect(text).not.toMatch(/git reset|put the files back/);
   };
 

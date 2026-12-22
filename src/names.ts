@@ -400,6 +400,9 @@ export const dirs = {
   setup: 'setup',
 } as const;
 
+/** The name of the state copy in the folder that keeps an incomplete first save. */
+export const keptStateFolder = 'state';
+
 /** The path of the refresh run record relative to the node home. */
 export const refreshRunPath = `${dirs.state}/${dirs.runtime}/${files.refreshRun}`;
 
@@ -700,6 +703,15 @@ export const trackedFiles = { maxCount: 2_000, maxFileBytes } as const;
 
 /** The lowest version of git that factory runs with: the read of the git config of the state folder (`--show-scope`) needs it. */
 export const minGitVersion = '2.26';
+
+/** Shared words for the checks and results of a state save. */
+export const stateSaveWords = {
+  checkFiles: `In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to check the files`,
+  checkedOwnerCommit: 'An owner commit holds the checked entries.',
+  unfinishedMerge: 'has an unfinished merge',
+  unreadableMerge: 'cannot read the merge state',
+  finishMerge: 'Finish the merge. ',
+} as const;
 
 /**
  * The keys of `board.json`. The top keys are the queue (its key comes from the recipe), the list of items and the list of

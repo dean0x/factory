@@ -879,7 +879,7 @@ describe('packet apply', () => {
     };
     const result = await apply(source);
     expect(result).toMatchObject({ exit: 1, err: expect.stringContaining('The reviewed draft is in the block.') });
-    expect(result.err).toContain('Use "git log -1 --stat" to check the last commit.');
+    expect(result.err).toContain('to check the files. Use "git log -1 --stat" to check the last commit.');
     expect(result.err).toContain('If node.json still needs its commit, commit only that file in .factory.');
     expect(result.err).toContain('The apply record is saved.');
     expect(result.err).not.toContain('again');

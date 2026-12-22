@@ -5,7 +5,7 @@ import { gitInit, hasStateIdentity, requireNoStateFilters, requireStateConfigSaf
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { createInFolder } from '../core/safe-write.js';
-import { commands, commandText, dirs, files, privateFile, stateLock } from '../names.js';
+import { commands, commandText, dirs, files, keptStateFolder, privateFile, program, stateLock } from '../names.js';
 import { landSave, prepareSave } from '../state/save.js';
 import { moveToFreePath, restoreFile } from '../upgrade/apply.js';
 import { guardPlanOf, guardPlanWarnings, installGuard } from '../state/guard.js';
@@ -43,7 +43,7 @@ export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Prom
   const stays = (cause: string) => failure(`${stateDir} stays in place. ${cause}`,
     `Look in ${stateDir} for your text. Move ${stateDir} outside ${home}, then run "${commandText(commands.init)}" again.`);
   const parent = await deps.fs.lstat(home);
-  if (!parent.ok || parent.value !== 'dir') return stays('The factory folder cannot be checked as a plain folder.');
+  if (!parent.ok || parent.value !== 'dir') return stays(`The ${program} folder cannot be checked as a plain folder.`);
   const kind = await deps.fs.lstat(stateDir);
   if (!kind.ok) return stays(kind.error.message);
   if (kind.value !== 'dir') return stays('The state path is not a plain folder.');
@@ -57,7 +57,7 @@ export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Prom
     const text = '*\n';
     const ignore = await createInFolder(deps, { parent: home, folder, name: files.gitignore, mode: privateFile.fileMode }, text);
     if (ignore.ok) {
-      const target = join(folder, 'state');
+      const target = join(folder, keptStateFolder);
       const plain = await requireNoLinks(deps, home, [folder]);
       const source = plain.ok ? await deps.fs.lstat(stateDir) : plain;
       const moved = !source.ok ? source : source.value === 'dir' ? await moveToFreePath(deps, stateDir, target, commands.init)
@@ -141,7 +141,7 @@ export const makeStateFolder = async (
   if (committed) {
     const head = await stateHeadOf(deps, staging);
     if (!head.ok) return head;
-    if (head.value !== null) return failure('The staging repository already has a commit.');
+    if (head.value !== null) return failure('The temporary repository already has a commit.');
     const first = await prepareSave(deps, {
       stateDir: staging, ready: { head: null, paths, oldEntries: new Map() },
       files: stateFiles.map(({ rel, text }) => ({ path: rel, expected: null, text })),

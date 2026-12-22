@@ -10,7 +10,7 @@ import { namedItems, requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
-import { commandText, commands, dirs, files, guardIds, maxFileBytes, type CommandText } from '../names.js';
+import { commandText, commands, dirs, files, guardIds, maxFileBytes, stateSaveWords, type CommandText } from '../names.js';
 import { applyMoves, readSaveText, removeComparedFile, restoreWithOutcome, writeAll, type Moved, type Written } from '../upgrade/apply.js';
 import { BOARD_RESTORE_COMMAND, boardOfEntry } from './head-board.js';
 import { lostItemIds } from './item-ids.js';
@@ -269,7 +269,7 @@ export const landSave = async (
   if (!held.ok) return stop('keep', held.error, true);
   const saved = async (owner = false): Promise<LandResult> => {
     const warnings = keptIndex.map((path) => `The staged entry for ${shownPath(path)} stays. Use "git diff --cached" in ${dirs.state}.`);
-    if (owner) warnings.push('An owner commit holds the checked entries.');
+    if (owner) warnings.push(stateSaveWords.checkedOwnerCommit);
     for (const { path, text } of journal.written) {
       const current = await readSaveText(deps, dirname(stateDir), path);
       if (!current.ok || current.value !== text) warnings.push(`${shownPath(path)} changed after the write or cannot be checked.`);
@@ -324,6 +324,11 @@ export interface LocalUndo {
   readonly inspect: () => Promise<readonly { readonly path: string; readonly state: DiskState; readonly restored?: true }[]>;
 }
 
+interface SaveBackup {
+  readonly path: string;
+  readonly contents: string;
+}
+
 export interface UndoInput {
   readonly home: string;
   readonly plan: PreparedSave | null;
@@ -337,7 +342,7 @@ export interface UndoInput {
   readonly extraFiles?: readonly SaveFile[];
   readonly extraMoves?: readonly Pick<Moved, 'from' | 'to'>[];
   readonly local?: readonly LocalUndo[];
-  readonly backups?: readonly { readonly path: string; readonly contents: string }[];
+  readonly backups?: readonly SaveBackup[];
 }
 
 export interface UndoResult {
@@ -349,11 +354,10 @@ export interface UndoResult {
   readonly headMoved: boolean;
 }
 
-const inspectGit = `In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to inspect the files.`;
 const noRetry = (text: string) => text.replace(/(?:[. ]+(?:Move it away, then run|Run) "[^"\n]+" again\.?\s*)$/i, '').trim();
 
 /** Name only the entries that each commit actually holds. Non-state text comes from the caller's backups. */
-const partSources = (plan: PreparedSave | null, backups: UndoInput['backups'] = []): string[] => {
+const partSources = (plan: PreparedSave | null, backups: readonly SaveBackup[] = []): string[] => {
   const sources: string[] = [];
   if (plan !== null) {
     const { ready, commit, entries } = plan;
@@ -463,8 +467,8 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   const wait = lockLost ? 'Wait for the other command to finish. ' : '';
   const again = plan === null ? '' : ` Then run "${commandText(plan.command)}" again.`;
   const hint = kind === 'part'
-    ? `${wait}Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${inspectGit}`
-    : kind === 'stays' ? `${wait}${inspectGit} Commit or correct the files.${again}`
+    ? `${wait}Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`
+    : kind === 'stays' ? `${wait}${stateSaveWords.checkFiles}. Commit or correct the files.${again}`
     : `${wait}${land?.indexLocked === true ? 'Check the .git/index.lock file. ' : ''}${cause.hint ?? again.trimStart()}`;
   const error = failure(message, hint.trim() || undefined).error;
   const reported = kind === 'part' ? { ...error, [partialSave]: true } : error;

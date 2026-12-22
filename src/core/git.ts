@@ -2,7 +2,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import { codedFailure, failure, gitConfigUnreadable, hasCode, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
 import { guardOnAtState } from '../guards/effective.js';
-import { commands, commandText, dirs, guardIds, minGitVersion, program, trackedFiles, type CommandText } from '../names.js';
+import { commands, commandText, dirs, guardIds, minGitVersion, program, stateSaveWords, trackedFiles, type CommandText } from '../names.js';
 import type { Deps, RunOptions, RunOutput } from './deps.js';
 import { isInUserClaudeFolder, isWrittenInside, userClaudeFolderOf } from './paths.js';
 import { ok } from './result.js';
@@ -772,7 +772,7 @@ const validStatePath = (path: string): boolean =>
   !path.includes('\0') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 
 const readyHint = (command: CommandText, action = ''): string =>
-  `${action}In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to inspect the files before you commit. ` +
+  `${action}${stateSaveWords.checkFiles} before you commit. ` +
   `Then run "${commandText(command)}" again.`;
 
 const readyReadFailure = (error: CliError, paths: readonly string[], command: CommandText): CliResult<never> =>
@@ -969,12 +969,9 @@ export const requireNoStateFilters = async (
   );
 };
 
-const UNFINISHED_GIT_MERGE = 'has an unfinished merge';
-const CANNOT_READ_GIT_MERGE = 'cannot read the merge state';
-
-const mergeFailure = (paths: readonly string[], command: CommandText): CliResult<never> => {
+const unfinishedChange = (paths: readonly string[], command: CommandText): CliResult<never> => {
   const named = paths.length === 0 ? '' : ` for these paths: ${shownPaths(paths)}`;
-  return failure(`${dirs.state} ${UNFINISHED_GIT_MERGE}${named}`, readyHint(command, 'Finish the merge. '));
+  return failure(`${dirs.state} ${stateSaveWords.unfinishedMerge}${named}`, readyHint(command, stateSaveWords.finishMerge));
 };
 
 const stagedChanges = (status: readonly StatusEntry[]): readonly StatusEntry[] =>
@@ -1005,20 +1002,20 @@ const readReadyState = async (
   addMoveNames(filterPaths, indexPaths.value, moves);
   const filters = await requireNoStateFilters(deps, dir, filterPaths, command);
   if (!filters.ok) return filters.error.kind === 'safety' ? filters : readyReadFailure(filters.error, [...filterPaths], command);
-  const merge = await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
-  if (!merge.ok) return unreadable(merge.error);
-  if (merge.value.exitCode === 0) return mergeFailure(all, command);
-  if (merge.value.exitCode !== GIT_NOT_FOUND_EXIT) {
-    return unreadable({ kind: 'failure', message: `${CANNOT_READ_GIT_MERGE} of ${dirs.state}: git exited with ${merge.value.exitCode}` });
+  const pending = await run(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
+  if (!pending.ok) return unreadable(pending.error);
+  if (pending.value.exitCode === 0) return unfinishedChange(all, command);
+  if (pending.value.exitCode !== GIT_NOT_FOUND_EXIT) {
+    return unreadable({ kind: 'failure', message: `${stateSaveWords.unreadableMerge} of ${dirs.state}: git exited with ${pending.value.exitCode}` });
   }
   const status = await stateStatusOf(deps, dir, strict ? ['--no-renames'] : []);
   if (!status.ok) return unreadable(status.error);
   const conflicts = status.value.filter((entry) => inConflict(entry) && all.some((path) => pathWithin(entry.path, path)));
-  if (conflicts.length > 0) return mergeFailure(conflicts.map(({ path }) => path), command);
+  if (conflicts.length > 0) return unfinishedChange(conflicts.map(({ path }) => path), command);
   return ok({ checked: { head: head.value, paths: [...paths], oldEntries: oldEntries.value }, status: status.value });
 };
 
-/** Check the paths of a state save. The Git guard can permit staged and work tree changes, but not a filter or a merge. */
+/** Check the paths of a state save. The Git guard can permit staged and work tree changes, but not a filter or an unfinished Git operation. */
 export const requireStateRepoReady = async (
   deps: Deps,
   stateDir: string,
