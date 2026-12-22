@@ -1,10 +1,11 @@
-import { mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import type { Deps } from '../../src/core/deps.js';
-import { requireStateRepoReady } from '../../src/core/git.js';
+import { hasStateIdentity, requireStateRepoReady } from '../../src/core/git.js';
 import { landSave, prepareSave, saveState, undoSave, writeSave, type SaveJournal } from '../../src/state/save.js';
+import { guardSourceOf } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
@@ -84,6 +85,10 @@ it('builds a commit from the requested text without changing HEAD, files or the 
   expect(await git('status', '--porcelain')).toBe('');
   await expect(readFile(join(locksDir, 'save-index'))).rejects.toMatchObject({ code: 'ENOENT' });
   await expect(readFile(join(locksDir, 'save-index.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+  const written = journal();
+  get(await writeSave(deps, result.value, written));
+  expect(await landSave(deps, result.value, written)).toMatchObject({ kind: 'saved' });
+  expect(await git('show', `HEAD:${name}`)).toBe('new\n');
 });
 
 it.each([
@@ -166,6 +171,13 @@ it.each(['before', 'after', 'owner same', 'owner other', 'unreadable'] as const)
   expect(result.kind).toBe(kind);
   if (fault === 'owner same') expect(result).toMatchObject({ warnings: [expect.stringContaining('owner commit')] });
   if (fault === 'unreadable') expect(result).toMatchObject({ cause: { message: expect.stringContaining('commit can be there') } });
+  if (fault === 'before' && result.kind === 'undo') {
+    expect(await undoSave(target, { home: box.root, plan, journal: written, cause: result.cause, land: result })).toMatchObject({ kind: 'restored' });
+    expect(await git('show', ':note')).toBe('old\n');
+  }
+  const expected = fault === 'owner other' ? 'owner\n' : fault === 'before' ? 'old\n' : 'new\n';
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(expected);
+  expect(await git('show', 'HEAD:note')).toBe(fault === 'unreadable' ? 'old\n' : expected);
 });
 
 it.each(['locked', 'error', 'time limit'] as const)('does not move HEAD after an index fault: %s', async (fault) => {
@@ -179,18 +191,28 @@ it.each(['locked', 'error', 'time limit'] as const)('does not move HEAD after an
     if (fault !== 'locked' && args.includes('--index-info')) return Promise.resolve(stopped(fault));
     return deps.run(cmd, args, options);
   } };
-  expect(await landSave(target, plan, written)).toMatchObject({ kind: 'undo', indexLocked: fault === 'locked' });
+  const land = await landSave(target, plan, written);
+  expect(land).toMatchObject({ kind: 'undo', indexLocked: fault === 'locked' });
+  if (land.kind !== 'undo') return;
+  expect(await undoSave(deps, { home: box.root, plan, journal: written, cause: land.cause, land })).toMatchObject({ kind: 'restored' });
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
+  expect(await git('show', ':note')).toBe('old\n');
   expect(await git('show', 'HEAD:note')).toBe('old\n');
 });
 
 it('does not write after HEAD moves or becomes unreadable', async () => {
-  await init();
-  const plan = get(await prepare([file('note')]));
+  const board = file('board.json', '{"items":[{"id":"old"}]}\n', '{"items":[{"id":"old","title":"new title"}]}\n');
+  await init([board]);
+  const plan = get(await prepare([board]));
   const broken = runAt('HEAD', () => Promise.resolve(stopped('cannot read HEAD')));
   expect(await writeSave(broken, plan, journal())).toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot read HEAD') } });
-  await git('commit', '--allow-empty', '-qm', 'owner commit');
+  expect(await readFile(join(stateDir, board.path), 'utf8')).toBe(board.expected);
+  const owner = '{"items":[{"id":"old"},{"id":"owner"}]}\n';
+  await writeFile(join(stateDir, board.path), owner);
+  await git('commit', '-qam', 'owner commit');
   expect(await writeSave(deps, plan, journal())).toMatchObject({ ok: false, error: { message: expect.stringContaining('changed before the write') } });
-  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
+  expect(await readFile(join(stateDir, board.path), 'utf8')).toBe(owner);
+  expect(await git('show', 'HEAD:board.json')).toBe(owner);
 });
 
 it('keeps owner entries staged at the same path and at another path', async () => {
@@ -425,4 +447,175 @@ it.each(['owner edit', 'later staged version', 'unreadable HEAD'] as const)('kee
   expect(await git('show', ':note')).toBe(index);
   expect(await git('show', ':other')).toBe(unknown ? 'new\n' : 'old\n');
   expect(await git('show', 'HEAD:note')).toBe('old\n');
+});
+
+it('lands a root commit with only its checked files', async () => {
+  await git('init', '-qb', 'main');
+  await writeFile(join(stateDir, 'foreign'), 'owner\n');
+  const input = await inputFor([{ path: 'note', expected: null, text: 'new\n' }]);
+  expect(input.ready.head).toBeNull();
+  expect(await saveState(deps, input)).toMatchObject({ kind: 'saved', committed: true });
+  expect(await git('log', '-1', '--format=%P')).toBe('\n');
+  expect(await git('ls-tree', '--name-only', 'HEAD')).toBe('note\n');
+  expect(await git('show', 'HEAD:note')).toBe('new\n');
+  expect(await git('show', ':note')).toBe('new\n');
+  expect(await git('status', '--porcelain')).toBe('?? foreign\n');
+});
+
+const configSources = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS'] as const;
+const setCommandConfig = (source: typeof configSources[number], config: Readonly<Record<string, string>>) => {
+  const entries = Object.entries(config);
+  if (source === 'GIT_CONFIG_PARAMETERS') {
+    vi.stubEnv(source, entries.map(([key, value]) => `'${key}=${value}'`).join(' '));
+  } else {
+    vi.stubEnv(source, String(entries.length));
+    for (const [at, [key, value]] of entries.entries()) {
+      vi.stubEnv(`GIT_CONFIG_KEY_${at}`, key);
+      vi.stubEnv(`GIT_CONFIG_VALUE_${at}`, value);
+    }
+  }
+};
+
+const markerProgram = async (name: string) => {
+  const script = join(box.root, name), marker = join(box.root, `${name}.ran`);
+  await writeFile(script, `#!/bin/sh\nprintf 'ran' > '${marker}'\ncat\n`);
+  await chmod(script, 0o755);
+  return { script, marker };
+};
+
+it.each(['local', ...configSources] as const)('saves without calls to hooks, monitor or signer from %s', async (source) => {
+  await init();
+  const { script, marker } = await markerProgram('marker.sh');
+  const hooks = join(box.root, 'hooks');
+  await mkdir(hooks);
+  for (const name of ['reference-transaction', 'pre-commit', 'commit-msg']) await symlink(script, join(hooks, name));
+  const template = join(box.root, 'template');
+  await writeFile(template, 'not the message\n');
+  const config = { 'core.hooksPath': hooks, 'core.fsmonitor': script, 'gpg.program': script, 'commit.gpgsign': 'true', 'commit.template': template };
+  if (source === 'local') {
+    for (const [key, value] of Object.entries(config)) await git('config', key, value);
+  } else {
+    await writeFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', '');
+    setCommandConfig(source, { ...config, 'core.worktree': box.root, 'core.bare': 'true', 'user.name': 'Config Author', 'user.email': 'config@example.test' });
+    expect(await hasStateIdentity(deps, stateDir)).toBe(true);
+  }
+  expect(await saveState(deps, await inputFor([file('note')]))).toMatchObject({ kind: 'saved', committed: true });
+  expect(await git('show', 'HEAD:note')).toBe('new\n');
+  expect(await git('log', '-1', '--format=%s')).toBe('save notes\n');
+  if (source !== 'local') expect(await git('log', '-1', '--format=%an <%ae>')).toBe('Config Author <config@example.test>\n');
+  await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('saves in a linked work tree with the repository variables of another repo', async () => {
+  await init();
+  const main = stateDir;
+  const linked = join(box.root, 'linked');
+  await git('worktree', 'add', '-qb', 'linked', linked);
+  const mainHead = await git('rev-parse', 'HEAD');
+  const other = join(box.root, 'other-repo');
+  stateDir = other;
+  await mkdir(other);
+  await init([file('note', 'other repo\n')]);
+  const initial = await git('rev-parse', 'HEAD');
+  stateDir = linked;
+  await mkdir(join(linked, 'locks'));
+  for (const [name, path] of Object.entries({ GIT_DIR: '.git', GIT_COMMON_DIR: '.git', GIT_INDEX_FILE: '.git/index', GIT_OBJECT_DIRECTORY: '.git/objects', GIT_WORK_TREE: '' })) {
+    vi.stubEnv(name, join(other, path));
+  }
+  expect((await lstat(join(linked, '.git'))).isFile()).toBe(true);
+  expect(await saveState(deps, await inputFor([file('note')]))).toMatchObject({ kind: 'saved' });
+  expect(await git('show', 'HEAD:note')).toBe('new\n');
+  expect(await box.git(other, ['rev-parse', 'HEAD'])).toMatchObject({ code: 0, stdout: initial });
+  expect(await box.git(other, ['show', ':note'])).toMatchObject({ code: 0, stdout: 'other repo\n' });
+  expect(await box.git(main, ['rev-parse', 'HEAD'])).toMatchObject({ code: 0, stdout: mainHead });
+});
+
+it.each([['LF under a line-end rule', '100644'], ['executable', '100755'], ['link at HEAD', '100644']] as const)(
+  'saves plain text and the expected mode for %s', async (kind, mode) => {
+    await init();
+    const path = join(stateDir, 'note');
+    if (kind === 'LF under a line-end rule') await writeFile(join(stateDir, '.gitattributes'), 'note text eol=lf\n');
+    if (kind === 'executable') await chmod(path, 0o755);
+    if (kind === 'link at HEAD') {
+      await unlink(path);
+      await symlink('elsewhere', path);
+    }
+    await git('add', '-A');
+    await git('commit', '-qm', kind);
+    if (kind === 'link at HEAD') {
+      await unlink(path);
+      await writeFile(path, 'old\n');
+    }
+    const checked = get(await requireStateRepoReady(deps, stateDir, ['note'], 'the save', commands.upgrade, { allowDirty: ['note'] }));
+    expect(await saveState(deps, { ...await inputFor([]), ready: checked, files: [file('note')] })).toMatchObject({ kind: 'saved' });
+    expect(await git('show', 'HEAD:note')).toBe('new\n');
+    expect(await git('ls-tree', 'HEAD', '--', 'note')).toMatch(new RegExp(`^${mode} blob `));
+    expect(await git('status', '--porcelain')).toBe('');
+  },
+);
+
+const noGuards = (): Deps => ({ ...deps, guards: guardSourceOf({
+  home: box.root, values: { 'git-safety': 'off', 'delete-guard': 'off' }, state: null,
+}) });
+const attributes = ['.gitattributes', '.git/info/attributes'] as const;
+const refusals = [...attributes, 'conflict', 'clean merge', 'resolved merge'] as const;
+
+it.each(refusals.flatMap((fault) => [true, false].map((on) => [fault, on] as const)))(
+  'refuses %s before any write (git-safety on: %s)', async (fault, on) => {
+    await init();
+    const base = on ? deps : noGuards();
+    expect(await ready(['note'], base)).toMatchObject({ ok: true });
+    let marker: string | undefined;
+    if (fault === '.gitattributes' || fault === '.git/info/attributes') {
+      const filter = await markerProgram('filter.sh');
+      marker = filter.marker;
+      await appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', `[filter "checked"]\n\tclean = ${filter.script}\n`);
+      await writeFile(join(stateDir, fault), 'note filter=checked\n');
+    } else if (fault === 'clean merge') {
+      await writeFile(join(stateDir, '.git', 'MERGE_HEAD'), await git('rev-parse', 'HEAD'));
+    } else {
+      const note = join(stateDir, 'note');
+      await git('switch', '-qc', 'side');
+      await writeFile(note, 'side\n');
+      await git('commit', '-qam', 'side');
+      await git('switch', '-q', 'main');
+      await writeFile(note, 'main\n');
+      await git('commit', '-qam', 'main');
+      expect(await box.git(stateDir, ['merge', 'side'])).toMatchObject({ code: 1 });
+      if (fault === 'conflict') await git('merge', '--quit');
+      else {
+        await writeFile(note, 'resolved\n');
+        await git('add', 'note');
+      }
+    }
+    const [head, index, before] = await Promise.all([git('rev-parse', 'HEAD'), git('ls-files', '--stage'), readFile(join(stateDir, 'note'), 'utf8')]);
+    const run = vi.fn(base.run);
+    const write = vi.fn(base.fs.writeTextAtomic);
+    const target = { ...base, run, fs: { ...base.fs, writeTextAtomic: write } };
+    const checked = await ready(['note'], target);
+    const result = checked.ok ? await saveState(target, { stateDir, ready: checked.value, files: [file('note', before)], message: 'save', command: commands.upgrade }) : checked;
+    expect(result).toMatchObject({ ok: false, error: marker === undefined
+      ? { message: expect.stringContaining('unfinished merge'), hint: expect.stringContaining('Finish the merge') }
+      : { kind: 'safety', message: expect.stringMatching(/note.*filter.*checked/) } });
+    expect(write).not.toHaveBeenCalled();
+    expect(await git('rev-parse', 'HEAD')).toBe(head);
+    expect(await git('ls-files', '--stage')).toBe(index);
+    expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(before);
+    if (marker !== undefined) {
+      expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+      await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+      await git('add', '--renormalize', 'note');
+      expect(await readFile(marker, 'utf8')).toBe('ran');
+    }
+  },
+);
+
+it('allows lost item IDs with the delete guard off but still refuses oversize text', async () => {
+  const old = '{"items":[{"id":"keep"}]}\n', next = '{"items":[]}\n';
+  await init([file('board.json', old)]);
+  const target = noGuards();
+  expect(await saveState(target, await inputFor([file('board.json', old, 'x'.repeat(1024 * 1024 + 1))], target)))
+    .toMatchObject({ kind: 'refused', error: { message: expect.stringContaining('larger than') } });
+  expect(await saveState(target, await inputFor([file('board.json', old, next)], target))).toMatchObject({ kind: 'saved' });
+  expect(await git('show', 'HEAD:board.json')).toBe(next);
 });
