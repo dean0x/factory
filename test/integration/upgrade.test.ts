@@ -1,4 +1,4 @@
-import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile, readlink } from 'node:fs/promises';
+import { appendFile, chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile, readlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -1132,7 +1132,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     const refused = await box.run(['upgrade', '--home', box.node, '--yes']);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain('.factory has changes in files that the upgrade changes: protocol.md');
-    expect(refused.stderr).toContain('Commit them');
+    expect(refused.stderr).toContain('use "git status", "git diff" and "git diff --cached"');
 
     expect(await box.read(path)).toBe(edited);
     expect(await box.read(join(box.node, 'factory.yaml'))).toBe(config);
@@ -1147,6 +1147,25 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     await commitAll(state, 'a note of the owner');
     expect((await box.run(['upgrade', '--home', box.node, '--yes'])).code).toBe(0);
     expect(await box.read(join(state, 'roles', 'worker.md'))).toContain('A note of the owner, outside the block.');
+  });
+
+  it('does not run a filter on a file in a moved folder', async () => {
+    const state = await prepareOldNode();
+    const path = 'briefs/.gitkeep';
+    const marker = join(box.root, 'filter-ran');
+    const filter = join(box.root, 'count-filter');
+    await writeFile(filter, `#!/bin/sh\nprintf called > "${marker}"\ncat\n`, { mode: 0o700 });
+    await appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', `[filter "checked"]\n\tclean = ${filter}\n`);
+    await writeFile(join(state, '.git', 'info', 'attributes'), `${path} filter=checked\n`);
+    await appendFile(join(state, path), 'Later notes.\n');
+    const result = await box.run(['upgrade', '--home', box.node, '--yes']);
+    expect(result.code).toBe(4);
+    expect(result.stderr).toContain(`${path} (filter: "checked")`);
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(join(state, 'orders'))).toBe(false);
+    expect(existsSync(join(state, 'backups'))).toBe(false);
+    expect((await box.git(state, ['status', '--porcelain'])).code).toBe(0);
+    expect(existsSync(marker)).toBe(true);
   });
 
   it('stops with exit 1 on a node that lists a project, names the init command, and changes no file', async () => {

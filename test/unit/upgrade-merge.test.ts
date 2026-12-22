@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock, sha256Hex, verifyBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
@@ -68,11 +68,14 @@ const specWith = (body: string, at: Layout = layout, name: string = target, vers
 
 const makeNode = async (terminal = false) => {
   const git = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` } });
-  const deps = createFakeDeps({ cwd: HOME, env: { [env.stateHome]: '/state' }, run: git.handler, stdinIsTTY: terminal, stdoutIsTTY: terminal });
+  let run = git.handler;
+  const deps = createFakeDeps({ cwd: HOME, env: { [env.stateHome]: '/state' }, run: (call) => run(call), stdinIsTTY: terminal, stdoutIsTTY: terminal });
   const init = await runInit(deps, {
     home: HOME, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
   });
   expect(init.ok).toBe(true);
+  run = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
+    saves: { [layout.stateDir]: { files: { 'node.json': read(deps, layout.nodeJson) } } } }).handler;
   return deps;
 };
 
@@ -108,7 +111,7 @@ const errorOf = (result: Awaited<ReturnType<typeof upgrade>>) => {
 const atLock = (deps: FakeDeps, act: () => void) => withFsWatch(deps, (method, path) => {
   if (method === 'writeTextExclusive' && path === lock) act();
 });
-const commitsOf = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutStateWords(args).includes('commit'));
+const commitsOf = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutStateWords(args).includes('update-ref'));
 const baseFiles = (deps: FakeDeps) => [...deps.files].filter(([file]) => file.startsWith(`${layout.mergeBasesDir}/`)).sort();
 const packetsDir = join(layout.mergeDir, 'packets');
 const packetPath = join(packetsDir, `${target}.json`);
@@ -187,7 +190,7 @@ describe('upgrade merge', () => {
     })));
     expect(output.json).toMatchObject({ committed: false, blockBackups: [expect.stringContaining('-block-coordinator.md')] });
     expect(deps.files.has(lock)).toBe(false);
-    expect(deps.calls.slice(start).some(({ args }) => args.includes('commit'))).toBe(false);
+    expect(deps.calls.slice(start).some(({ args }) => args.includes('update-ref'))).toBe(false);
   });
 
   it('writes the merged block intact when the owner already made the package change', async () => {
@@ -319,7 +322,7 @@ describe('upgrade merge', () => {
     expect(output.json).toMatchObject({ changed: false, committed: false, backup: null,
       packets: [expect.objectContaining({ action: 'open' })] });
     expect(deps.files).toEqual(before);
-    expect(deps.calls.slice(call).some(({ args }) => args.includes('commit'))).toBe(false);
+    expect(deps.calls.slice(call).some(({ args }) => args.includes('update-ref'))).toBe(false);
   });
 
   it.each(['incoming', 'add guard record', 'remove guard record', 'config', 'owner prefix'] as const)('replaces a stale packet after a change to %s', async (change) => {
@@ -422,7 +425,7 @@ describe('upgrade merge', () => {
       return true;
     }) : { ...deps, run: (tool, args, options) => {
       const words = withoutStateWords(args);
-      if (words.includes('commit')) {
+      if (words.includes('update-ref')) {
         stopHere();
         expect(read(deps, layout.claudeMd)).not.toBe(before);
         if (step !== 'commit') {
@@ -431,10 +434,10 @@ describe('upgrade merge', () => {
         }
         return Promise.resolve(exited(1, '', 'commit error'));
       }
-      return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(0, 'a'.repeat(40))) : deps.run(tool, args, options);
+      return deps.run(tool, args, options);
     } };
     const error = errorOf(await upgrade(broken, changesBoth));
-    expect(error.message).toMatch(step === 'write' ? /disk full.*backup/ : /cannot commit the state files.*backup/s);
+    expect(error.message).toMatch(step === 'write' ? /disk full.*backup/i : /cannot advance the state commit.*backup/is);
     expect(deps.files.has(packetPath)).toBe(false);
     expect(read(deps, layout.claudeMd)).toBe(kept);
     valueOf(await upgrade(laterRun(deps), changesBoth));
@@ -453,7 +456,7 @@ describe('upgrade merge', () => {
       expect(deps.files.has(lock)).toBe(true);
       return true;
     }), specWith(conflicted)));
-    expect(error.message).toMatch(/disk full.*backup/);
+    expect(error.message).toMatch(/disk full.*backup/i);
     expect(paths.filter((path) => deps.files.has(path))).toEqual([]);
     expect([layout.claudeMd, layout.nodeJson].map((path) => read(deps, path))).toEqual(before);
     valueOf(await upgrade(laterRun(deps), specWith(conflicted)));
@@ -502,23 +505,36 @@ describe('upgrade merge', () => {
     expect(read(deps, closedAt('.md'))).toBe(draftText);
   });
 
-  it('puts back a closed packet and its draft if a later write fails', async () => {
+  it.each(['write fault', 'lost lock'])('handles a stop during or after packet close: %s', async (fault) => {
     const deps = await editedNode();
     const spec = specWith(conflicted);
     valueOf(await upgrade(deps, spec));
-    const draft = join(packetsDir, `${target}-${packetId(deps)}.md`);
+    const id = packetId(deps);
+    const draft = join(packetsDir, `${target}-${id}.md`);
     deps.seed(draft, 'My draft.');
     const saved = read(deps, packetPath);
     const before = read(deps, layout.claudeMd);
     const opts = { home: HOME, dryRun: false, overwrite: [target], yes: false };
-    const broken = withFailingWrites(laterRun(deps), (file) => {
+    const broken = fault === 'lost lock' ? withFsWatch(laterRun(deps), (method, file) => {
+      if (method === 'rename' && file === packetPath) deps.seed(lock, 'Other command\n');
+    }) : withFailingWrites(laterRun(deps), (file) => {
       if (file !== layout.claudeMd) return false;
       expect(deps.files.has(packetPath)).toBe(false);
       expect(deps.files.has(draft)).toBe(false);
       return true;
     });
     const error = errorOf(await runUpgrade(broken, opts, spec));
-    expect(error.message).toMatch(/disk full.*backup/);
+    if (fault === 'lost lock') {
+      const closed = join(layout.mergeClosingDir, `${id}.json`);
+      expect(error.message).toContain(relative(HOME, closed));
+      expect(error.message).toContain('This run did not change the factory list.');
+      expect(error.hint).toContain('Do not commit yet.');
+      expect(read(deps, closed)).toBe(saved);
+      expect(read(deps, draft)).toBe('My draft.');
+      expect(read(deps, layout.claudeMd)).toBe(before);
+      return;
+    }
+    expect(error.message).toMatch(/disk full.*backup/i);
     expect(read(deps, packetPath)).toBe(saved);
     expect(read(deps, draft)).toBe('My draft.');
     expect(read(deps, layout.claudeMd)).toBe(before);
@@ -545,7 +561,7 @@ describe('upgrade merge', () => {
     const result = await upgrade(watched, specWith(`${conflicted}\nMore package text.`));
     expect(deps.files.get(draft)).toBe('Later draft text.');
     expect(result).toMatchObject({ ok: false, error: {
-      message: expect.stringMatching(/draft file changed.*backup/), hint: expect.stringContaining('factory upgrade'),
+      message: expect.stringMatching(/draft file changed.*backup/i), hint: expect.stringContaining('Do not commit yet.'),
     } });
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect(deps.files.has(packetPath)).toBe(true);
@@ -678,7 +694,8 @@ describe('upgrade merge', () => {
       if (method === 'writeTextAtomic' && file === basePath(incoming)) deps.seed(layout.claudeMd, changed);
     });
     const result = await upgrade(watched);
-    expect(errorOf(result).message).toMatch(/changed during the run.*Run "factory upgrade" again/);
+    expect(errorOf(result).message).toContain('coordinator/CLAUDE.md (not written)');
+    expect(errorOf(result).hint).toContain('Do not commit yet.');
     expect(read(deps, layout.claudeMd)).toBe(changed);
     expect(deps.files.has(basePath(incoming))).toBe(false);
   });
@@ -737,7 +754,7 @@ describe('upgrade merge', () => {
     expect(repeated.json).toMatchObject({ changed: false, committed: false });
     expect(repeated.warnings).toEqual([]);
     expect(deps.files).toEqual(before);
-    expect(deps.calls.slice(start).some(({ args }) => args.includes('commit'))).toBe(false);
+    expect(deps.calls.slice(start).some(({ args }) => args.includes('update-ref'))).toBe(false);
     const third = incoming.replace('after update', 'after the next update');
     const nextDay = { ...deps, now: () => new Date(deps.now().getTime() + 60_000) };
     valueOf(await upgrade(nextDay, specWith(third)));
@@ -920,7 +937,7 @@ describe('upgrade merge', () => {
     const spec = specWith(incoming, layout, target, blockOf(saved).version + 1);
     const failing = targetFile === null ? {
       ...deps, run: (command: string, args: readonly string[], options: Parameters<Deps['run']>[2]) =>
-        args.includes('commit') ? Promise.resolve(exited(1, '', 'commit refused')) : deps.run(command, args, options),
+        args.includes('update-ref') ? Promise.resolve(exited(1, '', 'commit refused')) : deps.run(command, args, options),
     } : withFailingWrites(deps, (file) => {
       if (file !== targetFile) return false;
       if (file === layout.nodeJson) expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
@@ -928,16 +945,15 @@ describe('upgrade merge', () => {
       return true;
     });
     const error = errorOf(await upgrade(failing, spec));
-    expect(error.message).toContain(targetFile === null ? 'cannot commit the state files' : 'disk full');
+    expect(error.message).toContain(targetFile === null ? 'cannot advance the state commit' : 'disk full');
     expect(JSON.stringify(error)).not.toMatch(/Local note|after update/);
     expect(read(deps, layout.claudeMd)).toBe(saved);
     expect(read(deps, layout.nodeJson)).toBe(marker);
     expect(read(deps, layout.stateGitignoreFile)).toBe(originalIgnore);
     expect(baseFiles(deps)).toEqual(before);
     expect(read(deps, join(layout.backupsDir, '2030-01-02T03-04-05-678Z-block-coordinator.md'))).toBe(`${owner}\n`);
-    const git = deps.calls.filter(({ command }) => command === 'git').map(({ args }) => withoutStateWords(args));
-    expect(git.filter((args) => args[2] === 'reset').map((args) => args.slice(2)))
-      .toEqual(targetFile === null ? [['reset', '-q', '--', '.gitignore', 'node.json']] : []);
+    const index = deps.calls.filter(({ args, stateRepo }) => args[1] === layout.stateDir && args.includes('update-index') && stateRepo?.indexFile === undefined);
+    expect(index).toHaveLength(targetFile === null ? 2 : 0);
 
     const retry = { ...deps, now: () => new Date(deps.now().getTime() + 1_000) };
     valueOf(await upgrade(retry, spec));
@@ -954,7 +970,7 @@ describe('upgrade merge', () => {
     });
     const error = errorOf(await upgrade(watched, spec));
     expect(error.message).toContain('node.json changed during the run');
-    expect(error.message).toContain('factory upgrade');
+    expect(error.hint).toContain('Do not commit yet.');
     expect(read(deps, layout.nodeJson)).toBe(later);
     expect(read(deps, layout.claudeMd)).toBe(saved);
     expect(deps.files.has(basePath(incoming))).toBe(false);
@@ -966,7 +982,7 @@ describe('upgrade merge', () => {
     const version = blockOf(saved).version + 1;
     const later = merged.replace('Local note for this node.', 'Later owner note.');
     const broken = { ...deps, run: (command: string, args: readonly string[], options: Parameters<Deps['run']>[2]) => {
-      if (!args.includes('commit')) return deps.run(command, args, options);
+      if (!args.includes('update-ref')) return deps.run(command, args, options);
       expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
       seedBlock(deps, layout.claudeMd, target, incoming, later, version);
       return Promise.resolve(exited(1, '', 'commit refused'));
@@ -974,7 +990,10 @@ describe('upgrade merge', () => {
     const error = errorOf(await upgrade(broken, specWith(incoming, layout, target, version)));
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(later);
     expect(deps.files.get(basePath(incoming))).toBe(incoming);
-    expect(error.message).toContain('. Compare the kept file with .factory/backups/2030-01-02T03-04-05-678Z.');
+    expect(error.message).toContain('coordinator/CLAUDE.md (changed; your edit stays)');
+    expect(error.message).toContain(`Block coordinator has version ${version}, but .factory/node.json records version ${version - 1}.`);
+    expect(error.message).toContain('Backup .factory/backups/2030-01-02T03-04-05-678Z holds');
+    expect(error.hint).toContain('Do not commit yet.');
     expect(error.message).not.toContain('Restore it from');
 
     const next = incoming.replace('after update', 'after the next update');
@@ -998,8 +1017,9 @@ describe('upgrade merge', () => {
       return true;
     });
     const error = errorOf(await upgrade(failing, spec));
-    expect(error.message).toContain('1 file could not be restored: coordinator/CLAUDE.md changed after the write. Your edit stays.');
-    expect(error.message).toContain('Compare the kept file with .factory/backups/2030-01-02T03-04-05-678Z.');
+    expect(error.message).toContain('coordinator/CLAUDE.md (changed; your edit stays)');
+    expect(error.hint).toContain('Do not commit yet.');
+    expect(error.message).toContain('Backup .factory/backups/2030-01-02T03-04-05-678Z holds');
     expect(error.message).not.toContain(later);
     expect(read(deps, layout.claudeMd)).toBe(later);
     expect(read(deps, basePath(incoming))).toBe(later);
@@ -1204,7 +1224,7 @@ describe('upgrade merge', () => {
     const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
     expect(read(deps, basePath(context.body))).toBe(context.body);
     const gitAdds = deps.calls.filter(({ command, args }) => command === 'git' && withoutStateWords(args)[2] === 'add');
-    expect(gitAdds).toHaveLength(2);
+    expect(gitAdds).toHaveLength(1);
     expect(gitAdds.flatMap(({ args }) => args).some((arg) => arg.includes('merge/'))).toBe(false);
   });
 });

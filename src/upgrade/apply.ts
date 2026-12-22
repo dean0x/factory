@@ -288,6 +288,8 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
   check?: CheckLock,
 ): Promise<CliResult<void>> => {
   for (const move of moves) {
+    const held = await check?.();
+    if (held?.ok === false) return held;
     const parent = dirname(move.toPath);
     const parentKind = await deps.fs.stat(parent);
     if (!parentKind.ok) return parentKind;
@@ -461,7 +463,7 @@ export interface MadeRootRepo {
  * `initRootRepo` refuses a root that holds a git entry. When a step fails after `git init` made the repo, the part-made
  * repo is removed, so a failure leaves no repo behind. A git entry that was there before the call is never removed.
  */
-export const makeRootRepo = async (deps: Deps, home: string): Promise<CliResult<MadeRootRepo>> => {
+export const makeRootRepo = async (deps: Deps, home: string, check?: CheckLock): Promise<CliResult<MadeRootRepo>> => {
   const gitPath = join(home, GIT_ENTRY);
   const before = await deps.fs.lstat(gitPath);
   if (!before.ok) return before;
@@ -474,6 +476,8 @@ export const makeRootRepo = async (deps: Deps, home: string): Promise<CliResult<
   const made = await initRootRepo(deps, home, { paths: present, message: rootRepo.commitMessage, branch: rootRepo.branch });
   if (made.ok) return ok({ paths: present, committed: made.value.committed });
   if (before.value !== null) return made;
+  const held = await check?.();
+  if (held?.ok === false) return failure(`${made.error.message}. ${GIT_ENTRY} in ${home} stays.`);
   const removed = await deps.fs.remove(gitPath);
   return removed.ok
     ? made

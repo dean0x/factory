@@ -17,7 +17,7 @@ import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { applyPacketSchema, maxPacketBytes, mergePacketOf, mergePacketSchema, type PacketBinding } from '../../src/upgrade/packet-data.js';
 import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
-import { createFakeDeps, exited, registerRoot, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
@@ -40,7 +40,20 @@ const otherRecord = {
   id: 'f'.repeat(32), at: '2026-01-01T00:00:00.000Z', root: '/nodes/other', target: 'coordinator/CLAUDE.md',
   block: name, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
 };
-const git = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` } });
+const gitFixture = () => {
+  const hooksPath = { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` };
+  const legacy = gitHandler({ hooksPath, repos: { [home]: {} } });
+  const checked = gitHandler({ hooksPath, repos: { [home]: {} }, saves: { [layout.stateDir]: {} } });
+  return (call: RunCall) => {
+    const words = withoutStateWords(call.args);
+    if (call.args[1] === layout.stateDir && (['add', 'reset', 'rm'].includes(words[2] ?? '') || words.includes('commit'))) {
+      return legacy.handler(call);
+    }
+    const tree = words.indexOf('ls-tree');
+    if (tree !== -1 && words.slice(tree + 1).includes('a'.repeat(40))) return legacy.handler(call);
+    return checked.handler(call);
+  };
+};
 
 const valueOf = <T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T => {
   if (!result.ok) throw new Error(result.error.message);
@@ -91,7 +104,7 @@ const beforeGuardChange = async (deps: FakeDeps) => {
 };
 
 const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', guardConflict, noStateChange, links }: PacketFixture = {}) => {
-  const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler, links: links ?? {},
+  const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: gitFixture(), links: links ?? {},
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
   valueOf(await runInit(deps, { home, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner',
     ownerGithub: undefined, projects: [], recipe: undefined, approval: [] }));
@@ -189,7 +202,7 @@ describe('packet apply', () => {
     ['an off guard, from the command line', [guardIds.taskFiles], 'cli'],
     ['an off guard, from a direct call', [guardIds.taskFiles], 'direct'],
   ] as const)('applies a new packet with no second upgrade when the upgrade also migrates the config (%s)', async (_label, off, route) => {
-    const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
+    const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: gitFixture(),
       stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
     seedSchema1Node(deps, home, { ...schema1Doc(), guards: Object.fromEntries(off.map((id) => [id, 'off'])) });
     deps.seed(GUARD_STORE, guardStoreText('demo', home, off, deps.now()));
