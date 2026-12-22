@@ -201,7 +201,24 @@ export const beforeSaveWrite = async (
 export interface SaveJournal {
   readonly written: Written[];
   readonly moved: Moved[];
+  stop?: { readonly error: CliError; readonly lockLost: boolean; readonly headMoved: boolean };
 }
+
+/** A refusal stays in the journal so an outer undo cannot try again. */
+export const saveUndoCheck = (deps: Deps, plan: PreparedSave | null, journal: SaveJournal, checkLock: CheckLock = noLock): CheckLock => async () => {
+  if (journal.stop !== undefined) return { ok: false, error: journal.stop.error };
+  if (plan !== null) {
+    const head = await stateHeadOf(deps, plan.stateDir);
+    if (!head.ok || head.value !== plan.ready.head) {
+      const fault = failure(`The last state commit ${head.ok ? 'changed' : 'cannot be read'}.`);
+      journal.stop = { error: fault.error, headMoved: head.ok, lockLost: false };
+      return fault;
+    }
+  }
+  const held = await checkLock();
+  if (!held.ok) journal.stop = { error: held.error, headMoved: false, lockLost: true };
+  return held;
+};
 
 export const writeSave = async (
   deps: Deps, plan: PreparedSave, journal: SaveJournal, checkLock: CheckLock = noLock,
@@ -213,7 +230,7 @@ export const writeSave = async (
   const moves = (plan.moves ?? []).map(({ from, to }) => ({ from, to, fromPath: join(stateDir, from), toPath: join(stateDir, to) }));
   const plain = await requireNoLinks(deps, home, moves.flatMap(({ fromPath, toPath }) => [fromPath, toPath]));
   if (!plain.ok) return plain;
-  const moved = await applyMoves(deps, moves, journal.moved, command);
+  const moved = await applyMoves(deps, moves, journal.moved, command, saveUndoCheck(deps, plan, journal, checkLock));
   if (!moved.ok) return moved;
   for (const file of plan.files) {
     const path = join(stateDir, file.path);
@@ -352,28 +369,9 @@ const partSources = (plan: PreparedSave | null, backups: UndoInput['backups'] = 
 
 export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult> => {
   const { home, plan, land, journal, cause, checkLock = noLock, local = [] } = input;
-  let lockLost = land?.lockLost ?? false;
-  let headMoved = land?.headMoved ?? false;
-  let stop: CliError | undefined = land?.kind === 'keep' ? cause : undefined;
-  const checkHeld: CheckLock = async () => {
-    const held = await checkLock();
-    if (!held.ok) { lockLost = true; stop = held.error; }
-    return held;
-  };
-  const check: CheckLock = async () => {
-    if (stop !== undefined) return { ok: false, error: stop };
-    if (plan !== null) {
-      const head = await stateHeadOf(deps, plan.stateDir);
-      if (!head.ok || head.value !== plan.ready.head) {
-        headMoved = head.ok;
-        const fault = failure(`The last state commit ${head.ok ? 'changed' : 'cannot be read'}.`);
-        stop = fault.error;
-        return fault;
-      }
-    }
-    return checkHeld();
-  };
-  if (stop === undefined) await checkHeld();
+  if (land?.kind === 'keep' && journal.stop === undefined) journal.stop = { error: cause, lockLost: land.lockLost, headMoved: land.headMoved };
+  if (journal.stop === undefined) await saveUndoCheck(deps, null, journal, checkLock)();
+  const check = saveUndoCheck(deps, plan, journal, checkLock);
 
   const back: string[] = [];
   const facts: string[] = [];
@@ -410,11 +408,11 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   facts.push(...(land?.keptIndex ?? []).map((path) => `The staged entry for ${shownPath(path)} stays. Use "git diff --cached".`));
 
   for (const action of local) {
-    if (stop !== undefined || !(await check()).ok) break;
+    if (!(await check()).ok) break;
     const restored = await action.restore(check);
-    if (!restored.ok && stop === undefined) facts.push(noRetry(restored.error.message));
+    if (!restored.ok && journal.stop === undefined) facts.push(noRetry(restored.error.message));
   }
-  const putBack = stop === undefined ? await restoreWithOutcome(deps, home, journal.written, journal.moved, plan?.command, check) : null;
+  const putBack = journal.stop === undefined ? await restoreWithOutcome(deps, home, journal.written, journal.moved, plan?.command, check) : null;
   const restored = new Set(putBack?.restored);
   facts.push(...(putBack?.problems ?? []).map(noRetry));
   const moves = [...(plan?.moves ?? []).map(({ from, to }) => ({ from: join(plan?.stateDir ?? home, from), to: join(plan?.stateDir ?? home, to) })),
@@ -454,6 +452,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   }
   const kind = allOld ? 'restored' : allNew && back.length === 0 ? 'stays' : 'part';
   const names = `Back: ${back.join(', ') || 'none'}. Files and entries that stay: ${kept.join(', ') || 'none'}.`;
+  const { error: stop, lockLost = false, headMoved = false } = journal.stop ?? {};
   if (stop !== undefined && stop !== cause) facts.unshift(stop.message);
   const message = [noRetry(cause.message), ...facts, kind === 'restored' ? 'The files are as they were.' : '',
     ...(kind !== 'restored' || kept.length !== 0 || lockLost ? [names] : []),

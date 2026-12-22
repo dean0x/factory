@@ -1,6 +1,7 @@
 import { appendFile, chmod, lstat, mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import type { Deps } from '../../src/core/deps.js';
 import { hasStateIdentity, requireStateRepoReady } from '../../src/core/git.js';
@@ -69,6 +70,31 @@ const prepare = async (files: ReturnType<typeof file>[], target = deps) => {
   const input = { stateDir, ready: checked, files, message: 'save notes', command: commands.upgrade };
   return prepareSave(target, input);
 };
+
+it.each(['lock', 'HEAD'] as const)('keeps the new parent after a failed move loses its %s check', async (fault) => {
+  await init([file('note'), file('second')]);
+  const moves = [{ from: 'note', to: 'first/note' }, { from: 'second', to: 'next/second' }];
+  const checked = get(await requireStateRepoReady(deps, stateDir, [], 'the save', commands.upgrade, { folderMoves: moves }));
+  let failed = false;
+  let refused = false;
+  const target: Deps = { ...deps, fs: { ...deps.fs, rename: async (from, to) => {
+    if (from !== join(stateDir, 'second')) return deps.fs.rename(from, to);
+    failed = true;
+    if (fault === 'HEAD') await git('commit', '--allow-empty', '-qm', 'owner');
+    return failure('move refused');
+  } } };
+  const result = await saveState(target, { stateDir, ready: checked, files: [], moves, message: 'move notes', command: commands.upgrade }, async () => {
+    if (!failed || fault !== 'lock' || refused) return ok(undefined);
+    refused = true;
+    return failure('The lock cannot be checked.');
+  });
+  expect(result).toMatchObject({ kind: 'part', kept: expect.arrayContaining([expect.stringContaining('.factory/next')]),
+    error: { kind: 'failure', hint: expect.stringContaining('Do not commit yet.') } });
+  expect(await readFile(join(stateDir, 'first/note'), 'utf8')).toBe('old\n');
+  expect(await readFile(join(stateDir, 'second'), 'utf8')).toBe('old\n');
+  expect((await lstat(join(stateDir, 'next'))).isDirectory()).toBe(true);
+  expect(await git('show', 'HEAD:note')).toBe('old\n');
+});
 
 it('builds a commit from the requested text without changing HEAD, files or the real index', async () => {
   const name = 'note\nupdate-ref';

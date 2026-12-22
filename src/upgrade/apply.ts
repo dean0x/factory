@@ -271,6 +271,8 @@ export interface Moved {
   readonly to: string;
   /** The folder that the move made for its target, or null when the folder was there. */
   readonly madeDir: string | null;
+  /** The move failed after it made the parent folder. */
+  readonly parentOnly?: true;
 }
 
 /** Both a move and its undo require a free destination. Rename alone can replace a later owner file. */
@@ -283,6 +285,7 @@ export const moveToFreePath = async (deps: Deps, from: string, to: string, comma
 
 /** Move the files and the folders. Each move goes to `moved` as soon as it is done. */
 export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: Moved[], command: CommandText = commands.upgrade,
+  check?: CheckLock,
 ): Promise<CliResult<void>> => {
   for (const move of moves) {
     const parent = dirname(move.toPath);
@@ -293,8 +296,12 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
     const madeDir = parentKind.value === null ? parent : null;
     const result = await moveToFreePath(deps, move.fromPath, move.toPath, command);
     if (!result.ok) {
-      // The move did not happen, so the folder that it made is empty. Removing it is only tidiness.
-      if (madeDir !== null) await deps.fs.removeEmptyDir(madeDir);
+      if (madeDir !== null) {
+        const allowed = await check?.();
+        if (allowed?.ok === false || !(await deps.fs.removeEmptyDir(madeDir)).ok) {
+          moved.push({ from: move.fromPath, to: move.toPath, madeDir, parentOnly: true });
+        }
+      }
       return result;
     }
     moved.push({ from: move.fromPath, to: move.toPath, madeDir });
@@ -339,6 +346,10 @@ export const restoreWithOutcome = async (
   }
   const madeDirs = new Set<string>();
   for (const move of [...moved].reverse()) {
+    if (move.parentOnly) {
+      if (move.madeDir !== null) madeDirs.add(move.madeDir);
+      continue;
+    }
     if (kept.has(move.to)) continue;
     const allowed = await check?.();
     if (allowed?.ok === false) return stopped(allowed.error);
