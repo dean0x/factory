@@ -17,6 +17,7 @@ import {
   files,
   localFileModes,
   maxFileBytes,
+  privateFile,
   program,
   rootRepo,
   setupBlockNames,
@@ -40,7 +41,7 @@ const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<C
   const { path, text, previous } = entry;
   const plain = await requireNoLinks(deps, home, [path]);
   if (!plain.ok) return plain;
-  const current = await readIfFile(deps, path);
+  const current = await readIfFile(deps, path, Math.max(maxFileBytes, Buffer.byteLength(text)));
   if (!current.ok) return current;
   if (current.value !== text) return ok('changed');
   const restored = await (previous === null ? deps.fs.removeFile(path) : deps.fs.writeTextAtomic(path, previous, home));
@@ -63,10 +64,10 @@ export const inStateRepo = (layout: Layout, paths: readonly string[]): readonly 
     .map((path) => relative(layout.stateDir, path))),
 ];
 
-const readIfFile = async (deps: Deps, path: string): Promise<CliResult<string | null>> => {
+const readIfFile = async (deps: Deps, path: string, maxBytes = maxFileBytes): Promise<CliResult<string | null>> => {
   const kind = await deps.fs.stat(path);
   if (!kind.ok) return kind;
-  return kind.value === 'file' ? deps.fs.readTextLimited(path, maxFileBytes, 'fatal') : ok(null);
+  return kind.value === 'file' ? deps.fs.readTextLimited(path, maxBytes, 'fatal') : ok(null);
 };
 
 /** The marker and body must still match the plan. A block that the run adds must still be absent. */
@@ -197,7 +198,7 @@ export const backup = async (deps: Deps, home: string, skipBases: readonly strin
   const exists = await deps.fs.stat(target);
   if (!exists.ok) return exists;
   if (exists.value !== null) return failure(`the backup folder ${relative(home, target)} exists already`);
-  const made = await deps.fs.mkdir(target);
+  const made = await deps.fs.mkdir(target, privateFile.folderMode);
   if (!made.ok) return made;
 
   const copied = await copyIntoBackup(deps, layout, target, skipBases);
@@ -334,7 +335,7 @@ export const restoreWithOutcome = async (
   let editKept = false;
   for (const entry of [...written].reverse()) {
     // The coordinator file that stays can name the new bases.
-    if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeDir, entry.path)) continue;
+    if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeBasesDir, entry.path)) continue;
     const result = await restoreEntry(deps, home, entry);
     if (!result.ok) {
       kept.add(entry.path);

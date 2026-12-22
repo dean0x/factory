@@ -375,6 +375,8 @@ export const dirs = {
   backups: 'backups',
   merge: 'merge',
   mergeBases: 'bases',
+  mergePackets: 'packets',
+  mergeClosing: 'closing',
   runtime: 'state',
   /** The folder of the last-seen files, inside the run-time folder: one file for each session. */
   heartbeat: 'heartbeat',
@@ -2544,6 +2546,7 @@ export const blockMergeActions = {
   ownerText: 'owner-text',
   merge: 'merge',
   skipMerge: 'skip-merge',
+  conflict: 'conflict',
 } as const;
 
 export const mergeLimits = {
