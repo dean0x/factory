@@ -888,8 +888,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
     const notes = kept === null ? [] : [kept.ok ? `The state folder is at ${kept.value}. Nothing in it was deleted.` : kept.error.message];
     if (problems.length > 0) notes.push(`These steps of the undo failed, so some changes stay: ${problems.join('; ')}.`);
     const error: CliError = {
-      ...cause,
-      message: notes.length === 0 ? `${cause.message} (nothing was changed)` : [cause.message, ...notes].join(' '),
+      ...(notes.length === 0 ? { ...cause, message: `${cause.message} (nothing was changed)` } : withErrorFacts(cause, notes)),
       ...(kept?.ok === false ? { hint: kept.error.hint ?? kept.error.message } : {}),
     };
     if (kept === null) return err(error);

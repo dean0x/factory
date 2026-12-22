@@ -1896,8 +1896,7 @@ describe('init: rollback', () => {
     const before = snapshot(deps);
     const result = await applyInit(deps, plan.value);
     expect(result.ok).toBe(false);
-    expect(messageOf(result)).toContain('cannot commit the config files');
-    expect(messageOf(result)).toContain(KEPT);
+    expect(messageOf(result)).toContain(`cannot commit the config files: git exited with 1. The state folder is at ${KEPT}.`);
     expect(snapshot(deps, true)).toBe(before.replace('"/w"]]', '"/w","/w/node"]]'));
   });
 
