@@ -801,6 +801,7 @@ describe('the rows of the registry', () => {
         'owner-channel',
         'decide-channel',
         'setup-ask-channel',
+        'apply-channel',
         'yes-in-session',
         'init-yes-in-session',
         'received-init-outside-session',
@@ -1061,7 +1062,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the split between core rows and recipe rows', () => {
-    expect(guardRowsFor(publishRecipe)).toHaveLength(246);
+    expect(guardRowsFor(publishRecipe)).toHaveLength(247);
     expect(softwareRecipe.guardRows).toHaveLength(106);
   });
 
@@ -1078,7 +1079,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the rows that are always on: rows of the data form, the safe write, the config parse, the home and a new folder, and their texts', () => {
-    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(186);
+    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(187);
     const pinned = Object.fromEntries(
       software.guards
         .map((guard) => [guard.id, rowsOf(guard).filter((row) => row.alwaysOn).map((row) => row.id)] as const)
@@ -1123,7 +1124,7 @@ describe('the rows of the registry', () => {
       ],
       'session-checks': [
         'tree-upgrade-outside-session',
-        'owner-channel', 'decide-channel', 'setup-ask-channel', 'init-yes-in-session', 'received-init-outside-session',
+        'owner-channel', 'decide-channel', 'setup-ask-channel', 'apply-channel', 'init-yes-in-session', 'received-init-outside-session',
         'existing-init-outside-session', 'upgrade-registration-consent', 'overwrite-safety-outside-session', 'dismiss-idle-pick-list',
         'coordinator-decision-caller', 'coordinator-target-pane', 'decide-channel-text',
       ],
@@ -1197,6 +1198,14 @@ describe('the rows of the registry', () => {
       { path: 'src/upgrade/merge-plan.ts', symbol: 'planMerge' },
       { path: 'src/upgrade/merge-plan.ts', symbol: 'planMerges' },
     ]);
+  });
+
+  it('keeps the channel of a packet apply on with every guard value', () => {
+    const row = software.rows.find((candidate) => candidate.id === 'apply-channel');
+    expect(row).toMatchObject({
+      guard: guardIds.sessionChecks, kind: guardKinds.code, harm: true, alwaysOn: true, applies: commandLines.packetApply,
+      sites: [{ path: 'src/commands/packet.ts', symbol: 'requireApplyChannel' }],
+    });
   });
 
   it.each([
