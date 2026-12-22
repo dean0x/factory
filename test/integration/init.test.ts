@@ -1,8 +1,12 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCli } from '../../src/cli/run.js';
+import type { Deps } from '../../src/core/deps.js';
+import { createNodeDeps } from '../../src/core/node-deps.js';
 import { denyMatches } from '../helpers/deny-list.js';
+import { captureSink } from '../helpers/sink.js';
 import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
 import { expectShortOutput } from '../helpers/short-output.js';
 import { runInTerminal, scriptGate, type Exchange } from './fake-terminal.js';
@@ -50,6 +54,25 @@ const initArgs = (extra: readonly string[] = []): string[] => [
 ];
 
 const withoutYes = (args: readonly string[]): string[] => args.filter((arg) => arg !== '--yes');
+
+/** Use real dependencies and a scratch home, with one observed file or Git boundary. */
+const runWithDeps = async (args: readonly string[], stateHome: string, wrap: (deps: Deps) => Deps) => {
+  for (const name of ['FACTORY_HOME', 'FACTORY_SESSION', 'CLAUDE_CONFIG_DIR', 'CLAUDECODE', 'TMUX', 'TMUX_PANE']) vi.stubEnv(name, undefined);
+  for (const [name, value] of Object.entries({ ...box.env, XDG_STATE_HOME: stateHome })) vi.stubEnv(name, value);
+  try {
+    const sink = captureSink();
+    const code = await runCli(args, wrap({ ...createNodeDeps(), cwd: box.root }), sink);
+    return { code, stderr: sink.errors.join('') };
+  } finally {
+    vi.unstubAllEnvs();
+  }
+};
+
+const holdFactoryList = async (stateHome: string): Promise<void> => {
+  const folder = join(stateHome, 'factory');
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  await writeHeldLock(join(folder, 'homes.json.lock'));
+};
 
 /** The factory removes its setup text from the root repo. A run with the yes flag has nothing to accept then. */
 const dropSetupText = async (): Promise<void> => {
@@ -462,6 +485,31 @@ describe('factory init (built binary)', () => {
     expect(existsSync(join(box.node, 'factory.yaml'))).toBe(true);
   });
 
+  it('keeps the staged note and stash after the state folder moves', async () => {
+    const state = join(box.node, '.factory');
+    const stateHome = join(box.root, 'state');
+    await holdFactoryList(stateHome);
+    const result = await runWithDeps(initArgs(), stateHome, (deps) => ({ ...deps, fs: { ...deps.fs,
+      rename: async (from, to) => {
+        const moved = await deps.fs.rename(from, to);
+        if (!moved.ok || to !== state) return moved;
+        await writeFile(join(state, 'node.json'), 'Stashed note.\n');
+        expect((await box.git(state, ['stash', 'push', '-m', 'owner stash'])).code).toBe(0);
+        await writeFile(join(state, 'note.txt'), 'Staged note.\n');
+        expect((await box.git(state, ['add', '--', 'note.txt'])).code).toBe(0);
+        await writeFile(join(state, 'loose.txt'), 'Loose note.\n');
+        return moved;
+      },
+    } }));
+    const kept = join(box.node, '.factory.kept-1', 'state');
+    expect(result).toMatchObject({ code: 1, stderr: expect.stringContaining(`runs. The state folder is at ${kept}.`) });
+    expect(result.stderr).toContain('holds the lock');
+    expect((await box.git(kept, ['show', ':note.txt']))).toMatchObject({ code: 0, stdout: 'Staged note.\n' });
+    expect((await box.git(kept, ['show', 'stash@{0}:node.json']))).toMatchObject({ code: 0, stdout: 'Stashed note.\n' });
+    expect(await box.read(join(kept, 'loose.txt'))).toBe('Loose note.\n');
+    expect(existsSync(state)).toBe(false);
+  });
+
   it('prints a JSON document with a schema field for --json', async () => {
     const result = await box.run([...initArgs(), '--json']);
     expect(result.code).toBe(0);
@@ -779,6 +827,38 @@ describe('factory init: a received factory (built binary)', () => {
     expect(entries.homes).toEqual([
       expect.objectContaining({ id: 'demo', origin: 'received', home: await realpath(received) }),
     ]);
+  });
+
+  it.each(['old rules', 'no rules', 'received rules'])('keeps the saved state out of a surrounding repo with %s', async (rules) => {
+    const received = rules === 'received rules';
+    const home = received ? await receivedFactory() : box.node;
+    const ignore = join(home, '.gitignore');
+    if (rules === 'old rules') {
+      await mkdir(home);
+      await writeFile(ignore, '*.tmp\n');
+    }
+    const stateHome = join(box.root, 'state-failed');
+    const env = { XDG_STATE_HOME: stateHome };
+    await holdFactoryList(stateHome);
+    const failed = await box.run(received ? ['init', '--yes'] : initArgs(), { cwd: received ? home : box.root, env });
+    expect(failed).toMatchObject({ code: 1, stderr: expect.stringContaining('holds the lock') });
+    const kept = '.factory.kept-1';
+    expect(existsSync(join(home, kept, 'state', 'node.json'))).toBe(true);
+    if (!received) {
+      expect((await box.git(home, ['init', '-q'])).code).toBe(0);
+      if (rules === 'old rules') expect(await box.read(ignore)).toBe('*.tmp\n');
+      else expect(existsSync(ignore)).toBe(false);
+    }
+    const ignored = await box.git(home, ['check-ignore', '-v', '--', `${kept}/state/node.json`]);
+    expect(ignored.code).toBe(0);
+    expect(ignored.stdout.startsWith(received ? '.gitignore:' : `${kept}/.gitignore:`)).toBe(true);
+    const status = await box.git(home, ['status', '--porcelain', '-uall']);
+    expect(status.code).toBe(0);
+    expect(status.stdout).not.toContain(kept);
+    expect((await box.git(home, ['add', '-A'])).code).toBe(0);
+    const tracked = await box.git(home, ['ls-files']);
+    expect(tracked.code).toBe(0);
+    expect(tracked.stdout).not.toContain(kept);
   });
 
   it('exits 4 with the yes flag for a received setup text, names the command, and writes no acceptance', async () => {
@@ -1141,12 +1221,28 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect(await listed()).toEqual(before);
   });
 
-  it('makes the state folder again when it is missing, and commits it', async () => {
+  it('makes and commits missing state with another repo in the Git environment', async () => {
     await registered();
+    const other = join(box.root, 'other');
+    expect((await box.git(box.root, ['clone', '-q', '--no-local', box.node, other])).code).toBe(0);
+    const gitDir = join(other, '.git');
+    const index = join(gitDir, 'index');
+    const head = await box.git(other, ['rev-parse', 'HEAD']);
+    expect(head.code).toBe(0);
+    const staged = await readFile(index);
+    const objects = await box.git(other, ['cat-file', '--batch-all-objects', '--batch-check=%(objectname)']);
+    expect(objects.code).toBe(0);
     await rm(join(box.node, '.factory'), { recursive: true, force: true });
     expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
-    const result = await box.run(['init', '--yes'], { cwd: box.node });
-    expect(result.code).toBe(0);
+    const result = await box.run(['init', '--yes'], { cwd: box.node, env: {
+      GIT_DIR: gitDir, GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: join(gitDir, 'objects'),
+    } });
+    expect(result.code, result.stderr).toBe(0);
+    const state = join(box.node, '.factory');
+    expect((await box.git(state, ['show', 'HEAD:node.json']))).toMatchObject({ code: 0, stdout: await box.read(join(state, 'node.json')) });
+    expect(await box.git(other, ['rev-parse', 'HEAD'])).toEqual(head);
+    expect((await readFile(index)).equals(staged)).toBe(true);
+    expect(await box.git(other, ['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'])).toEqual(objects);
     expect(existsSync(join(box.node, '.factory', 'node.json'))).toBe(true);
     expect(await commitCount(join(box.node, '.factory'))).toBe(1);
     expect((await box.git(join(box.node, '.factory'), ['status', '--porcelain'])).stdout).toBe('');
@@ -1154,6 +1250,32 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
     expect((await box.run(['start', '--dry-run', '--home', box.node])).code).toBe(0);
     expect((await listed()).map((entry) => entry.origin)).toEqual(['own']);
+  });
+
+  it('refuses a filter on the marker before status and does not run the filter', async () => {
+    await registered();
+    const state = join(box.node, '.factory');
+    const marker = join(state, 'node.json');
+    const ran = join(box.node, 'marker-filter-ran');
+    await writeFile(marker, '{not json');
+    await mkdir(join(state, '.git', 'info'), { recursive: true });
+    await writeFile(join(state, '.git', 'info', 'attributes'), 'node.json filter=marker\n');
+    expect((await box.git(state, ['config', '--global', 'filter.marker.clean', 'tee ../marker-filter-ran'])).code).toBe(0);
+    const statusCalls: string[][] = [];
+    const stateHome = join(box.root, 'home', '.local', 'state');
+    const result = await runWithDeps(['init', '--yes', '--home', box.node], stateHome, (deps) => ({ ...deps,
+      run: (command, args, opts) => {
+        if (command === 'git' && args[1] === state && args.includes('status')) statusCalls.push([...args]);
+        return deps.run(command, args, opts);
+      },
+    }));
+    expect(result).toMatchObject({ code: 4, stderr: expect.stringContaining('node.json (filter: "marker")') });
+    expect(result.stderr).toContain('Remove the filter attribute');
+    expect(statusCalls).toEqual([]);
+    expect(existsSync(ran)).toBe(false);
+    expect(await box.read(marker)).toBe('{not json');
+    expect((await box.git(state, ['status', '--porcelain'])).code).toBe(0);
+    expect(await box.read(ran)).toBe('{not json');
   });
 
   it('writes a broken marker again and commits only the marker', async () => {

@@ -1412,6 +1412,30 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(stateGit(log).filter((command) => command.startsWith('add ') || command.startsWith('update-ref'))).toEqual([]);
   });
 
+  it.each(['owner correction', 'unreadable file'])('refuses a marker after a later %s', async (fault) => {
+    const { deps } = existing({ state: 'broken-marker' });
+    const before = deps.files.get(MARKER);
+    let checked = false;
+    const result = await runInit({ ...deps,
+      run: (command, args, opts) => {
+        if (!checked && command === 'git' && args[1] === STATE && args.includes('status')) {
+          checked = true;
+          if (fault === 'owner correction') deps.seed(MARKER, NODE_MARKER);
+        }
+        return deps.run(command, args, opts);
+      },
+      fs: { ...deps.fs, readTextLimited: (path, max, decode) =>
+        checked && path === MARKER && fault === 'unreadable file'
+          ? Promise.resolve(failure(`cannot read ${path}: EACCES`)) : deps.fs.readTextLimited(path, max, decode),
+      },
+    }, options({ yes: true }));
+    expect(checked).toBe(true);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    expect(messageOf(result)).toContain(fault === 'owner correction' ? '.factory/node.json changed during the run' : 'EACCES');
+    expect(deps.files.get(MARKER)).toBe(fault === 'owner correction' ? NODE_MARKER : before);
+    expect(deps.atomicWrites).not.toContain(MARKER);
+  });
+
   it('keeps a later marker edit when the factory list write fails', async () => {
     const { deps } = existing({ state: 'broken-marker' });
     const failing = withFailingWrites(deps, (file) => {
