@@ -10,8 +10,8 @@ import { ok } from '../../src/core/result.js';
 import { allOn } from '../../src/guards/effective.js';
 import { guardsFor } from '../../src/guards/registry.js';
 import type { GuardValues } from '../../src/guards/types.js';
-import { blockNames, commands, env, files, guardDenyWords, guardIds, guardValues } from '../../src/names.js';
-import { STATE_GITIGNORE } from '../../src/state/files.js';
+import { blockNames, commands, env, files, guardDenyWords, guardIds, guardValues, setupFileOf } from '../../src/names.js';
+import { MERGE_GITIGNORE_LINE, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { renderCoordinatorText } from '../../src/upgrade/render.js';
@@ -24,6 +24,7 @@ import { guardStoreText } from '../helpers/guarded-node.js';
 import { runReboot, runRestart, runStart, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
+import { acceptFiles } from '../helpers/setup-acceptance.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 import { startsSessions, withProgram } from '../helpers/worker-program.js';
@@ -138,6 +139,40 @@ const seedNewerSafety = (deps: FakeDeps, config: FactoryConfig, edited: boolean)
 const fileSnapshot = (deps: FakeDeps) => [deps.files.get(layoutOf(HOME).claudeMd), deps.files.get(layoutOf(HOME).workerMd)];
 const paneStarts = (tmux: ReturnType<typeof tmuxHandler>['log']) =>
   tmux.calls.filter((call) => call.args[0] === 'new-session' || call.args[0] === 'split-window');
+
+describe('start without the merge ignore rule', () => {
+  const layout = layoutOf(HOME);
+  const oldIgnore = STATE_GITIGNORE.replace(`${MERGE_GITIGNORE_LINE}\n`, '');
+
+  it('renders the intact safety block', async () => {
+    const { deps, config } = await make('own', sampleConfig(), false);
+    const safety = templates(config).find(({ name }) => name === blockNames.safety);
+    if (safety === undefined) throw new Error('safety block is absent');
+    const current = must(renderBlock(safety));
+    const old = must(renderBlock({ ...safety, body: 'Old safety text.' }));
+    deps.seed(layout.claudeMd, (deps.files.get(layout.claudeMd) ?? '').replace(current, old));
+    deps.seed(layout.stateGitignoreFile, oldIgnore);
+
+    expect(must(await launch(deps, 'start')).json).toMatchObject({ started: true });
+    expect(deps.files.get(layout.claudeMd)).toContain(current);
+    expect(deps.files.get(layout.claudeMd)).not.toContain(old);
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(oldIgnore);
+    expect(deps.dirs.has(layout.mergeDir)).toBe(false);
+  });
+
+  it('renders the accepted setup text', async () => {
+    const { deps } = await make('own', sampleConfig(), false);
+    deps.seed(layout.setupCoordinatorFile, 'First rules.\n');
+    await acceptFiles(deps, HOME, 'demo', [setupFileOf(blockNames.setup)]);
+    deps.seed(layout.setupCoordinatorFile, 'Second rules.\n');
+    deps.seed(layout.stateGitignoreFile, oldIgnore);
+
+    expect(must(await launch({ ...deps, prompt: async () => ok('y') }, 'start')).json).toMatchObject({ started: true });
+    expect(deps.files.get(layout.claudeMd)).toContain('Second rules.');
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(oldIgnore);
+    expect(deps.dirs.has(layout.mergeDir)).toBe(false);
+  });
+});
 
 for (const origin of origins) {
   describe(`guard launch in the ${origin} folder`, () => {

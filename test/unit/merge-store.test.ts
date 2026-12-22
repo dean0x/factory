@@ -2,11 +2,11 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
-import { blockNames, commands, maxFileBytes, stateLock } from '../../src/names.js';
+import { blockNames, commands, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
-import { readBase } from '../../src/upgrade/merge-store.js';
+import { baseFilesFor, readBase } from '../../src/upgrade/merge-store.js';
 import { planBlock } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
@@ -40,6 +40,14 @@ describe('the private merge store', () => {
     expect(deps.files.get(layout.nodeJson)).toBe('{}');
   });
 
+  it('prepares bases only for coordinator, manager, work-rules and context', async () => {
+    const { deps } = await make();
+    const templates = Object.values(blockNames).map((name) => ({ ...entry, name, body: name }));
+    const bases = await baseFilesFor(deps, layout, templates, commands.start);
+    expect(bases.ok && bases.value.map(({ text }) => text).sort())
+      .toEqual(['context', 'coordinator', 'manager', 'work-rules']);
+  });
+
   it('uses only readable bases whose text matches the marker hash', async () => {
     const { deps } = await make();
     const hash = sha256Hex(entry.body);
@@ -49,6 +57,26 @@ describe('the private merge store', () => {
     deps.seed(basePath, entry.body);
     expect(await readBase(deps, layout, hash)).toBe(entry.body);
     deps.invalidUtf8.add(basePath);
+    expect(await readBase(deps, layout, hash)).toBeNull();
+  });
+
+  it('does not use a base file that belongs to another user', async () => {
+    const { deps } = await make();
+    const hash = sha256Hex(entry.body);
+    deps.seed(basePath, entry.body);
+    expect(await readBase(deps, layout, hash)).toBe(entry.body);
+    deps.owners.set(basePath, (deps.uid ?? 0) + 1);
+    expect(await readBase(deps, layout, hash)).toBeNull();
+  });
+
+  it('does not use a base file over the byte limit even if its hash matches', async () => {
+    const { deps } = await make();
+    const body = 'x'.repeat(mergeLimits.maxBytes);
+    const large = `${body}x`;
+    const hash = sha256Hex(large);
+    deps.seed(join(layout.mergeBasesDir, sha256Hex(body)), body);
+    deps.seed(join(layout.mergeBasesDir, hash), large);
+    expect(await readBase(deps, layout, sha256Hex(body))).toBe(body);
     expect(await readBase(deps, layout, hash)).toBeNull();
   });
 
@@ -85,6 +113,25 @@ describe('the private merge store', () => {
     const result = await startWrites(wrapped, changes);
     expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('factory start') } });
     expect(deps.files.get(layout.claudeMd)).toBe(owner);
+    expect(deps.files.has(basePath)).toBe(false);
+  });
+
+  it('stops a planned add if the block is present when it takes the state lock', async () => {
+    const { deps } = await make();
+    deps.seed(layout.claudeMd, 'Owner text.\n');
+    const changes = (await inspectBlocks(deps, HOME, [entry])).map((status) => planBlock(status, true));
+    const rendered = renderBlock({ ...entry, body: 'Late block text.' });
+    if (!rendered.ok) throw new Error(rendered.error.message);
+    const late = `Owner text.\n${rendered.value}\n`;
+    const wrapped = { ...deps, fs: { ...deps.fs, writeTextExclusive: async (path: string, text: string, mode: number) => {
+      if (path === lockPath) deps.seed(layout.claudeMd, late);
+      return deps.fs.writeTextExclusive(path, text, mode);
+    } } };
+    expect(changes.map(({ action }) => action)).toEqual(['add']);
+    expect(await startWrites(wrapped, changes)).toMatchObject({ ok: false, error: {
+      message: expect.stringContaining('changed during the run. Run "factory start" again'),
+    } });
+    expect(deps.files.get(layout.claudeMd)).toBe(late);
     expect(deps.files.has(basePath)).toBe(false);
   });
 
