@@ -304,14 +304,6 @@ const stateGit = (deps: Deps, dir: string, { indexFile, mode, timeoutMs = GIT_TI
 const stateStep = (deps: Deps, dir: string, args: readonly string[], what: string): Promise<CliResult<void>> =>
   gitStepWith(stateGit(deps, dir), args, what);
 
-const COMMIT_STATE = 'commit the state files';
-
-/** Stage everything and commit, for a new repo. The caller checks the identity first. */
-export const commitAll = async (deps: Deps, dir: string, message: string): Promise<CliResult<void>> => {
-  const staged = await stateStep(deps, dir, ['add', '-A'], 'stage the state files');
-  return staged.ok ? stateStep(deps, dir, [...NO_SIGNING, ...commitWords(message)], COMMIT_STATE) : staged;
-};
-
 export interface RootRepoInput {
   /** The paths, relative to the root, that the first commit holds. No other path is staged. */
   readonly paths: readonly string[];
@@ -346,57 +338,6 @@ export const initRootRepo = async (deps: Deps, root: string, input: RootRepoInpu
   );
   return committed.ok ? ok({ committed: true }) : committed;
 };
-
-/** Paths in a repo, relative to its top folder. */
-export interface RepoPaths {
-  /** Paths that exist: the files that changed, and the target of each move. */
-  readonly present: readonly string[];
-  /** Paths that a move left. The commit records their removal. */
-  readonly gone: readonly string[];
-}
-
-/**
- * Stage `paths` and commit them, with the hooks off. Nothing else of the working tree is staged.
- * The caller checks the identity first, and that the index holds no other staged change. A list with no path is a failure
- * that runs no git command: `git add -A` with no path would stage the whole work tree. A list with only removals stages no
- * present path.
- */
-export const commitPaths = async (
-  deps: Deps,
-  dir: string,
-  paths: RepoPaths,
-  message: string,
-): Promise<CliResult<void>> => {
-  if (paths.present.length === 0 && paths.gone.length === 0) return failure(`cannot ${COMMIT_STATE}: no path was named`);
-  if (paths.gone.length > 0) {
-    // `--ignore-unmatch`: a path that git never tracked has no removal to record.
-    const removed = await stateStep(
-      deps,
-      dir,
-      ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...paths.gone],
-      'stage the state files',
-    );
-    if (!removed.ok) return removed;
-  }
-  const added =
-    paths.present.length === 0 ? ok(undefined) : await stateStep(deps, dir, ['add', '-A', '--', ...paths.present], 'stage the state files');
-  return added.ok ? stateStep(deps, dir, [...NO_SIGNING, ...commitWords(message)], COMMIT_STATE) : added;
-};
-
-/** Give Git an index entry for a new file before a path-only commit. */
-export const markStatePathForCommit = (deps: Deps, dir: string, path: string): Promise<CliResult<void>> =>
-  stateStep(deps, dir, ['add', '--intent-to-add', '--force', '--', path], 'mark the new state file for commit');
-
-/** Commit one state file without taking other paths from the index, even if they appear after the ready check. */
-export const commitOnlyStatePath = async (deps: Deps, dir: string, path: string, message: string): Promise<CliResult<void>> => {
-  const result = await stateGit(deps, dir)([...NO_SIGNING, ...commitWords(message), '--only', '--', path]);
-  if (!result.ok) return result;
-  return result.value.exitCode === 0 ? ok(undefined) : exitFailure(COMMIT_STATE, result.value.exitCode, result.value.stderr);
-};
-
-/** Remove the staged changes of `paths` from the index. The files keep their text, and other staged changes stay. */
-export const unstagePaths = (deps: Deps, dir: string, paths: RepoPaths): Promise<CliResult<void>> =>
-  stateStep(deps, dir, ['reset', '-q', '--', ...paths.present, ...paths.gone], 'clear the staged files');
 
 /** The paths that a repo tracks, in the order of git, and whether git named more paths than the list can hold. */
 export interface TrackedList {

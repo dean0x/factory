@@ -96,6 +96,18 @@ it.each(['lock', 'HEAD'] as const)('keeps the new parent after a failed move los
   expect(await git('show', 'HEAD:note')).toBe('old\n');
 });
 
+it('makes no commit and preserves a staged file when no path is named', async () => {
+  await init();
+  await writeFile(join(stateDir, 'note'), 'owner\n');
+  await git('add', 'note');
+  const head = await git('rev-parse', 'HEAD');
+  const checked = get(await ready([], noGuards()));
+  expect(await saveState(deps, { stateDir, ready: checked, files: [], message: 'save notes', command: commands.upgrade }))
+    .toMatchObject({ kind: 'saved', committed: false });
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  expect(await git('show', ':note')).toBe('owner\n');
+});
+
 it('builds a commit from the requested text without changing HEAD, files or the real index', async () => {
   const name = 'note\nupdate-ref';
   await init([file(name), file('keep')]);

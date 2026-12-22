@@ -902,8 +902,8 @@ const gitSafetyRows: readonly GuardRow[] = [
     applies: 'Every commit of the program',
     harm: true,
     sites: [
-      ...at('src/core/git.ts', 'commitPaths', 'commitOnlyStatePath', 'requireCleanStatePath'),
-      ...at('src/upgrade/render.ts', 'writeMergeIgnore'),
+      ...at('src/core/git.ts', 'initRootRepo'),
+      ...at('src/state/save.ts', 'prepareSave', 'landSave'),
     ],
   }),
   alwaysOnRow({

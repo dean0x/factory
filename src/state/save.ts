@@ -12,7 +12,7 @@ import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
 import { commandText, commands, dirs, files, guardIds, maxFileBytes, type CommandText } from '../names.js';
 import { applyMoves, readSaveText, removeComparedFile, restoreWithOutcome, writeAll, type Moved, type Written } from '../upgrade/apply.js';
-import { BOARD_RESTORE_COMMAND, boardAtHead, boardOfEntry } from './head-board.js';
+import { BOARD_RESTORE_COMMAND, boardOfEntry } from './head-board.js';
 import { lostItemIds } from './item-ids.js';
 
 const BOARD = files.board;
@@ -50,16 +50,15 @@ export const requireWithinCap = (updates: ReadonlyMap<string, string | null>): C
  * No item id of the board at the last commit may be missing from the new board text. A closed item keeps its id. A board that can
  * not be read, on either side, stops the change: the check fails closed. The remedy for a board at the last commit that can not be
  * read is a normal commit of a repair: the delete guard accepts a repair that keeps every item id of the last board that it can read.
- * `upgrade` calls this check itself, because it holds the state lock already and so can not call `commitBoardChange`.
  */
 const lostIdsCheck = async (
   deps: Deps,
   stateDir: string,
-  oldBoard: TreeEntry | null | boolean,
+  oldBoard: TreeEntry | null,
   newBoard: string | null,
   command: CommandText,
 ): Promise<CliResult<void>> => {
-  const head = await (typeof oldBoard === 'boolean' ? boardAtHead(deps, stateDir, oldBoard) : boardOfEntry(deps, stateDir, oldBoard));
+  const head = await boardOfEntry(deps, stateDir, oldBoard);
   if (!head.ok) return head;
   const again = `then run "${commandText(command)}" again.`;
   const repair = `Repair ${BOARD}, or restore it from an older commit with "${BOARD_RESTORE_COMMAND}", commit it, ${again}`;
@@ -81,10 +80,10 @@ const lostIdsCheck = async (
 };
 
 /** `lostIdsCheck`, whose stop counts only while the delete guard of the node is on. A change that the check passes reads no guard value. */
-export const requireNoLostIds = async (
+const requireNoLostIds = async (
   deps: Deps,
   stateDir: string,
-  oldBoard: TreeEntry | null | boolean,
+  oldBoard: TreeEntry | null,
   newBoard: string | null,
   command: CommandText,
 ): Promise<CliResult<void>> => {

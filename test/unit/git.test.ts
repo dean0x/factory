@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { failure, gitConfigUnreadable } from '../../src/cli/errors.js';
 import {
@@ -5,8 +7,6 @@ import {
   addWorkTree,
   blobTextOf,
   branchExists,
-  commitAll,
-  commitPaths,
   defaultBranchOf,
   fetchBranches,
   gitClone,
@@ -42,7 +42,6 @@ import {
   stateStatusOf,
   statusOf,
   trackedFilesOf,
-  unstagePaths,
   withoutUserinfo,
   workTreeRootOf,
 } from '../../src/core/git.js';
@@ -59,6 +58,7 @@ import {
   type FakeRepo,
   type GitFixture,
 } from '../helpers/git-fake.js';
+import { allSourceFiles, callsOf, literalsOf } from '../helpers/source-scan.js';
 
 const WS = '/ws';
 
@@ -384,18 +384,6 @@ describe('git: the default branch of a clone', () => {
   });
 });
 
-describe('git: the commit of a new state repo', () => {
-  it('stages everything and commits with the hooks of the repo off', async () => {
-    const { handler, log } = gitHandler();
-    const result = await commitAll(createFakeDeps({ cwd: WS, run: handler }), '/w/node/.factory', 'chore: first');
-    expect(result.ok).toBe(true);
-    expect(log.rawCommands()).toEqual([
-      `${STATE_GIT} add -A`,
-      `${STATE_GIT} -c commit.gpgsign=false commit -q -m chore: first`,
-    ]);
-  });
-});
-
 describe('git: the repo of the root', () => {
   const ROOT = '/w/node';
   const input = { paths: ['.gitignore', 'factory.yaml', 'setup'], message: 'chore: first', branch: 'main' };
@@ -458,58 +446,12 @@ describe('git: the repo of the root', () => {
   });
 });
 
-describe('git: the commit of chosen paths', () => {
-  const DIR = '/w/node/.factory';
-  const paths = { present: ['node.json', 'roles/worker.md'], gone: ['protocol.md'] };
-
-  it('stages the removal of the moved paths and the named paths only, then commits with the hooks off', async () => {
-    const { handler, log } = gitHandler();
-    const result = await commitPaths(createFakeDeps({ cwd: WS, run: handler }), DIR, paths, 'chore: upgrade the state');
-    expect(result.ok).toBe(true);
-    expect(log.rawCommands()).toEqual([
-      `${STATE_GIT} rm -r -q --cached --ignore-unmatch -- protocol.md`,
-      `${STATE_GIT} add -A -- node.json roles/worker.md`,
-      `${STATE_GIT} -c commit.gpgsign=false commit -q -m chore: upgrade the state`,
-    ]);
-  });
-
-  it('runs no removal when no path moved', async () => {
-    const { handler, log } = gitHandler();
-    await commitPaths(createFakeDeps({ cwd: WS, run: handler }), DIR, { present: ['node.json'], gone: [] }, 'm');
-    expect(log.commands().map((command) => command.split(' ')[0])).toEqual(['add', '-c']);
-  });
-
-  it('refuses an empty path list, stages nothing and commits nothing: git add with no path would stage the whole tree', async () => {
-    const { handler, log } = gitHandler();
-    const result = await commitPaths(createFakeDeps({ cwd: WS, run: handler }), DIR, { present: [], gone: [] }, 'm');
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: 'cannot commit the state files: no path was named' } });
-    expect(log.commands()).toEqual([]);
-  });
-
-  it('records only the removal when the list names no present path, and never runs git add with no path', async () => {
-    const { handler, log } = gitHandler();
-    const result = await commitPaths(createFakeDeps({ cwd: WS, run: handler }), DIR, { present: [], gone: ['protocol.md'] }, 'm');
-    expect(result.ok).toBe(true);
-    expect(log.rawCommands()).toEqual([
-      `${STATE_GIT} rm -r -q --cached --ignore-unmatch -- protocol.md`,
-      `${STATE_GIT} -c commit.gpgsign=false commit -q -m m`,
-    ]);
-  });
-
-  it('does not commit when the staging fails', async () => {
-    const { handler, log } = gitHandler();
-    const deps = createFakeDeps({ cwd: WS, run: (call) => (call.args.includes('add') ? exited(128) : handler(call)) });
-    const result = await commitPaths(deps, DIR, paths, 'm');
-    expect(result).toMatchObject({ ok: false, error: { message: 'cannot stage the state files: git exited with 128' } });
-    expect(log.commands().some((command) => command.includes('commit'))).toBe(false);
-  });
-
-  it('clears only the named paths from the index', async () => {
-    const { handler, log } = gitHandler();
-    const result = await unstagePaths(createFakeDeps({ cwd: WS, run: handler }), DIR, paths);
-    expect(result.ok).toBe(true);
-    expect(log.rawCommands()).toEqual([`${STATE_GIT} reset -q -- node.json roles/worker.md protocol.md`]);
-  });
+it('allows only the shared save to advance the state commit', () => {
+  const source = new URL('../../src/', import.meta.url);
+  const entry = (path: string) => fileURLToPath(new URL(path, source));
+  const files = allSourceFiles(fileURLToPath(source)).map((path) => ({ path, text: readFileSync(path, 'utf8') }));
+  expect(files.filter(({ text }) => callsOf(text, 'advanceStateHead').length > 0).map(({ path }) => path)).toEqual([entry('state/save.ts')]);
+  expect(files.filter(({ text }) => literalsOf(text).includes('update-ref')).map(({ path }) => path)).toEqual([entry('core/git.ts')]);
 });
 
 describe('git: the commit that HEAD names', () => {
@@ -610,11 +552,7 @@ describe('git: the status of a state repo', () => {
 
 describe('git: every git step in a state folder runs with hooks off', () => {
   const STATE_DIR = '/w/node/.factory';
-  const PATHS = { present: ['node.json'], gone: ['protocol.md'] };
   const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<unknown>])[] = [
-    ['commitAll', (deps) => commitAll(deps, STATE_DIR, 'm')],
-    ['commitPaths', (deps) => commitPaths(deps, STATE_DIR, PATHS, 'm')],
-    ['unstagePaths', (deps) => unstagePaths(deps, STATE_DIR, PATHS)],
     ['stateStatusOf', (deps) => stateStatusOf(deps, STATE_DIR)],
     ['setStateConfig', (deps) => setStateConfig(deps, STATE_DIR, 'core.hooksPath', '/g/factory-guard')],
     ['unsetStateConfig', (deps) => unsetStateConfig(deps, STATE_DIR, 'core.hooksPath')],
@@ -632,12 +570,6 @@ describe('git: every git step in a state folder runs with hooks off', () => {
       expect(call.args.slice(0, 2 + STATE_GIT_WORDS.length)).toEqual(['-C', STATE_DIR, ...STATE_GIT_WORDS]);
       expect(call.stateRepo).toEqual({});
     }
-  });
-
-  it('keeps the signing of a commit off', async () => {
-    const { handler, log } = gitHandler();
-    await commitAll(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, 'm');
-    expect(log.calls.at(-1)?.args).toEqual(['-C', STATE_DIR, ...STATE_GIT_WORDS, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'm']);
   });
 
   it('does not put the file monitor words on the calls that make the root repo, as they were', async () => {

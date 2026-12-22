@@ -3,7 +3,7 @@ import { fileOfTarget, inspectBlocks, renamedFromOf } from '../blocks/status.js'
 import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { GIT_ENTRY, initRootRepo, stateHeadOf, type RepoPaths } from '../core/git.js';
+import { GIT_ENTRY, initRootRepo } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
@@ -55,18 +55,6 @@ export const blockVersionMismatches = async (
     }
   }
   return notes;
-};
-
-export interface CommitAttempt {
-  readonly head: string | null;
-  readonly paths: RepoPaths;
-}
-
-export const commitOutcomeOf = async (deps: Deps, dir: string, attempt: CommitAttempt | null) => {
-  if (attempt === null) return { kind: 'none' } as const;
-  const after = await stateHeadOf(deps, dir);
-  if (!after.ok) return { kind: 'unknown', reason: after.error.message } as const;
-  return { kind: after.value === attempt.head ? 'none' : 'made' } as const;
 };
 
 export interface Written {

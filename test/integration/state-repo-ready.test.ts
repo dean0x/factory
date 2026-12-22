@@ -4,10 +4,11 @@ import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import {
-  commitAll, gitInit, requireCleanStatePath, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop, stateStatusOf,
+  gitInit, requireCleanStatePath, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop, stateStatusOf,
 } from '../../src/core/git.js';
 import { guardSourceOf } from '../../src/guards/effective.js';
 import { guardStateOf, installGuard } from '../../src/state/guard.js';
+import { saveState } from '../../src/state/save.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { commands } from '../../src/names.js';
 import { makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
@@ -113,8 +114,7 @@ describe('the state repo of a Git child', () => {
     const other = join(stateDir, '.git');
     const oldHead = (await mustGit(['rev-parse', 'HEAD'])).stdout;
     const fresh = join(box.root, 'fresh-state');
-    await mkdir(fresh);
-    await writeFile(join(fresh, BOARD), 'new state\n');
+    await mkdir(join(fresh, 'locks'), { recursive: true });
     vi.stubEnv('GIT_DIR', other);
     vi.stubEnv('GIT_WORK_TREE', stateDir);
     vi.stubEnv('GIT_INDEX_FILE', join(other, 'index'));
@@ -123,8 +123,12 @@ describe('the state repo of a Git child', () => {
 
     expect(await gitInit(deps, fresh)).toMatchObject({ ok: true });
     expect(await requireWorkTreeTop(deps, fresh, '.factory')).toMatchObject({ ok: true });
-    expect(await commitAll(deps, fresh, 'first state')).toMatchObject({ ok: true });
-    expect(await box.git(fresh, ['show', `HEAD:${BOARD}`])).toMatchObject({ code: 0, stdout: 'new state\n' });
+    const ready = await requireStateRepoReady(deps, fresh, ['note'], 'the save', commands.init);
+    if (!ready.ok) throw new Error(ready.error.message);
+    expect(await saveState(deps, { stateDir: fresh, ready: ready.value, message: 'first state', command: commands.init,
+      files: [{ path: 'note', expected: null, text: 'new state\n' }],
+    })).toMatchObject({ kind: 'saved', committed: true });
+    expect(await box.git(fresh, ['show', 'HEAD:note'])).toMatchObject({ code: 0, stdout: 'new state\n' });
     expect((await mustGit(['rev-parse', 'HEAD'])).stdout).toBe(oldHead);
     expect((await mustGit(['status', '--porcelain'])).stdout).toBe('');
   });
