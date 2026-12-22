@@ -8,7 +8,7 @@ You can now change the text that factory puts into `coordinator/CLAUDE.md`, and 
 
 How to use it
 
-1. Edit the text of a factory block in `coordinator/CLAUDE.md`. Do not change the two marker lines, and do not edit the `safety` block.
+1. Edit the text of the `coordinator`, `manager`, `work-rules` or `context` block in `coordinator/CLAUDE.md`. Do not change the two marker lines. Do not edit the `safety` block. Write your setup text in `setup/coordinator.md`, because `upgrade` renders the `setup` block from that file.
 2. After a package update, run `factory upgrade --dry-run` to see the result, then run `factory upgrade`.
 3. If `upgrade` names a merge packet, write the new block text in the draft file that the packet names. A session can write the draft for you.
 4. Run `factory packet apply <block>` in a terminal window outside a factory session. Read the changes, then answer yes or no.
@@ -27,15 +27,15 @@ If something stops halfway
 - If `upgrade` cannot merge an edited block, it keeps your text and writes a merge packet in `.factory/merge/packets/`. The packet holds your text, the new text and the diff. Git ignores this folder. (#127)
 - Add `factory packet apply <block>`. It shows the full change, marks each line that is in neither text, and writes the draft only after a yes. `--dry-run` writes nothing. (#127)
 - `factory doctor` has the new check `packets`. (#127)
-- `init` and `upgrade` name the lines that they drop from the share list in the root `.gitignore`, and the hook files that the delete guard replaces. `upgrade` also says when a config file loses its comments and key order. (#126)
+- `init` and `upgrade` name the lines that they drop from the share list in the root `.gitignore`. They also name the hook files that the delete guard replaces. `upgrade` also says when a config file loses its comments and key order. (#126)
 
 ### Changed
 
 - An edited coordinator block with no new package text gives no warning in `upgrade`, `start` and `doctor`. (#126)
-- `upgrade` asks for consent to one more edit rule in the session settings, for `apply-records.json`. `doctor` gives a warning until the rule is there. (#127)
+- `upgrade` asks for consent to one more edit rule in the session settings, for `apply-records.json`. Run `factory upgrade` in a terminal window after the package update, and answer yes. Until then, `doctor` gives two warnings, and one of them says to remove `coordinator/.claude/settings.local.json`. Keep this file: factory needs it, and `upgrade` corrects both warnings. (#127)
 - `start` adds the missing `merge/` rule to `.factory/.gitignore` before it writes a coordinator block, and commits only that file. (#126)
 - `init`, `start` and `upgrade` stop when a coordinator file or a config file is not valid UTF-8 or is too large. The message names the file. (#126)
-- `upgrade` stops when a line in `.factory/.gitignore` includes the `merge` folder by name, or when a folder in `.factory/merge/` is a link or other users can write to it. The message tells you what to correct. (#126, #127)
+- `upgrade` stops when a line in `.factory/.gitignore` includes the `merge` folder by name. It also stops when a merge folder is a link or when other users can write to it. The message tells you what to correct. (#126, #127)
 - `upgrade --json` keeps `factory.upgrade/v1`. `blocks[].action` has the new values `owner-text`, `merge`, `skip-merge` and `conflict`. The new keys are `packets`, `droppedShareLines` and `stateGuardAffectedPaths`. A tool with a fixed list of actions must accept the new values. (#126, #127)
 - `doctor --json` has one more check, `packets`. Some message texts of `init`, `upgrade` and `doctor` changed. (#126, #127)
 
