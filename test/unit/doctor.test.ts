@@ -3638,6 +3638,25 @@ describe('doctor: the packets of kept edits', () => {
       expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
     });
 
+    it('names the folder for closed packets when it fails its check, with a packet and with none, because upgrade stops there', async () => {
+      const fault = `cannot use ${layout.mergeClosingDir}: it belongs to another user or other users can write it. ` +
+        'Use a folder that you own and that only you can write, then run "factory upgrade" again.';
+      const { deps, id } = await packetNode();
+      deps.dirs.add(layout.mergeClosingDir);
+      deps.modes.set(layout.mergeClosingDir, 0o702);
+      const finding = await findingOf(deps, checkIds.packets);
+      expect(finding).toMatchObject({ level: 'warn', packets: [{ block: NAME, id, state: 'unknown' }] });
+      expect(finding.text).toContain(fault);
+      expect((await findingOf(deps, checkIds.blocks)).text).not.toContain('packet apply');
+
+      deps.files.delete(PACKET);
+      expect(await findingOf(deps, checkIds.packets)).toEqual({ id: 'packets', level: 'warn', text: fault });
+      const before = textOf(deps);
+      await expect(upgradePackets(deps, false)).rejects.toThrow(`cannot use ${layout.mergeClosingDir}`);
+      expect(textOf(deps)).toBe(before);
+      expect(deps.files.has(PACKET)).toBe(false);
+    });
+
     it('calls the packet stale only after the owner confirms a changed prefix, as upgrade does', async () => {
       const { deps: node } = await packetNode(true);
       recordPrefix(node, (await configOf(node)).core.owner.prefix);

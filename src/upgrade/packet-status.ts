@@ -4,7 +4,7 @@ import type { Deps } from '../core/deps.js';
 import { commands, commandText, mergeBlockNames, overwriteCommand, packetApplyOf, places } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import { closesPacket } from './merge-plan.js';
-import { checkBaseFolders, packetBindingOf, packetStateOf, readBase, readPacket, type PacketState, type StoredPacket } from './merge-store.js';
+import { checkBaseFolders, checkPacketFolders, packetBindingOf, packetStateOf, readBase, readPacket, type PacketState, type StoredPacket } from './merge-store.js';
 import type { BlockPlan } from './plan.js';
 
 /** The blocks on disk, planned as `upgrade` plans them, and the hash of the current inputs. */
@@ -68,19 +68,21 @@ const packetLine = (block: string, file: string, state: PacketState, plan: Block
 
 /**
  * Read the stored packets and judge each one, with no write. Only the blocks that can have a packet count, so the reads have a
- * bound. `inputsOf` runs only when there is a packet. Null inputs, or a store folder that fails its check, give `unknown`.
+ * bound. `inputsOf` runs only when there is a packet. Null inputs give `unknown`. So does a store folder that fails a check of
+ * `upgrade`, and its fault shows with no packet too, because `upgrade` stops there before it writes.
  */
 export const readPacketStatus = async (
   deps: Deps, layout: Layout, inputsOf: () => Promise<CurrentInputs | null>,
 ): Promise<PacketStatus> => {
-  const folders = await checkBaseFolders(deps, layout);
+  const folders = [await checkBaseFolders(deps, layout), await checkPacketFolders(deps, layout)];
+  const faults = folders.flatMap((folder) => folder.ok ? [] : [faultLine(folder.error)]);
   const reads = [];
   for (const block of mergeBlockNames) reads.push({ block, read: await readPacket(deps, layout, block) });
   const found = reads.some(({ read }) => read.ok && read.value !== null);
-  const inputs = folders.ok && found ? await inputsOf() : null;
+  const inputs = faults.length === 0 && found ? await inputsOf() : null;
 
   const packets: PacketReport[] = [];
-  const lines: string[] = folders.ok ? [] : [faultLine(folders.error)];
+  const lines: string[] = [...faults];
   for (const { block, read } of reads) {
     if (!read.ok) {
       packets.push({ block, id: null, state: 'unknown' });
