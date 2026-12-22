@@ -323,7 +323,10 @@ export const planStateGitignore = async (deps: Deps, layout: Layout): Promise<Cl
   const negation = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
   if (negation !== undefined) {
     const file = join(dirs.state, files.gitignore);
-    return safetyRefusal(`${file} has the merge folder negation ${JSON.stringify(negation)}`, `Remove that line, then run "${commandText(commands.upgrade)}" again.`);
+    return safetyRefusal(
+      `${file} has a rule that includes the merge folder, such as !${MERGE_GITIGNORE_LINE} or !/${MERGE_GITIGNORE_LINE}`,
+      `Remove that line, then run "${commandText(commands.upgrade)}" again.`,
+    );
   }
   const action = stateGitignoreActionOf(original, text);
   return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added, original });

@@ -335,6 +335,18 @@ describe('the .gitignore of the state repo: the merge folder', () => {
     expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
   });
 
+  it('names the folder but omits the owner rule from the refusal', async () => {
+    const layout = layoutOf('/node');
+    const deps = createFakeDeps();
+    const rule = '!/merge/private-rule';
+    deps.seed(layout.stateGitignoreFile, `${STATE_GITIGNORE}${rule}\n`);
+    const result = await planStateGitignore(deps, layout);
+    expect(result).toMatchObject({ ok: false, error: {
+      kind: 'safety', message: expect.stringContaining('merge folder'), hint: expect.stringContaining('factory upgrade'),
+    } });
+    expect(JSON.stringify(result)).not.toContain('private-rule');
+  });
+
   it.each(['!merge', '!/merge/', '!**/merge/**', '!/MERGE/', '!/m\\erge/'])('finds %s even before the ignore line', (line) => {
     expect(negatedLineByName(`${BEFORE_MERGE}${line} \r\nmerge/\n`, 'merge/')).toBe(line);
   });
