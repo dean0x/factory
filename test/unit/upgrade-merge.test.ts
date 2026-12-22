@@ -208,6 +208,26 @@ describe('upgrade merge', () => {
     expect(deps.files).toEqual(before);
   });
 
+  it('keeps an edit that adds the text of an off guard on a node with no guard record', async () => {
+    const deps = await makeNode();
+    const config = valueOf(await loadConfig(deps, HOME));
+    expect(deps.files.has(GUARD_STORE)).toBe(false);
+    const render = (off: boolean) => blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval,
+      off ? { [guardIds.deleteGuard]: 'off' } : {})).find(({ name }) => name === target)?.body ?? '';
+    const body = render(false);
+    const onLines = new Set(body.split('\n'));
+    const offLine = render(true).split('\n').find((line) => line.trim() !== '' && !onLines.has(line));
+    expect(offLine).toBeDefined();
+    deps.seed(basePath(body), body);
+    seedBlock(deps, layout.claudeMd, target, body, `${offLine}\n\n${body}`);
+    const before = read(deps, layout.claudeMd);
+    const next = `${body}\n\nNew package line.`;
+    const output = valueOf(await upgrade(deps, specWith(next)));
+    expect(output.warnings).toContainEqual(expect.stringContaining(`The merge conflicts with the text of the on guard ${guardIds.deleteGuard}.`));
+    expect(read(deps, layout.claudeMd)).toBe(before);
+    expect(deps.files.has(basePath(next))).toBe(false);
+  });
+
   it.each([true, false])('keeps an edit that lacks an on guard line (record: %s)', async (hasRecord) => {
     const deps = await makeNode();
     const config = hasRecord ? await configureGuards(deps, []) : valueOf(await loadConfig(deps, HOME));

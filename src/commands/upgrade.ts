@@ -441,7 +441,12 @@ const upgradeAt = async (
       allOnPackage = workerFileTemplatesFor(parsed, null, allOn);
       const guards = (await guardReadFor(parsed)).state;
       prefix.result = requireConfirmedPrefix(parsed, guards);
-      role.check = (name, body) => conflictingRoleGuard(parsed, role.modes ?? parsed.core.approval, guards, name, body, 'updated-text');
+      // A merge must pass the launch check, and it must keep the required guard text also when no guard record exists.
+      role.check = (name, body) => {
+        const modes = role.modes ?? parsed.core.approval;
+        return conflictingRoleGuard(parsed, modes, guards, name, body)
+          ?? conflictingRoleGuard(parsed, modes, { ...guards, record: true }, name, body);
+      };
       return guards.values;
     },
   );
