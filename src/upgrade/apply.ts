@@ -36,14 +36,25 @@ export interface Written {
 }
 
 /** A rollback must not replace an edit that came after our write, or remove a new file in its place. */
-export const restoreFile = async (deps: Deps, home: string, entry: Written): Promise<CliResult<void>> => {
+const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<CliResult<'restored' | 'changed'>> => {
   const { path, text, previous } = entry;
   const plain = await requireNoLinks(deps, home, [path]);
   if (!plain.ok) return plain;
   const current = await readIfFile(deps, path);
   if (!current.ok) return current;
-  if (current.value !== text) return failure(`${relative(home, path)} changed after the write. Check the file before you restore it`);
-  return previous === null ? deps.fs.removeFile(path) : deps.fs.writeTextAtomic(path, previous, home);
+  if (current.value !== text) return ok('changed');
+  const restored = await (previous === null ? deps.fs.removeFile(path) : deps.fs.writeTextAtomic(path, previous, home));
+  return restored.ok ? ok('restored') : restored;
+};
+
+const keptEdit = (home: string, path: string): string => `${relative(home, path)} changed after the write. Your edit stays`;
+
+export const restoreFile = async (deps: Deps, home: string, entry: Written): Promise<CliResult<void>> => {
+  const result = await restoreEntry(deps, home, entry);
+  if (!result.ok) return result;
+  return result.value === 'changed'
+    ? failure(`${relative(home, entry.path)} changed after the write. Check the file before you restore it`)
+    : ok(undefined);
 };
 
 /** The paths of `paths` that are in the state repo, relative to it, each one once. */
@@ -309,21 +320,29 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
 
 /**
  * Put the old state back, newest change first: the old texts, then the moves back, then the folders that a move made.
- * Every file is inside the node home `home`. Returns the messages of the failures.
+ * Every file is inside the node home `home`. Base writes precede the coordinator write in the journal.
  */
 export const restore = async (
   deps: Deps,
   home: string,
   written: readonly Written[],
   moved: readonly Moved[] = [],
-): Promise<readonly string[]> => {
+): Promise<{ readonly problems: readonly string[]; readonly editKept: boolean }> => {
+  const layout = layoutOf(home);
   const problems: string[] = [];
   const kept = new Set<string>();
+  let editKept = false;
   for (const entry of [...written].reverse()) {
-    const result = await restoreFile(deps, home, entry);
+    // The coordinator file that stays can name the new bases.
+    if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeDir, entry.path)) continue;
+    const result = await restoreEntry(deps, home, entry);
     if (!result.ok) {
       kept.add(entry.path);
       problems.push(result.error.message);
+    } else if (result.value === 'changed') {
+      kept.add(entry.path);
+      editKept = true;
+      problems.push(keptEdit(home, entry.path));
     }
   }
   for (const move of [...moved].reverse()) {
@@ -339,7 +358,7 @@ export const restore = async (
       if (!removed.ok) problems.push(removed.error.message);
     }
   }
-  return problems;
+  return { problems, editKept };
 };
 
 export interface NewFile {

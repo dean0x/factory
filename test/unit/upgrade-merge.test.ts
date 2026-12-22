@@ -456,6 +456,30 @@ describe('upgrade merge', () => {
     expect(deps.files.has(basePath(incoming))).toBe(false);
   });
 
+  it('keeps the next merge possible after a commit failure and a late owner edit', async () => {
+    const deps = await editedNode();
+    const saved = read(deps, layout.claudeMd);
+    const version = blockOf(saved).version + 1;
+    const later = merged.replace('Local note for this node.', 'Later owner note.');
+    const broken = { ...deps, run: (command: string, args: readonly string[], options: Parameters<Deps['run']>[2]) => {
+      if (!args.includes('commit')) return deps.run(command, args, options);
+      expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
+      seedBlock(deps, layout.claudeMd, target, incoming, later, version);
+      return Promise.resolve(exited(1, '', 'commit refused'));
+    } };
+    const error = errorOf(await upgrade(broken, specWith(incoming, layout, target, version)));
+    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(later);
+    expect(deps.files.get(basePath(incoming))).toBe(incoming);
+    expect(error.message).toContain('. Compare the kept file with .factory/backups/2030-01-02T03-04-05-678Z.');
+    expect(error.message).not.toContain('Restore it from');
+
+    const next = incoming.replace('after update', 'after the next update');
+    const retry = { ...deps, now: () => new Date(deps.now().getTime() + 1_000) };
+    const output = valueOf(await upgrade(retry, specWith(next, layout, target, version)));
+    expect(output.json?.['blocks']).toContainEqual({ name: target, action: 'merge', from: version, to: version, renamedFrom: null });
+    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(later.replace('after update', 'after the next update'));
+  });
+
   it('keeps later edits to a merged block and a new base if a state write fails', async () => {
     const deps = await editedNode();
     const saved = read(deps, layout.claudeMd);
@@ -470,9 +494,8 @@ describe('upgrade merge', () => {
       return true;
     });
     const error = errorOf(await upgrade(failing, spec));
-    expect(error.message).toContain('2 files could not be restored');
-    expect(error.message).toContain('CLAUDE.md changed after the write');
-    expect(error.message).toContain('Check the file');
+    expect(error.message).toContain('1 file could not be restored: coordinator/CLAUDE.md changed after the write. Your edit stays.');
+    expect(error.message).toContain('Compare the kept file with .factory/backups/2030-01-02T03-04-05-678Z.');
     expect(error.message).not.toContain(later);
     expect(read(deps, layout.claudeMd)).toBe(later);
     expect(read(deps, basePath(incoming))).toBe(later);

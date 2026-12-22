@@ -724,7 +724,7 @@ const upgradeAt = async (
         }
       }
       const repoGone = rootMade === null ? ok(undefined) : await deps.fs.remove(join(home, GIT_ENTRY));
-      const problems = await restore(deps, home, written, moved);
+      const { problems, editKept } = await restore(deps, home, written, moved);
       const unstaged = attempt === null ? ok(undefined) : await unstagePaths(deps, layout.stateDir, attempt.paths);
       const notes: string[] = [];
       if (!repoGone.ok) {
@@ -732,10 +732,10 @@ const upgradeAt = async (
       }
       if (problems.length > 0) {
         const many = problems.length > 1;
-        notes.push(
-          `${problems.length} ${many ? 'files' : 'file'} could not be restored: ${problems.join('; ')}. ` +
-            `Restore ${many ? 'them' : 'it'} from ${backupPath}.`,
-        );
+        const remedy = editKept
+          ? `Compare ${many ? 'each kept file' : 'the kept file'} with ${backupPath}.`
+          : `Restore ${many ? 'them' : 'it'} from ${backupPath}.`;
+        notes.push(`${problems.length} ${many ? 'files' : 'file'} could not be restored: ${problems.join('; ')}. ${remedy}`);
       }
       if (!unstaged.ok) {
         notes.push(`${unstaged.error.message}. Run "git reset" in ${dirs.state} to clear the staged files.`);
