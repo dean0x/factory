@@ -1523,7 +1523,7 @@ describe('init: the state repository', () => {
     const git = log.calls.filter((call) => call.command === 'git' && call.args[1] === staging);
     expect(git.map((call) => call.args.slice(2).join(' '))).toEqual([
       'init -q',
-      'rev-parse --is-inside-work-tree --show-prefix',
+      `${STATE_GIT} rev-parse --is-inside-work-tree --show-prefix`,
       // A git template can copy a key that names a program into the config of the new repository: the check comes before any step that stages.
       `${STATE_GIT} config --list --show-scope --includes -z`,
       // The plan of the guard reads the git folder and the setting, and again for the hooks that stop. The install reads the git folder
@@ -1534,8 +1534,8 @@ describe('init: the state repository', () => {
       `${STATE_READ} config core.hooksPath`,
       `${STATE_GIT} rev-parse --absolute-git-dir`,
       `${STATE_GIT} config -- core.hooksPath ${GUARD_FOLDER}`,
-      'config user.name',
-      'config user.email',
+      `${STATE_GIT} config user.name`,
+      `${STATE_GIT} config user.email`,
       `${STATE_GIT} add -A`,
       `${STATE_GIT} -c commit.gpgsign=false commit -q -m chore: initialize the state`,
     ]);
@@ -1558,6 +1558,18 @@ describe('init: the state repository', () => {
       const result = await runInit(deps, options());
       expect(messageOf(result)).toContain('git template');
       expect(messageOf(result)).toContain('Then run "factory init" again.');
+    });
+
+    it('keeps the remedy for a program key from command config', async () => {
+      const key = 'filter.x.clean';
+      const { deps } = setup({ configList: { [staging]: `command\0${key}\ncat\0` } });
+      const result = await runInit(deps, options());
+      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+      const text = messageOf(result);
+      expect(text).toContain(key);
+      expect(text).toContain('GIT_CONFIG_COUNT');
+      expect(text).toContain('GIT_CONFIG_PARAMETERS');
+      expect(text).not.toMatch(/git template|local git config|config --unset/);
     });
 
     it('checks the config after the work tree check and before the guard is written', async () => {

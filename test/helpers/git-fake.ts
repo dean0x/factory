@@ -114,14 +114,14 @@ const PIN_WORDS = 6;
 /** The setting that turns the file monitor off: an empty value, which git before 2.36 reads as "no program" and git 2.36 and later reads as "off". */
 export const FILE_MONITOR_OFF_WORD = 'core.fsmonitor=';
 
-/** The words that every git step in a state folder puts after `-C <folder>`: the hooks off and the file monitor off. */
-export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.hooksPath=/dev/null', '-c', FILE_MONITOR_OFF_WORD];
+/** The repo and work tree of a state config read. The hook path stays as set. */
+export const STATE_READ_WORDS: readonly string[] = ['-c', FILE_MONITOR_OFF_WORD, '-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
+
+/** The words that pin a state Git step and turn off hooks. */
+export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.hooksPath=/dev/null', ...STATE_READ_WORDS];
 
 /** The same words as one text, for the pin of a command line. */
 export const STATE_GIT = STATE_GIT_WORDS.join(' ');
-
-/** The words that a read of one setting of a state folder puts after `-C <folder>`: the file monitor off. The read must see the setting as git sees it, so the hooks stay as set. */
-export const STATE_READ_WORDS: readonly string[] = ['-c', FILE_MONITOR_OFF_WORD];
 
 /** The same words as one text, for the pin of a command line. */
 export const STATE_READ = STATE_READ_WORDS.join(' ');

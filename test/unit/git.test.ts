@@ -45,6 +45,7 @@ import {
   withoutUserinfo,
   workTreeRootOf,
 } from '../../src/core/git.js';
+import { guardSourceOf } from '../../src/guards/effective.js';
 import { commands, commandText, trackedFiles } from '../../src/names.js';
 import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import {
@@ -624,6 +625,7 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     expect(log.calls.length).toBeGreaterThan(0);
     for (const call of log.calls) {
       expect(call.args.slice(0, 2 + STATE_GIT_WORDS.length)).toEqual(['-C', STATE_DIR, ...STATE_GIT_WORDS]);
+      expect(call.stateRepo).toEqual({});
     }
   });
 
@@ -785,6 +787,31 @@ describe('git: a state repo whose local config names a program', () => {
         message: expect.stringContaining(key),
         hint: expect.stringContaining(`git -C .factory config --unset ${key}`),
       },
+    });
+  });
+
+  it.each(['filter.x.clean', 'hook.x.command'])('names both config variables and the command key %s', async (key) => {
+    const result = await checked(listOf(['command', key, 'example'])).result;
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(key) } });
+    if (result.ok) return;
+    const text = `${result.error.message} ${result.error.hint}`;
+    expect(text).toContain('GIT_CONFIG_COUNT');
+    expect(text).toContain('GIT_CONFIG_PARAMETERS');
+    expect(text).not.toMatch(/local git config|config --unset/);
+  });
+
+  it('names a local key first when the parent command also sets a program key', async () => {
+    const result = await checked(listOf(['command', 'filter.a.clean', 'example'], ['local', 'hook.b.command', 'example'])).result;
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringMatching(/hook\.b\.command.*filter\.a\.clean/) } });
+  });
+
+  it('permits a command key with the Git guard off, except for the strict check', async () => {
+    const { handler } = gitHandler({ configList: { [STATE_DIR]: listOf(['command', 'hook.x.command', 'example']) } });
+    const guards = guardSourceOf({ home: '/w/node', values: { 'git-safety': 'off' }, state: null });
+    const deps = { ...createFakeDeps({ cwd: WS, run: handler }), guards };
+    expect(await requireStateConfigSafe(deps, STATE_DIR, commands.upgrade)).toMatchObject({ ok: true });
+    expect(await requireStateConfigSafe(deps, STATE_DIR, commands.upgrade, true)).toMatchObject({
+      ok: false, error: { kind: 'safety', message: expect.stringContaining('hook.x.command') },
     });
   });
 

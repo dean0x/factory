@@ -1,9 +1,11 @@
 import { existsSync } from 'node:fs';
 import { appendFile, chmod, mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
-import { requireStateConfigSafe, requireStateRepoReady, stateStatusOf } from '../../src/core/git.js';
+import { commitAll, gitInit, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop, stateStatusOf } from '../../src/core/git.js';
+import { guardSourceOf } from '../../src/guards/effective.js';
+import { guardStateOf, installGuard } from '../../src/state/guard.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { commands } from '../../src/names.js';
 import { makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
@@ -85,6 +87,72 @@ const writeProgram = async (name: string, passInput = false): Promise<{ readonly
 
 const appendToLocalConfig = (text: string): Promise<void> => appendFile(join(stateDir, '.git', 'config'), text);
 
+const configSources = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS'] as const;
+
+const setCommandConfig = (source: typeof configSources[number], key: string, value: string): void => {
+  if (source === 'GIT_CONFIG_PARAMETERS') {
+    vi.stubEnv(source, `'${key}=${value}'`);
+  } else {
+    vi.stubEnv(source, '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', key);
+    vi.stubEnv('GIT_CONFIG_VALUE_0', value);
+  }
+};
+
+const ready = (target = deps) => requireStateRepoReady(target, stateDir, [BOARD], 'the upgrade', commands.upgrade);
+const expectReady = async () => expect(await ready()).toEqual({ ok: true, value: undefined });
+
+describe('the state repo of a Git child', () => {
+  it('initializes and commits in the state folder without a change to the inherited repo', async () => {
+    const other = join(stateDir, '.git');
+    const oldHead = (await mustGit(['rev-parse', 'HEAD'])).stdout;
+    const fresh = join(box.root, 'fresh-state');
+    await mkdir(fresh);
+    await writeFile(join(fresh, BOARD), 'new state\n');
+    vi.stubEnv('GIT_DIR', other);
+    vi.stubEnv('GIT_WORK_TREE', stateDir);
+    vi.stubEnv('GIT_INDEX_FILE', join(other, 'index'));
+    vi.stubEnv('GIT_OBJECT_DIRECTORY', join(other, 'objects'));
+    vi.stubEnv('GIT_COMMON_DIR', other);
+
+    expect(await gitInit(deps, fresh)).toMatchObject({ ok: true });
+    expect(await requireWorkTreeTop(deps, fresh, '.factory')).toMatchObject({ ok: true });
+    expect(await commitAll(deps, fresh, 'first state')).toMatchObject({ ok: true });
+    expect(await box.git(fresh, ['show', `HEAD:${BOARD}`])).toMatchObject({ code: 0, stdout: 'new state\n' });
+    expect((await mustGit(['rev-parse', 'HEAD'])).stdout).toBe(oldHead);
+    expect((await mustGit(['status', '--porcelain'])).stdout).toBe('');
+  });
+
+  it.each(configSources)('uses the named work tree even when %s sets core.worktree', async (source) => {
+    await expectReady();
+    setCommandConfig(source, 'core.worktree', box.root);
+    await expectReady();
+  });
+
+  it.each(configSources)('uses the named work tree even when %s sets core.bare', async (source) => {
+    await expectReady();
+    setCommandConfig(source, 'core.bare', 'true');
+    await expectReady();
+  });
+
+  it('reads a state worktree whose Git entry is a file', async () => {
+    const linked = join(box.root, 'linked');
+    await mustGit(['worktree', 'add', '-q', '-b', 'linked', linked]);
+    expect(await stateStatusOf(deps, linked)).toEqual({ ok: true, value: [] });
+  });
+
+  it.each(configSources)('reports the delete guard off before and after an install when %s sets another hook path', async (source) => {
+    expect(await installGuard(deps, stateDir, stateDir)).toMatchObject({ ok: true });
+    expect(await guardStateOf(deps, stateDir)).toEqual({ ok: true, value: { on: true } });
+    setCommandConfig(source, 'core.hooksPath', join(box.root, 'other-hooks'));
+
+    const off = { ok: true, value: { on: false, kind: 'hooks-path' } };
+    expect(await guardStateOf(deps, stateDir)).toMatchObject(off);
+    expect(await installGuard(deps, stateDir, stateDir)).toMatchObject({ ok: true });
+    expect(await guardStateOf(deps, stateDir)).toMatchObject(off);
+  });
+});
+
 describe('the git steps of the state repo start no file monitor program', () => {
   it('reads the status without the program that the local config names for the file monitor, where git itself starts it', async () => {
     const { program, marker } = await writeProgram('monitor');
@@ -98,6 +166,56 @@ describe('the git steps of the state repo start no file monitor program', () => 
     await mustGit(['status', '--porcelain']);
     expect(existsSync(marker), 'the control did not start the file monitor program').toBe(true);
   });
+});
+
+describe('the state config from the parent command', () => {
+  it.each(configSources.flatMap((source) => ['filter.x.clean', 'hook.x.command'].map((key) => [source, key] as const)))(
+    'refuses %s with %s before status, without a program start', async (source, key) => {
+      await expectReady();
+      const { program, marker } = await writeProgram('command', true);
+      const run = vi.fn(deps.run);
+      setCommandConfig(source, key, program);
+
+      expect(await ready({ ...deps, run })).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(key) } });
+      expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
+});
+
+const reservedScopes = ['local', 'worktree', 'global', 'system', 'command'] as const;
+
+const setReservedFilter = async (scope: typeof reservedScopes[number], name: string, program: string): Promise<void> => {
+  if (scope === 'command') return setCommandConfig('GIT_CONFIG_COUNT', `filter.${name}.clean`, program);
+  const text = `[filter "${name}"]\n\tclean = ${program}\n`;
+  if (scope === 'local') return appendToLocalConfig(text);
+  if (scope === 'global') return appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', text);
+  if (scope === 'worktree') {
+    await appendToLocalConfig('[extensions]\n\tworktreeConfig = true\n');
+    return writeFile(join(stateDir, '.git', 'config.worktree'), text);
+  }
+  const system = join(box.root, 'gitconfig-system');
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
+  vi.stubEnv('GIT_CONFIG_SYSTEM', system);
+  return writeFile(system, text);
+};
+
+const withoutGitSafety = (): Deps => ({ ...deps, guards: guardSourceOf({
+  home: dirname(stateDir), values: { 'git-safety': 'off' }, state: null,
+}) });
+
+describe('filter names that Git cannot distinguish from an attribute state', () => {
+  it.each(reservedScopes.flatMap((scope) => ['unset', 'unspecified'].map((name) => [scope, name] as const)))(
+    'refuses a %s filter named %s even with the Git guard off', async (scope, name) => {
+      const target = withoutGitSafety();
+      expect(await ready(target)).toMatchObject({ ok: true });
+      const { program, marker } = await writeProgram('reserved', true);
+      await setReservedFilter(scope, name, program);
+
+      expect(await ready(target)).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(`filter.${name}.clean`) } });
+      expect(existsSync(marker)).toBe(false);
+    },
+  );
 });
 
 describe('the git config check of a state repo whose config names a program', () => {

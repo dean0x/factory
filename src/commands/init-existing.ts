@@ -8,7 +8,7 @@ import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import {
   commitPaths,
-  hasIdentity,
+  hasStateIdentity,
   requireStateConfigSafe,
   requireStateRepoReady,
   requireWorkTreeTop,
@@ -475,7 +475,7 @@ const commitMarker = async (deps: Deps, layout: Layout): Promise<MarkerCommit> =
   const status = await stateStatusOf(deps, layout.stateDir);
   if (!status.ok) return markerNotCommitted(status.error.message);
   if (!status.value.some((entry) => entry.path === stateRel.nodeJson)) return { committed: false, warnings: [] };
-  if (!(await hasIdentity(deps, layout.stateDir))) {
+  if (!(await hasStateIdentity(deps, layout.stateDir))) {
     return {
       committed: false,
       warnings: [`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`],

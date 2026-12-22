@@ -1,7 +1,7 @@
 import { basename, dirname, join, relative } from 'node:path';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { commitAll, gitInit, hasIdentity, requireStateConfigSafe, requireWorkTreeTop } from '../core/git.js';
+import { commitAll, gitInit, hasStateIdentity, requireStateConfigSafe, requireWorkTreeTop } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { createInFolder } from '../core/safe-write.js';
 import { commands, commandText, dirs, files, maxFileBytes, privateFile } from '../names.js';
@@ -122,8 +122,8 @@ export const makeStateFolder = async (
   if (!top.ok) return top;
   // A git template folder can put a key that names a program (a filter) into the config of the new repository, and the first
   // `git add` would run it. So the config is checked before any step that stages a file.
-  const safe = await requireStateConfigSafe(deps, staging, commands.init);
-  if (!safe.ok) return safe.error.kind === 'safety' ? safetyRefusal(safe.error.message, TEMPLATE_REMEDY) : safe;
+  const safe = await requireStateConfigSafe(deps, staging, commands.init, false, TEMPLATE_REMEDY);
+  if (!safe.ok) return safe;
   const guard = await guardPlanOf(deps, staging, commands.init);
   if (!guard.ok) return guard;
   let outcome = guard.value;
@@ -132,7 +132,7 @@ export const makeStateFolder = async (
     if (!guarded.ok) return guarded;
     outcome = guarded.value ?? outcome;
   }
-  const committed = await hasIdentity(deps, staging);
+  const committed = await hasStateIdentity(deps, staging);
   if (committed) {
     const first = await commitAll(deps, staging, FIRST_COMMIT_MESSAGE);
     if (!first.ok) return first;

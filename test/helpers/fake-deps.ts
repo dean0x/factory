@@ -17,6 +17,8 @@ export interface RunCall {
   readonly cwd: string | undefined;
   /** True when the caller asked for the environment of the process as it is. */
   readonly inheritEnv?: boolean;
+  /** A child that ignores the parent's Git repository variables. */
+  readonly stateRepo?: RunOptions['stateRepo'];
   /** True when the caller asked for the UTC time zone. */
   readonly utc?: true;
   /** The time limit that the caller asked for. */
@@ -457,6 +459,7 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         args,
         cwd: runOptions?.cwd,
         inheritEnv: runOptions?.inheritEnv === true,
+        ...(runOptions?.stateRepo === undefined ? {} : { stateRepo: runOptions.stateRepo }),
         ...(runOptions?.utc === undefined ? {} : { utc: runOptions.utc }),
         ...(runOptions?.timeoutMs === undefined ? {} : { timeoutMs: runOptions.timeoutMs }),
         ...(runOptions?.input === undefined ? {} : { input: runOptions.input }),

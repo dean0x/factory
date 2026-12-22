@@ -491,10 +491,21 @@ const nodeFs: Fs = {
   copyTree: (from, to, skip) => guard('copy', from, () => copyEntry(from, to, skip, 0)),
 };
 
+const GIT_REPO_ENV = [
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_OBJECT_DIRECTORY', 'GIT_DIR', 'GIT_WORK_TREE',
+  'GIT_IMPLICIT_WORK_TREE', 'GIT_GRAFT_FILE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE',
+  'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_COMMON_DIR',
+] as const;
+
 /** The child environment, with the C locale and no git prompt by default. The caller can select UTC. */
 const runEnvOf = (options: RunOptions | undefined): NodeJS.ProcessEnv => {
   const base = options?.inheritEnv === true ? process.env : { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' };
-  return options?.utc === true ? { ...base, TZ: 'UTC0' } : base;
+  const env = options?.utc === true ? { ...base, TZ: 'UTC0' } : base;
+  if (options?.stateRepo === undefined) return env;
+  const stateEnv = env === process.env ? { ...env } : env;
+  for (const name of GIT_REPO_ENV) delete stateEnv[name];
+  if (options.stateRepo.indexFile !== undefined) stateEnv['GIT_INDEX_FILE'] = options.stateRepo.indexFile;
+  return stateEnv;
 };
 
 /** Write the text to the standard input of the program, then end that input. With no text, the input stays as it is. */
