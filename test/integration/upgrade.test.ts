@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -9,8 +8,7 @@ import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptanc
 import { boardKeys, defaultOwnerPrefix, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { oldWordsIn } from '../helpers/old-words.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, withoutHookNotice, withoutTmux, type RunResult, type Sandbox } from './harness.js';
-import { scaled } from './load.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, placesInStateRepo, PREFIX_RECORD_NOTICE, withoutHookNotice, type Sandbox } from './harness.js';
 
 let box: Sandbox;
 
@@ -28,19 +26,6 @@ const initNode = async (): Promise<void> => {
   const result = await box.run(['init', '--yes', '--home', box.node, '--name', 'demo', '--owner-name', 'Test Owner']);
   expect(result.code).toBe(0);
 };
-
-/** Run a program with a given environment. The sandbox runs the built program only, so a test of a copy needs this. */
-const run = (
-  command: string,
-  args: readonly string[],
-  cwd: string,
-  env: Readonly<Record<string, string>>,
-): Promise<RunResult> =>
-  new Promise((resolve) => {
-    execFile(command, [...args], { cwd, env, encoding: 'utf8', timeout: scaled(60_000) }, (error, stdout, stderr) => {
-      resolve({ code: error === null ? 0 : typeof error.code === 'number' ? error.code : -1, stdout, stderr });
-    });
-  });
 
 const COORDINATOR_FILE =['coordinator', 'CLAUDE.md'] as const;
 
@@ -117,11 +102,10 @@ describe('factory upgrade (built binary)', () => {
   it('keeps the owner prefix out of tracked state at init and through a clean merge', async () => {
     await initNode();
     const state = join(box.node, '.factory');
-    const search = ['grep', '-q', '-F', '-e', defaultOwnerPrefix];
     const claude = join(box.node, ...COORDINATOR_FILE);
     const text = await box.read(claude);
     expect(text).toContain(defaultOwnerPrefix);
-    expect((await box.git(state, [...search, '--'])).code).toBe(1);
+    expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
 
     const end = '<!-- factory:end coordinator -->';
     const ownerLine = 'Use the team notes.';
@@ -140,7 +124,7 @@ describe('factory upgrade (built binary)', () => {
     expect((await box.git(state, ['add', '--', '.gitignore'])).code).toBe(0);
     expect((await box.git(state, ['commit', '-q', '-m', 'Use the old ignore rules'])).code).toBe(0);
 
-    const result = await run('node', [copy, 'upgrade', '--home', box.node, '--json'], box.root, withoutTmux(box.env));
+    const result = await box.run(['upgrade', '--home', box.node, '--json'], { program: copy });
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ committed: true, blocks: expect.arrayContaining([
       expect.objectContaining({ name: 'coordinator', action: 'merge' }),
@@ -155,15 +139,8 @@ describe('factory upgrade (built binary)', () => {
     expect(await readdir(join(state, 'merge', 'bases'))).toContain(role.sha);
     const mergeHistory = await box.git(state, ['log', '--all', '--format=', '--name-only', '--', 'merge']);
     expect(mergeHistory).toMatchObject({ code: 0, stdout: '' });
-    expect((await box.git(state, [...search, '--'])).code).toBe(1);
-    const history = await box.git(state, ['rev-list', '--all']);
-    expect(history.code).toBe(0);
-    const commits = history.stdout.trim().split('\n');
-    expect(commits).toHaveLength(3);
-    expect((await box.git(state, [...search, ...commits, '--'])).code).toBe(1);
-    const messages = await box.git(state, ['log', '--all', '--format=%B']);
-    expect(messages.code).toBe(0);
-    expect(messages.stdout).not.toContain(defaultOwnerPrefix);
+    expect((await box.git(state, ['rev-list', '--all', '--count'])).stdout.trim()).toBe('3');
+    expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
   });
 
   describe('the delete guard of the state repo', () => {
@@ -350,7 +327,7 @@ describe('factory upgrade (built binary)', () => {
       const mark = `import { writeFileSync as markStart } from 'node:fs';\nif (process.argv.includes('guard')) markStart(${JSON.stringify(markerOf('guard'))}, '');\n`;
       await writeFile(copy, `${source.slice(0, lineEnd)}${mark}${source.slice(lineEnd)}`);
 
-      const upgraded = await run('node', [copy, 'upgrade', '--home', box.node], box.root, withoutTmux(box.env));
+      const upgraded = await box.run(['upgrade', '--home', box.node], { program: copy });
       expect(upgraded.code, upgraded.stderr).toBe(0);
 
       expect(Number((await quiet(['rev-list', '--count', 'HEAD'])).stdout.trim())).toBe(before + 1);
