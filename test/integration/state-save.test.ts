@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoReady } from '../../src/core/git.js';
-import { landSave, prepareSave, undoSave, writeSave, type SaveJournal } from '../../src/state/save.js';
+import { landSave, prepareSave, saveState, undoSave, writeSave, type SaveJournal } from '../../src/state/save.js';
 import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
@@ -245,8 +245,15 @@ it.each(['head', 'lock', 'second write'] as const)('names the full plan after an
     return deps.run(cmd, args, options);
   } };
   let checks = 0;
-  const checkLock = async () => fault === 'lock' && ++checks === 3 ? stopped('Another factory command can work here') : ok(undefined);
-  const result = await undoSave(target, { home: box.root, plan, journal: written, cause, checkLock });
+  const result = get(await withStateLock(deps, { stateDir, locksDir }, async (check) => {
+    const checkLock = async () => {
+      if (fault === 'lock' && ++checks === 3) {
+        await writeFile(join(locksDir, stateLock.name + stateLock.lock.suffix), 'another token\n');
+      }
+      return check();
+    };
+    return ok(await undoSave(target, { home: box.root, plan, journal: written, cause, checkLock }));
+  }));
   expect(result.kind).toBe('part');
   expect(result.lockLost).toBe(fault === 'lock');
   expect(result.error.hint).toContain('Do not commit yet');
@@ -254,21 +261,27 @@ it.each(['head', 'lock', 'second write'] as const)('names the full plan after an
   expect(result.error.message).not.toContain('again');
   expect(result.error.message).toContain(`Checked commit: ${plan.ready.head}`);
   expect(result.error.message).toContain(`Built commit: ${plan.commit}`);
-  expect(result.error.message).toContain(fault === 'second write' ? 'other (not written)' : 'Back: .factory/other');
+  expect(result.error.message).toContain(fault === 'second write' ? 'Back: none' : 'Back: .factory/other');
+  expect(result.error.message).toContain('Files and entries that stay: .factory/note');
+  if (fault === 'second write') expect(result.error.message).toContain('other (not written)');
+  expect(result.error.hint).not.toMatch(/run .* again|commit (?:or|the files)/i);
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
   expect(await readFile(join(stateDir, 'other'), 'utf8')).toBe('old\n');
 });
 
-it('never restores a removed file over a new owner file', async () => {
+it.each(['file', 'folder'] as const)('never restores a removed file over a new owner %s', async (kind) => {
   await init();
   const checked = get(await ready(['note']));
   const plan = get(await prepareSave(deps, { stateDir, ready: checked, files: [{ path: 'note', expected: 'old\n', remove: true }], command: commands.upgrade, message: 'remove note' }));
   const written = journal();
   get(await writeSave(deps, plan, written));
-  await writeFile(join(stateDir, 'note'), 'owner\n');
+  const path = join(stateDir, 'note');
+  if (kind === 'folder') await mkdir(path);
+  const owner = kind === 'folder' ? join(path, 'owner') : path;
+  await writeFile(owner, 'owner\n');
   const result = await undoSave(deps, { home: box.root, plan, journal: written, cause: stopped('Stopped').error });
-  expect(result).toMatchObject({ kind: 'part', error: { message: expect.stringContaining('your edit stays') } });
-  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('owner\n');
+  expect(result).toMatchObject({ kind: 'part', error: { message: expect.stringContaining(kind === 'file' ? 'your edit stays' : 'cannot be checked') } });
+  expect(await readFile(owner, 'utf8')).toBe('owner\n');
   expect(result.error.message).not.toContain(`${plan.commit}:note`);
 });
 
@@ -333,4 +346,83 @@ it('does not remove a file through a state folder that became a link', async () 
   await symlink(original, stateDir);
   expect(await writeSave(deps, plan, journal())).toMatchObject({ ok: false, error: { message: expect.stringContaining('is a link') } });
   expect(await readFile(join(original, 'note'), 'utf8')).toBe('old\n');
+});
+
+const inputFor = async (files: Parameters<typeof prepareSave>[1]['files'], target = deps) => ({
+  stateDir, ready: get(await ready(files.map(({ path }) => path), target)), files, command: commands.upgrade, message: 'save notes',
+});
+
+it.each(['second write', 'index error', 'index time limit', 'branch refusal'] as const)(
+  'puts back every file and index entry after %s with the same HEAD', async (fault) => {
+    const files = [file('note'), file('other')];
+    await init(files);
+    const head = await git('rev-parse', 'HEAD');
+    const originalIndex = await git('ls-files', '--stage');
+    let faultSeen = false;
+    const target: Deps = {
+      ...deps,
+      fs: { ...deps.fs, writeTextAtomic: async (...args) => {
+        if (fault === 'second write' && args[0] === join(stateDir, 'other')) {
+          expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
+          faultSeen = true;
+          return stopped(fault);
+        }
+        return deps.fs.writeTextAtomic(...args);
+      } },
+      run: async (cmd, args, options) => {
+        if (fault === 'branch refusal' && args.includes('update-ref')) {
+          expect(await git('show', ':note')).toBe('new\n');
+          faultSeen = true;
+          return ok({ exitCode: 128, stdout: '', stderr: fault });
+        }
+        if (fault.startsWith('index') && !faultSeen && args.includes('--index-info') && options?.stateRepo?.indexFile === undefined) {
+          faultSeen = true;
+          if (fault === 'index time limit') {
+            expect(get(await deps.run(cmd, args, options)).exitCode).toBe(0);
+            expect(await git('show', ':note')).toBe('new\n');
+          }
+          return stopped(fault);
+        }
+        return deps.run(cmd, args, options);
+      },
+    };
+    const result = await saveState(target, await inputFor(files));
+    expect(faultSeen).toBe(true);
+    expect(result).toMatchObject({ kind: 'restored', error: { message: expect.stringContaining('The files are as they were') } });
+    expect(await git('rev-parse', 'HEAD')).toBe(head);
+    expect(await git('ls-files', '--stage')).toBe(originalIndex);
+    for (const { path } of files) expect(await readFile(join(stateDir, path), 'utf8')).toBe('old\n');
+  },
+);
+
+it.each(['owner edit', 'later staged version', 'unreadable HEAD'] as const)('keeps the latest state after %s', async (fault) => {
+  const files = [file('note'), file('other')];
+  await init(files);
+  let branchFailed = false;
+  const target: Deps = { ...deps, run: async (cmd, args, options) => {
+    if (args.includes('update-ref')) {
+      branchFailed = true;
+      if (fault === 'owner edit') await writeFile(join(stateDir, 'note'), 'owner\n');
+      if (fault === 'later staged version') {
+        await writeFile(join(stateDir, 'note'), 'owner\n');
+        await git('add', 'note');
+        await writeFile(join(stateDir, 'note'), 'new\n');
+      }
+      return stopped('branch step failed');
+    }
+    if (branchFailed && fault === 'unreadable HEAD' && args.includes('HEAD')) return stopped('cannot read HEAD');
+    return deps.run(cmd, args, options);
+  } };
+  const unknown = fault === 'unreadable HEAD';
+  const note = fault === 'owner edit' ? 'owner\n' : unknown ? 'new\n' : 'old\n';
+  const index = fault === 'later staged version' ? 'owner\n' : unknown ? 'new\n' : 'old\n';
+  const result = await saveState(target, await inputFor(files));
+  expect(result).toMatchObject({ kind: unknown ? 'stays' : 'part', error: { message: expect.stringContaining('note') } });
+  if (unknown && result.kind === 'stays') expect(result.error.message).toContain('The commit can be there');
+  if (fault === 'later staged version' && result.kind === 'part') expect(result.error.message).toContain('index: note');
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(note);
+  expect(await readFile(join(stateDir, 'other'), 'utf8')).toBe(unknown ? 'new\n' : 'old\n');
+  expect(await git('show', ':note')).toBe(index);
+  expect(await git('show', ':other')).toBe(unknown ? 'new\n' : 'old\n');
+  expect(await git('show', 'HEAD:note')).toBe('old\n');
 });
