@@ -5,7 +5,7 @@ import { runCli } from '../../src/cli/run.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { activeMachine, env, guardIds, marker, roleText, schemaIds, stateLock, tmuxNames, type HookEvent } from '../../src/names.js';
+import { activeMachine, env, files, guardIds, marker, roleText, schemaIds, stateLock, tmuxNames, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
@@ -19,7 +19,7 @@ import {
   type FetchHandler,
   type RunCall,
 } from '../helpers/fake-deps.js';
-import { DEFAULT_GIT_VERSION, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
+import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import {
   FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, withStoreReadFault, type GuardedSetup,
 } from '../helpers/guarded-node.js';
@@ -141,18 +141,20 @@ interface Made {
 
 const answers: FetchHandler = () => ok({ status: 200 });
 
-const gitAnswer = (setup: Setup) => (call: RunCall) => {
+const gitAnswer = (setup: Setup, { handler } = gitHandler({
+  saves: { [STATE_DIR]: setup.mark === undefined ? {} : {
+    files: { [files.activeMachine]: markText(setup.mark === 'own' ? OWN_MACHINE : OTHER_MACHINE) },
+  } },
+})) => (call: RunCall) => {
   const commitExit = setup.commitExit ?? 0;
   const identity = setup.identity ?? true;
   if (call.args.length === 1 && call.args[0] === '--version') return exited(0, setup.gitVersion ?? DEFAULT_GIT_VERSION);
   const command = withoutStateWords(call.args).slice(2).join(' ');
   if (call.args[1] === STATE_DIR) {
-    if (command === 'rev-parse -q --verify HEAD' || command === 'rev-parse -q --verify MERGE_HEAD') return exited(1);
-    if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
-    if (command === 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, '');
     if (command === 'config user.name' || command === 'config user.email') return identity ? exited(0, 'Git User\n') : exited(1);
     if (command.startsWith('config --list') && setup.configListExit !== undefined) return exited(setup.configListExit, '', 'error: unknown option');
-    return exited(command.includes(' commit ') ? commitExit : 0);
+    if (commitExit !== 0 && command.startsWith('update-ref ')) return exited(commitExit);
+    return handler(call);
   }
   if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
   if (command === 'ls-files -z') return exited(0, '');
@@ -699,7 +701,7 @@ describe('shutdown', () => {
       expect(textOf(output)).toContain('Cleared the mark of the active machine.');
       expect(output.json).toMatchObject({ mark: 'cleared' });
       expect(countOf(made, 'kill-session')).toBe(1);
-      const commitAt = made.events.indexOf('git commit');
+      const commitAt = made.events.indexOf('git update-ref');
       expect(commitAt).toBeGreaterThan(made.events.lastIndexOf(`terminate ${PID.gamma}`));
       expect(commitAt).toBeLessThan(made.events.indexOf('tmux kill-session'));
     });
@@ -714,7 +716,7 @@ describe('shutdown', () => {
       expect(error.message).toContain('Stopped before this fault: alpha, beta, gamma');
       expect(error.hint).toBe(hint);
       expect(made.deps.files.has(MARK_FILE)).toBe(false);
-      const commitAt = made.events.indexOf('git commit');
+      const commitAt = made.events.indexOf('git update-ref');
       expect(commitAt).toBeGreaterThanOrEqual(0);
       expect(commitAt).toBeLessThan(made.events.indexOf('tmux kill-session'));
     });
@@ -749,8 +751,29 @@ describe('shutdown', () => {
       expect(made.deps.warned).toHaveLength(1);
       expect(made.deps.warned[0]).toContain('The mark of the active machine is not cleared');
       expect(output.failed).toBe(false);
+      expect(output.json).toMatchObject({ mark: 'failed' });
+      expect(made.deps.warned[0]).toContain(files.activeMachine);
       expect(countOf(made, 'kill-session')).toBe(1);
       expect(made.deps.files.get(MARK_FILE)).toBe(markText(OWN_MACHINE));
+    });
+
+    it('ends the session and reports an uncommitted removal when the state lock is lost', async () => {
+      const made = await make({ mark: 'own' });
+      const lock = `${layoutOf(HOME).locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
+      const base = made.deps;
+      const deps = { ...base, fs: { ...base.fs, removeFile: async (path: string) => {
+        const removed = await base.fs.removeFile(path);
+        if (removed.ok && path === MARK_FILE) base.seed(lock, 'other owner\n');
+        return removed;
+      } } };
+      const output = await succeeded(shutdown({ ...made, deps }));
+      expect(output.failed).toBe(false);
+      expect(output.json).toMatchObject({ mark: 'failed' });
+      expect(countOf(made, 'kill-session')).toBe(1);
+      expect(base.files.has(MARK_FILE)).toBe(false);
+      expect(base.warned[0]).toContain('removed on disk');
+      expect(base.warned[0]).toContain('active-machine.json');
+      expect(base.warned[0]).toContain('Wait for the other command');
     });
 
     it('warns with the lock path, writes and commits nothing, and still ends the session, with exit 0, when another writer holds the state lock', async () => {
@@ -1181,7 +1204,7 @@ describe('reboot', () => {
       expect(error.message).toContain('git 2.26');
       expect(countOf(made, 'new-session')).toBe(0);
       expect(made.tmux.sessions().size).toBe(0);
-      expect(made.events.some((event) => event.startsWith('git commit'))).toBe(false);
+      expect(made.events.some((event) => event.startsWith('git update-ref'))).toBe(false);
     });
 
     it.each([

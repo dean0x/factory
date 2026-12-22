@@ -6,7 +6,7 @@ import { guardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
 import { killSessionArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, env, guardIds, lastSeen, roles, type CommandName } from '../names.js';
+import { commandLines, commands, commandText, env, files, guardIds, lastSeen, roles, type CommandName } from '../names.js';
 import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
 import { readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
 import { chooseProxy, requireCleanSettings, requireWorkCopy, type ProxyAnswers, type ProxyWish } from './launch.js';
@@ -225,7 +225,11 @@ export type MarkOutcome = ClearOutcome | 'failed';
 export const clearMark = async (deps: Deps, home: string, command: CommandName): Promise<MarkOutcome> => {
   const cleared = await clearActiveMark(deps, home, command);
   if (cleared.ok) return cleared.value;
-  deps.warn(`The mark of the active machine is not cleared: ${cleared.error.message}. ${cleared.error.hint ?? ''}`.trimEnd());
+  const { disk, message, hint } = cleared.error;
+  const fact = disk === 'removed' ? `The mark is removed on disk (${files.activeMachine}). The removal has no confirmed commit.`
+    : disk === 'unknown' ? `Cannot check ${files.activeMachine} on disk.`
+    : `The mark of the active machine is not cleared (${files.activeMachine}${disk === 'present' ? ' is on disk' : ''}).`;
+  deps.warn([fact, message, hint].filter(Boolean).join(' '));
   return 'failed';
 };
 

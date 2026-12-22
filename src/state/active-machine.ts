@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import { failure, gitConfigUnreadable, hasCode, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { commitPaths, requireStateRepoCommit, unstagePaths, type RepoPaths } from '../core/git.js';
-import { ok } from '../core/result.js';
+import { requireStateRepoCommit } from '../core/git.js';
+import { err, ok, type Result } from '../core/result.js';
+import type { CheckLock } from '../core/safe-write.js';
 import { describeIssues } from '../core/zod.js';
 import { guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
@@ -10,6 +11,7 @@ import { activeMachine, commands, commandText, files, guardIds, places, schemaId
 import { readCheckedFile } from '../workers/registry.js';
 import { layoutOf, type Layout } from './layout.js';
 import { parseJsonText } from './load.js';
+import { saveState } from './save.js';
 import { withStateLock } from './state-lock.js';
 
 /**
@@ -59,6 +61,7 @@ export interface ClaimOutcome {
 
 /** What `clearActiveMark` did: it removed the mark of this machine, there was none, or the mark names another machine. */
 export type ClearOutcome = 'cleared' | 'absent' | 'other';
+type ClearError = CliError & { readonly disk?: 'removed' | 'present' | 'unknown' };
 
 /** The shape of a version 4 UUID from `hex`, which holds 32 hex digits. */
 const uuidOf = (hex: string): string => {
@@ -130,6 +133,7 @@ export const readActiveMark = async (deps: Deps, home: string): Promise<CliResul
     [{ path: layout.stateDir, what: 'the state folder' }],
     { path: layout.activeMachineFile, what: 'the mark' },
     activeMachine.maxBytes,
+    'fatal',
   );
   if (!found.ok) return found;
   if (found.value.state === 'absent') return ok({ state: 'absent' });
@@ -170,29 +174,12 @@ const notMarked = (reason: string, hint?: string): string =>
 const notMarkedBy = (error: CliError): string => notMarked(error.message, error.hint);
 
 /**
- * Put the file of the mark back after a commit that failed: the text that it had, or no file when it had none. Then clear the
- * staged change of the file. The value is the reasons that a step failed, as text for the end of a message, or an empty text.
- */
-const putBack = async (deps: Deps, layout: Layout, previous: string | null, paths: RepoPaths): Promise<string> => {
-  const restored =
-    previous === null
-      ? await deps.fs.remove(layout.activeMachineFile)
-      : await deps.fs.writeTextAtomic(layout.activeMachineFile, previous, layout.stateDir);
-  const unstaged = await unstagePaths(deps, layout.stateDir, paths);
-  const notes = [restored, unstaged].flatMap((step) => (step.ok ? [] : [step.error.message]));
-  return notes.length === 0 ? '' : `. ${notes.join('; ')}`;
-};
-
-/** The state repo of the mark: the file is the only path that a commit of the mark takes. */
-const MARK_PATHS: RepoPaths = { present: [files.activeMachine], gone: [] };
-
-/**
  * The part of the claim that runs inside the state lock: the read of the mark, the ready check, the write and the commit. The
  * mark is read under the lock, so the text that a failed commit puts back is the text that was there when this run took the lock.
  * The warning about another machine follows the guard of board edits in `guards`. The claim itself writes the mark of this machine
  * with every value.
  */
-const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: string, guards: GuardValues): Promise<CliResult<ClaimOutcome>> => {
+const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: string, guards: GuardValues, checkLock: CheckLock): Promise<CliResult<ClaimOutcome>> => {
   const read = await readActiveMark(deps, home);
   if (!read.ok) {
     deps.warn(notMarkedBy(read.error));
@@ -205,7 +192,7 @@ const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: st
       deps.warn(notMarked(`${layout.activeMachineFile} can not be replaced: ${read.value.reason}`));
       return ok({ claimed: false, other });
     }
-    deps.warn(`The mark ${layout.activeMachineFile} is not valid (${read.value.reason}), so this run replaces it.`);
+    deps.warn(`The mark ${layout.activeMachineFile} is not valid (${read.value.reason}).`);
   }
 
   const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.activeMachine], 'this command', commands.start);
@@ -216,14 +203,18 @@ const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: st
     return ok({ claimed: false, other });
   }
   const previous = read.value.state === 'absent' ? null : read.value.text;
-  const written = await deps.fs.writeTextAtomic(layout.activeMachineFile, markTextOf(machine, deps.now()), layout.stateDir);
-  if (!written.ok) {
-    deps.warn(notMarkedBy(written.error));
-    return ok({ claimed: false, other });
+  const saved = await saveState(deps, {
+    stateDir: layout.stateDir, ready: ready.value, command: commands.start, message: activeMachine.commitMessages.set,
+    files: [{ path: files.activeMachine, expected: previous, text: markTextOf(machine, deps.now()) }],
+  }, checkLock);
+  if (saved.kind === 'saved') {
+    for (const warning of saved.warnings) deps.warn(warning);
+    return ok({ claimed: true, other });
   }
-  const committed = await commitPaths(deps, layout.stateDir, MARK_PATHS, activeMachine.commitMessages.set);
-  if (committed.ok) return ok({ claimed: true, other });
-  deps.warn(notMarked(`${committed.error.message}${await putBack(deps, layout, previous, MARK_PATHS)}`));
+  const fact = saved.kind === 'stays'
+    ? `The new mark is in ${files.activeMachine} on disk. The save has no confirmed commit.`
+    : saved.kind === 'part' ? `Check the mark in ${files.activeMachine} on disk.` : 'The mark of the active machine is not written.';
+  deps.warn([fact, saved.error.message, saved.error.hint].filter(Boolean).join(' '));
   return ok({ claimed: false, other });
 };
 
@@ -234,8 +225,7 @@ const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: st
  * caller (exit 1): a git that can not list its config scopes, which needs git 2.26. Every other fault is a warning, and the value
  * tells what happened. The call holds the state lock from the read of the mark to the commit; a lock that another writer holds for
  * the whole wait is a warning, and the call writes nothing. The state repo must be ready for the commit (a git repo with an
- * identity, no staged change, no change of the owner in the file of the mark), else the call writes nothing. A commit that fails
- * puts the file back as it was.
+ * identity, no staged change, no change of the owner in the file of the mark), else the call writes nothing. A failed save keeps owner edits.
  */
 export const claimActiveMachine = async (deps: Deps, home: string): Promise<CliResult<ClaimOutcome>> => {
   const layout = layoutOf(home);
@@ -245,19 +235,20 @@ export const claimActiveMachine = async (deps: Deps, home: string): Promise<CliR
     return ok({ claimed: false, other: null });
   }
   const guards = await guardValuesFor(deps, home);
-  const claimed = await withStateLock(deps, layout, () => claimLocked(deps, home, layout, id.value, guards));
+  const claimed = await withStateLock(deps, layout, (checkLock) => claimLocked(deps, home, layout, id.value, guards, checkLock));
   if (claimed.ok || hasCode(claimed.error, gitConfigUnreadable)) return claimed;
   deps.warn(notMarkedBy(claimed.error));
   return ok({ claimed: false, other: null });
 };
 
-const clearLocked = async (deps: Deps, home: string, layout: Layout, command: CommandName): Promise<CliResult<ClearOutcome>> => {
+const clearLocked = async (
+  deps: Deps, home: string, layout: Layout, command: CommandName, checkLock: CheckLock,
+): Promise<Result<ClearOutcome, ClearError>> => {
   const read = await readActiveMark(deps, home);
   if (!read.ok) return read;
   if (read.value.state === 'absent') return ok('absent');
-  if (read.value.state === 'invalid' && read.value.text === null) {
-    return failure(`cannot clear ${layout.activeMachineFile}: ${read.value.reason}`);
-  }
+  const expected = read.value.text;
+  if (expected === null) return failure(`cannot clear ${layout.activeMachineFile}: ${read.value.state === 'invalid' ? read.value.reason : 'no text'}`);
   if (read.value.state === 'valid') {
     const id = await machineIdOf(deps, home);
     if (!id.ok) return id;
@@ -265,21 +256,27 @@ const clearLocked = async (deps: Deps, home: string, layout: Layout, command: Co
   }
   const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.activeMachine], 'this command', command);
   if (!ready.ok) return ready;
-  const removed = await deps.fs.remove(layout.activeMachineFile);
-  if (!removed.ok) return removed;
-  const committed = await commitPaths(deps, layout.stateDir, MARK_PATHS, activeMachine.commitMessages.clear);
-  if (committed.ok) return ok('cleared');
-  const notes = await putBack(deps, layout, read.value.text, MARK_PATHS);
-  return failure(`${committed.error.message}${notes}`);
+  const saved = await saveState(deps, {
+    stateDir: layout.stateDir, ready: ready.value, command, message: activeMachine.commitMessages.clear,
+    files: [{ path: files.activeMachine, expected, remove: true }],
+  }, checkLock);
+  if (saved.kind === 'saved') {
+    for (const warning of saved.warnings) deps.warn(warning);
+    return ok('cleared');
+  }
+  if (saved.kind === 'refused') return err(saved.error);
+  if (saved.kind === 'restored') return err({ ...saved.error, disk: 'present' });
+  const file = await deps.fs.lstat(layout.activeMachineFile);
+  return err({ ...saved.error, disk: !file.ok ? 'unknown' : file.value === null ? 'removed' : 'present' });
 };
 
 /**
  * Clear the mark of this machine: remove the file and commit the removal of that file only. A mark of another machine stays, and
  * so does a missing mark. `command` is the command that a person runs again after a fix of the state repo. The call holds the state
  * lock from the read of the mark to the commit; a lock that another writer holds for the whole wait is a failure (exit 1) that names
- * the lock file. A failure leaves the mark as it was.
+ * the lock file. A failed save keeps owner edits.
  */
-export const clearActiveMark = (deps: Deps, home: string, command: CommandName): Promise<CliResult<ClearOutcome>> => {
+export const clearActiveMark = (deps: Deps, home: string, command: CommandName): Promise<Result<ClearOutcome, ClearError>> => {
   const layout = layoutOf(home);
-  return withStateLock(deps, layout, () => clearLocked(deps, home, layout, command));
+  return withStateLock(deps, layout, (checkLock) => clearLocked(deps, home, layout, command, checkLock));
 };
