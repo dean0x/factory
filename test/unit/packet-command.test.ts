@@ -608,6 +608,49 @@ describe('packet apply', () => {
     expect(result.out).not.toContain(newLine);
   });
 
+  const alwaysChecked = ['packet-binding', 'draft-text', 'block-order', 'packet-files'];
+  const alwaysText = 'the packet binding, the draft text, the block order, the packet and draft files';
+  const repoText = 'the state repo and its Git identity';
+  const changesText = 'the staged changes, node.json changes and program keys of the state repo';
+
+  it.each([
+    { state: 'with each guard on', fixture: { record: true }, prefix: true,
+      ran: ['owner-prefix', 'guard-text', 'state-repo', 'state-changes'],
+      texts: ['the owner prefix', 'the required guard text', repoText, changesText], off: [] },
+    { state: 'with no prefix record', fixture: { record: true }, prefix: false,
+      ran: ['guard-text', 'state-repo', 'state-changes'], texts: ['the required guard text', repoText, changesText], off: [] },
+    { state: 'with the safety guard off', fixture: { off: [guardIds.safetyBlock] }, prefix: true,
+      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText],
+      off: [{ guard: 'safety-block', checks: ['owner-prefix', 'guard-text'], text: 'the owner prefix, the required guard text' }] },
+    { state: 'with the safety guard off and no prefix record', fixture: { off: [guardIds.safetyBlock] }, prefix: false,
+      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText],
+      off: [{ guard: 'safety-block', checks: ['guard-text'], text: 'the required guard text' }] },
+    { state: 'with the Git guard off', fixture: { off: [guardIds.gitSafety] }, prefix: true,
+      ran: ['owner-prefix', 'guard-text', 'state-repo'], texts: ['the owner prefix', 'the required guard text', repoText],
+      off: [{ guard: 'git-safety', checks: ['state-changes'], text: changesText }] },
+    { state: 'with the Git guard off and no commit', fixture: { off: [guardIds.gitSafety], noStateChange: true }, prefix: true,
+      ran: ['owner-prefix', 'guard-text'], texts: ['the owner prefix', 'the required guard text'], off: [] },
+  ])('names the checks that ran and the checks that a guard turned off $state', async ({ fixture, prefix, ran, texts, off }) => {
+    const applied = async (words: readonly string[]) => {
+      const { deps } = await packetNode(fixture);
+      const store = JSON.parse(read(deps, GUARD_STORE));
+      const config = valueOf(await loadConfig(deps, home));
+      const recorded = prefix ? { hash: sha256Hex(config.core.owner.prefix), at: deps.now().toISOString() } : null;
+      deps.seed(GUARD_STORE, JSON.stringify({ ...store, records: [{ ...store.records[0], prefix: recorded }] }));
+      const result = await apply(deps, words);
+      expect(result.exit, result.err).toBe(0);
+      return result.out;
+    };
+    const lines = (await applied(command)).split('\n').filter((line) => /apply (checked|did not check)/.test(line));
+    expect(lines).toEqual([
+      `This apply checked: ${[alwaysText, ...texts].join(', ')}.`,
+      ...off.map(({ guard, text }) => `The guard ${guard} is off, so this apply did not check: ${text}.`),
+    ]);
+    expect(JSON.parse(await applied([...command, '--json'])).checks).toEqual({
+      ran: [...alwaysChecked, ...ran], off: off.map(({ guard, checks }) => ({ guard, checks })),
+    });
+  });
+
   it('writes the bound rename in the file and drops the old name in state', async () => {
     const { deps, target, draft } = await packetNode({ rename: true });
     const before = valueOf(parseBlocks(read(deps, layout.claudeMd))).map((block) => block.name);

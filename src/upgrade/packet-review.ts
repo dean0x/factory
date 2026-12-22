@@ -5,7 +5,7 @@ import { safetyRefusal, type CliResult } from '../cli/errors.js';
 import { removedByDisplay, visibleLine } from '../cli/output.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
-import { commandText, mergeLimits, type PacketApplyCommand } from '../names.js';
+import { commandText, files, mergeLimits, roles, type PacketApplyCommand } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import { plainSetupText } from '../state/setup-text.js';
 import type { PacketDraft } from './merge-store.js';
@@ -42,4 +42,32 @@ export const packetReviewOf = (
   const lines = [...ordered.map(({ kind, line }) =>
     `${prefixes[kind]}${kind === 'insert' && !known.has(line) ? '[new] ' : ''}${visibleLine(line)}`), count];
   return Buffer.byteLength(lines.join('\n')) > mergeLimits.maxReviewBytes ? tooLarge() : ok({ lines, newLines, count });
+};
+
+const checkTexts = {
+  'packet-binding': 'the packet binding',
+  'draft-text': 'the draft text',
+  'block-order': 'the block order',
+  'packet-files': 'the packet and draft files',
+  'owner-prefix': `the ${roles.owner} prefix`,
+  'guard-text': 'the required guard text',
+  'state-repo': 'the state repo and its Git identity',
+  'state-changes': `the staged changes, ${files.nodeState} changes and program keys of the state repo`,
+} as const;
+
+export type ApplyCheck = keyof typeof checkTexts;
+
+/** The checks that an apply made, and the checks that an off guard kept out of it. */
+export interface ApplyChecks {
+  readonly ran: readonly ApplyCheck[];
+  readonly off: readonly { readonly guard: string; readonly checks: readonly ApplyCheck[] }[];
+}
+
+/** One line for the checks that ran, and one line for each guard that turned a check off. */
+export const applyCheckLines = ({ ran, off }: ApplyChecks): readonly string[] => {
+  const textOf = (checks: readonly ApplyCheck[]): string => checks.map((check) => checkTexts[check]).join(', ');
+  return [
+    `This apply checked: ${textOf(ran)}.`,
+    ...off.map(({ guard, checks }) => `The guard ${guard} is off, so this apply did not check: ${textOf(checks)}.`),
+  ];
 };

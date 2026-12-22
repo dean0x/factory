@@ -81,16 +81,16 @@ export const prefixStoreFault = (guards: GuardReadState): CliResult<void> => {
 
 /**
  * A launch uses only the prefix whose exact text the owner confirmed. A store fault stops every launch: with a fault every guard is
- * on. While the guard of the safety block is off, a prefix that differs from its record is no stop.
+ * on. While the guard of the safety block is off, a prefix that differs from its record is no stop. The value is true only when this
+ * call compared the prefix with a record.
  */
-export const requireConfirmedPrefix = (config: FactoryConfig, guards: GuardReadState): CliResult<void> => {
+export const requireConfirmedPrefix = (config: FactoryConfig, guards: GuardReadState): CliResult<boolean> => {
   const store = prefixStoreFault(guards);
   if (!store.ok) return store;
-  const checked = isGuardOn(guards.values, guardIds.safetyBlock);
-  if (checked && guards.prefix !== null && guards.prefix.hash !== sha256Hex(config.core.owner.prefix)) {
-    return safetyRefusal(`the ${roles.owner} prefix differs from its record`, `Run "${commandText(commandLines.guardConfirm)}" to confirm the ${roles.owner} prefix.`);
-  }
-  return ok(undefined);
+  if (!isGuardOn(guards.values, guardIds.safetyBlock) || guards.prefix === null) return ok(false);
+  return guards.prefix.hash === sha256Hex(config.core.owner.prefix)
+    ? ok(true)
+    : safetyRefusal(`the ${roles.owner} prefix differs from its record`, `Run "${commandText(commandLines.guardConfirm)}" to confirm the ${roles.owner} prefix.`);
 };
 
 const roleTemplates = (config: FactoryConfig, modes: ApprovalModes, values: GuardValues) =>

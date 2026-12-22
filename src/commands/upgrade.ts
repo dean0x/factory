@@ -430,7 +430,7 @@ const upgradeAt = async (
   const guardRead: { value: UpgradeGuardRead | null } = { value: null };
   const guardReadFor = async (parsed: FactoryConfig): Promise<GuardRead> =>
     (guardRead.value ??= await upgradeGuardRead(base, home, parsed, options.dryRun)).read;
-  const prefix: { result: CliResult<void> | null } = { result: null };
+  const prefix: { result: CliResult<boolean> | null } = { result: null };
   const role: { config?: FactoryConfig; modes?: ApprovalModes; check?: CheckMergedRole } = {};
   const blockSet = await planBlockSet(
     config.value, local.value, upgrade, setupPlan.value.texts,

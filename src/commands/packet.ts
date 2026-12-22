@@ -8,14 +8,15 @@ import { prepareApplyRecord, removeApplyRecord, saveApplyRecord, type PreparedAp
 import { ACCEPT_ANSWER, withGuards, type Deps } from '../core/deps.js';
 import { commitOnlyStatePath, requireStateRepoCommit, stateHeadOf, unstagePaths } from '../core/git.js';
 import { inFactorySession } from '../core/factory-session.js';
+import type { GuardReadState } from '../core/guard-records.js';
 import { guardReadOf } from '../core/guard-source.js';
 import { locateHomeFolder } from '../core/home.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { err, ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
-import { allGuardsOn } from '../guards/effective.js';
+import { allGuardsOn, isGuardOn } from '../guards/effective.js';
 import { blockRenamesOf } from '../migrate/files.js';
-import { blockMergeActions, blockNames, commandText, commands, dirs, files, maxFileBytes, mergeBlockNames,
+import { blockMergeActions, blockNames, commandText, commands, dirs, files, guardIds, maxFileBytes, mergeBlockNames,
   packetApplyOf, places, roles, schemaIds, type PacketApplyCommand } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, type Layout } from '../state/layout.js';
@@ -28,7 +29,7 @@ import {
   packetBindingOf, packetCloseWarning, packetStateOf, preparePacketStore, readBase, readPacket, readPacketDraft,
   type PacketDraft, type StoredPacket,
 } from '../upgrade/merge-store.js';
-import { draftBodyOf, packetReviewOf } from '../upgrade/packet-review.js';
+import { applyCheckLines, draftBodyOf, packetReviewOf, type ApplyCheck, type ApplyChecks } from '../upgrade/packet-review.js';
 import { isNewerBlock, planFile, type BlockPlan } from '../upgrade/plan.js';
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
 import { conflictingMergedRoleGuard, requireConfirmedPrefix } from './launch-checks.js';
@@ -123,7 +124,7 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
   const guard = conflictingMergedRoleGuard(config, modes, guards.state, name, body.value);
   if (guard !== null) return safetyRefusal(`the draft file lacks the text of the on guard ${guard}`,
     `Put the guard text back in the draft file and run "${commandText(command)}" again. Or turn off ${guard} and run "${commandText(commands.upgrade)}" again.`);
-  return ok({ deps: guards.deps, plan, file: file.value, body: body.value, owner: block.body });
+  return ok({ deps: guards.deps, guards: guards.state, comparedPrefix: prefix.value, plan, file: file.value, body: body.value, owner: block.body });
 };
 
 const nodeStateChange = async (deps: Deps, { layout, spec }: ApplyRequest, plan: BlockPlan) => {
@@ -142,7 +143,25 @@ const nodeStateChange = async (deps: Deps, { layout, spec }: ApplyRequest, plan:
 interface Applied {
   readonly backup: string;
   readonly notes: readonly string[];
+  readonly checks: ApplyChecks;
 }
+
+/** Name the checks of one apply from the guard state and the results of the checks under the lock. */
+const applyChecksOf = (guards: GuardReadState, comparedPrefix: boolean, checkedStateRepo: boolean): ApplyChecks => {
+  const when = (holds: boolean, check: ApplyCheck): readonly ApplyCheck[] => (holds ? [check] : []);
+  const safety = isGuardOn(guards.values, guardIds.safetyBlock);
+  const git = isGuardOn(guards.values, guardIds.gitSafety);
+  const off = [
+    // With no prefix record there is nothing to compare, so the guard did not turn that check off.
+    { guard: guardIds.safetyBlock, checks: [...when(!safety && guards.prefix !== null, 'owner-prefix'), ...when(!safety, 'guard-text')] },
+    { guard: guardIds.gitSafety, checks: when(!git && checkedStateRepo, 'state-changes') },
+  ];
+  return {
+    ran: ['packet-binding', 'draft-text', 'block-order', 'packet-files', ...when(comparedPrefix, 'owner-prefix'),
+      ...when(safety, 'guard-text'), ...when(checkedStateRepo, 'state-repo'), ...when(git && checkedStateRepo, 'state-changes')],
+    off: off.filter(({ checks }) => checks.length > 0),
+  };
+};
 
 /** The lock covers the fresh proof, the writes, the close and the state commit. */
 const applyLocked = async (base: Deps, request: ApplyRequest, body: string, record: PreparedApplyRecord): Promise<CliResult<Applied>> => {
@@ -155,7 +174,7 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
   }
   const checked = await planApply(withGuards(base, allGuardsOn), request, body);
   if (!checked.ok) return checked;
-  const { deps, plan, file } = checked.value;
+  const { deps, guards, comparedPrefix, plan, file } = checked.value;
   const draftMatches = await matchesPacketFile(deps, draft.path, draft.info);
   const notes: string[] = draftMatches ? [] : [`${relative(home, draft.path)} changed during the review. That file stays.`];
   const allowed = await canStoreMergeFiles(deps, layout, command);
@@ -225,7 +244,7 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
   }
   const cleared = await clearClosedPackets(deps, layout, closed.value, command);
   if (!cleared.ok) notes.push(packetCloseWarning(backup), cleared.error.message);
-  return ok({ backup, notes: allNotes() });
+  return ok({ backup, notes: allNotes(), checks: applyChecksOf(guards, comparedPrefix, state.value !== null) });
 };
 
 export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
@@ -252,11 +271,11 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   const review = packetReviewOf(draft.value, owner, plan.template.body, body, command);
   if (!review.ok) return review;
   const { packet } = stored.value;
-  const output = (action: 'preview' | 'declined' | 'applied', lines: CommandOutput['lines'], backup?: string): CliResult<CommandOutput> => ok({
+  const output = (action: 'preview' | 'declined' | 'applied', lines: CommandOutput['lines'], done?: Pick<Applied, 'backup' | 'checks'>): CliResult<CommandOutput> => ok({
     lines, warnings: [], failed: false,
     json: { schema: schemaIds.packetApply, action, id: packet.id, block, baseHash: packet.binding.baseHash,
       ownerHash: packet.binding.ownerHash, newHash: packet.binding.newHash, draftHash: sha256Hex(draft.value.text),
-      newLines: review.value.newLines, ...(backup === undefined ? {} : { backup }) },
+      newLines: review.value.newLines, ...done },
   });
   if (dryRun) return output('preview', [
     { level: 'text', text: `Would apply the draft to block ${block}.` },
@@ -275,6 +294,7 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   if (json) for (const note of applied.value.notes) deps.warn(note);
   return output('applied', [
     { level: 'ok', text: `Applied the draft to block ${block}. The backup is in ${applied.value.backup}.` },
+    ...applyCheckLines(applied.value.checks).map((text) => ({ level: 'text' as const, text })),
     ...applied.value.notes.map((text) => ({ level: 'warn' as const, text })),
-  ], applied.value.backup);
+  ], { backup: applied.value.backup, checks: applied.value.checks });
 };
