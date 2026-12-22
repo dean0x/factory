@@ -118,13 +118,29 @@ describe('factory doctor (built binary)', () => {
     expect(check?.text).not.toContain(files.decisionLog);
   });
 
-  it('warns about an edited block and still exits 0', async () => {
+  it('gives no warning about an edited role block when no package change waits', async () => {
     await initNode();
     const claude = join(box.node, 'coordinator', 'CLAUDE.md');
     const text = await box.read(claude);
     const edited = text.replace('Coordinate. Do not produce.', 'Do as you like.');
     expect(edited).not.toBe(text);
     await writeFile(claude, edited);
+    const result = await box.run(['doctor', '--home', box.node]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('managed blocks need no update');
+    expect(result.stdout).not.toContain('coordinator (edited');
+  });
+
+  it('warns about an edited role block when a package change waits, and still exits 0', async () => {
+    await initNode();
+    const claude = join(box.node, 'coordinator', 'CLAUDE.md');
+    const text = await box.read(claude);
+    const edited = text.replace('Coordinate. Do not produce.', 'Do as you like.');
+    expect(edited).not.toBe(text);
+    // A marker hash of another text means that the package text changed after the last write of the block.
+    const waiting = edited.replace(/(factory:begin coordinator v\d+ sha256=)[0-9a-f]{64}/, `$1${'0'.repeat(64)}`);
+    expect(waiting).not.toBe(edited);
+    await writeFile(claude, waiting);
     const result = await box.run(['doctor', '--home', box.node]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('coordinator (edited');

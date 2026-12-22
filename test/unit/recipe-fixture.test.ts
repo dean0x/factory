@@ -11,6 +11,7 @@ import { renderConfig } from '../../src/config/render.js';
 import { parseBlocks } from '../../src/blocks/managed.js';
 import { ok } from '../../src/core/result.js';
 import { recipeGlossary } from '../../src/glossary.js';
+import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { GUARD_STORE } from '../helpers/guarded-node.js';
@@ -85,8 +86,16 @@ const initialized = async (answers: readonly string[] = ['', '']): Promise<{ dep
 /** The text of the file at `rel` in the home. */
 const fileOf = (deps: FakeDeps, rel: string): string => deps.files.get(`${HOME}/${rel}`) ?? '';
 
+/** The state ignore file names the folder of the text merge bases. That one line is a folder name and not a word of the recipe. */
+const withoutMergeFolderLine = (path: string, text: string): string =>
+  path === `${HOME}/.factory/.gitignore`
+    ? text.split('\n').filter((line) => line !== MERGE_GITIGNORE_LINE).join('\n')
+    : text;
+
 const wordsOfAllFiles = (deps: FakeDeps): string[] =>
-  [...deps.files.entries()].flatMap(([path, text]) => softwareWordsIn(text).map((word) => `${path}: ${word}`));
+  [...deps.files.entries()].flatMap(([path, text]) =>
+    softwareWordsIn(withoutMergeFolderLine(path, text)).map((word) => `${path}: ${word}`),
+  );
 
 describe('the fixture recipe: init', () => {
   it('asks the two approval points of the recipe, in order, and the output holds no software word', async () => {
