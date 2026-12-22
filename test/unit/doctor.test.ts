@@ -2984,6 +2984,15 @@ describe('doctor: the setup text and the rendered blocks', () => {
     expect(await setupCheck(deps)).toMatchObject({ id: 'setup-text', level: 'ok' });
   });
 
+  it.each([CLAUDE_MD, WORKER_MD])('does not count lines in %s if its bytes are not UTF-8', async (file) => {
+    const deps = await initialized();
+    deps.invalidUtf8.add(file);
+    const result = await setupCheck(deps);
+    expect(result.level).toBe('warn');
+    expect(result.text).toContain(file);
+    expect(result.text).toContain('not valid UTF-8');
+  });
+
   it('warns when coordinator/CLAUDE.md holds text outside its blocks that the setup file does not hold, and names the setup file', async () => {
     const deps = await initialized();
     deps.files.set(CLAUDE_MD, `My own rules.\nA second rule.\n\n${deps.files.get(CLAUDE_MD) ?? ''}`);

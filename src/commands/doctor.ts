@@ -602,7 +602,7 @@ const strayLinesOf = async (deps: Deps, home: string, pair: RenderedPair): Promi
   const kind = await deps.fs.stat(pair.rendered);
   if (!kind.ok) return kind;
   if (kind.value !== 'file') return ok(null);
-  const rendered = await deps.fs.readTextLimited(pair.rendered, maxFileBytes);
+  const rendered = await deps.fs.readTextLimited(pair.rendered, maxFileBytes, 'fatal');
   if (!rendered.ok) return rendered;
   const blocks = parseBlocks(rendered.value);
   // A file with broken markers is the business of the blocks check.
