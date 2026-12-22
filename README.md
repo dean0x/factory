@@ -1429,7 +1429,7 @@ For an existing node, follow these steps to get the built-in context rules:
 
 For `coordinator`, `manager`, `work-rules` and `context`, Factory saves the rendered text as a merge base when it writes the block. Each machine keeps its own bases in `.factory/merge/bases/`. Git ignores this folder. An existing block gets a base only at its next write.
 
-`upgrade` uses the base to combine your edits with the change of the rendered text. It merges changes to separate lines if the result keeps the required role rules. A clean merge needs no prompt, and `--yes` has no effect on it. The dry run lists the merge and writes nothing. A real run saves your old block text before it writes the merge.
+`upgrade` uses the base to combine your edits with the change of the rendered text. It takes the same change at the same place once. Other changes conflict if no unchanged line separates them. The same nonblank line added at different places also causes a conflict. The result must keep the required role rules. A clean merge needs no prompt, and `--yes` has no effect on it. The dry run lists the merge and writes nothing. A real run saves your old block text before it writes the merge.
 
 For a supported version, if the marker hash matches the current rendered text, Factory keeps your edits and the marker. `upgrade` gives no warning for that block. `start` gives no update note, and `doctor` treats the block as current. If the hashes differ, the update note names `factory upgrade`. A newer version still stops `upgrade`, even with `--overwrite`.
 

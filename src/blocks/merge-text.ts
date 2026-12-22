@@ -145,9 +145,39 @@ const changesOf = (diff: readonly DiffLine[], side: Side): Change[] => {
   return changes;
 };
 
-/** An insertion overlaps another insertion at its point, or a range that strictly contains its point. */
-const overlaps = (start: number, end: number, next: Change): boolean =>
-  (start < next.end && next.start < end) || (start === end && start === next.start && next.start === next.end);
+/** Both lists already follow the order of the base. */
+const orderedChanges = (owner: readonly Change[], incoming: readonly Change[]): readonly Change[] => {
+  const ordered: Change[] = [];
+  let index = 0;
+  for (const change of owner) {
+    for (; index < incoming.length; index += 1) {
+      const next = incoming[index];
+      if (next === undefined || next.start > change.start) break;
+      ordered.push(next);
+    }
+    ordered.push(change);
+  }
+  return ordered.concat(incoming.slice(index));
+};
+
+/** Null marks a line that this side adds at more than one place. */
+const additionsOf = (changes: readonly Change[]): ReadonlyMap<string, number | null> => {
+  const additions = new Map<string, number | null>();
+  for (const { start, lines } of changes) {
+    for (const line of lines) {
+      if (line.trim() === '') continue;
+      const prior = additions.get(line);
+      additions.set(line, prior === undefined || prior === start ? start : null);
+    }
+  }
+  return additions;
+};
+
+const addsElsewhere = (changes: readonly Change[], other: ReadonlyMap<string, number | null>): boolean =>
+  changes.some(({ start, lines }) => lines.some((line) => {
+    const at = other.get(line);
+    return at !== undefined && at !== start;
+  }));
 
 const project = (base: readonly string[], start: number, end: number, changes: readonly Change[]): readonly string[] => {
   let cursor = start;
@@ -163,7 +193,10 @@ const project = (base: readonly string[], start: number, end: number, changes: r
 const sameLines = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length && left.every((line, index) => line === right[index]);
 
-const combine = (base: readonly string[], edits: readonly Change[]): TextMerge => {
+const combine = (base: readonly string[], ownerEdits: readonly Change[], incomingEdits: readonly Change[]): TextMerge => {
+  const edits = orderedChanges(ownerEdits, incomingEdits);
+  const ownerAdditions = additionsOf(ownerEdits);
+  const incomingAdditions = additionsOf(incomingEdits);
   const lines: string[] = [];
   const hunks: ConflictHunk[] = [];
   let cursor = 0;
@@ -176,7 +209,7 @@ const combine = (base: readonly string[], edits: readonly Change[]): TextMerge =
     group[first.side].push(first);
     for (let j = i + 1; j < edits.length; j += 1) {
       const next = edits[j];
-      if (next === undefined || !overlaps(start, end, next)) break;
+      if (next === undefined || next.start > end) break;
       end = Math.max(end, next.end);
       group[next.side].push(next);
       i = j;
@@ -184,9 +217,16 @@ const combine = (base: readonly string[], edits: readonly Change[]): TextMerge =
     const owner = project(base, start, end, group.owner);
     const incoming = project(base, start, end, group.incoming);
     lines.push(...base.slice(cursor, start));
-    if (group.owner.length === 0) lines.push(...incoming);
-    else if (group.incoming.length === 0 || sameLines(owner, incoming)) lines.push(...owner);
-    else hunks.push({ start, end, base: base.slice(start, end), owner, incoming });
+    const [left] = group.owner;
+    const [right] = group.incoming;
+    const touches = left !== undefined && right !== undefined;
+    const sameChange = touches && group.owner.length === 1 && group.incoming.length === 1 &&
+      left.start === right.start && left.end === right.end && sameLines(left.lines, right.lines);
+    if ((touches && !sameChange) || addsElsewhere(group.owner, incomingAdditions) || addsElsewhere(group.incoming, ownerAdditions)) {
+      hunks.push({ start, end, base: base.slice(start, end), owner, incoming });
+    } else {
+      lines.push(...(left === undefined ? incoming : owner));
+    }
     cursor = end;
   }
   if (hunks.length > 0) return { kind: 'conflict', hunks };
@@ -206,7 +246,5 @@ export const mergeText = (base: string, owner: string, incoming: string): Result
   if (ownerDiff === null) return err(overWork(ownerLines.value, incomingLines.value));
   const incomingDiff = myers(baseLines.value, incomingLines.value);
   if (incomingDiff === null) return err(overWork(ownerLines.value, incomingLines.value));
-  const edits = [...changesOf(ownerDiff, roles.owner), ...changesOf(incomingDiff, 'incoming')];
-  edits.sort((a, b) => a.start - b.start || a.end - b.end);
-  return ok(combine(baseLines.value, edits));
+  return ok(combine(baseLines.value, changesOf(ownerDiff, roles.owner), changesOf(incomingDiff, 'incoming')));
 };

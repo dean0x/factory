@@ -269,10 +269,10 @@ describe('upgrade merge', () => {
     expect(repeated.warnings).toEqual([]);
     expect(deps.files).toEqual(before);
     expect(deps.calls.slice(start).some(({ args }) => args.includes('commit'))).toBe(false);
-    const third = incoming.replace('middle line', 'new middle line');
+    const third = incoming.replace('after update', 'after the next update');
     const nextDay = { ...deps, now: () => new Date(deps.now().getTime() + 60_000) };
     valueOf(await upgrade(nextDay, specWith(third)));
-    expect(blockOf(read(deps, layout.claudeMd))).toMatchObject({ body: merged.replace('middle line', 'new middle line'), sha: sha256Hex(third) });
+    expect(blockOf(read(deps, layout.claudeMd))).toMatchObject({ body: merged.replace('after update', 'after the next update'), sha: sha256Hex(third) });
   });
 
   it.each([true, false])('never merges edited safety text (guard on: %s)', async (on) => {

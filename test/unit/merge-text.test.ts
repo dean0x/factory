@@ -5,14 +5,14 @@ import { mergeLimits } from '../../src/names.js';
 describe('mergeText', () => {
   it.each([
     ['the same change on both sides', 'a\nb\nc', 'a\nB\nc', 'a\nB\nc', 'a\nB\nc'],
-    ['adjacent replacements', 'a\nb\nc', 'A\nb\nc', 'a\nB\nc', 'A\nB\nc'],
-    ['an insertion at a replacement boundary', 'a\nb', 'a\nx\nb', 'a\nB', 'a\nx\nB'],
+    ['one unchanged line between replacements', 'a\nb\nc', 'A\nb\nc', 'a\nb\nC', 'A\nb\nC'],
+    ['blank additions at separate places', 'a\nb', 'a\n\nb', 'a\nb\n', 'a\n\nb\n'],
     ['the same insertion at the same place', 'a\nb', 'a\nx\nb', 'a\nx\nb', 'a\nx\nb'],
     ['an insertion in an empty body', '', 'x', '', 'x'],
     ['a removal of the whole body', 'x', '', 'x', ''],
-    ['trailing blank lines', 'a\nb\n\n', 'a\nB\n\n', 'A\nb\n\n', 'A\nB\n\n'],
-    ['a removed final newline', 'a\nb\n', 'a\nb', 'a\nB\n', 'a\nB'],
-    ['an added final newline', 'a\nb', 'a\nB', 'a\nb\n', 'a\nB\n'],
+    ['trailing blank lines', 'a\nb\nc\n\n', 'a\nb\nC\n\n', 'A\nb\nc\n\n', 'A\nb\nC\n\n'],
+    ['a removed final newline', 'a\nb\n', 'a\nb', 'A\nb\n', 'A\nb'],
+    ['an added final newline', 'a\nb', 'A\nb', 'a\nb\n', 'A\nb\n'],
     ['equal additions to an empty body', '', 'a\n\n', 'a\n\n', 'a\n\n'],
     ['equal deletions to an empty body', 'a\n', '', '', ''],
   ])('keeps the exact text for %s', (_label, base, owner, incoming, expected) => {
@@ -23,8 +23,27 @@ describe('mergeText', () => {
     ['different insertions at the same place', 'a\nb', 'a\nx\nb', 'a\ny\nb', { start: 1, end: 1, base: [], owner: ['x'], incoming: ['y'] }],
     ['a removal against a change', 'a\nb\nc', 'a\nc', 'a\nB\nc', { start: 1, end: 2, base: ['b'], owner: [], incoming: ['B'] }],
     ['an insertion inside a removed range', 'a\nb\nc\nd', 'a\nd', 'a\nb\nx\nc\nd', { start: 1, end: 3, base: ['b', 'c'], owner: [], incoming: ['b', 'x', 'c'] }],
-  ])('returns the conflict hunk for %s', (_label, base, owner, incoming, hunk) => {
+    ['adjacent replacements', 'a\nb\nc', 'A\nb\nc', 'a\nB\nc', { start: 0, end: 2, base: ['a', 'b'], owner: ['A', 'b'], incoming: ['a', 'B'] }],
+    ['an insertion at a replacement boundary', 'a\nb', 'a\nx\nb', 'a\nB', { start: 1, end: 2, base: ['b'], owner: ['x', 'b'], incoming: ['B'] }],
+    ['a common line next to a replacement', 'h\na\nb', 'h\na\nX\nb', 'h\na2\nX\nb', { start: 1, end: 2, base: ['a'], owner: ['a', 'X'], incoming: ['a2', 'X'] }],
+    ['a chain of three adjacent replacements', 'a\nb\nc', 'A\nb\nC', 'a\nB\nc', { start: 0, end: 3, base: ['a', 'b', 'c'], owner: ['A', 'b', 'C'], incoming: ['a', 'B', 'c'] }],
+  ])('returns the conflict hunk for %s in both orders', (_label, base, owner, incoming, hunk) => {
     expect(mergeText(base, owner, incoming)).toEqual({ ok: true, value: { kind: 'conflict', hunks: [hunk] } });
+    const reversed = { ...hunk, owner: hunk.incoming, incoming: hunk.owner };
+    expect(mergeText(base, incoming, owner)).toEqual({ ok: true, value: { kind: 'conflict', hunks: [reversed] } });
+  });
+
+  it('reports a line moved to two separate places in both orders', () => {
+    const base = 'a\nb\nc\nd\ne';
+    const owner = 'b\nc\na\nd\ne';
+    const incoming = 'b\nc\nd\na\ne';
+    const hunks = [
+      { start: 3, end: 3, base: [], owner: ['a'], incoming: [] },
+      { start: 4, end: 4, base: [], owner: [], incoming: ['a'] },
+    ];
+    expect(mergeText(base, owner, incoming)).toEqual({ ok: true, value: { kind: 'conflict', hunks } });
+    const reversed = hunks.map((hunk) => ({ ...hunk, owner: hunk.incoming, incoming: hunk.owner }));
+    expect(mergeText(base, incoming, owner)).toEqual({ ok: true, value: { kind: 'conflict', hunks: reversed } });
   });
 
   it('keeps only lines from the owner or the new body across generated inputs', () => {
