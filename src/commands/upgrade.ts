@@ -54,7 +54,6 @@ import {
   roles,
   rootRepo,
   schemaIds,
-  stateKeys,
   treeReasons,
   upgradeTreeFailureReason,
 } from '../names.js';
@@ -71,6 +70,7 @@ import {
   backup,
   backupBlocks,
   blockFileTexts,
+  blockVersionMismatches,
   configFileText,
   inStateRepo,
   localFileText,
@@ -876,23 +876,7 @@ const upgradeAt = async (
         notes.push({ level: 'warn', text: `${relative(home, layout.localConfigFile)} stays. Keep your edits in it. Move it away to complete the old config pair.` });
       }
       if (back.kind === 'part') {
-        const marker = await planFile(deps, layout.nodeJson, upgrade.state);
-        const raw = marker.ok ? marker.value.raw : null;
-        const versions = isRecord(raw) ? raw[stateKeys.blocks] : null;
-        if (isRecord(versions)) {
-          for (const status of await inspectBlocks(deps, home, changes.map(({ template }) => template))) {
-            if (status.kind !== 'intact' && status.kind !== 'edited') continue;
-            const { block, template } = status;
-            const change = changes.find(({ template: planned }) => planned.name === template.name);
-            const oldName = change === undefined ? undefined : renamedFromOf(change.status);
-            const name = typeof versions[template.name] === 'number' ? template.name : oldName;
-            const version = name === undefined ? undefined : versions[name];
-            if (typeof version === 'number' && (version !== block.version || name !== block.name)) {
-              const recorded = name === block.name ? `version ${version}` : `${name} at version ${version}`;
-              notes.push({ level: 'warn', text: `Block ${block.name} has version ${block.version}, but ${dirs.state}/${relative(layout.stateDir, layout.nodeJson)} records ${recorded}.` });
-            }
-          }
-        }
+        for (const text of await blockVersionMismatches(deps, layout, upgrade, changes)) notes.push({ level: 'warn', text });
       }
       return afterGuard(back.error, notes, false, back.kind !== 'restored');
     };

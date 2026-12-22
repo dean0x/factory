@@ -6,27 +6,28 @@ import type { CommandOutput } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import { prepareApplyRecord, removeApplyRecord, saveApplyRecord, type PreparedApplyRecord } from '../core/apply-record.js';
 import { ACCEPT_ANSWER, withGuards, type Deps } from '../core/deps.js';
-import { commitOnlyStatePath, requireStateRepoCommit, stateHeadOf, unstagePaths } from '../core/git.js';
+import { requireStateRepoCommit } from '../core/git.js';
 import { inFactorySession } from '../core/factory-session.js';
 import type { GuardReadState } from '../core/guard-records.js';
 import { guardReadOf } from '../core/guard-source.js';
 import { locateHomeFolder } from '../core/home.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { err, ok } from '../core/result.js';
-import { requireNoLinks } from '../core/root-paths.js';
+import { requireNoLinks, shownPath } from '../core/root-paths.js';
+import type { CheckLock } from '../core/safe-write.js';
 import { allGuardsOn, isGuardOn } from '../guards/effective.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import { blockMergeActions, blockNames, commandText, commands, dirs, files, guardIds, maxDisplayWidth, maxFileBytes, mergeBlockNames,
   packetApplyOf, places, roles, schemaIds, type PacketApplyCommand } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, type Layout } from '../state/layout.js';
+import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor, roleBlockRenames } from '../templates/index.js';
-import { backupBlocks, blockFileText, commitOutcomeOf, nextStateRaw, restoreWithOutcome, writeAll,
-  type CommitAttempt, type Moved, type Written } from '../upgrade/apply.js';
+import { backupBlocks, blockFileText, blockVersionMismatches, nextStateRaw, readSaveText, writeAll } from '../upgrade/apply.js';
 import {
   baseFilesFor, canStoreMergeFiles, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf, matchesPacketFile,
-  packetBindingOf, packetCloseWarning, packetStateOf, preparePacketStore, readBase, readPacket, readPacketDraft,
+  packetBindingOf, packetCloseWarning, packetStateOf, preparePacketStore, readBase, readPacket, readPacketDraft, reservePacketClose,
   type PacketDraft, type StoredPacket,
 } from '../upgrade/merge-store.js';
 import { applyCheckLines, changesOnlyBlock, draftBodyOf, packetReviewOf, type ApplyCheck, type ApplyChecks } from '../upgrade/packet-review.js';
@@ -168,7 +169,9 @@ const applyChecksOf = (guards: GuardReadState, comparedPrefix: boolean, checkedS
 };
 
 /** The lock covers the fresh proof, the writes, the close and the state commit. */
-const applyLocked = async (base: Deps, request: ApplyRequest, body: string, record: PreparedApplyRecord): Promise<CliResult<ApplyOutcome>> => {
+const applyLocked = async (
+  base: Deps, request: ApplyRequest, body: string, record: PreparedApplyRecord, checkLock: CheckLock,
+): Promise<CliResult<ApplyOutcome>> => {
   const { layout, command, stored, draft } = request;
   const { home, stateDir } = layout;
   const folders = await checkPacketFolders(base, layout, command);
@@ -185,11 +188,18 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
   if (!allowed.ok) return allowed;
   const state = await nodeStateChange(deps, request, plan);
   if (!state.ok) return state;
-  if (state.value !== null) {
+  const prepared = await (async () => {
+    if (state.value === null) return ok(null);
     const ready = await requireStateRepoCommit(deps, stateDir, [files.nodeState], 'the apply command', command);
     if (!ready.ok) return err(withErrorFacts({ ...ready.error, message: 'the state repository is not ready for the apply commit' },
       [], [ready.error.message]));
-  }
+    return prepareSave(deps, { stateDir, ready: ready.value, files: [{ ...state.value, path: files.nodeState }],
+      command, message: 'chore: apply the packet' }, checkLock);
+  })();
+  if (!prepared.ok) return prepared;
+  const save = prepared.value;
+  const paths = await reservePacketClose(deps, layout, stored, draftMatches ? draft : null, command);
+  if (!paths.ok) return paths;
   if (!await matchesPacketFile(deps, stored.path, stored.info)) {
     return safetyRefusal(`${relative(home, stored.path)} changed during the review. That file stays.`, upgradeRemedy);
   }
@@ -197,64 +207,80 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
   if (!saved.ok) return saved;
   const [entry] = saved.value;
   if (entry === undefined) return failure('the block backup is absent', retry(command));
-  const backup = entry.path;
-  const written: Written[] = [];
-  const moved: Moved[] = [];
+  const { path: backup, block: oldName } = entry;
+  const withBackup = (error: CliError) => err(withErrorFacts(error, [`Backup ${shownPath(backup)} holds the old text of block ${oldName}.`]));
+  const journal: SaveJournal = { written: [], moved: [] };
+  const check = saveUndoCheck(deps, save, journal, checkLock);
+  const held = await beforeSaveWrite(deps, save, checkLock);
+  if (!held.ok) return withBackup(held.error);
+  const ready = await preparePacketStore(deps, layout, true, command);
+  if (!ready.ok) return withBackup(ready.error);
+  const bases = await baseFilesFor(deps, layout, [plan.template], command);
+  if (!bases.ok) return withBackup(bases.error);
+  const writes = [...bases.value, file, ...(state.value === null ? [] : [state.value])];
+
+  let recordState: 'saved' | 'not saved' | 'not certain' = 'not saved';
   let recordNote: string | null = null;
-  const allNotes = (): readonly string[] => [...new Set([...notes, ...(recordNote === null ? [] : [recordNote])])];
-  const abort = async (error: CliError, attempt: CommitAttempt | null = null): Promise<CliResult<never>> => {
-    const problems: string[] = [];
-    if (attempt !== null) {
-      const removed = await removeApplyRecord(deps, record);
-      if (!removed.ok) problems.push(`Cannot remove this apply record: ${removed.error.message}`);
-      else recordNote = removed.value.warning;
+  const changeRecord = async (action: 'save' | 'remove') => {
+    const change = action === 'save' ? await saveApplyRecord(deps, record) : await removeApplyRecord(deps, record);
+    recordState = !change.ok ? 'not certain' : action === 'save' ? 'saved' : 'not saved';
+    recordNote = change.ok ? change.value.warning : `Cannot ${action} this apply record: ${change.error.message}`;
+    return change;
+  };
+  const abort = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<ApplyOutcome>> => {
+    const back = await undoSave(deps, { home, plan: save, journal, cause, checkLock, ...(land === undefined ? {} : { land }),
+      extraFiles: writes.map((write) => ({ ...write, expected: write.expected ?? null })),
+      extraMoves: [...paths.value].map(([from, to]) => ({ from, to })),
+      backups: [{ path: backup, contents: `the old text of block ${oldName}` }],
+    });
+    const current = await readSaveText(deps, home, file.path);
+    const parsed = current.ok && current.value !== null ? parseBlocks(current.value) : null;
+    const block = parsed?.ok === true ? parsed.value.find(({ name }) => name === plan.template.name || name === oldName) : undefined;
+    const reviewed = block?.name === plan.template.name && block.version === plan.template.version && block.body === body;
+    const old = checked.value.block;
+    if (!back.lockLost && recordState === 'saved' && block?.name === old.name && block.version === old.version &&
+        block.body === old.body && block.sha === old.sha && (await checkLock()).ok) await changeRecord('remove');
+    if (!back.lockLost && recordState === 'not saved' && reviewed && journal.written.some(({ path }) => path === file.path) &&
+        (await checkLock()).ok) await changeRecord('save');
+
+    const facts = [...notes, `The apply record is ${recordState}.`, ...(recordNote === null ? [] : [recordNote])];
+    for (const path of paths.value.values()) {
+      const found = await deps.fs.lstat(path);
+      if (found.ok && found.value !== null) facts.push(`Closed path ${shownPath(relative(home, path))} stays.`);
     }
-    const restored = await restoreWithOutcome(deps, home, written, moved, command);
-    problems.push(...restored.problems);
-    const unstaged = attempt === null ? ok(undefined) : await unstagePaths(deps, stateDir, attempt.paths);
-    if (!unstaged.ok) problems.push(unstaged.error.message);
-    return err(withRetry(withErrorFacts(error, [...allNotes(), `The backup is in ${backup}.`], problems), command));
+    let error = back.error;
+    if (back.kind === 'part') {
+      facts.push(`The apply of block ${plan.template.name} is not complete.`, ...await blockVersionMismatches(deps, layout, request.spec, [plan]));
+    } else if (back.kind === 'stays') {
+      if (reviewed) facts.push('The reviewed draft is in the block.');
+      const inspect = `In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to inspect the files. Use "git log -1 --stat" to check the last commit.`;
+      const next = recordState === 'saved' && save?.commit != null && reviewed
+        ? ` If ${files.nodeState} still needs its commit, commit only that file in ${dirs.state}.`
+        : ` A commit of ${files.nodeState} alone does not complete the apply.`;
+      error = { ...error, hint: `${back.lockLost ? 'Wait for the other command to finish. ' : ''}${inspect}${next}` };
+    }
+    return ok({ kind: 'commit-unknown', error: withErrorFacts(error, facts) });
   };
 
-  const ready = await preparePacketStore(deps, layout, true, command);
-  if (!ready.ok) return abort(ready.error);
-  const bases = await baseFilesFor(deps, layout, [plan.template], command);
-  if (!bases.ok) return abort(bases.error);
-  const wrote = await writeAll(deps, home, [...bases.value, file, ...(state.value === null ? [] : [state.value])], written, command);
+  const stillHeld = await check();
+  if (!stillHeld.ok) return abort(stillHeld.error);
+  const wrote = await writeAll(deps, home, writes, journal.written, command);
   if (!wrote.ok) return abort(wrote.error);
-  const closed = await closePacket(deps, layout, { stored, draftInfo: draft.info }, moved, command, { skipDraft: !draftMatches, notes });
+  const closed = await closePacket(deps, layout, { stored, draftInfo: draft.info }, journal.moved, command,
+    { skipDraft: !draftMatches, notes, paths: paths.value }, check);
   if (!closed.ok) return abort(closed.error);
-
-  let attempt: CommitAttempt | null = null;
-  if (state.value !== null) {
-    const head = await stateHeadOf(deps, stateDir);
-    if (!head.ok) return abort(head.error);
-    attempt = { head: head.value, paths: { present: [files.nodeState], gone: [] } };
-  }
-  const recorded = await saveApplyRecord(deps, record);
+  const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
+  const beforeRecord = await checkHeld();
+  if (!beforeRecord.ok) return abort(beforeRecord.error);
+  const recorded = await changeRecord('save');
   if (!recorded.ok) return abort(recorded.error);
-  recordNote = recorded.value.warning;
-
-  if (attempt !== null) {
-    const committed = await commitOnlyStatePath(deps, stateDir, files.nodeState, 'chore: apply the packet');
-    if (!committed.ok) {
-      const outcome = await commitOutcomeOf(deps, stateDir, attempt);
-      if (outcome.kind === 'none') return abort(withErrorFacts(failure(`cannot commit the ${roles.node} state`).error, [], [committed.error.message]), attempt);
-      if (outcome.kind === 'unknown') {
-        const folder = relative(home, layout.mergeClosingDir);
-        const closedFiles = closed.value.length === 1 ? 'The closed packet is' : 'The closed packet and draft are';
-        const error = failure('Git cannot confirm the apply commit.',
-          `Run "git log -1 --stat" in ${dirs.state} to check the commit. If it is not there, commit ${files.nodeState} in ${dirs.state}.`);
-        return ok({ kind: 'commit-unknown', error: withErrorFacts(error.error, [
-          'The reviewed draft is in the block.', `${closedFiles} in ${folder}/.`, `The backup is in ${backup}.`, ...allNotes(),
-        ]) });
-      }
-      notes.push(`Git reported an error, but HEAD changed. Run "git log -1 --stat" in ${dirs.state} to check the commit.`);
-    }
-  }
-  const cleared = await clearClosedPackets(deps, layout, closed.value, command);
+  const land = save === null ? null : await landSave(deps, save, journal, checkLock);
+  if (land !== null && land.kind !== 'saved') return abort(land.cause, land);
+  const cleared = await clearClosedPackets(deps, layout, closed.value, command, checkHeld);
   if (!cleared.ok) notes.push(packetCloseWarning(backup), cleared.error.message);
-  return ok({ kind: 'applied', backup, notes: allNotes(), checks: applyChecksOf(guards, comparedPrefix, state.value !== null) });
+  if (recordNote !== null) notes.push(recordNote);
+  notes.push(...(land?.warnings ?? []));
+  return ok({ kind: 'applied', backup, notes: [...new Set(notes)], checks: applyChecksOf(guards, comparedPrefix, save !== null) });
 };
 
 export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
@@ -305,7 +331,7 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   const answer = await deps.prompt([...review.value.lines, '', `Apply this draft to block ${block}? [y/N] `].join('\n'));
   if (!answer.ok) return err(withRetry(answer.error, command));
   if (!ACCEPT_ANSWER.test(answer.value.trim())) return output('declined', [{ level: 'text', text: 'Nothing changed.' }]);
-  const applied = await withStateLock(deps, layout, () => applyLocked(deps, request, body, record.value), command);
+  const applied = await withStateLock(deps, layout, (check) => applyLocked(deps, request, body, record.value, check), command);
   if (!applied.ok) return err(withRetry(applied.error, command));
   if (applied.value.kind === 'commit-unknown') return err(applied.value.error);
   const { backup, checks, notes } = applied.value;

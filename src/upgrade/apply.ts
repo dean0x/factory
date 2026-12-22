@@ -1,5 +1,5 @@
 import { dirname, join, relative } from 'node:path';
-import { fileOfTarget, renamedFromOf } from '../blocks/status.js';
+import { fileOfTarget, inspectBlocks, renamedFromOf } from '../blocks/status.js';
 import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
@@ -27,8 +27,35 @@ import {
 import { sharedRootPaths } from '../state/files.js';
 import { keepText, STAMP_PATTERN, timestampOf } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
-import type { BlockPlan, FilePlan, LocalPlan, MovePlan } from './plan.js';
+import { planFile, type BlockPlan, type FilePlan, type LocalPlan, type MovePlan } from './plan.js';
 import type { UpgradeFile, UpgradeSpec } from './spec.js';
+
+/** Report only mismatches proved by the current marker and block reads. */
+export const blockVersionMismatches = async (
+  deps: Deps, layout: Layout, spec: UpgradeSpec, changes: readonly BlockPlan[],
+): Promise<readonly string[]> => {
+  const marker = await planFile(deps, layout.nodeJson, spec.state);
+  const raw = marker.ok ? marker.value.raw : null;
+  const versions = isRecord(raw) ? raw[stateKeys.blocks] : null;
+  if (!isRecord(versions)) return [];
+  const notes: string[] = [];
+  const renames = changes.flatMap(({ template, status }) => {
+    const from = renamedFromOf(status);
+    return from === undefined ? [] : [{ from, to: template.name }];
+  });
+  for (const status of await inspectBlocks(deps, layout.home, changes.map(({ template }) => template), { moves: [], renames })) {
+    if (status.kind !== 'intact' && status.kind !== 'edited') continue;
+    const { block, template } = status;
+    const prior = changes.find(({ template: planned }) => planned.name === template.name);
+    const name = typeof versions[template.name] === 'number' ? template.name : prior && renamedFromOf(prior.status);
+    const version = name === undefined ? undefined : versions[name];
+    if (typeof version === 'number' && (version !== block.version || name !== block.name)) {
+      const recorded = name === block.name ? `version ${version}` : `${name} at version ${version}`;
+      notes.push(`Block ${block.name} has version ${block.version}, but ${relative(layout.home, layout.nodeJson)} records ${recorded}.`);
+    }
+  }
+  return notes;
+};
 
 export interface CommitAttempt {
   readonly head: string | null;

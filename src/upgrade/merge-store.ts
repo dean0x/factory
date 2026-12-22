@@ -423,10 +423,24 @@ const freeClosingPath = async (deps: Deps, path: string, command: CommandText): 
   return failure(`could not reserve a private name for ${path}`, `Move old closed files away, ${runAgain(command)}`);
 };
 
+/** Resolve the recovery paths before an apply can change any of its files. */
+export const reservePacketClose = async (
+  deps: Deps, layout: Layout, stored: StoredPacket, draft: PacketDraft | null, command: CommandText,
+): Promise<CliResult<Map<string, string>>> => {
+  const paths = new Map<string, string>();
+  for (const [from, suffix] of [[stored.path, packetFile.suffix], ...(draft === null ? [] : [[draft.path, '.md'] as const])] as const) {
+    const to = await freeClosingPath(deps, join(layout.mergeClosingDir, `${stored.packet.id}${suffix}`), command);
+    if (!to.ok) return to;
+    paths.set(from, to.value);
+  }
+  return ok(paths);
+};
+
 /** Move only this packet and its optional draft. Journal each move before the next check. */
 export const closePacket = async (
   deps: Deps, layout: Layout, { stored, draftInfo }: PacketClose, moved: Moved[],
-  command: CommandText = commands.upgrade, review?: { readonly skipDraft: boolean; readonly notes: string[] }, check?: CheckLock,
+  command: CommandText = commands.upgrade,
+  review?: { readonly skipDraft: boolean; readonly notes: string[]; readonly paths: Map<string, string> }, check?: CheckLock,
 ): Promise<CliResult<readonly ClosedPacketFile[]>> => {
   const { packet } = stored;
   const checked = await packetFolders(deps, layout, command);
@@ -450,10 +464,12 @@ export const closePacket = async (
     if (!await matchesPacketFile(deps, fromPath, info)) {
       if (!isDraft || review === undefined) return refusal();
       review.notes.push(note);
+      review.paths.delete(fromPath);
       continue;
     }
     if (info === null) continue;
-    const free = await freeClosingPath(deps, toPath, command);
+    const reserved = review?.paths.get(fromPath);
+    const free = reserved === undefined ? await freeClosingPath(deps, toPath, command) : ok(reserved);
     if (!free.ok) return free;
     const path = free.value;
     const saved = await applyMoves(deps, [{ fromPath, toPath: path, from: relative(layout.home, fromPath), to: relative(layout.home, path) }], moved, command, check);
@@ -470,6 +486,7 @@ export const closePacket = async (
         `Check both paths, ${runAgain(command)}`);
       moved.pop();
       if (!isDraft) return refusal();
+      review.paths.delete(fromPath);
       review.notes.push(note);
       continue;
     }
