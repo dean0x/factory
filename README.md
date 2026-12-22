@@ -191,7 +191,7 @@ After a successful `init` of your own factory, Factory can open the [folder ques
 
 A project is one folder in the factory folder, and its path in `factory.yaml` is that folder name. The name has no `/`, no `\` and no control character, and it does not start with a dot. The factory folder keeps some names for itself: `coordinator`, `work-copies`, `setup`, `factory.yaml`, `factory.local.yaml`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `GEMINI.md`, in any letter case. `init` refuses (exit code 4) a repo with such a name before it clones, and it names the folder name that the repo would take. A config file with such a path fails to load.
 
-If `init` drops lines from between the share list markers, it warns and lists up to five of those lines. Put your rules after the end marker.
+Before `init` drops lines from between the share list markers, it saves the exact root `.gitignore` in `.factory/backups/`. The warning names the backup and lists up to five dropped lines. With `--json`, it gives the count and backup path, not the lines. Put your rules after the end marker.
 
 An install of the delete guard can replace edited hook files or remove extra entries. See [Upgrade a factory](#upgrade-a-factory) for the warning and retry rules.
 
