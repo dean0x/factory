@@ -54,6 +54,7 @@ If something stops halfway
 - A saved draft goes away with its full backup. `upgrade` keeps the five newest full backups.
 - If the process stops after `packet apply` writes `node.json` and before the commit, no command tells you. Your text is not lost. To complete the change, commit `node.json` in `.factory`.
 - `factory upgrade --tree` does not merge edited blocks. The warning names the command to run for each node. (#126)
+- `start`, `init` and `worker new` show the change and ask before they replace your status line, but they save no copy of the old Claude settings file. (#128)
 
 ## [0.4.0] - 2026-12-20
 
