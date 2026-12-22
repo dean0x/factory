@@ -99,23 +99,25 @@ const roleTemplates = (config: FactoryConfig, modes: ApprovalModes, values: Guar
 
 /**
  * A record requires on H guard text. Without a record, only text unique to an off render conflicts. While the guard of the safety
- * block is off, no role block conflicts.
+ * block is off, no role block conflicts. A merge always requires the text of each guard that is on.
  */
 export const conflictingRoleGuard = (
   config: FactoryConfig, modes: ApprovalModes, guards: GuardReadState, name: string, body: string | null,
+  check: 'launch' | 'merge' = 'launch',
 ): string | null => {
   if (!isGuardOn(guards.values, guardIds.safetyBlock)) return null;
+  const requireOn = check === 'merge' || guards.record;
   const found = new Set(body === null ? [] : body.split('\n'));
   for (const guard of guardsFor(config.entry)) {
-    if ((guards.record && !guard.harm) || guards.values[guard.id] === 'off') continue;
+    if ((check === 'launch' && guards.record && !guard.harm) || guards.values[guard.id] === 'off') continue;
     const on = roleTemplates(config, modes, { ...guards.values, [guard.id]: 'on' }).find((block) => block.name === name);
     const off = roleTemplates(config, modes, { ...guards.values, [guard.id]: 'off' }).find((block) => block.name === name);
     if (on === undefined || off === undefined) continue;
-    const selected = guards.record ? on : off;
-    const other = guards.record ? off : on;
+    const selected = requireOn ? on : off;
+    const other = requireOn ? off : on;
     const otherLines = new Set(other.body.split('\n'));
     const guardLines = selected.body.split('\n').filter((line) => line.trim() !== '' && !otherLines.has(line));
-    const conflict = guards.record ? guardLines.some((line) => !found.has(line)) : guardLines.some((line) => found.has(line));
+    const conflict = requireOn ? guardLines.some((line) => !found.has(line)) : guardLines.some((line) => found.has(line));
     if (conflict) return guard.id;
   }
   return null;

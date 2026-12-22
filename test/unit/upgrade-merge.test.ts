@@ -29,10 +29,6 @@ const HOME = '/nodes/demo';
 const layout = layoutOf(HOME);
 const lock = join(layout.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
 const target = blockNames.coordinator;
-const base = 'Package line before update.\nKeep the middle line.\nLine before owner edit.';
-const incoming = base.replace('before update', 'after update');
-const owner = base.replace('Line before owner edit.', 'Local note for this node.');
-const merged = incoming.replace('Line before owner edit.', 'Local note for this node.');
 const basePath = (body: string, at = layout) => join(at.mergeBasesDir, sha256Hex(body));
 const read = (deps: FakeDeps, path: string): string => {
   const text = deps.files.get(path);
@@ -78,6 +74,12 @@ const makeNode = async (terminal = false) => {
   expect(init.ok).toBe(true);
   return deps;
 };
+
+const roleBody = blockOf(read(await makeNode(), layout.claudeMd)).body;
+const base = `Package line before update.\nKeep the middle line.\nLine before owner edit.\n\n${roleBody}`;
+const incoming = base.replace('before update', 'after update');
+const owner = base.replace('Line before owner edit.', 'Local note for this node.');
+const merged = incoming.replace('Line before owner edit.', 'Local note for this node.');
 
 const editedNode = async (terminal = false) => {
   const deps = await makeNode(terminal);
@@ -185,9 +187,10 @@ describe('upgrade merge', () => {
     expect(deps.files).toEqual(before);
   });
 
-  it('keeps the edit when a clean merge drops a line of an on guard', async () => {
+  it.each([true, false])('keeps an edit that lacks an on guard line (record: %s)', async (hasRecord) => {
     const deps = await makeNode();
-    const config = await configureGuards(deps, []);
+    const config = hasRecord ? await configureGuards(deps, []) : valueOf(await loadConfig(deps, HOME));
+    expect(deps.files.has(GUARD_STORE)).toBe(hasRecord);
     const render = (off: boolean) => blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval,
       off ? { [guardIds.taskFiles]: 'off' } : {})).find(({ name }) => name === target)?.body ?? '';
     const body = render(false);
@@ -197,10 +200,17 @@ describe('upgrade merge', () => {
     deps.seed(basePath(body), body);
     seedBlock(deps, layout.claudeMd, target, body, body.split('\n').filter((line) => line !== guardLine).join('\n'));
     const before = read(deps, layout.claudeMd);
-    const output = valueOf(await upgrade(deps, specWith(`${body}\n\nNew package line.`)));
-    expect(output.warnings).toContainEqual(expect.stringContaining(`on guard ${guardIds.taskFiles}`));
+    const next = `${body}\n\nNew package line.`;
+    const output = valueOf(await upgrade(deps, specWith(next)));
+    expect(output.warnings).toContainEqual(expect.stringContaining(`The merge conflicts with the text of the on guard ${guardIds.taskFiles}.`));
+    expect(output.json).toMatchObject({ changed: false, blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'skip-edited' })]) });
     expect(read(deps, layout.claudeMd)).toBe(before);
-    expect(deps.files.has(basePath(`${body}\n\nNew package line.`))).toBe(false);
+    expect(deps.files.has(basePath(next))).toBe(false);
+
+    seedBlock(deps, layout.claudeMd, target, body, `Local note.\n\n${body}`);
+    const complete = valueOf(await upgrade(deps, specWith(next)));
+    expect(complete.json).toMatchObject({ changed: true, blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'merge' })]) });
+    expect(blockOf(read(deps, layout.claudeMd))).toMatchObject({ body: `Local note.\n\n${next}`, sha: sha256Hex(next) });
   });
 
   it('refuses before the backup when the owner edits the block before the lock', async () => {

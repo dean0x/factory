@@ -434,7 +434,7 @@ const upgradeAt = async (
       allOnPackage = workerFileTemplatesFor(parsed, null, allOn);
       const guards = (await guardReadFor(parsed)).state;
       prefix.result = requireConfirmedPrefix(parsed, guards);
-      role.check = (name, body) => conflictingRoleGuard(parsed, role.modes ?? parsed.core.approval, guards, name, body);
+      role.check = (name, body) => conflictingRoleGuard(parsed, role.modes ?? parsed.core.approval, guards, name, body, 'merge');
       return guards.values;
     },
   );
