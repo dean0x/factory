@@ -43,7 +43,8 @@ export const commitOutcomeOf = async (deps: Deps, dir: string, attempt: CommitAt
 
 export interface Written {
   readonly path: string;
-  readonly text: string;
+  readonly text: string | null;
+  readonly mode?: number;
   /** The text before the change, or null when the file did not exist. */
   readonly previous: string | null;
 }
@@ -53,6 +54,11 @@ const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<C
   const { path, text, previous } = entry;
   const plain = await requireNoLinks(deps, home, [path]);
   if (!plain.ok) return plain;
+  if (text === null) {
+    if (previous === null) return ok('restored');
+    const created = await deps.fs.writeTextExclusive(path, previous, entry.mode ?? 0o644);
+    return created.ok ? ok(created.value ? 'restored' : 'changed') : created;
+  }
   const current = await readIfFile(deps, path, Math.max(maxFileBytes, Buffer.byteLength(text)));
   if (!current.ok) return current;
   if (current.value !== text) return ok('changed');
@@ -365,6 +371,8 @@ export const writeAll = async (
   command: CommandText,
 ): Promise<CliResult<void>> => {
   for (const file of newFiles) {
+    const plain = await requireNoLinks(deps, home, [file.path]);
+    if (!plain.ok) return plain;
     const entry = await deps.fs.lstat(file.path);
     if (!entry.ok) return entry;
     if (entry.value !== null && entry.value !== 'file') {
@@ -387,6 +395,30 @@ export const writeAll = async (
     written.push({ path: file.path, text: file.text, previous: previous.value });
   }
   return ok(undefined);
+};
+
+/** Read a plain file without accepting a link, a directory, or invalid UTF-8 as an absent file. */
+export const readSaveText = async (deps: Deps, home: string, path: string): Promise<CliResult<string | null>> => {
+  const plain = await requireNoLinks(deps, home, [path]);
+  if (!plain.ok) return plain;
+  const kind = await deps.fs.lstat(path);
+  if (!kind.ok) return kind;
+  if (kind.value === null) return ok(null);
+  if (kind.value !== 'file') return failure(`${relative(home, path)} is not a plain file`);
+  return deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
+};
+
+export const removeComparedFile = async (
+  deps: Deps, home: string, path: string, expected: string, written: Written[], command: CommandText,
+): Promise<CliResult<void>> => {
+  const info = await deps.fs.lstatInfo(path);
+  if (!info.ok) return info;
+  const current = await readSaveText(deps, home, path);
+  if (!current.ok) return current;
+  if (current.value !== expected || info.value?.kind !== 'file') return changedDuringRun(relative(home, path), command);
+  const removed = await deps.fs.removeFile(path);
+  if (removed.ok) written.push({ path, text: null, previous: expected, mode: info.value.mode });
+  return removed;
 };
 
 /** The root repo that the run made: the paths of its first commit, and whether git made the commit. */

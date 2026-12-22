@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoReady } from '../../src/core/git.js';
-import { prepareSave } from '../../src/state/save.js';
+import { landSave, prepareSave, writeSave, type SaveJournal } from '../../src/state/save.js';
 import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
@@ -112,4 +112,92 @@ it('refuses a commit with an extra changed path', async () => {
   } };
   expect(await prepare([file('note')], target)).toMatchObject({ ok: false, error: { message: expect.stringContaining('does not match') } });
   expect(await git('status', '--porcelain')).toBe('');
+});
+
+it('lands only checked text and warns when the owner edits the file after the write', async () => {
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const journal: SaveJournal = { written: [], moved: [] };
+  expect(await writeSave(deps, plan, journal)).toMatchObject({ ok: true });
+  await writeFile(join(stateDir, 'note'), 'owner edit\n');
+  expect(await landSave(deps, plan, journal)).toMatchObject({ kind: 'saved', warnings: [expect.stringContaining('note')] });
+  expect(await git('show', 'HEAD:note')).toBe('new\n');
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('owner edit\n');
+});
+
+const journal = (): SaveJournal => ({ written: [], moved: [] });
+const runAt = (word: string, step: (options: Parameters<Deps['run']>[2]) => ReturnType<Deps['run']> | undefined): Deps => ({
+  ...deps, run: (command, args, options) => (args.includes(word) ? step(options) : undefined) ?? deps.run(command, args, options),
+});
+const stopped = (message: string) => ({ ok: false, error: { kind: 'failure', message } } as const);
+
+it.each(['before', 'after', 'owner same', 'owner other', 'unreadable'] as const)('reads HEAD first after a failed branch step: %s', async (fault) => {
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  let failed = false;
+  const target: Deps = { ...deps, run: async (cmd, args, options) => {
+    if (args.includes('update-ref')) {
+      if (fault === 'after') get(await deps.run(cmd, args, options));
+      if (fault === 'owner same' || fault === 'owner other') {
+        if (fault === 'owner other') {
+          await writeFile(join(stateDir, 'note'), 'owner\n');
+          await git('add', 'note');
+        }
+        await git('commit', '-qm', 'owner commit');
+      }
+      failed = true;
+      return stopped('time limit');
+    }
+    if (failed) {
+      expect(args.slice(-4)).toEqual(['rev-parse', '-q', '--verify', 'HEAD']);
+      failed = false;
+      if (fault === 'unreadable') return stopped('cannot read HEAD');
+    }
+    return deps.run(cmd, args, options);
+  } };
+  const kind = fault === 'after' || fault === 'owner same' ? 'saved' : fault === 'before' ? 'undo' : 'keep';
+  const result = await landSave(target, plan, written);
+  expect(result.kind).toBe(kind);
+  if (fault === 'owner same') expect(result).toMatchObject({ warnings: [expect.stringContaining('owner commit')] });
+  if (fault === 'unreadable') expect(result).toMatchObject({ cause: { message: expect.stringContaining('commit can be there') } });
+});
+
+it.each(['locked', 'error', 'time limit'] as const)('does not move HEAD after an index fault: %s', async (fault) => {
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  if (fault === 'locked') await writeFile(join(stateDir, '.git', 'index.lock'), 'lock');
+  const target: Deps = { ...deps, run: (cmd, args, options) => {
+    expect(args).not.toContain('update-ref');
+    if (fault !== 'locked' && args.includes('--index-info')) return Promise.resolve(stopped(fault));
+    return deps.run(cmd, args, options);
+  } };
+  expect(await landSave(target, plan, written)).toMatchObject({ kind: 'undo', indexLocked: fault === 'locked' });
+  expect(await git('show', 'HEAD:note')).toBe('old\n');
+});
+
+it('does not write after HEAD moves or becomes unreadable', async () => {
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const broken = runAt('HEAD', () => Promise.resolve(stopped('cannot read HEAD')));
+  expect(await writeSave(broken, plan, journal())).toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot read HEAD') } });
+  await git('commit', '--allow-empty', '-qm', 'owner commit');
+  expect(await writeSave(deps, plan, journal())).toMatchObject({ ok: false, error: { message: expect.stringContaining('changed before the write') } });
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
+});
+
+it('keeps owner entries staged at the same path and at another path', async () => {
+  await init([file('note'), file('keep')]);
+  const plan = get(await prepare([file('note')]));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  for (const path of ['note', 'keep']) await writeFile(join(stateDir, path), 'owner\n');
+  await git('add', 'note', 'keep');
+  expect(await landSave(deps, plan, written)).toMatchObject({ kind: 'saved', warnings: expect.arrayContaining([expect.stringContaining('staged entry for note')]) });
+  expect(await git('show', 'HEAD:note')).toBe('new\n');
+  expect(await git('show', 'HEAD:keep')).toBe('old\n');
+  for (const path of ['note', 'keep']) expect(await git('show', `:${path}`)).toBe('owner\n');
 });

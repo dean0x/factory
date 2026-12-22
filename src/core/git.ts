@@ -881,17 +881,46 @@ const objectFrom = async (run: GitRun, words: readonly string[], what: string): 
 export const storeStateBlob = (deps: Deps, dir: string, input: string): Promise<CliResult<string>> =>
   objectFrom(saveGit(deps, dir, { input }), ['hash-object', '-w', '--stdin'], 'store the state text');
 
-export const changeStateIndex = (
+export const changeStateIndex = async (
   deps: Deps, dir: string, entries: StateEntries, indexFile?: string,
-): Promise<CliResult<void>> => {
-  if (entries.size === 0) return Promise.resolve(ok(undefined));
+): Promise<CliResult<'changed' | 'locked'>> => {
+  if (entries.size === 0) return ok('changed');
   const row = (path: string, entry: IndexEntry | null) => `${entry?.mode ?? '0'} ${entry?.id ?? '0'.repeat(40)}\t${path}\0`;
   const rows = [...entries];
   const input = [...rows.filter(([, entry]) => entry === null), ...rows.filter(([, entry]) => entry !== null)]
     .map(([path, entry]) => row(path, entry)).join('');
-  return gitStepWith(saveGit(deps, dir, { input, ...(indexFile === undefined ? {} : { indexFile }) }),
-    ['update-index', '-z', '--index-info'], 'change the state index');
+  const result = await saveGit(deps, dir, { input, ...(indexFile === undefined ? {} : { indexFile }) })(['update-index', '-z', '--index-info']);
+  if (!result.ok) return failure(`cannot change the state index: ${result.error.message}`);
+  if (result.value.exitCode === 0) return ok('changed');
+  if (/Unable to create '[^\n]*index\.lock': File exists/.test(result.value.stderr)) return ok('locked');
+  return exitFailure('change the state index', result.value.exitCode, result.value.stderr);
 };
+
+export const stateEntriesForCommit = (deps: Deps, dir: string, head: string | null, paths: readonly string[]) =>
+  treeForReady(saveGit(deps, dir), head, paths);
+
+/** Read both ends of any file and folder overlap so an index change can keep other staged entries. */
+export const readStateIndex = async (deps: Deps, dir: string, paths: readonly string[]): Promise<CliResult<StateEntries>> => {
+  const roots = [...new Set(paths.map((path) => path.split('/')[0] ?? path))];
+  if (roots.length === 0) return ok(new Map());
+  const records = readyRecords(await saveGit(deps, dir)(['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', ...roots]),
+    'cannot read the state index');
+  if (!records.ok) return records;
+  const entries = new Map<string, IndexEntry>();
+  for (const record of records.value) {
+    const [, mode, id, stage, path] = INDEX_ENTRY.exec(record) ?? [];
+    if (path === undefined || mode === undefined || id === undefined || !roots.some((root) => pathWithin(path, root))) {
+      return failure('git printed an unexpected state index entry');
+    }
+    if (!paths.some((target) => pathWithin(target, path) || pathWithin(path, target))) continue;
+    if (stage !== '0' || entries.has(path)) return failure(`the state index has a conflict at ${shownPaths([path])}`);
+    entries.set(path, { mode, id });
+  }
+  return ok(entries);
+};
+
+export const advanceStateHead = (deps: Deps, dir: string, next: string, old: string | null, message: string): Promise<CliResult<void>> =>
+  gitStepWith(saveGit(deps, dir), ['update-ref', '-m', message, HEAD_REV, next, old ?? ''], 'advance the state commit');
 
 const RAW_TREE_PAIR = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [AMDT]$/;
 
@@ -938,6 +967,7 @@ export const buildStateCommit = async (
   if (!held.ok) return held;
   const changed = await changeStateIndex(deps, dir, entries, indexFile);
   if (!changed.ok) return changed;
+  if (changed.value === 'locked') return failure('the private state index is locked');
   const stillHeld = await check();
   if (!stillHeld.ok) return stillHeld;
   const tree = await objectFrom(privateRun, ['write-tree'], 'build the state tree');

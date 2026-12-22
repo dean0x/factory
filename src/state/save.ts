@@ -1,14 +1,16 @@
 import { dirname, isAbsolute, join, normalize } from 'node:path';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
-  buildStateCommit, GIT_ENTRY, sameEntry, storeStateBlob, type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
+  advanceStateHead, buildStateCommit, changeStateIndex, GIT_ENTRY, readStateIndex, sameEntry, stateEntriesForCommit, stateHeadOf,
+  storeStateBlob, type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { namedItems, requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { guardOn } from '../guards/effective.js';
-import { commandText, commands, files, guardIds, maxFileBytes, type CommandText } from '../names.js';
+import { commandText, commands, dirs, files, guardIds, maxFileBytes, type CommandText } from '../names.js';
+import { applyMoves, readSaveText, removeComparedFile, writeAll, type Moved, type Written } from '../upgrade/apply.js';
 import { BOARD_RESTORE_COMMAND, boardAtHead, boardOfEntry } from './head-board.js';
 import { lostItemIds } from './item-ids.js';
 
@@ -162,7 +164,7 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
     const kept = await requireNoLostIds(deps, stateDir, ready.oldEntries.get(BOARD) ?? null, board, command);
     if (!kept.ok) return kept;
   }
-  const indexFile = join(stateDir, 'locks', 'save-index');
+  const indexFile = join(stateDir, dirs.locks, 'save-index');
   const clean = async (): Promise<CliResult<void>> => {
     const plain = await requireNoLinks(deps, stateDir, [dirname(indexFile)]);
     if (!plain.ok) return plain;
@@ -177,4 +179,115 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
   const removed = await clean();
   if (!removed.ok) return removed;
   return built.ok ? ok({ ...input, entries, commit: built.value }) : built;
+};
+
+
+export const beforeSaveWrite = async (
+  deps: Deps, plan: PreparedSave | null, checkLock: CheckLock = noLock,
+): Promise<CliResult<void>> => {
+  const lock = await checkLock();
+  if (!lock.ok || plan === null) return lock;
+  const head = await stateHeadOf(deps, plan.stateDir);
+  if (!head.ok) return head;
+  return head.value === plan.ready.head ? ok(undefined)
+    : failure(`The last commit of ${dirs.state} changed before the write.`, `Run "${commandText(plan.command)}" again.`);
+};
+
+export interface SaveJournal {
+  readonly written: Written[];
+  readonly moved: Moved[];
+}
+
+export const writeSave = async (
+  deps: Deps, plan: PreparedSave, journal: SaveJournal, checkLock: CheckLock = noLock,
+): Promise<CliResult<void>> => {
+  const ready = await beforeSaveWrite(deps, plan, checkLock);
+  if (!ready.ok) return ready;
+  const { stateDir, command } = plan;
+  const home = dirname(stateDir);
+  const moves = (plan.moves ?? []).map(({ from, to }) => ({ from, to, fromPath: join(stateDir, from), toPath: join(stateDir, to) }));
+  const plain = await requireNoLinks(deps, home, moves.flatMap(({ fromPath, toPath }) => [fromPath, toPath]));
+  if (!plain.ok) return plain;
+  const moved = await applyMoves(deps, moves, journal.moved, command);
+  if (!moved.ok) return moved;
+  for (const file of plan.files) {
+    const path = join(stateDir, file.path);
+    const wrote = await ('remove' in file
+      ? removeComparedFile(deps, home, path, file.expected, journal.written, command)
+      : writeAll(deps, home, [{ ...file, path }], journal.written, command));
+    if (!wrote.ok) return wrote;
+  }
+  return ok(undefined);
+};
+
+export type LandResult =
+  | { readonly kind: 'saved'; readonly committed: boolean; readonly warnings: readonly string[] }
+  | { readonly kind: 'undo' | 'keep'; readonly cause: CliError; readonly submitted: StateEntries; readonly keptIndex: readonly string[];
+      readonly lockLost: boolean; readonly indexLocked: boolean };
+
+const overlap = (a: string, b: string): boolean => a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+
+/** Return entries safe to change, with both values. An ancestor or descendant can also occupy a path in the index. */
+const matchingIndexChanges = (current: StateEntries, before: StateEntries, after: StateEntries) => {
+  const matched = new Map([...after].filter(([path]) => sameEntry(current.get(path), before.get(path))));
+  for (const [path, entry] of matched) {
+    if (entry !== null && [...current.keys()].some((other) => overlap(path, other) && matched.get(other) !== null)) matched.delete(path);
+  }
+  return matched;
+};
+
+export const landSave = async (
+  deps: Deps, plan: PreparedSave, journal: SaveJournal, checkLock: CheckLock = noLock,
+): Promise<LandResult> => {
+  const { stateDir, ready, entries, commit, message } = plan;
+  const submitted = new Map<string, IndexEntry | null>();
+  const keptIndex: string[] = [];
+  const stop = (kind: 'keep' | 'undo', cause: CliError, lockLost = false, indexLocked = false): LandResult =>
+    ({ kind, cause, submitted, keptIndex, lockLost, indexLocked });
+  const held = await checkLock();
+  if (!held.ok) return stop('keep', held.error, true);
+  const saved = async (owner = false): Promise<LandResult> => {
+    const warnings = keptIndex.map((path) => `The staged entry for ${shownPath(path)} stays. Use "git diff --cached" in ${dirs.state}.`);
+    if (owner) warnings.push('An owner commit holds the checked entries.');
+    for (const { path, text } of journal.written) {
+      const current = await readSaveText(deps, dirname(stateDir), path);
+      if (!current.ok || current.value !== text) warnings.push(`${shownPath(path)} changed after the write or cannot be checked.`);
+    }
+    return { kind: 'saved', committed: commit !== null, warnings };
+  };
+  if (commit === null) return saved();
+  const paths = [...entries.keys()];
+  const afterFailure = async (cause: CliError, indexLocked = false): Promise<LandResult> => {
+    const head = await stateHeadOf(deps, stateDir);
+    if (head.ok && head.value === commit) return saved();
+    if (head.ok && head.value === ready.head) return stop('undo', cause, false, indexLocked);
+    if (head.ok && head.value !== null) {
+      const found = await stateEntriesForCommit(deps, stateDir, head.value, paths);
+      if (found.ok && paths.every((path) => sameEntry(entries.get(path), found.value.get(path)))) return saved(true);
+    }
+    const fact = !head.ok ? 'The last commit cannot be read. The commit can be there.' : 'The last state commit changed.';
+    return stop('keep', failure(`${cause.message} ${fact}`).error, false, indexLocked);
+  };
+  const current = await readStateIndex(deps, stateDir, paths);
+  if (!current.ok) return afterFailure(current.error);
+  const changes = matchingIndexChanges(current.value, ready.oldEntries, entries);
+  for (const path of paths) {
+    if (changes.has(path)) submitted.set(path, current.value.get(path) ?? null);
+    else keptIndex.push(path);
+  }
+  const stillHeld = await checkLock();
+  if (!stillHeld.ok) {
+    submitted.clear();
+    return stop('keep', stillHeld.error, true);
+  }
+  const changed = await changeStateIndex(deps, stateDir, changes);
+  if (!changed.ok) return afterFailure(changed.error);
+  if (changed.value === 'locked') {
+    submitted.clear();
+    return afterFailure(failure('The state index is locked (.git/index.lock).').error, true);
+  }
+  const beforeRef = await checkLock();
+  if (!beforeRef.ok) return stop('keep', beforeRef.error, true);
+  const advanced = await advanceStateHead(deps, stateDir, commit, ready.head, message);
+  return advanced.ok ? saved() : afterFailure(advanced.error);
 };
