@@ -3,8 +3,10 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import type { Deps } from '../../src/core/deps.js';
+import { requireStateRepoReady } from '../../src/core/git.js';
+import { prepareSave } from '../../src/state/save.js';
 import { ok } from '../../src/core/result.js';
-import { stateLock } from '../../src/names.js';
+import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
 import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 
@@ -21,6 +23,7 @@ beforeEach(async () => {
   stateDir = join(box.root, '.factory');
   locksDir = join(stateDir, 'locks');
   await mkdir(stateDir);
+  await mkdir(locksDir);
   deps = createNodeDeps();
 });
 
@@ -39,4 +42,74 @@ it('proves the state lock until another command takes it', async () => {
     return ok(undefined);
   });
   expect(await readFile(lockPath, 'utf8')).toBe('another token\n');
+});
+
+const git = async (...args: string[]): Promise<string> => {
+  const result = await box.git(stateDir, args);
+  if (result.code !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout;
+};
+const get = <T>(result: { ok: true; value: T } | { ok: false; error: unknown }): T => {
+  if (!result.ok) throw new Error(JSON.stringify(result.error));
+  return result.value;
+};
+const file = (path: string, expected = 'old\n', text = 'new\n') => ({ path, expected, text });
+const init = async (files = [file('note')]) => {
+  await git('init', '-qb', 'main');
+  for (const { path, expected } of files) await writeFile(join(stateDir, path), expected);
+  await git('add', '-A');
+  await git('commit', '-qm', 'first');
+};
+const ready = (paths: string[], target = deps) => requireStateRepoReady(target, stateDir, paths, 'the save', commands.upgrade);
+const prepare = async (files: ReturnType<typeof file>[], target = deps) => {
+  const checked = get(await ready(files.map(({ path }) => path), target));
+  const input = { stateDir, ready: checked, files, message: 'save notes', command: commands.upgrade };
+  return prepareSave(target, input);
+};
+
+it('builds a commit from the requested text without changing HEAD, files or the real index', async () => {
+  const name = 'note\nupdate-ref';
+  await init([file(name), file('keep')]);
+  for (const path of ['save-index', 'save-index.lock']) await writeFile(join(locksDir, path), 'left behind');
+  const head = (await git('rev-parse', 'HEAD')).trim();
+  const result = await prepare([file(name)]);
+  expect(result).toMatchObject({ ok: true, value: { commit: expect.any(String) } });
+  if (!result?.ok) return;
+  expect(await git('show', `${result.value.commit}:${name}`)).toBe('new\n');
+  expect(await git('show', `${result.value.commit}:keep`)).toBe('old\n');
+  expect(await git('rev-parse', `${result.value.commit}^`)).toBe(`${head}\n`);
+  expect(await git('rev-parse', 'HEAD')).toBe(`${head}\n`);
+  expect(await git('status', '--porcelain')).toBe('');
+  await expect(readFile(join(locksDir, 'save-index'))).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(readFile(join(locksDir, 'save-index.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.each([
+  ['lost item', '{"items":[{"id":"keep"}]}\n', '{"items":[]}\n', 'removes the item id'],
+  ['unreadable board', 'not json\n', '{"items":[]}\n', 'not valid JSON'],
+  ['large text', '{"items":[]}\n', 'x'.repeat(1024 * 1024 + 1), 'larger than'],
+])('refuses %s before it changes the repo', async (_case, old, next, reason) => {
+  await init([file('board.json', old)]);
+  const head = await git('rev-parse', 'HEAD');
+  expect(await prepare([file('board.json', old, next)])).toMatchObject({ ok: false, error: { message: expect.stringContaining(reason) } });
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  expect(await git('status', '--porcelain')).toBe('');
+});
+
+it('does not read a broken board when its entry stays the same', async () => {
+  await init([file('board.json', 'not json\n')]);
+  expect(get(await prepare([file('board.json', 'not json\n', 'not json\n')])).commit).toBeNull();
+});
+
+it('refuses a commit with an extra changed path', async () => {
+  await init([file('note'), file('keep')]);
+  const extra = await git('rev-parse', 'HEAD:keep');
+  const target: Deps = { ...deps, run: (cmd, args, options) => {
+    if (args.includes('--index-info')) {
+      return deps.run(cmd, args, { ...options, input: `${options?.input}100755 ${extra.trim()}\tkeep\0` });
+    }
+    return deps.run(cmd, args, options);
+  } };
+  expect(await prepare([file('note')], target)).toMatchObject({ ok: false, error: { message: expect.stringContaining('does not match') } });
+  expect(await git('status', '--porcelain')).toBe('');
 });

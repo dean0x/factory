@@ -529,7 +529,7 @@ export const blobTextOf = (deps: Deps, dir: string, id: string): Promise<CliResu
 
 /** As `blobTextOf`, for the state repo at `dir`, with the hooks off. */
 export const stateBlobTextOf = (deps: Deps, dir: string, id: string): Promise<CliResult<string>> =>
-  blobTextWith(stateGit(deps, dir), dir, id);
+  blobTextWith(stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS }), dir, id);
 
 /**
  * The ids of the commits that changed `path`, on the line of first parents from the last commit of the state repo at `dir`, newest
@@ -860,6 +860,93 @@ const treeForReady = async (run: GitRun, head: string | null, paths: readonly st
     entries.set(entry.path, entry);
   }
   return ok(entries);
+};
+
+export type StateEntries = ReadonlyMap<string, IndexEntry | null>;
+
+export const sameEntry = (a?: IndexEntry | null, b?: IndexEntry | null): boolean =>
+  a?.mode === b?.mode && a?.id === b?.id;
+
+const saveGit = (deps: Deps, dir: string, options: Pick<StateGitOptions, 'indexFile' | 'input'> = {}): GitRun =>
+  stateGit(deps, dir, { ...options, timeoutMs: STATE_SAVE_TIMEOUT_MS });
+
+const objectFrom = async (run: GitRun, words: readonly string[], what: string): Promise<CliResult<string>> => {
+  const result = await run(words);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+  const id = result.value.stdout.trim();
+  return isObjectId(id) ? ok(id) : failure(`cannot ${what}: git printed an invalid object id`);
+};
+
+export const storeStateBlob = (deps: Deps, dir: string, input: string): Promise<CliResult<string>> =>
+  objectFrom(saveGit(deps, dir, { input }), ['hash-object', '-w', '--stdin'], 'store the state text');
+
+export const changeStateIndex = (
+  deps: Deps, dir: string, entries: StateEntries, indexFile?: string,
+): Promise<CliResult<void>> => {
+  if (entries.size === 0) return Promise.resolve(ok(undefined));
+  const row = (path: string, entry: IndexEntry | null) => `${entry?.mode ?? '0'} ${entry?.id ?? '0'.repeat(40)}\t${path}\0`;
+  const rows = [...entries];
+  const input = [...rows.filter(([, entry]) => entry === null), ...rows.filter(([, entry]) => entry !== null)]
+    .map(([path, entry]) => row(path, entry)).join('');
+  return gitStepWith(saveGit(deps, dir, { input, ...(indexFile === undefined ? {} : { indexFile }) }),
+    ['update-index', '-z', '--index-info'], 'change the state index');
+};
+
+const RAW_TREE_PAIR = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [AMDT]$/;
+
+const verifyStateCommit = async (
+  run: GitRun, head: string | null, commit: string, oldEntries: ReadonlyMap<string, TreeEntry>, entries: StateEntries,
+): Promise<CliResult<void>> => {
+  const words = head === null ? ['ls-tree', '-r', '-l', '-z', commit]
+    : ['diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-abbrev', '--ignore-submodules=none', head, commit];
+  const records = readyRecords(await run(words), 'cannot read the new state commit');
+  if (!records.ok) return records;
+  const seen = new Set<string>();
+  const unexpected = () => failure('the new state commit does not match the checked paths, modes and ids');
+  for (let at = 0; at < records.value.length; at += head === null ? 1 : 2) {
+    const record = records.value[at] ?? '';
+    if (head === null) {
+      const entry = treeEntryOf(record);
+      if (entry === null || !isObjectId(entry.id) || seen.has(entry.path) || !sameEntry(entries.get(entry.path), entry)) return unexpected();
+      seen.add(entry.path);
+      continue;
+    }
+    const [, beforeMode, afterMode, beforeId, afterId] = RAW_TREE_PAIR.exec(record) ?? [];
+    const path = records.value[at + 1];
+    if (path === undefined || !entries.has(path) || seen.has(path) || beforeMode === undefined || afterMode === undefined ||
+        beforeId === undefined || afterId === undefined || !isObjectId(beforeId) || !isObjectId(afterId)) return unexpected();
+    const matches = (entry: IndexEntry | null | undefined, mode: string, id: string) =>
+      entry == null ? mode === '000000' && /^0+$/.test(id) : entry.mode === mode && entry.id === id;
+    if (!matches(oldEntries.get(path), beforeMode, beforeId) || !matches(entries.get(path), afterMode, afterId)) return unexpected();
+    seen.add(path);
+  }
+  return seen.size === entries.size ? ok(undefined) : unexpected();
+};
+
+/** Build and verify the commit without changing HEAD or the real index. The caller supplies an empty private index path. */
+export const buildStateCommit = async (
+  deps: Deps, dir: string, ready: StateRepoReady, entries: StateEntries, message: string, indexFile: string,
+  check: () => Promise<CliResult<void>>,
+): Promise<CliResult<string>> => {
+  const { head, oldEntries } = ready;
+  const parent = head === null ? [] : ['-p', head];
+  const privateRun = saveGit(deps, dir, { indexFile });
+  const read = await gitStepWith(privateRun, ['read-tree', '--no-sparse-checkout', head ?? '--empty'], 'start the private state index');
+  if (!read.ok) return read;
+  const held = await check();
+  if (!held.ok) return held;
+  const changed = await changeStateIndex(deps, dir, entries, indexFile);
+  if (!changed.ok) return changed;
+  const stillHeld = await check();
+  if (!stillHeld.ok) return stillHeld;
+  const tree = await objectFrom(privateRun, ['write-tree'], 'build the state tree');
+  if (!tree.ok) return tree;
+  const run = saveGit(deps, dir);
+  const commit = await objectFrom(run, [...NO_SIGNING, 'commit-tree', tree.value, ...parent, '-m', message], 'build the state commit');
+  if (!commit.ok) return commit;
+  const verified = await verifyStateCommit(run, head, commit.value, oldEntries, entries);
+  return verified.ok ? commit : verified;
 };
 
 const moveIndexPaths = async (run: GitRun, moves: readonly StateFolderMove[]): Promise<CliResult<readonly string[]>> => {
