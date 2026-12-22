@@ -1080,7 +1080,7 @@ describe('node deps: owner and mode', () => {
     const uid = process.getuid?.() ?? null;
     expect(await deps.fs.statInfo(file)).toEqual({
       ok: true,
-      value: { kind: 'file', uid, mode: 0o640, mtimeMs: (await stat(file)).mtimeMs, size: 1 },
+      value: { kind: 'file', uid, mode: 0o640, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 1 },
     });
     await chmod(dir, 0o700);
     expect(await deps.fs.statInfo(dir)).toMatchObject({ ok: true, value: { kind: 'dir', uid, mode: 0o700 } });
@@ -1134,7 +1134,7 @@ describe('node deps: lstatInfo', () => {
     await writeFile(file, 'abc', 'utf8');
     await chmod(file, 0o640);
     const uid = process.getuid?.() ?? null;
-    expect(await deps.fs.lstatInfo(file)).toEqual({ ok: true, value: { kind: 'file', uid, mode: 0o640, mtimeMs: (await stat(file)).mtimeMs, size: 3 } });
+    expect(await deps.fs.lstatInfo(file)).toEqual({ ok: true, value: { kind: 'file', uid, mode: 0o640, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 3 } });
     expect(await deps.fs.lstatInfo(dir)).toMatchObject({ ok: true, value: { kind: 'dir', uid } });
     expect(await deps.fs.lstatInfo(fresh('lstat-info-none'))).toEqual({ ok: true, value: null });
     expect(await deps.fs.lstatInfo(join(file, 'below'))).toEqual({ ok: true, value: null });
@@ -1174,7 +1174,7 @@ describe('node deps: a checked open', () => {
     const result = await deps.fs.openChecked(file, request(100));
     expect(result).toEqual({
       ok: true,
-      value: { state: 'opened', text: 'abcé', bytes: 5, info: { kind: 'file', uid, mode: 0o600, mtimeMs: (await stat(file)).mtimeMs, size: 5 } },
+      value: { state: 'opened', text: 'abcé', bytes: 5, info: { kind: 'file', uid, mode: 0o600, dev: (await stat(file)).dev, ino: (await stat(file)).ino, mtimeMs: (await stat(file)).mtimeMs, size: 5 } },
     });
   });
 

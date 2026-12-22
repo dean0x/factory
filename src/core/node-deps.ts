@@ -197,6 +197,8 @@ const pathKindOf = (info: { isFile(): boolean; isDirectory(): boolean }): PathKi
 
 const infoOf = (info: Stats): PathInfo => ({
   kind: pathKindOf(info),
+  dev: info.dev,
+  ino: info.ino,
   uid: info.uid,
   mode: info.mode & PERMISSION_BITS,
   mtimeMs: info.mtimeMs,

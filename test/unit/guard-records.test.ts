@@ -249,7 +249,7 @@ describe('guard store reads and writes', () => {
     const deps = fixture();
     deps.seed(path, storeText([record()]));
     const changed = { ...deps, fs: { ...deps.fs, openCheckedCore: async () => ok({
-      state: 'refused' as const, fault, info: { kind: 'file' as const, uid: 99, mode: 0o666, mtimeMs: 0, size: 1 }, bytes: 0,
+      state: 'refused' as const, fault, info: { kind: 'file' as const, uid: 99, mode: 0o666, dev: 1, ino: 1, mtimeMs: 0, size: 1 }, bytes: 0,
     }) } };
     expect((await storeApi.readGuardStore(changed, path)).ok).toBe(false);
   });

@@ -9,6 +9,9 @@ export type LinkKind = PathKind | 'link';
 /** What a path is and who may use it. A link is followed. */
 export interface PathInfo {
   readonly kind: PathKind;
+  /** The device and inode identify the file independently of its name. */
+  readonly dev: number;
+  readonly ino: number;
   /** The id of the user that owns the path. */
   readonly uid: number;
   /** The permission bits only: 0o777 at most. */
