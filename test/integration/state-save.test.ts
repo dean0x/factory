@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
@@ -9,6 +9,7 @@ import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
 import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
+import { createFakeDeps } from '../helpers/fake-deps.js';import { gitHandler } from '../helpers/git-fake.js';
 
 let box: Sandbox;
 let deps: Deps;
@@ -116,11 +117,13 @@ it('refuses a commit with an extra changed path', async () => {
 
 it('lands only checked text and warns when the owner edits the file after the write', async () => {
   await init();
+  await git('checkout', '--detach', '-q');
   const plan = get(await prepare([file('note')]));
   const journal: SaveJournal = { written: [], moved: [] };
   expect(await writeSave(deps, plan, journal)).toMatchObject({ ok: true });
   await writeFile(join(stateDir, 'note'), 'owner edit\n');
   expect(await landSave(deps, plan, journal)).toMatchObject({ kind: 'saved', warnings: [expect.stringContaining('note')] });
+  expect(await git('show', 'main:note')).toBe('old\n');
   expect(await git('show', 'HEAD:note')).toBe('new\n');
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('owner edit\n');
 });
@@ -297,4 +300,36 @@ it.each(['lost', 'cannot check'])('stops both write and land if the lock is %s',
   expect(result).toMatchObject({ kind: 'stays', lockLost: true, error: { message: expect.stringContaining('note') } });
   expect(await git('show', 'HEAD:note')).toBe('old\n');
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
+});
+
+it('records the checked paths and contents in the Git fixture', async () => {
+  const dir = '/x/.factory';
+  const fixture = { saves: { [dir]: { files: { note: 'old\n', keep: 'keep\n' } } } };
+  const { handler, log } = gitHandler(fixture);
+  const fake = createFakeDeps({ run: handler });
+  fake.seedDir(`${dir}/locks`);
+  fake.seed(`${dir}/note`, 'old\n');
+  const checked = get(await requireStateRepoReady(fake, dir, ['note'], 'the save', commands.upgrade));
+  const input = { stateDir: dir, ready: checked, files: [file('note')], command: commands.upgrade, message: 'save' };
+  const plan = await prepareSave(fake, input);
+  expect(plan).toMatchObject({ ok: true, value: { commit: expect.stringMatching(/^[0-9a-f]{40}$/) } });
+  if (!plan.ok) return;
+  const written = journal();
+  get(await writeSave(fake, plan.value, written));
+  expect(await landSave(fake, plan.value, written)).toMatchObject({ kind: 'saved' });
+  const saved = log.saves(dir);
+  expect(saved?.head).toBe(plan.value.commit);
+  expect(saved?.commits.get(saved.head ?? '')).toEqual(new Map([['note', 'new\n'], ['keep', 'keep\n']]));
+  expect(saved?.landedPaths).toEqual([['note']]);
+});
+
+it('does not remove a file through a state folder that became a link', async () => {
+  await init();
+  const checked = get(await ready(['note']));
+  const plan = get(await prepareSave(deps, { stateDir, ready: checked, files: [{ path: 'note', expected: 'old\n', remove: true }], command: commands.upgrade, message: 'remove note' }));
+  const original = `${stateDir}-original`;
+  await rename(stateDir, original);
+  await symlink(original, stateDir);
+  expect(await writeSave(deps, plan, journal())).toMatchObject({ ok: false, error: { message: expect.stringContaining('is a link') } });
+  expect(await readFile(join(original, 'note'), 'utf8')).toBe('old\n');
 });
