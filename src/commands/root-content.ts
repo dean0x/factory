@@ -1,7 +1,7 @@
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { isOwnSettingsTextAt, ownDenyRulesOf } from '../core/claude-settings.js';
+import { ownDenyRulesOf, ownSettingsStateAt, type OwnSettingsState } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import {
   blobTextOf,
@@ -596,6 +596,27 @@ const settingsOfFolder = async (
   };
 };
 
+/** The warning that a settings file is there. The program needs a file with its own hooks, so no remedy says to remove that file. */
+const presenceFindings = (state: OwnSettingsState, shown: string, presence: string): readonly RootFinding[] => {
+  const id = checkIds.permissionMode;
+  const text = `${shown} is a settings file in ${presence}, and the sessions of Claude Code read it`;
+  switch (state) {
+    case 'current':
+      return [];
+    case 'behind':
+      return [finding(id, 'warn', `${shown} holds the entries of an earlier version of ${program}`, `Run "${commandText(commands.upgrade)}".`)];
+    case 'changed':
+      return [finding(id, 'warn', `${text}. It holds entries that ${program} did not write, or an own entry is absent`,
+        `Keep the file, because ${program} needs it. Run "${commandText(commands.upgrade)}", then check the other entries.`)];
+    case 'foreign':
+      return [finding(id, 'warn', text, 'Remove the file, or keep it on purpose.')];
+    default: {
+      const unreachable: never = state;
+      return unreachable;
+    }
+  }
+};
+
 /**
  * One settings file: its failures and warnings. A setting that skips the permission prompts, a variable with the prefix of
  * the program in the env values and a setting of the proxy or the credential of the session are failures. A setting that
@@ -603,7 +624,7 @@ const settingsOfFolder = async (
  * itself. A setting that turns off every hook, and a variable of the state folder or the home folder in the env values, are
  * failures where the session must keep its hooks (`requiresHooks` is set). The
  * warning that a settings file is there is not given for a file that holds exactly the entries that the program writes
- * (`isOwnSettingsTextAt`); every other finding stays for such a file. With the settings check off, only the failure of a setting
+ * (`ownSettingsStateAt`); every other finding stays for such a file. With the settings check off, only the failure of a setting
  * that skips the permission prompts stays, because the guard of the permission mode owns it. With that guard off, a setting that
  * skips the permission prompts is no failure.
  */
@@ -647,9 +668,7 @@ const judgeSettings = async (
   return [
     ...stop,
     ...(facts.valid ? [] : [finding(id, 'warn', `${shown} is not valid JSON, so Claude Code does not read it`, `Fix or remove ${shown}.`)]),
-    ...(source.presence === null || await isOwnSettingsTextAt(deps, text, rules)
-      ? []
-      : [finding(id, 'warn', `${shown} is a settings file in ${source.presence}, and the sessions of Claude Code read it`, 'Remove the file, or keep it on purpose.')]),
+    ...(source.presence === null ? [] : presenceFindings(await ownSettingsStateAt(deps, text, rules), shown, source.presence)),
     ...(source.presence !== null || facts.runsCommands.length === 0
       ? []
       : [

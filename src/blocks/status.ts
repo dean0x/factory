@@ -23,7 +23,8 @@ export type BlockStatus =
       /** True when the file itself is not there. */
       readonly fileAbsent: boolean;
     }
-  | { readonly kind: 'malformed'; readonly template: BlockTemplate; readonly file: string; readonly message: string };
+  /** `unread` is true when the file could not be read, so its marker lines are not known to be wrong. */
+  | { readonly kind: 'malformed'; readonly template: BlockTemplate; readonly file: string; readonly message: string; readonly unread: boolean };
 
 /** What an upgrade is about to change: files that move, and managed blocks that get a new name. */
 export interface PendingFiles {
@@ -106,16 +107,20 @@ export const fileOfTarget = (layout: Layout, target: BlockTarget): string =>
 type FileState =
   | { readonly kind: 'absent' }
   | { readonly kind: 'parsed'; readonly blocks: readonly ParsedBlock[] }
-  | { readonly kind: 'broken'; readonly message: string };
+  | { readonly kind: 'broken'; readonly message: string; readonly unread: boolean };
+
+/** The step that repairs a malformed file of blocks, as the first part of a sentence. */
+export const malformedStep = (unread: boolean, file: string): string =>
+  unread ? `Make ${file} a UTF-8 text file of at most ${maxFileBytes} bytes` : `Fix the marker lines in ${file}`;
 
 const readBlocks = async (deps: Deps, path: string): Promise<FileState> => {
   const kind = await deps.fs.stat(path);
-  if (!kind.ok) return { kind: 'broken', message: kind.error.message };
+  if (!kind.ok) return { kind: 'broken', message: kind.error.message, unread: true };
   if (kind.value !== 'file') return { kind: 'absent' };
   const text = await deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
-  if (!text.ok) return { kind: 'broken', message: text.error.message };
+  if (!text.ok) return { kind: 'broken', message: text.error.message, unread: true };
   const parsed = parseBlocks(text.value);
-  return parsed.ok ? { kind: 'parsed', blocks: parsed.value } : { kind: 'broken', message: parsed.error.message };
+  return parsed.ok ? { kind: 'parsed', blocks: parsed.value } : { kind: 'broken', message: parsed.error.message, unread: false };
 };
 
 /**
@@ -141,13 +146,13 @@ export const inspectBlocks = async (
   return templates.map((template): BlockStatus => {
     const file = fileOfTarget(layout, template.target);
     const state = states.get(template.target) ?? { kind: 'absent' };
-    if (state.kind === 'broken') return { kind: 'malformed', template, file, message: state.message };
+    if (state.kind === 'broken') return { kind: 'malformed', template, file, message: state.message, unread: state.unread };
     if (state.kind === 'absent') return { kind: 'missing', template, file, fileAbsent: true };
     const oldName = pending.renames.find((rename) => rename.to === template.name)?.from;
     const found = state.blocks.filter((block) => block.name === template.name || block.name === oldName);
     const [block] = found;
     if (block === undefined) return { kind: 'missing', template, file, fileAbsent: false };
-    if (found.length > 1) return { kind: 'malformed', template, file, message: `block ${template.name} appears twice` };
+    if (found.length > 1) return { kind: 'malformed', template, file, message: `block ${template.name} appears twice`, unread: false };
     const renamed = block.name === template.name ? {} : { renamedFrom: block.name };
     return { kind: verifyBlock(block), template, file, block, ...renamed };
   });

@@ -32,7 +32,7 @@ If something stops halfway
 ### Changed
 
 - An edited coordinator block with no new package text gives no warning in `upgrade`, `start` and `doctor`. (#126)
-- `upgrade` asks for consent to one more edit rule in the session settings, for `apply-records.json`. Run `factory upgrade` in a terminal window after the package update, and answer yes. Until then, `doctor` gives two warnings, and one of them says to remove `coordinator/.claude/settings.local.json`. Keep this file: factory needs it, and `upgrade` corrects both warnings. With `--tree`, add `--yes` to agree to the rule. (#127)
+- `upgrade` asks for consent to one more edit rule in the session settings, for `apply-records.json`. Run `factory upgrade` in a terminal window after the package update, and answer yes. Until then, `doctor` says that `coordinator/.claude/settings.local.json` holds the entries of an earlier version, and names `factory upgrade`. With `--tree`, add `--yes` to agree to the rule. (#127)
 - `start` adds the missing `merge/` rule to `.factory/.gitignore` before it writes a coordinator block, and commits only that file. If it cannot add or commit the rule, `start` stops, and the message tells you what to correct. (#126)
 - `start` and `upgrade` stop when a coordinator file or a config file is not valid UTF-8 or is too large. `init` stops when it must read such a file. The message names the file. (#126)
 - `upgrade` stops when a line in `.factory/.gitignore` includes the `merge` folder by name. It also stops when a merge folder is a link or when other users can write to it. The message tells you what to correct. (#126, #127)

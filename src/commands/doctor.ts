@@ -5,6 +5,7 @@ import {
   isAddedAsNewBlock,
   isBlockRecorded,
   isSafetyStop,
+  malformedStep,
   NO_PENDING_FILES,
   recordedBlockNames,
   renamedFromOf,
@@ -257,7 +258,9 @@ export const checkRoot = async (deps: Deps, home: string): Promise<CheckResult> 
   if (at.kind !== 'found' || !at.current) {
     problems.push(
       `${files.gitignore} has no intact ${shareListLabel}, the lines between the two marker lines. ` +
-        `Copy the part from the ${files.gitignore} of a new ${places.folder} that "${commandText(commands.init)}" made.`,
+        (at.kind === 'broken'
+          ? `Copy the part from the ${files.gitignore} of a new ${places.folder} that "${commandText(commands.init)}" made.`
+          : `Put your own lines after the end marker, then run "${commandText(commands.upgrade)}".`),
     );
   }
   return problems.length === 0
@@ -480,7 +483,7 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
       return [{ text: `${name} (${where})`, remedy: upgradeAdds ? UPGRADE_REMEDY : `Run "${overwriteCommand(name)}" to add it.` }];
     }
     case 'malformed':
-      return [{ text: `${name} (${where})`, remedy: `Fix the marker lines in ${status.file}, then run "${commandText(commands.upgrade)}".` }];
+      return [{ text: `${name} (${where})`, remedy: `${malformedStep(status.unread, status.file)}, then run "${commandText(commands.upgrade)}".` }];
     default: {
       const unreachable: never = status;
       return unreachable;

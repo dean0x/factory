@@ -121,15 +121,22 @@ export const isOwnSettingsText = (text: string, rules: readonly string[] = []): 
     (rules.length > 0 && isDeepStrictEqual(json.value, { ...shape, permissions: { deny: rules } })));
 };
 
+/**
+ * What a settings file holds: only the own entries (`current`), only own entries with some own Edit rules absent, as an earlier
+ * version writes them (`behind`), an own hook command and other content (`changed`), or no own hook command (`foreign`).
+ */
+export type OwnSettingsState = 'current' | 'behind' | 'changed' | 'foreign';
+
 /** Compare exact own rule targets across written and real paths. Other keys and rule targets stay outside the own file. */
-export const isOwnSettingsTextAt = async (deps: Deps, text: string, rules: readonly string[]): Promise<boolean> => {
-  if (isOwnSettingsText(text, rules)) return true;
+export const ownSettingsStateAt = async (deps: Deps, text: string, rules: readonly string[]): Promise<OwnSettingsState> => {
+  if (isOwnSettingsText(text, rules)) return 'current';
   const json = parseJsonText(text);
-  if (!json.ok || !isRecord(json.value)) return false;
+  if (!json.ok || !isRecord(json.value)) return 'foreign';
+  const other = holdsAnyOwnCommand(json.value) ? 'changed' : 'foreign';
   const permissions = json.value[claudeSettingKeys.permissions];
   const deny: unknown = isRecord(permissions) ? permissions['deny'] : undefined;
-  if (!Array.isArray(deny) || !deny.every((rule): rule is string => typeof rule === 'string')) return false;
-  if (deny.length > rules.length * 2 || new Set(deny).size !== deny.length || !isOwnSettingsText(text, deny)) return false;
+  if (!Array.isArray(deny) || !deny.every((rule): rule is string => typeof rule === 'string')) return other;
+  if (deny.length > rules.length * 2 || new Set(deny).size !== deny.length || !isOwnSettingsText(text, deny)) return other;
   const userFolder = userClaudeFolderOf(deps);
   const targetOfRule = async (rule: string): Promise<string | null> => {
     if (!rule.startsWith(`${guardDenyWords.edit}(//`) || !rule.endsWith(')')) return null;
@@ -142,16 +149,16 @@ export const isOwnSettingsTextAt = async (deps: Deps, text: string, rules: reado
   const expected = new Set<string>();
   for (const rule of rules) {
     const target = await targetOfRule(rule);
-    if (target === null) return false;
+    if (target === null) return other;
     expected.add(target);
   }
   const found = new Set<string>();
   for (const rule of deny) {
     const target = await targetOfRule(rule);
-    if (target === null || !expected.has(target)) return false;
+    if (target === null || !expected.has(target)) return other;
     found.add(target);
   }
-  return found.size === expected.size;
+  return found.size === expected.size ? 'current' : 'behind';
 };
 
 export interface HookSettingsRequest {

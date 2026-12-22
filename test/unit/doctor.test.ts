@@ -1616,17 +1616,18 @@ describe('doctor: the root', () => {
   });
 
   it.each([
-    ['is missing', undefined],
-    ['holds no share list', '!/notes.md\n'],
-    ['holds a share list that was changed', '# factory:begin share list\n/old\n# factory:end share list\n'],
-    ['holds a marker line with no pair', '# factory:begin share list\n/*\n'],
-  ])('warns when .gitignore %s', async (_name, text) => {
+    ['is missing', undefined, 'run "factory upgrade".'],
+    ['holds no share list', '!/notes.md\n', 'run "factory upgrade".'],
+    ['holds a share list that was changed', '# factory:begin share list\n/old\n# factory:end share list\n', 'run "factory upgrade".'],
+    ['holds a marker line with no pair', '# factory:begin share list\n/*\n', 'Copy the part from the .gitignore'],
+  ])('warns when .gitignore %s, and names the step that repairs it', async (_name, text, remedy) => {
     const deps = await rooted();
     if (text === undefined) deps.files.delete(GITIGNORE);
     else deps.files.set(GITIGNORE, text);
     const result = await checkRoot(deps, HOME);
     expect(result.level).toBe('warn');
     expect(result.text).toContain('.gitignore has no intact share list');
+    expect(result.text).toContain(remedy);
     expect(oldWordsIn(result.text)).toEqual([]);
   });
 

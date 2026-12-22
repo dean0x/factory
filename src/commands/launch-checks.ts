@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { sha256Hex } from '../blocks/managed.js';
-import { inspectBlock, inspectBlocks, safetyStateOf, type BlockStatus } from '../blocks/status.js';
+import { inspectBlock, inspectBlocks, malformedStep, safetyStateOf, type BlockStatus } from '../blocks/status.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { loadConfig, settleLocalMode } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
@@ -264,7 +264,7 @@ export const requireSafetyBlock = async (
     case 'malformed':
       return safetyRefusal(
         `the block ${name} in ${file} can not be read${status.kind === 'malformed' ? `: ${status.message}` : ''}`,
-        `Fix the marker lines in ${file}, then run "${commandText(commands.doctor)}".`,
+        `${malformedStep(status.kind === 'malformed' && status.unread, file)}, then run "${commandText(commands.doctor)}".`,
       );
     default: {
       const unreachable: never = state;
