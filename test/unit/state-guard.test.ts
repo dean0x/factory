@@ -346,18 +346,17 @@ describe('the plan to write the guard', () => {
     expect(deps.files.get(HOOK)).toBe('new bytes');
   });
 
-  it('keeps the new guard and the original copy if a hook changes before undo', async () => {
+  it.each(['changed hook', 'lost lock'])('names and keeps the original guard copy after %s', async (fault) => {
     const { deps } = await installed();
     deps.seed(HOOK, 'Original hook.');
     const change = await installGuardWithUndo(deps, STATE);
     expect(change.ok).toBe(true);
     if (!change.ok) return;
-    deps.seed(HOOK, 'Later hook.');
-    const error = failureOf(await change.value.undo());
-    expect(error.message).toContain('guard folder changed');
-    expect(error.message).toContain('Check');
+    if (fault === 'changed hook') deps.seed(HOOK, 'Later hook.');
+    const error = failureOf(await change.value.undo(fault === 'lost lock' ? async () => failure('The lock was lost.') : undefined));
+    expect(error.message).toContain(fault === 'changed hook' ? 'guard folder changed' : 'The lock was lost.');
     expect(error.message).toContain(`The old guard folder stays in ${HOME}/${change.value.saved}`);
-    expect(deps.files.get(HOOK)).toBe('Later hook.');
+    expect(deps.files.get(HOOK)).toBe(fault === 'changed hook' ? 'Later hook.' : HOOK_TEXT);
     expect([...deps.files.values()]).toContain('Original hook.');
   });
 

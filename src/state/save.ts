@@ -412,7 +412,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   for (const action of local) {
     if (!(await check()).ok) break;
     const restored = await action.restore(check);
-    if (!restored.ok && journal.stop === undefined) facts.push(noRetry(restored.error.message));
+    if (!restored.ok && restored.error !== journal.stop?.error) facts.push(noRetry(restored.error.message));
   }
   const putBack = journal.stop === undefined ? await restoreWithOutcome(deps, home, journal.written, journal.moved, plan?.command, check) : null;
   const restored = new Set(putBack?.restored);
