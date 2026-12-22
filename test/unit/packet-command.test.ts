@@ -1,4 +1,4 @@
-import { basename, join } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { failure } from '../../src/cli/errors.js';
@@ -15,7 +15,7 @@ import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
-import { maxPacketBytes, mergePacketOf, mergePacketSchema } from '../../src/upgrade/packet-data.js';
+import { applyPacketSchema, maxPacketBytes, mergePacketOf, mergePacketSchema, type PacketBinding } from '../../src/upgrade/packet-data.js';
 import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
 import { createFakeDeps, exited, registerRoot, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
@@ -75,6 +75,7 @@ interface PacketFixture {
   readonly beforeBlock?: string;
   readonly guardConflict?: boolean;
   readonly noStateChange?: boolean;
+  readonly links?: Readonly<Record<string, string>>;
 }
 
 const beforeGuardChange = async (deps: FakeDeps) => {
@@ -89,8 +90,8 @@ const beforeGuardChange = async (deps: FakeDeps) => {
   return { line, base: [...lines, oldBase].join('\n'), owner: [...lines.filter((text) => text !== line), oldBase].join('\n') };
 };
 
-const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', guardConflict, noStateChange }: PacketFixture = {}) => {
-  const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
+const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', guardConflict, noStateChange, links }: PacketFixture = {}) => {
+  const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler, links: links ?? {},
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
   valueOf(await runInit(deps, { home, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner',
     ownerGithub: undefined, projects: [], recipe: undefined, approval: [] }));
@@ -282,6 +283,22 @@ describe('packet apply', () => {
       deps.seed(packetPath, JSON.stringify(changed));
       deps.seed(mergedPathOf(layout, changed), draft);
     }, field === 'file' || field === 'template' ? 'not valid' : 'stale', 'factory upgrade');
+  });
+
+  it.each(Object.entries({
+    file: 'other', block: 'other', template: blockNames.manager, from: 71, to: 72,
+    markerHash: '0'.repeat(64), baseHash: '0'.repeat(64), ownerHash: '0'.repeat(64),
+    newHash: '0'.repeat(64), inputHash: '0'.repeat(64),
+  } satisfies Record<keyof PacketBinding, string | number>))('refuses a change to %s with the original packet id', async (field, value) => {
+    const { deps, packet, packetPath } = await packetNode();
+    const changed = { ...packet, binding: { ...packet.binding, [field]: value } };
+    deps.seed(packetPath, JSON.stringify(changed));
+    const result = await stopped(deps);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('the merge packet is not valid\n') });
+    expect(result.err).toContain('Move this item away, then run "factory upgrade" again.');
+    expect(deps.prompts).toEqual([]);
+    // Apply also checks the file name and target apart from the id check.
+    expect(applyPacketSchema.safeParse(changed).success).toBe(false);
   });
 
   it('ignores changed packet body and diff and renders the package text itself', async () => {
@@ -611,6 +628,15 @@ describe('packet apply', () => {
     expect(deps.files).toEqual(files);
     expect(deps.prompts).toHaveLength(1);
     expect(deps.sleeps.length).toBeGreaterThan(0);
+  });
+
+  it('names the apply command when the state lock stays held', async () => {
+    const { deps } = await packetNode();
+    deps.seed(lock, 'held');
+    const result = await stopped(deps);
+    expect(result).toMatchObject({ exit: 1, err: expect.stringContaining(`another process holds the lock ${lock}`) });
+    expect(result.err).toContain('Wait for the other process to finish, then run "factory packet apply coordinator" again.');
+    expect(deps.prompts).toHaveLength(1);
   });
 
   it('saves only apply metadata after the packet closes and before the state commit', async () => {
@@ -1127,6 +1153,19 @@ describe('packet apply', () => {
     expect(read(f.deps, layout.claudeMd) === ownerFile).toBe(key === 'packetPath');
   });
 
+  it('keeps an in-place draft edit after the question and applies only the reviewed text', async () => {
+    const { deps, draftPath, draft } = await packetNode();
+    const later = draft.replace(ownerLine, ownerLine.toUpperCase());
+    const source = afterQuestion(deps, () => {
+      deps.advance(1_000);
+      deps.rewrite(draftPath, later);
+    });
+    const result = await apply(source);
+    expect(deps.files.get(draftPath)).toBe(later);
+    expect(result).toMatchObject({ exit: 0, out: expect.stringContaining(`${relative(home, draftPath)} changed during the review. That file stays.`) });
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+  });
+
   it('keeps a late draft replacement and applies only the reviewed text', async () => {
     const f = await packetNode();
     const source = withFsWatch(f.deps, (verb, path) => {
@@ -1174,6 +1213,21 @@ describe('packet apply', () => {
     expect(commits(deps)).toEqual([]);
   });
 
+  it('keeps an in-place draft edit in closing before cleanup', async () => {
+    const { deps, packet, draft } = await packetNode();
+    const closedDraft = join(layout.mergeClosingDir, `${packet.id}.md`);
+    const later = `${draft}\nA later draft note.`;
+    const source: Deps = { ...deps, run: (...args) => {
+      if (withoutStateWords(args[1]).includes('commit')) deps.rewrite(closedDraft, later);
+      return deps.run(...args);
+    } };
+    const result = await apply(source);
+    expect(deps.files.get(closedDraft)).toBe(later);
+    expect(result).toMatchObject({ exit: 0, out: expect.stringContaining('a closed file changed during the run') });
+    expect(result.out).toContain(relative(home, closedDraft));
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+  });
+
   it('does not let failed cleanup block the next close of the same packet', async () => {
     const f = await packetNode();
     const before = new Map(f.deps.files);
@@ -1208,6 +1262,43 @@ describe('packet apply', () => {
     const files = new Map(deps.files);
     expect(await apply(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('factory upgrade') });
     expect(deps.files).toEqual(files);
+  });
+
+  it.each(['link', 'other owner', 'group write'] as const)('refuses the packets folder with %s', async (fault) => {
+    const links: Record<string, string> = {};
+    const { deps } = await packetNode({ links });
+    const folder = layout.mergePacketsDir;
+    if (fault === 'link') links[folder] = join(home, 'other-folder');
+    if (fault === 'other owner') deps.owners.set(folder, (deps.uid ?? 0) + 1);
+    if (fault === 'group write') deps.modes.set(folder, 0o720);
+    const result = await stopped(deps);
+    const reason = fault === 'link' ? 'it is not a plain folder' : 'it belongs to another user or other users can write it';
+    const remedy = fault === 'link' ? 'Move this item away' : 'Use a folder that you own and that only you can write';
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`cannot use ${folder}: ${reason}`) });
+    expect(result.err).toContain(`${remedy}, then run "factory packet apply coordinator" again.`);
+    expect(deps.prompts).toEqual([]);
+  });
+
+  it.each([
+    { path: layout.stateDir, store: false, late: false },
+    { path: layout.coordinatorDir, store: false, late: false },
+    { path: layout.mergeDir, store: true, late: false },
+    { path: layout.mergeClosingDir, store: true, late: true },
+    { path: layout.nodeJson, store: false, late: false },
+  ])('refuses a link at $path', async ({ path, store, late }) => {
+    const links: Record<string, string> = {};
+    const f = await packetNode({ links });
+    const { deps } = f;
+    const link = () => { links[path] = join(home, 'other-item'); };
+    if (!late) link();
+    const { watched, readPaths } = watchPrivateReads(f, late ? afterQuestion(deps, link) : deps);
+    const result = await stopped(deps, watched);
+    if (path === layout.stateDir) expect(readPaths).toEqual([]);
+    const reason = store ? `cannot use ${path}: it is not a plain folder` : `${relative(home, path)} is a link`;
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(reason) });
+    expect(result.err).toContain(store ? 'Move this item away, then run "factory packet apply coordinator" again.'
+      : 'Replace the link with a plain file inside the factory folder, then run "factory doctor".');
+    expect(deps.prompts).toHaveLength(late || path === layout.nodeJson ? 1 : 0);
   });
 
   it.each([false, true])('refuses a link at the backup folder and keeps the owner text in the node (link after the question: %s)', async (late) => {

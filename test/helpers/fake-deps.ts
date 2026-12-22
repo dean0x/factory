@@ -128,6 +128,8 @@ export interface FakeDeps extends Deps {
   /** Move the clock on by `ms` milliseconds. `sleep` does the same. */
   advance(ms: number): void;
   seed(path: string, text: string): void;
+  /** Write new text to an existing file without a new inode. */
+  rewrite(path: string, text: string): void;
   seedDir(path: string): void;
 }
 
@@ -186,9 +188,9 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     inodes.set(path, ino);
     return ino;
   };
-  const setFile = (path: string, text: string): void => {
+  const setFile = (path: string, text: string, ino = nextInode++): void => {
     files.set(path, text);
-    inodes.set(path, nextInode++);
+    inodes.set(path, ino);
     mtimes.set(path, clock);
   };
 
@@ -268,6 +270,11 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     seed: (path, text) => {
       addDir(posix.dirname(path));
       setFile(path, text);
+    },
+    rewrite: (path, text) => {
+      if (!files.has(path)) throw new Error(`Expected a file at ${path}`);
+      setFile(path, text, inodeOf(path));
+      invalidUtf8.delete(path);
     },
     seedDir: (path) => addDir(path),
     fs: {

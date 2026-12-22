@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock, sha256Hex, verifyBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
 import { exitCodeFor, failure } from '../../src/cli/errors.js';
+import { createStyle, renderJson, renderText, renderWarnings, type CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { allOn } from '../../src/guards/effective.js';
@@ -95,6 +96,11 @@ const valueOf = <T>(result: { ok: true; value: T } | { ok: false; error: { messa
   return result.value;
 };
 const textOf = (output: { readonly lines: readonly { readonly text: string }[] }): string => output.lines.map(({ text }) => text).join('\n');
+const expectNoDraftOutput = (deps: FakeDeps, output: CommandOutput, draft: string): void => {
+  const style = createStyle({ color: false, unicode: false });
+  expect(renderText(output, style, false) + renderWarnings(output.warnings) + deps.warned.join('\n')).not.toContain(draft);
+  expect(renderJson(output.json)).not.toContain(draft);
+};
 const errorOf = (result: Awaited<ReturnType<typeof upgrade>>) => {
   if (result.ok) throw new Error('Expected a refusal');
   return result.error;
@@ -344,6 +350,7 @@ describe('upgrade merge', () => {
     const savedDraft = `${backup}/.factory/merge/packets/${target}-${id}.md`;
     expect(textOf(output)).toContain(`block coordinator: replaced the old merge packet. The old draft is in ${savedDraft}.`);
     expect(output.warnings.join()).not.toContain('old merge packet');
+    expectNoDraftOutput(deps, output, 'My draft.');
     expect(read(deps, join(HOME, savedDraft))).toBe('My draft.');
     expect(deps.modes.get(join(HOME, backup))).toBe(0o700);
     expect(read(deps, packetPath)).not.toContain('Note: [From');
@@ -374,6 +381,7 @@ describe('upgrade merge', () => {
     const output = valueOf(await runUpgrade(laterRun(deps), options, spec));
     const saved = `${String(output.json?.['backup'])}/.factory/merge/packets/${name}`;
     expect(textOf(output)).toContain(`block coordinator: closed the old merge packet. The old draft is in ${saved}.`);
+    expectNoDraftOutput(deps, output, 'My draft.');
     expect(read(deps, join(HOME, saved))).toBe('My draft.');
     expect(deps.files.has(join(packetsDir, name))).toBe(false);
   });
@@ -519,7 +527,7 @@ describe('upgrade merge', () => {
     expect(deps.files.has(draft)).toBe(false);
   });
 
-  it('keeps a draft that changes after the full backup', async () => {
+  it.each(['replacement', 'in-place edit'] as const)('keeps a draft %s after the full backup', async (change) => {
     const deps = await editedNode();
     const spec = specWith(conflicted);
     valueOf(await upgrade(deps, spec));
@@ -528,13 +536,17 @@ describe('upgrade merge', () => {
     const before = read(deps, layout.claudeMd);
     const watched: Deps = { ...laterRun(deps), fs: { ...deps.fs, copyTree: async (from, to, skip) => {
       const copied = await deps.fs.copyTree(from, to, skip);
-      if (from === layout.stateDir && copied.ok) deps.seed(draft, 'Later draft text.');
+      if (from === layout.stateDir && copied.ok) {
+        if (change === 'replacement') deps.seed(draft, 'Later draft text.');
+        else deps.rewrite(draft, 'Later draft text.');
+      }
       return copied;
     } } };
-    const error = errorOf(await upgrade(watched, specWith(`${conflicted}\nMore package text.`)));
-    expect(error.message).toMatch(/draft file changed.*backup/);
-    expect(error.hint).toContain('factory upgrade');
-    expect(read(deps, draft)).toBe('Later draft text.');
+    const result = await upgrade(watched, specWith(`${conflicted}\nMore package text.`));
+    expect(deps.files.get(draft)).toBe('Later draft text.');
+    expect(result).toMatchObject({ ok: false, error: {
+      message: expect.stringMatching(/draft file changed.*backup/), hint: expect.stringContaining('factory upgrade'),
+    } });
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect(deps.files.has(packetPath)).toBe(true);
   });
