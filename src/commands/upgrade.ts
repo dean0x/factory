@@ -840,7 +840,7 @@ const upgradeAt = async (
     if (!movedFiles.ok) return abort(movedFiles.error.message);
 
     const newFiles: NewFile[] = [
-      ...packetChanges.flatMap((change) => 'packet' in change ? [packetFileOf(layout, change.packet)] : []),
+      ...packetChanges.flatMap((change) => change.action === 'write' || change.action === 'replace' ? [packetFileOf(layout, change.packet)] : []),
       ...bases.value,
       ...blockTexts.value,
       ...replacements.map((replace) => ({ path: replace.filePath, text: replace.text, expected: replace.original })),

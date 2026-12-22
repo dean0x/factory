@@ -4,19 +4,19 @@ import { parseBlocks, sha256Hex, verifyBlock } from '../blocks/managed.js';
 import { failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
+import { prepareApplyRecord, removeApplyRecord, saveApplyRecord, type PreparedApplyRecord } from '../core/apply-record.js';
 import { ACCEPT_ANSWER, withGuards, type Deps } from '../core/deps.js';
 import { commitOnlyStatePath, requireStateRepoCommit, stateHeadOf, unstagePaths } from '../core/git.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { guardReadOf } from '../core/guard-source.js';
 import { locateHomeFolder } from '../core/home.js';
-import { prepareMergeRecord, removeMergeRecord, saveMergeRecord, type PreparedMergeRecord } from '../core/merge-record.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { err, ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { allGuardsOn } from '../guards/effective.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import { blockMergeActions, blockNames, commandText, commands, dirs, files, maxFileBytes, mergeBlockNames,
-  packetApplyOf, places, schemaIds, type PacketApplyCommand } from '../names.js';
+  packetApplyOf, places, roles, schemaIds, type PacketApplyCommand } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
@@ -131,7 +131,7 @@ const nodeStateChange = async (deps: Deps, { layout, spec }: ApplyRequest, plan:
   if (!plain.ok) return plain;
   const state = await planFile(deps, layout.nodeJson, spec.state);
   if (!state.ok) return state;
-  if (state.value.kind !== 'current') return failure('the node state needs an update', upgradeRemedy);
+  if (state.value.kind !== 'current') return failure(`the ${roles.node} state needs an update`, upgradeRemedy);
   const next = nextStateRaw(state.value.raw, [plan]);
   if (!next.ok) return next;
   if (isDeepStrictEqual(next.value, state.value.raw)) return ok(null);
@@ -145,7 +145,7 @@ interface Applied {
 }
 
 /** The lock covers the fresh proof, the writes, the close and the state commit. */
-const applyLocked = async (base: Deps, request: ApplyRequest, body: string, record: PreparedMergeRecord): Promise<CliResult<Applied>> => {
+const applyLocked = async (base: Deps, request: ApplyRequest, body: string, record: PreparedApplyRecord): Promise<CliResult<Applied>> => {
   const { layout, command, stored, draft } = request;
   const { home, stateDir } = layout;
   const folders = await checkPacketFolders(base, layout, command);
@@ -180,7 +180,7 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
   const abort = async (error: CliError, attempt: CommitAttempt | null = null): Promise<CliResult<never>> => {
     const problems: string[] = [];
     if (attempt !== null) {
-      const removed = await removeMergeRecord(deps, record);
+      const removed = await removeApplyRecord(deps, record);
       if (!removed.ok) problems.push(`Cannot remove this apply record: ${removed.error.message}`);
       else if (removed.value.warning !== null) notes.push(removed.value.warning);
     }
@@ -206,7 +206,7 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
     if (!head.ok) return abort(head.error);
     attempt = { head: head.value, paths: { present: [files.nodeState], gone: [] } };
   }
-  const recorded = await saveMergeRecord(deps, record);
+  const recorded = await saveApplyRecord(deps, record);
   if (!recorded.ok) return abort(recorded.error);
   if (recorded.value.warning !== null) notes.push(recorded.value.warning);
 
@@ -214,7 +214,7 @@ const applyLocked = async (base: Deps, request: ApplyRequest, body: string, reco
     const committed = await commitOnlyStatePath(deps, stateDir, files.nodeState, 'chore: apply the packet');
     if (!committed.ok) {
       const outcome = await commitOutcomeOf(deps, stateDir, attempt);
-      if (outcome.kind === 'none') return abort(withErrorFacts(failure('cannot commit the node state').error, [], [committed.error.message]), attempt);
+      if (outcome.kind === 'none') return abort(withErrorFacts(failure(`cannot commit the ${roles.node} state`).error, [], [committed.error.message]), attempt);
       if (outcome.kind === 'unknown') return failure(
         `Git cannot confirm the apply commit. The files stay. The backup is in ${backup}. ${notes.join(' ')}`.trim(),
         `Run "git log -1 --stat" in ${dirs.state} to check the commit. If it is not there, check the backup before you run "${commandText(command)}" again.`);
@@ -261,7 +261,7 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
     ...(deps.stdoutIsTTY && !json ? review.value.lines : [review.value.count]).map((text) => ({ level: 'text' as const, text })),
   ]);
   const { binding } = packet;
-  const record = await prepareMergeRecord(deps, layout.home, {
+  const record = await prepareApplyRecord(deps, layout.home, {
     block, from: binding.from, to: binding.to, baseHash: binding.baseHash, writtenHash: sha256Hex(body),
   });
   if (!record.ok) return err(withRetry(record.error, command));

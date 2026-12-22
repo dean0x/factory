@@ -6,7 +6,7 @@ import { renamedFromOf } from '../blocks/status.js';
 import { printable } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { shellWord } from '../core/shell-word.js';
-import { blockMergeActions, blockNames, commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program } from '../names.js';
+import { blockMergeActions, blockNames, commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program, roles } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import { packetBindingOf, packetStateOf, readBase, readPacket, type MergePacket, type StoredPacket } from './merge-store.js';
 import { mergePacketOf } from './packet-data.js';
@@ -50,7 +50,7 @@ export const planMerge = async (
     else return overCap(diff.error.cap);
     if (inputs === null) return { ...plan, reason: 'The merge packet could not check its inputs.' };
     if ([base, status.block.body, template.body].some((body) => body?.includes(inputs.ownerPrefix))) {
-      return { ...plan, reason: 'The merge packet cannot hold the owner prefix.' };
+      return { ...plan, reason: `The merge packet cannot hold the ${roles.owner} prefix.` };
     }
     const binding = packetBindingOf(status.block, template, base, inputs.hash);
     const packet = mergePacketOf(binding, base, status.block.body, template.body, lines);
@@ -102,7 +102,7 @@ export const planPacketChanges = async (deps: Deps, layout: Layout, blocks: read
 };
 
 export const packetSummaryOf = (change: PacketChange) => {
-  const { binding, id } = 'packet' in change ? change.packet : change.old.packet;
+  const { binding, id } = change.action === 'write' || change.action === 'replace' ? change.packet : change.old.packet;
   return { target: 'claudeFile', block: binding.template, action: change.action, id,
     baseHash: binding.baseHash, ownerHash: binding.ownerHash, newHash: binding.newHash } as const;
 };

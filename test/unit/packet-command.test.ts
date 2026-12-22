@@ -2,6 +2,7 @@ import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock, sha256Hex } from '../../src/blocks/managed.js';
 import { runCli } from '../../src/cli/run.js';
+import { prepareApplyRecord } from '../../src/core/apply-record.js';
 import { ownDenyRulesOf } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
@@ -29,8 +30,8 @@ const newLine = 'A new note for this node.';
 const oldBase = 'Earlier package text.';
 const command = ['packet', 'apply', name];
 const lock = join(layout.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
-const recordStore = '/state/factory/merge-records.json';
-const recordText = (records: readonly unknown[]) => JSON.stringify({ schema: 'factory.merge-records/v1', records });
+const recordStore = '/state/factory/apply-records.json';
+const recordText = (records: readonly unknown[]) => JSON.stringify({ schema: 'factory.apply-records/v1', records });
 const recordRows = (deps: FakeDeps) => JSON.parse(read(deps, recordStore)).records;
 const otherRecord = {
   id: 'f'.repeat(32), at: '2026-01-01T00:00:00.000Z', root: '/nodes/other', target: 'coordinator/CLAUDE.md',
@@ -400,20 +401,38 @@ describe('packet apply', () => {
   it('denies session edits of the apply record outside the node', async () => {
     const { deps } = await packetNode();
     expect(valueOf(await ownDenyRulesOf(deps, home, layout.coordinatorDir)).rules).toContain(`Edit(/${recordStore})`);
-    const inside = { ...deps, env: { ...deps.env, [env.stateHome]: home } };
-    const before = new Map(deps.files);
-    const result = await apply(inside);
-    expect(result.err).toContain(`${home}/factory/merge-records.json`);
-    expect(result.err).toContain(`Set ${env.stateHome} to an absolute folder outside`);
-    expect(deps.prompts).toEqual([]);
-    expect(deps.files).toEqual(before);
   });
 
-  it.each(['invalid', 'record cap', 'byte cap'])('refuses the %s apply record store before the question', async (fault) => {
-    const full = Array.from({ length: 200 }, (_, i) => ({ ...otherRecord, id: i.toString(16).padStart(32, '0') }));
-    const store = fault === 'record cap' ? recordText(full) : fault === 'byte cap' ? recordText([otherRecord]).padEnd(maxFileBytes + 1) :
-      recordText([{ ...otherRecord, at: 'not a date' }]);
-    await caseWithFault(({ deps }) => deps.seed(recordStore, store), `${recordStore} cannot be used`, 'Move the file away');
+  it('refuses an apply record store inside the node and writes nothing', async () => {
+    const { deps } = await packetNode();
+    const input = { block: name, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Body.') };
+    expect(await prepareApplyRecord(deps, home, input)).toMatchObject({ ok: true, value: { path: recordStore } });
+    const files = new Map(deps.files);
+    const inside = { ...deps, env: { ...deps.env, [env.stateHome]: home } };
+    const result = await prepareApplyRecord(inside, home, input);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety',
+      message: expect.stringContaining(`${home}/factory/apply-records.json is inside the factory folder`),
+      hint: expect.stringContaining(`Set ${env.stateHome} to an absolute folder outside`) } });
+    expect(await apply(inside)).toMatchObject({ exit: 4 });
+    expect(deps.prompts).toEqual([]);
+    expect(deps.files).toEqual(files);
+  });
+
+  const storedRecords = (count: number) => Array.from({ length: count }, (_, i) => ({ ...otherRecord, id: `f${i.toString(16).padStart(31, '0')}` }));
+
+  it.each([
+    ['invalid', recordText([{ ...otherRecord, at: 'not a date' }]), 'the store does not have valid apply records'],
+    ['full', recordText(storedRecords(200)), 'the store can hold only 200 records'],
+    ['oversized', recordText([otherRecord]).padEnd(maxFileBytes + 1), `cannot read ${recordStore}: larger than ${maxFileBytes} bytes`],
+  ])('refuses an %s apply record store before the question', async (_, store, reason) => {
+    await caseWithFault(({ deps }) => deps.seed(recordStore, store), `${recordStore} cannot be used: ${reason}`, 'move the file away');
+  });
+
+  it('uses the last free place of the store and drops no old record', async () => {
+    const { deps } = await packetNode();
+    deps.seed(recordStore, recordText(storedRecords(199)));
+    expect(await apply(deps)).toMatchObject({ exit: 0 });
+    expect(recordRows(deps)).toEqual([...storedRecords(199), expect.objectContaining({ root: home })]);
   });
 
   it('restores files and makes no commit when the apply record cannot be saved', async () => {
@@ -459,12 +478,13 @@ describe('packet apply', () => {
   });
 
   it('refuses a draft that would make the coordinator file too large', async () => {
-    const { deps, draftPath, draft } = await packetNode();
+    const { deps, draftPath, packet } = await packetNode();
     const original = read(deps, layout.claudeMd);
     deps.seed(layout.claudeMd, `${original}${' '.repeat(maxFileBytes - Buffer.byteLength(original))}`);
+    deps.seed(draftPath, packet.owner);
     const files = new Map(deps.files);
     expect(await apply(deps, [...command, '--dry-run'])).toMatchObject({ exit: 0 });
-    deps.seed(draftPath, `${draft}\n${'More text. '.repeat(64)}\nEnd.`);
+    deps.seed(draftPath, `${packet.owner}\n${newLine}`);
     files.set(draftPath, read(deps, draftPath));
     const result = await apply(deps);
     expect(result.err).toContain(`larger than ${maxFileBytes} bytes`);
@@ -509,7 +529,7 @@ describe('packet apply', () => {
       expect(deps.files.has(join(layout.mergeBasesDir, packet.binding.newHash))).toBe(false);
       expect(recordRows(deps)).toEqual(outcome === 'remove-fails' ? [otherRecord, expect.objectContaining({ root: home })] : [otherRecord]);
       if (outcome !== 'write') {
-        expect(deps.calls.some(({ args }) => withoutStateWords(args).join(' ') === 'reset -q -- node.json')).toBe(true);
+        expect(deps.calls.map(({ args }) => withoutStateWords(args).slice(2).join(' '))).toContain('reset -q -- node.json');
       }
       if (outcome === 'remove-fails') expect(result.err).toContain(`Cannot remove this apply record: ${recordStore}`);
     } else {

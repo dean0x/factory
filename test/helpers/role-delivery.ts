@@ -25,6 +25,7 @@ export const ownSettingsWithRules = (home: string, folder: string) => ({
       '/state/factory/owner-decisions.json',
       '/state/factory/guard-records.json',
       '/state/factory/setup-acceptances.json',
+      '/state/factory/apply-records.json',
       `${folder}/.claude/settings.local.json`,
     ].map((path) => `Edit(/${path})`),
   },

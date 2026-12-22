@@ -7,7 +7,7 @@ import type { Deps, PathInfo } from '../core/deps.js';
 import { preparePrivateFolder } from '../core/private-file.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
-import { commandLines, commands, commandText, dirs, files, maxFileBytes, mergeBlockNames, mergeLimits, privateFile, type CommandText } from '../names.js';
+import { commandLines, commands, commandText, dirs, files, maxFileBytes, mergeBlockNames, mergeLimits, packetFile, privateFile, type CommandText } from '../names.js';
 import { ignoresLine, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
 import type { Layout } from '../state/layout.js';
 import { applyMoves, moveToFreePath, type Moved, type NewFile } from './apply.js';
@@ -271,7 +271,7 @@ const prepareStoreFolders = async (
   return ok(undefined);
 };
 
-const packetPathOf = (layout: Layout, block: string): string => join(layout.mergePacketsDir, `${block}.json`);
+const packetPathOf = (layout: Layout, block: string): string => join(layout.mergePacketsDir, `${block}${packetFile.suffix}`);
 
 export const mergedPathOf = (layout: Layout, { binding, id }: MergePacket): string =>
   join(layout.mergePacketsDir, draftNameOf(binding.template, id));
@@ -336,8 +336,8 @@ const openPacketBaseHashes = async (deps: Deps, layout: Layout): Promise<CliResu
   }
   const hashes: string[] = [];
   for (const name of names.value) {
-    if (!name.endsWith('.json')) continue;
-    const read = await readPacket(deps, layout, name.slice(0, -'.json'.length));
+    if (!name.endsWith(packetFile.suffix)) continue;
+    const read = await readPacket(deps, layout, name.slice(0, -packetFile.suffix.length));
     if (!read.ok) return read;
     const hash = read.value?.packet.binding.baseHash;
     if (hash !== undefined && hash !== null) hashes.push(hash);
@@ -432,7 +432,7 @@ export const closePacket = async (
   if (!closing.ok) return closing;
   if (closing.value?.mode !== privateFile.folderMode) return packetFault(layout, layout.mergeClosingDir, 'the folder must have mode 700', command);
   const targets = [
-    { fromPath: packetPathOf(layout, packet.binding.template), toPath: join(layout.mergeClosingDir, `${packet.id}.json`),
+    { fromPath: packetPathOf(layout, packet.binding.template), toPath: join(layout.mergeClosingDir, `${packet.id}${packetFile.suffix}`),
       info: stored.info, label: 'merge packet' },
     { fromPath: mergedPathOf(layout, packet), toPath: join(layout.mergeClosingDir, `${packet.id}.md`),
       info: draftInfo, label: 'draft file' },

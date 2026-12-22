@@ -1,8 +1,8 @@
 import { dirname } from 'node:path';
 import { z } from 'zod';
-import { failure, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { absolutePath } from '../config/primitives.js';
-import { dirs, env, files, mergeBlockNames, mergeRecords } from '../names.js';
+import { applyRecords, dirs, env, files, mergeBlockNames, places } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { isSameOrInsideFolder } from './paths.js';
@@ -11,7 +11,7 @@ import { err, ok, type Result } from './result.js';
 
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const recordSchema = z.strictObject({
-  id: z.string().length(2 * mergeRecords.idBytes).regex(/^[0-9a-f]+$/),
+  id: z.string().length(2 * applyRecords.idBytes).regex(/^[0-9a-f]+$/),
   at: z.iso.datetime(),
   root: absolutePath,
   target: z.literal(`${dirs.coordinator}/${files.claudeMd}`),
@@ -22,15 +22,15 @@ const recordSchema = z.strictObject({
   writtenHash: hash,
 });
 const storeSchema = z.strictObject({
-  schema: z.literal(mergeRecords.schema),
-  records: z.array(recordSchema).max(mergeRecords.maxRecords),
+  schema: z.literal(applyRecords.schema),
+  records: z.array(recordSchema).max(applyRecords.maxRecords),
 }).refine(({ records }) => new Set(records.map(({ id }) => id)).size === records.length);
 
-type MergeRecord = Readonly<z.infer<typeof recordSchema>>;
-type MergeRecordInput = Omit<MergeRecord, 'id' | 'at' | 'root' | 'target'>;
-type PendingRecord = Omit<MergeRecord, 'at'>;
+type ApplyRecord = Readonly<z.infer<typeof recordSchema>>;
+type ApplyRecordInput = Pick<ApplyRecord, 'block' | 'from' | 'to' | 'baseHash' | 'writtenHash'>;
+type PendingRecord = Omit<ApplyRecord, 'at'>;
 
-export interface PreparedMergeRecord {
+export interface PreparedApplyRecord {
   readonly path: string;
   readonly record: PendingRecord;
 }
@@ -38,14 +38,16 @@ export interface PreparedMergeRecord {
 const storeFault = (path: string, reason: string) => failure(`${path} cannot be used: ${reason}`,
   'Check the store and its folder. If the file is invalid or full, move the file away to keep it as a copy.');
 
+const FOLDER_REMEDY = `Set ${env.stateHome} to an absolute folder outside the ${places.folder}.`;
+
 const storePathOf = async (deps: Deps, home: string): Promise<CliResult<string>> => {
-  const found = await userStatePathOf(deps, files.mergeRecords);
+  const found = await userStatePathOf(deps, files.applyRecords);
   if (!found.ok) return found;
   const path = found.value;
-  if (path === null) return failure(`${files.mergeRecords} has no state folder`, `Set ${env.stateHome} to an absolute folder outside the factory folder.`);
+  if (path === null) return failure(`${files.applyRecords} has no state folder`, FOLDER_REMEDY);
   const inside = await isSameOrInsideFolder(deps, home, path);
   if (!inside.ok) return storeFault(path, inside.error.message);
-  if (inside.value) return failure(`${path} is inside the factory folder`, `Set ${env.stateHome} to an absolute folder outside the factory folder.`);
+  if (inside.value) return safetyRefusal(`${path} is inside the ${places.folder}`, FOLDER_REMEDY);
   for (const [entry, kind] of [[dirname(path), 'dir'], [path, 'file'], [userFileLockPath(path), 'file']] as const) {
     const found = await deps.fs.lstat(entry);
     if (!found.ok) return storeFault(path, found.error.message);
@@ -54,7 +56,7 @@ const storePathOf = async (deps: Deps, home: string): Promise<CliResult<string>>
   return ok(path);
 };
 
-const recordsOf = (text: string | null): Result<readonly MergeRecord[], string> => {
+const recordsOf = (text: string | null): Result<readonly ApplyRecord[], string> => {
   if (text === null) return ok([]);
   const json = parseJsonText(text);
   if (!json.ok) return err('the store is not valid JSON');
@@ -62,14 +64,14 @@ const recordsOf = (text: string | null): Result<readonly MergeRecord[], string> 
   return checked.success ? ok(checked.data.records) : err('the store does not have valid apply records');
 };
 
-const storeTextOf = (records: readonly MergeRecord[]): Result<string, string> => {
-  if (records.length > mergeRecords.maxRecords) return err(`the store can hold only ${mergeRecords.maxRecords} records`);
-  const text = `${JSON.stringify({ schema: mergeRecords.schema, records })}\n`;
-  return Buffer.byteLength(text) <= mergeRecords.maxBytes ? ok(text) : err(`the store would exceed ${mergeRecords.maxBytes} bytes`);
+const storeTextOf = (records: readonly ApplyRecord[]): Result<string, string> => {
+  if (records.length > applyRecords.maxRecords) return err(`the store can hold only ${applyRecords.maxRecords} records`);
+  const text = `${JSON.stringify({ schema: applyRecords.schema, records })}\n`;
+  return Buffer.byteLength(text) <= applyRecords.maxBytes ? ok(text) : err(`the store would exceed ${applyRecords.maxBytes} bytes`);
 };
 
 /** Never evict a record to make room. A later rollback must leave every other apply record intact. */
-const textWithRecord = (current: string | null, record: MergeRecord): Result<string, string> => {
+const textWithRecord = (current: string | null, record: ApplyRecord): Result<string, string> => {
   const records = recordsOf(current);
   if (!records.ok) return records;
   if (records.value.some(({ id }) => id === record.id)) return err('the apply id already exists');
@@ -77,45 +79,45 @@ const textWithRecord = (current: string | null, record: MergeRecord): Result<str
 };
 
 /** Check the store and available space without a write, before the question. */
-export const prepareMergeRecord = async (deps: Deps, home: string, input: MergeRecordInput): Promise<CliResult<PreparedMergeRecord>> => {
+export const prepareApplyRecord = async (deps: Deps, home: string, input: ApplyRecordInput): Promise<CliResult<PreparedApplyRecord>> => {
   const path = await storePathOf(deps, home);
   if (!path.ok) return path;
   const root = await deps.fs.realpath(home);
   if (!root.ok) return root;
-  const id = deps.randomHex(mergeRecords.idBytes);
+  const id = deps.randomHex(applyRecords.idBytes);
   if (!id.ok) return id;
   const record = { ...input, root: root.value, target: `${dirs.coordinator}/${files.claudeMd}` as const, id: id.value };
   const valid = recordSchema.safeParse({ ...record, at: deps.now().toISOString() });
   if (!valid.success) return storeFault(path.value, 'the apply record is not valid');
-  const current = await readPrivateText(deps, path.value, mergeRecords.maxBytes);
+  const current = await readPrivateText(deps, path.value, applyRecords.maxBytes);
   if (!current.ok) return storeFault(path.value, current.error);
   const next = textWithRecord(current.value, valid.data);
   return next.ok ? ok({ path: path.value, record }) : storeFault(path.value, next.error);
 };
 
-interface MergeRecordChange {
+interface ApplyRecordChange {
   readonly warning: string | null;
 }
 
 const changeRecord = async (
-  deps: Deps, { path, record }: PreparedMergeRecord, change: (current: string | null) => Result<string, string>,
-): Promise<CliResult<MergeRecordChange>> => {
+  deps: Deps, { path, record }: PreparedApplyRecord, change: (current: string | null) => Result<string, string>,
+): Promise<CliResult<ApplyRecordChange>> => {
   const checked = await storePathOf(deps, record.root);
   if (!checked.ok) return checked;
   if (checked.value !== path) return storeFault(path, 'the store path changed during the run');
-  const result = await changePrivateFile(deps, path, mergeRecords.maxBytes, async (current) => change(current), { recheckLock: true });
+  const result = await changePrivateFile(deps, path, applyRecords.maxBytes, async (current) => change(current), { recheckLock: true });
   if (result.ok) return ok({ warning: null });
   return result.error.writeState === 'saved-lock-left'
     ? ok({ warning: `The apply record: ${result.error.message}` })
     : storeFault(path, result.error.message);
 };
 
-export const saveMergeRecord = (deps: Deps, prepared: PreparedMergeRecord): Promise<CliResult<MergeRecordChange>> => {
+export const saveApplyRecord = (deps: Deps, prepared: PreparedApplyRecord): Promise<CliResult<ApplyRecordChange>> => {
   const record = { ...prepared.record, at: deps.now().toISOString() };
   return changeRecord(deps, prepared, (current) => textWithRecord(current, record));
 };
 
-export const removeMergeRecord = (deps: Deps, prepared: PreparedMergeRecord): Promise<CliResult<MergeRecordChange>> =>
+export const removeApplyRecord = (deps: Deps, prepared: PreparedApplyRecord): Promise<CliResult<ApplyRecordChange>> =>
   changeRecord(deps, prepared, (current) => {
     const records = recordsOf(current);
     if (!records.ok) return records;

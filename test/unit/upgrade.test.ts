@@ -5845,6 +5845,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     'Edit(//state/factory/owner-decisions.json)',
     'Edit(//state/factory/guard-records.json)',
     'Edit(//state/factory/setup-acceptances.json)',
+    'Edit(//state/factory/apply-records.json)',
     `Edit(/${file})`,
   ];
   const ownSettingsAt = (file: string) => ({ ...ownSettingsEntries, permissions: { deny: denyRules(file) } });
@@ -5912,9 +5913,9 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
   });
 
-  it('asks for the setup acceptance rule alone and keeps the file until consent', async () => {
+  it.each(['setup-acceptances', 'apply-records'])('asks for the %s rule alone and keeps the file until consent', async (store) => {
     const { deps } = await makeNode();
-    const rule = 'Edit(//state/factory/setup-acceptances.json)';
+    const rule = `Edit(//state/factory/${store}.json)`;
     const settings = { ...ownSettingsEntries, permissions: { deny: denyRules(COORDINATOR_SETTINGS).filter((entry) => entry !== rule) } };
     deps.seed(COORDINATOR_SETTINGS, settingsText(settings));
     const before = snapshot(deps);

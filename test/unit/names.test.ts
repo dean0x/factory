@@ -1200,6 +1200,7 @@ describe('the writers of the approval record and of the setup acceptance', () =>
   const SETUP_ACCEPTANCE = join(SRC, 'core', 'setup-acceptance.ts');
   const PRIVATE_FILE = join(SRC, 'core', 'private-file.ts');
   const HOME_INDEX = join(SRC, 'core', 'home-index.ts');
+  const APPLY_RECORD = join(SRC, 'core', 'apply-record.ts');
 
   const rel = (paths: readonly string[]): string[] => paths.map((path) => relative(SRC, path)).sort();
   const textOf = (path: string): string => stripComments(readFileSync(path, 'utf8'));
@@ -1275,9 +1276,9 @@ describe('the writers of the approval record and of the setup acceptance', () =>
     }
   });
 
-  it('has the private file writer in the three modules that own a store, and in no other module', () => {
+  it('has the private file writer in the four modules that own a store, and in no other module', () => {
     expect(rel(withText(/\bchangePrivateFile\b/))).toEqual(
-      rel([HOME_INDEX, OWNER_RECORD, SETUP_ACCEPTANCE, PRIVATE_FILE]),
+      rel([APPLY_RECORD, HOME_INDEX, OWNER_RECORD, PRIVATE_FILE, SETUP_ACCEPTANCE]),
     );
   });
 
@@ -1311,6 +1312,10 @@ describe('the writers of the approval record and of the setup acceptance', () =>
 
   it('limits the setup acceptance store name to its writer and own file rules', () => {
     expect(rel(withText(/\bfiles\.setupAcceptances\b/))).toEqual(['core/claude-settings.ts', 'core/setup-acceptance.ts']);
+  });
+
+  it('limits the apply record store name to its writer and own file rules', () => {
+    expect(rel(withText(/\bfiles\.applyRecords\b/))).toEqual(['core/apply-record.ts', 'core/claude-settings.ts']);
   });
 
   it('lets no module but the code of init pass the limits of init with yes to the setup acceptance writer', () => {
