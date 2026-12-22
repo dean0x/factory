@@ -11,6 +11,10 @@ describe('mergeText', () => {
     ['an insertion in an empty body', '', 'x', '', 'x'],
     ['a removal of the whole body', 'x', '', 'x', ''],
     ['trailing blank lines', 'a\nb\n\n', 'a\nB\n\n', 'A\nb\n\n', 'A\nB\n\n'],
+    ['a removed final newline', 'a\nb\n', 'a\nb', 'a\nB\n', 'a\nB'],
+    ['an added final newline', 'a\nb', 'a\nB', 'a\nb\n', 'a\nB\n'],
+    ['equal additions to an empty body', '', 'a\n\n', 'a\n\n', 'a\n\n'],
+    ['equal deletions to an empty body', 'a\n', '', '', ''],
   ])('keeps the exact text for %s', (_label, base, owner, incoming, expected) => {
     expect(mergeText(base, owner, incoming)).toEqual({ ok: true, value: { kind: 'clean', text: expected } });
   });
