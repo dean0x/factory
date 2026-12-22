@@ -10,6 +10,7 @@ import { baseFilesFor, pruneBases, readBase } from '../../src/upgrade/merge-stor
 import { planBlock } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
+import { gitHandler } from '../helpers/git-fake.js';
 
 const HOME = '/node';
 const layout = layoutOf(HOME);
@@ -17,7 +18,11 @@ const entry: BlockTemplate = { name: blockNames.coordinator, version: 1, target:
 const basePath = join(layout.mergeBasesDir, sha256Hex(entry.body));
 const lockPath = join(layout.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
 
-const make = async (deps = createFakeDeps(), templates: readonly BlockTemplate[] = [entry]) => {
+const makeDeps = (links: Record<string, string> = {}) => createFakeDeps({
+  links, run: gitHandler({ repos: { [layout.stateDir]: {} } }).handler,
+});
+
+const make = async (deps = makeDeps(), templates: readonly BlockTemplate[] = [entry]) => {
   const blocks = templates.map((template) => renderBlock({ ...template, body: 'Old text.' }));
   deps.seed(layout.claudeMd, blocks.map((block) => block.ok ? block.value : '').join('\n\n'));
   deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE);
@@ -95,7 +100,7 @@ describe('the private merge store', () => {
   });
 
   it.each(['link', 'folder', 'other owner'])('names the item to remove when a base is a %s', async (fault) => {
-    const deps = fault === 'link' ? createFakeDeps({ links: { [basePath]: '/elsewhere' } }) : createFakeDeps();
+    const deps = makeDeps(fault === 'link' ? { [basePath]: '/elsewhere' } : {});
     const { changes, before } = await make(deps);
     if (fault === 'folder') deps.seedDir(basePath);
     else deps.seed(basePath, entry.body);
@@ -126,14 +131,17 @@ describe('the private merge store', () => {
     deps.seed(layout.stateGitignoreFile, `${STATE_GITIGNORE}!/merge/\n`);
     const snapshot = new Map(deps.files);
     const result = await startWrites(deps, changes);
-    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('.gitignore'), hint: expect.stringContaining('factory upgrade') } });
+    expect(result).toMatchObject({ ok: false, error: {
+      message: '.factory/.gitignore has a rule on line 9 that includes the merge folder',
+      hint: 'Remove that line. Commit the change in .factory, then run "factory start" again.',
+    } });
     expect(deps.files.get(layout.claudeMd)).toBe(before);
     expect(deps.files).toEqual(snapshot);
     expect(deps.dirs.has(layout.mergeDir)).toBe(false);
   });
 
   it.each(['link', 'other owner', 'group write', 'other write'])('refuses a store folder with %s', async (fault) => {
-    const deps = fault === 'link' ? createFakeDeps({ links: { [layout.mergeDir]: '/elsewhere' } }) : createFakeDeps();
+    const deps = makeDeps(fault === 'link' ? { [layout.mergeDir]: '/elsewhere' } : {});
     const { changes, before } = await make(deps);
     await deps.fs.mkdir(layout.mergeDir);
     if (fault === 'other owner') deps.owners.set(layout.mergeDir, (deps.uid ?? 0) + 1);
@@ -142,6 +150,27 @@ describe('the private merge store', () => {
     expect(await startWrites(deps, changes)).toMatchObject({ ok: false, error: { message: expect.stringContaining(layout.mergeDir) } });
     expect(deps.files.get(layout.claudeMd)).toBe(before);
     expect(deps.files.has(basePath)).toBe(false);
+  });
+
+  describe.each([layout.mergeDir, layout.mergeBasesDir])('read and prune in %s', (folder) => {
+    it.each(['link', 'other owner', 'group write', 'other write'])('refuses a folder with %s and leaves all files intact', async (fault) => {
+      const links: Record<string, string> = {};
+      const { deps } = await make(createFakeDeps({ links }));
+      const hash = sha256Hex(entry.body);
+      deps.seed(basePath, entry.body);
+      expect(await readBase(deps, layout, hash)).toBe(entry.body);
+      if (fault === 'link') links[folder] = '/elsewhere';
+      if (fault === 'other owner') deps.owners.set(folder, (deps.uid ?? 0) + 1);
+      if (fault === 'group write') deps.modes.set(folder, 0o720);
+      if (fault === 'other write') deps.modes.set(folder, 0o702);
+      const before = new Map(deps.files);
+      const reason = fault === 'link' ? 'it is not a plain folder' : 'it belongs to another user or other users can write it';
+      const hint = fault === 'link' ? 'Move this item away, then run the same command again.'
+        : 'Use a folder that you own and that only you can write, then run the same command again.';
+      expect(await readBase(deps, layout, hash)).toBeNull();
+      expect(await pruneBases(deps, layout)).toEqual({ ok: false, error: { kind: 'safety', message: `cannot use ${folder}: ${reason}`, hint } });
+      expect(deps.files).toEqual(before);
+    });
   });
 
   it('keeps a change to the planned block when the state lock is taken', async () => {

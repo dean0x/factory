@@ -9,7 +9,7 @@ import { requireRoleBlocks } from '../../src/commands/launch-checks.js';
 import { guardReadOf } from '../../src/core/guard-source.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, commands, env, guardIds, mergeLimits, schemaIds, stateLock } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, maxFileBytes, mergeLimits, schemaIds, stateLock } from '../../src/names.js';
 import { checkReport } from '../../src/report/build.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf, type Layout } from '../../src/state/layout.js';
@@ -126,7 +126,26 @@ describe('upgrade merge', () => {
     expect(verifyBlock(block)).toBe('edited');
     expect(read(deps, basePath(incoming))).toBe(incoming);
     expect(deps.prompts).toEqual([]);
-    expect(JSON.stringify(output.json)).not.toMatch(/Local note|after update|packets|fullDiff/);
+    expect(JSON.stringify(output)).not.toMatch(/Local note|after update|packets|fullDiff/);
+  });
+
+  it('updates two role blocks in one run and keeps both new bases', async () => {
+    const deps = await editedNode();
+    const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
+    const nextContext = `${context.body}\n\nNew context line.`;
+    const next = specWith(incoming);
+    const spec: UpgradeSpec = { ...next, blocksOf: async (...args) => {
+      const result = await next.blocksOf(...args);
+      if (!result.ok) return result;
+      return ok({ ...result.value, templates: result.value.templates.map((template) => template.name === context.name
+        ? { ...template, body: nextContext } : template) });
+    } };
+    valueOf(await upgrade(deps, spec));
+    const text = read(deps, layout.claudeMd);
+    expect(blockOf(text).body).toBe(merged);
+    expect(blockOf(text, context.name).body).toBe(nextContext);
+    expect(deps.files.get(basePath(incoming))).toBe(incoming);
+    expect(deps.files.get(basePath(nextContext))).toBe(nextContext);
   });
 
   it('lists the merge in a dry run with no writes', async () => {
@@ -169,6 +188,7 @@ describe('upgrade merge', () => {
     const output = valueOf(await upgrade(deps, specWith(next)));
     expect(output.json).toMatchObject({ changed: false, blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'skip-edited' })]) });
     expect(output.warnings).toContainEqual(expect.stringContaining(`block ${target} was edited`));
+    expect(JSON.stringify(output)).not.toMatch(/Local note|A different package line|after update/);
     expect(deps.files).toEqual(before);
   });
 
@@ -184,6 +204,7 @@ describe('upgrade merge', () => {
     const output = valueOf(await upgrade(deps));
     expect(output.json).toMatchObject({ changed: false, blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'skip-edited' })]) });
     expect(output.warnings).toContainEqual(expect.stringContaining(bound));
+    expect(JSON.stringify(output)).not.toMatch(/x{128}|owner line 0|after update/);
     expect(deps.files).toEqual(before);
   });
 
@@ -198,7 +219,7 @@ describe('upgrade merge', () => {
     const guardLine = body.split('\n').find((line) => line.trim() !== '' && !offLines.has(line));
     expect(guardLine).toBeDefined();
     deps.seed(basePath(body), body);
-    seedBlock(deps, layout.claudeMd, target, body, body.split('\n').filter((line) => line !== guardLine).join('\n'));
+    seedBlock(deps, layout.claudeMd, target, body, `Local note.\n\n${body.split('\n').filter((line) => line !== guardLine).join('\n')}`);
     const before = read(deps, layout.claudeMd);
     const next = `${body}\n\nNew package line.`;
     const output = valueOf(await upgrade(deps, specWith(next)));
@@ -206,6 +227,7 @@ describe('upgrade merge', () => {
     expect(output.json).toMatchObject({ changed: false, blocks: expect.arrayContaining([expect.objectContaining({ name: target, action: 'skip-edited' })]) });
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect(deps.files.has(basePath(next))).toBe(false);
+    expect(JSON.stringify(output)).not.toMatch(/Local note|New package line/);
 
     seedBlock(deps, layout.claudeMd, target, body, `Local note.\n\n${body}`);
     const complete = valueOf(await upgrade(deps, specWith(next)));
@@ -245,18 +267,39 @@ describe('upgrade merge', () => {
     expect(deps.files.has(basePath(incoming))).toBe(false);
   });
 
-  it.each(['\n', '\r\n'])('keeps the safety block and all bytes outside the target with %j line ends', async (end) => {
+  it('uses LF for the merged block and keeps every byte outside it in a CRLF file', async () => {
     const deps = await editedNode();
-    const before = `Outside text.\n\n${read(deps, layout.claudeMd)}\nOutside end.\n`.replaceAll('\n', end);
+    const before = `Outside text.\n\n${read(deps, layout.claudeMd)}\nOutside end.\n`.replaceAll('\n', '\r\n');
     deps.seed(layout.claudeMd, before);
+    const { start, end, version } = blockOf(before);
+    const rendered = valueOf(renderBlock({ name: target, version, body: merged }, sha256Hex(incoming)));
     valueOf(await upgrade(deps));
-    const outside = (text: string) => {
-      const { start, end } = blockOf(text);
-      return [text.slice(0, start), text.slice(end)];
-    };
-    const after = read(deps, layout.claudeMd);
-    expect(outside(after)).toEqual(outside(before));
-    expect(blockOf(after).body).toBe(merged);
+    expect(read(deps, layout.claudeMd)).toBe(`${before.slice(0, start)}${rendered}${before.slice(end)}`);
+  });
+
+  it('refuses a clean merge that exceeds the file limit before it makes a backup', async () => {
+    const deps = await editedNode();
+    const original = `${read(deps, layout.claudeMd)}\n`;
+    deps.seed(layout.claudeMd, `${original}${'x'.repeat(maxFileBytes - Buffer.byteLength(original))}`);
+    const before = new Map(deps.files);
+    const error = errorOf(await upgrade(deps, specWith(incoming.replace('after update', 'after the next update'))));
+    expect(error.message).toBe(`coordinator/CLAUDE.md would be larger than ${maxFileBytes} bytes`);
+    expect(deps.dirs.has(layout.backupsDir)).toBe(false);
+    expect(deps.files).toEqual(before);
+  });
+
+  it('refuses an unsafe merge folder before backup for an upgrade of only the share list', async () => {
+    const deps = await makeNode();
+    deps.seed(layout.gitignoreFile, '/*\n!/factory.yaml\n');
+    deps.modes.set(layout.mergeDir, 0o777);
+    const before = new Map(deps.files);
+    const result = await upgrade(deps, currentSpec);
+    expect(result).toEqual({ ok: false, error: { kind: 'safety',
+      message: `cannot use ${layout.mergeDir}: it belongs to another user or other users can write it`,
+      hint: 'Use a folder that you own and that only you can write, then run the same command again.',
+    } });
+    expect(deps.dirs.has(layout.backupsDir)).toBe(false);
+    expect(deps.files).toEqual(before);
   });
 
   it('keeps an older owner marker quiet and makes no commit', async () => {
@@ -446,26 +489,43 @@ describe('upgrade merge', () => {
     expect(deps.files.has(basePath(incoming))).toBe(false);
   });
 
-  it.each(['write', 'commit'] as const)('restores blocks and bases when a %s fails', async (kind) => {
+  it.each([
+    ['base write', basePath(incoming)],
+    ['coordinator write', layout.claudeMd],
+    ['node marker write', layout.nodeJson],
+    ['commit', null],
+  ] as const)('restores blocks and bases after a failed %s, then merges on retry', async (_kind, targetFile) => {
     const deps = await editedNode();
-    deps.seed(layout.stateGitignoreFile, read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, ''));
+    const originalIgnore = read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, '');
+    deps.seed(layout.stateGitignoreFile, originalIgnore);
     const before = baseFiles(deps);
     const saved = read(deps, layout.claudeMd);
-    const originalIgnore = read(deps, layout.stateGitignoreFile);
+    const marker = read(deps, layout.nodeJson);
     const spec = specWith(incoming, layout, target, blockOf(saved).version + 1);
-    const failing = kind === 'write' ? withFailingWrites(deps, (file) => {
-      if (file !== layout.nodeJson) return false;
-      expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
-      expect(read(deps, basePath(incoming))).toBe(incoming);
-      return true;
-    }) : {
+    const failing = targetFile === null ? {
       ...deps, run: (command: string, args: readonly string[], options: Parameters<Deps['run']>[2]) =>
         args.includes('commit') ? Promise.resolve(exited(1, '', 'commit refused')) : deps.run(command, args, options),
-    };
-    expect(errorOf(await upgrade(failing, spec)).message).toContain(kind === 'write' ? 'disk full' : 'cannot commit');
+    } : withFailingWrites(deps, (file) => {
+      if (file !== targetFile) return false;
+      if (file === layout.nodeJson) expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
+      if (file !== basePath(incoming)) expect(read(deps, basePath(incoming))).toBe(incoming);
+      return true;
+    });
+    const error = errorOf(await upgrade(failing, spec));
+    expect(error.message).toContain(targetFile === null ? 'cannot commit the state files' : 'disk full');
+    expect(JSON.stringify(error)).not.toMatch(/Local note|after update/);
     expect(read(deps, layout.claudeMd)).toBe(saved);
+    expect(read(deps, layout.nodeJson)).toBe(marker);
     expect(read(deps, layout.stateGitignoreFile)).toBe(originalIgnore);
     expect(baseFiles(deps)).toEqual(before);
+    expect(read(deps, join(layout.backupsDir, '2030-01-02T03-04-05-678Z-block-coordinator.md'))).toBe(`${owner}\n`);
+    const git = deps.calls.filter(({ command }) => command === 'git').map(({ args }) => withoutStateWords(args));
+    expect(git.filter((args) => args[2] === 'reset').map((args) => args.slice(2)))
+      .toEqual(targetFile === null ? [['reset', '-q', '--', '.gitignore', 'node.json']] : []);
+
+    const retry = { ...deps, now: () => new Date(deps.now().getTime() + 1_000) };
+    valueOf(await upgrade(retry, spec));
+    expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
   });
 
   it('keeps a later factory marker and rolls back the merge if the marker changes after the backup', async () => {

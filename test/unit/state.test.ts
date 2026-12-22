@@ -1,7 +1,7 @@
 import { dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { describeIssues } from '../../src/core/zod.js';
-import { maxFileBytes } from '../../src/names.js';
+import { blockNames, commands, maxFileBytes } from '../../src/names.js';
 import {
   ignoresLine,
   INBOX_GITIGNORE_LINE,
@@ -22,6 +22,7 @@ import {
 import { layoutOf, stagingDirOf } from '../../src/state/layout.js';
 import { inspectState, loadState, parseJsonText } from '../../src/state/load.js';
 import { nodeStateSchema, STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
+import { baseFilesFor } from '../../src/upgrade/merge-store.js';
 import { planStateGitignore } from '../../src/upgrade/plan.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
@@ -318,9 +319,14 @@ describe('the .gitignore of the state repo: the merge folder', () => {
     const original = `${BEFORE_MERGE}!*\n`;
     deps.seed(layout.stateGitignoreFile, original);
     const plan = await planStateGitignore(deps, layout);
-    expect(plan).toMatchObject({ ok: true, value: { action: 'add', added: expect.arrayContaining(['merge/']) } });
-    expect(plan.ok && ignoresLine(plan.value.text ?? '', 'merge/')).toBe(true);
+    const text = `${original}workers/\ninbox/\noutbox/\nreviews/\nmerge/\n`;
+    expect(plan).toMatchObject({ ok: true, value: { action: 'add', text, added: ['workers/', 'inbox/', 'outbox/', 'reviews/', 'merge/'] } });
     expect(deps.files.get(layout.stateGitignoreFile)).toBe(original);
+    if (!plan.ok || plan.value.text === null) throw new Error('expected planned ignore text');
+    deps.seed(layout.stateGitignoreFile, plan.value.text);
+    const body = 'Role text.';
+    const result = await baseFilesFor(deps, layout, [{ name: blockNames.coordinator, body, version: 1 }], commands.upgrade);
+    expect(result).toMatchObject({ ok: true, value: [{ text: body }] });
   });
 
   it('refuses a named merge negation without a write', async () => {

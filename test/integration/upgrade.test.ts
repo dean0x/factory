@@ -103,11 +103,12 @@ describe('factory upgrade (built binary)', () => {
     expect((await stat(join(bases, name ?? ''))).mode & 0o777).toBe(0o600);
     expect((await box.git(state, ['check-ignore', `merge/bases/${name}`])).code).toBe(0);
     const ignore = join(state, '.gitignore');
-    await writeFile(ignore, (await box.read(ignore)).replace('merge/\n', ''));
+    await writeFile(ignore, `${(await box.read(ignore)).replace('merge/\n', '')}!*\n`);
     expect((await box.git(state, ['add', '--', '.gitignore'])).code).toBe(0);
     expect((await box.git(state, ['commit', '-q', '-m', 'Use the old ignore rules'])).code).toBe(0);
+    expect((await box.git(state, ['check-ignore', `merge/bases/${name}`])).code).toBe(1);
     expect((await box.run(['upgrade', '--home', box.node])).code).toBe(0);
-    expect((await box.read(ignore)).endsWith('merge/\n')).toBe(true);
+    expect((await box.git(state, ['check-ignore', `merge/bases/${name}`])).code).toBe(0);
     const history = await box.git(state, ['log', '--format=', '--name-only', '--all', '--', 'merge']);
     expect(history.code).toBe(0);
     expect(history.stdout).toBe('');
@@ -148,6 +149,12 @@ describe('factory upgrade (built binary)', () => {
     expect(updated).toContain(packageLine);
     expect(updated).toContain(ownerLine);
     expect(updated).toContain(defaultOwnerPrefix);
+    const parsed = parseBlocks(updated);
+    const role = parsed.ok ? parsed.value.find(({ name }) => name === 'coordinator') : undefined;
+    if (role === undefined) throw new Error('expected the merged coordinator block');
+    expect(await readdir(join(state, 'merge', 'bases'))).toContain(role.sha);
+    const mergeHistory = await box.git(state, ['log', '--all', '--format=', '--name-only', '--', 'merge']);
+    expect(mergeHistory).toMatchObject({ code: 0, stdout: '' });
     expect((await box.git(state, [...search, '--'])).code).toBe(1);
     const history = await box.git(state, ['rev-list', '--all']);
     expect(history.code).toBe(0);
