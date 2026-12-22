@@ -121,6 +121,12 @@ export const conflictingRoleGuard = (
   return null;
 };
 
+/** A merge must also keep required guard text when the node has no guard record. */
+export const conflictingMergedRoleGuard = (
+  config: FactoryConfig, modes: ApprovalModes, guards: GuardReadState, name: string, body: string,
+): string | null => conflictingRoleGuard(config, modes, guards, name, body)
+  ?? (guards.record ? null : conflictingRoleGuard(config, modes, { ...guards, record: true }, name, body));
+
 interface RoleBlockCheck {
   readonly notes: readonly string[];
   readonly rendered: boolean;

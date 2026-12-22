@@ -46,6 +46,7 @@ import { guardFolderLabel, guardPlanOf, guardPlanWarnings, type GuardPlan } from
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
+import type { MergePacket } from './packet-data.js';
 import type { BlockSet, GuardsOf, ModesOf, UpgradeFile, UpgradeSpec } from './spec.js';
 
 export type FilePlan =
@@ -86,6 +87,8 @@ export interface BlockPlan {
   readonly from: number | null;
   /** The merged body, when both the owner and the package changed the block. */
   readonly merged?: string;
+  /** Private packet data. The command reports only its binding summary. */
+  readonly packet?: MergePacket;
   /** Why the block cannot be changed. */
   readonly reason?: string;
 }
@@ -656,6 +659,13 @@ export const planLines = (
           text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
             plan.template.target === 'workerFile' ? workerFileWarning() : undefined,
             `Run "${overwriteCommand(old ?? name)}" to replace it.`].filter((part) => part !== undefined).join(' '),
+        };
+      case blockMergeActions.conflict:
+        return {
+          level: 'warn',
+          text: [`block ${old ?? name} was edited, so ${program} keeps it.`, plan.reason,
+            `See the merge packet for block ${name} in ${join(dirs.state, dirs.merge, dirs.mergePackets)}.`]
+            .filter((part) => part !== undefined).join(' '),
         };
       case blockMergeActions.skipMerge:
         return {

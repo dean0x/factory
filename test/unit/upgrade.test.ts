@@ -2316,14 +2316,14 @@ describe('upgrade: managed blocks', () => {
   it('keeps an edited role block with a warning when the marker hash differs', async () => {
     const { deps } = await makeNode();
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
-    const before = snapshot(deps);
+    const before = text(deps, CLAUDE);
 
     const output = success(await upgrade(deps, newer));
 
     expect(output.warnings).toEqual([
-      'block coordinator was edited, so factory keeps it. Run "factory upgrade --overwrite coordinator" to replace it.',
+      'block coordinator was edited, so factory keeps it. See the merge packet for block coordinator in .factory/merge/packets.',
     ]);
-    expect(snapshot(deps)).toEqual(before);
+    expect(text(deps, CLAUDE)).toBe(before);
   });
 
   it('counts a merge as a change and a skipped merge as no change', async () => {
@@ -2878,7 +2878,7 @@ describe('upgrade: the blocks of a layer', () => {
     const kept = success(await upgrade(deps, currentSpec, { dryRun: true }));
     expect(kept.lines).toContainEqual({
       level: 'warn',
-      text: 'block coordinator was edited, so factory keeps it. Run "factory upgrade --overwrite coordinator" to replace it.',
+      text: 'block coordinator was edited, so factory keeps it. See the merge packet for block manager in .factory/merge/packets.',
     });
     expect(snapshot(deps)).toEqual(before);
 

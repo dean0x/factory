@@ -1,4 +1,5 @@
 import { join, relative } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   fileOfTarget,
   inspectBlocks,
@@ -29,7 +30,7 @@ import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home
 import { effectiveModes } from '../core/owner-record.js';
 import { recordExactRoot } from '../core/guard-records.js';
 import { guardReadOf, guardSourceFor, type GuardRead } from '../core/guard-source.js';
-import { conflictingRoleGuard, requireConfirmedPrefix } from './launch-checks.js';
+import { conflictingMergedRoleGuard, requireConfirmedPrefix } from './launch-checks.js';
 import { isRecord } from '../migrate/inspect.js';
 import { allGuardsOn, allOn } from '../guards/effective.js';
 import { err, ok } from '../core/result.js';
@@ -53,6 +54,7 @@ import {
   homeIndex,
   keys,
   localFileModes,
+  maxFileBytes,
   overwriteCommand,
   places,
   program,
@@ -89,8 +91,12 @@ import {
   type NewFile,
   type Written,
 } from '../upgrade/apply.js';
-import { planMerge, planMerges, type CheckMergedRole } from '../upgrade/merge-plan.js';
-import { baseFilesFor, checkBaseFolders, planBaseWrites, pruneBases, skipBaseCopies } from '../upgrade/merge-store.js';
+import { packetSummaryOf, planMerge, planMerges, planPacketChanges, type CheckMergedRole } from '../upgrade/merge-plan.js';
+import {
+  baseFilesFor, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf,
+  packetCloseWarning, packetFileOf, packetInputsChanged, planBaseWrites, planPacketClose, preparePacketStore,
+  pruneBases, skipBaseCopies, type ClosedPacketFile, type PacketClose,
+} from '../upgrade/merge-store.js';
 import {
   isChange,
   migratedFile,
@@ -429,7 +435,7 @@ const upgradeAt = async (
   const guardReadFor = async (parsed: FactoryConfig): Promise<GuardRead> =>
     (guardRead.value ??= await upgradeGuardRead(base, home, parsed, options.dryRun)).read;
   const prefix: { result: CliResult<void> | null } = { result: null };
-  const role: { modes?: ApprovalModes; check?: CheckMergedRole } = {};
+  const role: { config?: FactoryConfig; modes?: ApprovalModes; check?: CheckMergedRole } = {};
   const blockSet = await planBlockSet(
     config.value, local.value, upgrade, setupPlan.value.texts,
     async (parsed) => {
@@ -441,12 +447,8 @@ const upgradeAt = async (
       allOnPackage = workerFileTemplatesFor(parsed, null, allOn);
       const guards = (await guardReadFor(parsed)).state;
       prefix.result = requireConfirmedPrefix(parsed, guards);
-      // A merge must pass the launch check, and it must keep the required guard text also when no guard record exists.
-      role.check = (name, body) => {
-        const modes = role.modes ?? parsed.core.approval;
-        return conflictingRoleGuard(parsed, modes, guards, name, body)
-          ?? conflictingRoleGuard(parsed, modes, { ...guards, record: true }, name, body);
-      };
+      role.config = parsed;
+      role.check = (name, body) => conflictingMergedRoleGuard(parsed, role.modes ?? parsed.core.approval, guards, name, body);
       return guards.values;
     },
   );
@@ -478,16 +480,24 @@ const upgradeAt = async (
   const migratedState = migratedFile(state.value, upgrade.state);
   const recorded = migratedState.ok ? recordedBlockNames(migratedState.value, renames) : null;
   const guards = guardRead.value?.read.state.values ?? allOn;
-  const blockPlans = settleSetupBlocks(
+  const blockPlansFor = async (): Promise<readonly BlockPlan[]> => settleSetupBlocks(
     (await inspectBlocks(deps, home, blockSet.value.templates, pending)).map((status) =>
       planBlock(status, named(status), isBlockRecorded(recorded, status.template.name), guards),
     ),
   );
-
+  const blockPlans = await blockPlansFor();
   const refused = refusalOf(blockPlans);
   if (!refused.ok) return refused;
   const checkRole = role.check ?? null;
-  const blocks = await planMerges(deps, layout, blockPlans, checkRole, tree);
+  const guardState = guardRead.value?.read.state;
+  const packetInput = role.config === undefined || guardState === undefined ? null
+    : inputHashOf(role.config, role.modes ?? role.config.core.approval, guardState);
+  const packetInputs = packetInput?.ok && role.config !== undefined
+    ? { hash: packetInput.value, ownerPrefix: role.config.core.owner.prefix } : null;
+  const blocks = await planMerges(deps, layout, blockPlans, checkRole, packetInputs, tree);
+  const packets = tree ? ok([]) : await planPacketChanges(deps, layout, blocks);
+  if (!packets.ok) return packets;
+  const packetChanges = packets.value.filter(({ action }) => action !== 'open');
 
   // The board is read with no lock. A board with both keys, or one that can not be read, stops the run before any file changes.
   const boardKey = await planBoardQueueKey(deps, layout, blockSet.value.queueKey);
@@ -515,7 +525,7 @@ const upgradeAt = async (
     boardKey.value.action !== 'current' ||
     root.value.gitignore.action !== 'current' ||
     root.value.repo ||
-    changes.length > 0;
+    changes.length > 0 || packetChanges.length > 0;
   // The guard is written inside the git folder, so it is no change of the saved state: it needs no backup and no commit.
   const otherChanges = stateChanges || hooks.value.length > 0 || recordLines.length > 0 || (tree && modeNotes.value.length > 0);
   const changed = otherChanges || guard.value.action === 'install';
@@ -581,6 +591,7 @@ const upgradeAt = async (
     gitignore: root.value.gitignore.action,
     ...(root.value.gitignore.dropped.length === 0 ? {} : { droppedShareLines: root.value.gitignore.dropped.length }),
     rootRepo: root.value.repo,
+    ...(packets.value.length === 0 ? {} : { packets: packets.value.map(packetSummaryOf) }),
     blocks: blocks.map((plan) => ({
       name: plan.template.name,
       action: plan.action,
@@ -666,8 +677,30 @@ const upgradeAt = async (
   ]);
 
   const rootIgnore = root.value.gitignore;
-  // Block, base and root ignore writes need the lock even when the state commit has no paths.
-  const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null;
+  // Private packet writes also need the lock, even when the state commit has no paths.
+  const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null ||
+    packetChanges.length > 0;
+  const verifyPackets = async (): Promise<CliResult<void>> => {
+    if (packets.value.length === 0) return ok(undefined);
+    for (const [path, expected] of [[layout.configFile, config.value.text],
+      [layout.localConfigFile, local.value.kind === 'create' ? null : local.value.text]] as const) {
+      const read = await deps.fs.openChecked(path, { uid: null, maxBytes: maxFileBytes, access: 'content', decode: 'fatal' });
+      if (!read.ok || (read.value.state === 'absent' ? expected !== null
+        : read.value.state !== 'opened' || read.value.text !== expected)) return packetInputsChanged();
+    }
+    if (role.config === undefined || packetInputs === null) return packetInputsChanged();
+    const { state: fresh } = await guardReadOf(withGuards(deps, allGuardsOn), home, role.config, 'always');
+    const modes = await effectiveModes(deps, home, role.config);
+    const hash = inputHashOf(role.config, modes, fresh);
+    if (!hash.ok || hash.value !== packetInputs.hash || !requireConfirmedPrefix(role.config, fresh).ok) return packetInputsChanged();
+    const freshPlans = await blockPlansFor();
+    const allowed = refusalOf(freshPlans);
+    if (!allowed.ok) return allowed;
+    const freshBlocks = await planMerges(deps, layout, freshPlans, checkRole, packetInputs, false);
+    const freshPackets = await planPacketChanges(deps, layout, freshBlocks);
+    if (!freshPackets.ok) return freshPackets;
+    return isDeepStrictEqual(freshPackets.value, packets.value) ? ok(undefined) : packetInputsChanged();
+  };
   const applyChanges = async (): Promise<CliResult<Applied | UpgradeOutput>> => {
     // The ready check of the state repo includes the check of its git config. A run that does not use that check makes the one of the guard.
     const ready = touchesState
@@ -688,13 +721,15 @@ const upgradeAt = async (
     const boardText = await lockedBoardText(deps, layout, boardKey.value);
     if (!boardText.ok) return boardText;
     const ignore = stateGitignore.value;
-    if (ignore.text !== null || changes.length > 0) {
+    if (ignore.text !== null || changes.length > 0 || packetChanges.length > 0) {
       const current = await planStateGitignore(deps, layout);
       if (!current.ok) return current;
       if (current.value.original !== ignore.original) {
         return failure(`${relative(home, ignore.filePath)} changed during the run. Run "${commandText(commands.upgrade)}" again`);
       }
     }
+    const verified = await verifyPackets();
+    if (!verified.ok) return verified;
     // Read move sources before the backup. Compare the same text at the destination before each write.
     const blockTexts = await blockFileTexts(deps, home, changes, files.moves, commands.upgrade, async (plan, block) => {
       const { status } = plan;
@@ -705,6 +740,15 @@ const upgradeAt = async (
     if (!blockTexts.ok) return blockTexts;
     const folders = await checkBaseFolders(deps, layout);
     if (!folders.ok) return folders;
+    const packetFolders = await checkPacketFolders(deps, layout);
+    if (!packetFolders.ok) return packetFolders;
+    const closes: PacketClose[] = [];
+    for (const change of packetChanges) {
+      if (!('old' in change)) continue;
+      const close = await planPacketClose(deps, layout, change.old);
+      if (!close.ok) return close;
+      closes.push(close.value);
+    }
     const baseWrites = await planBaseWrites(deps, layout, changes.map(({ template }) => template), commands.upgrade);
     if (!baseWrites.ok) return baseWrites;
     const backupDir = await backup(deps, home, skipBaseCopies(baseWrites.value));
@@ -783,6 +827,16 @@ const upgradeAt = async (
       const saved = await writeAll(deps, home, [{ path: ignore.filePath, text: ignore.text, expected: ignore.original }], written, commands.upgrade);
       if (!saved.ok) return abort(saved.error.message, saved.error);
     }
+    const closedFiles: ClosedPacketFile[] = [];
+    if (packetChanges.length > 0) {
+      const ready = await preparePacketStore(deps, layout, closes.length > 0);
+      if (!ready.ok) return abort(ready.error.message, ready.error);
+      for (const close of closes) {
+        const closed = await closePacket(deps, layout, close, moved);
+        if (!closed.ok) return abort(closed.error.message, closed.error);
+        closedFiles.push(...closed.value);
+      }
+    }
     const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), commands.upgrade);
     if (!bases.ok) return abort(bases.error.message, bases.error);
 
@@ -790,6 +844,7 @@ const upgradeAt = async (
     if (!movedFiles.ok) return abort(movedFiles.error.message);
 
     const newFiles: NewFile[] = [
+      ...packetChanges.flatMap((change) => 'packet' in change ? [packetFileOf(layout, change.packet)] : []),
       ...bases.value,
       ...blockTexts.value,
       ...replacements.map((replace) => ({ path: replace.filePath, text: replace.text, expected: replace.original })),
@@ -826,16 +881,23 @@ const upgradeAt = async (
       const committed = await commitPaths(deps, layout.stateDir, paths, COMMIT_MESSAGE);
       if (!committed.ok) return abort(committed.error.message);
     }
+    const cleared = closedFiles.length > 0 ? await clearClosedPackets(deps, layout, closedFiles) : ok(undefined);
     const pruned = needsLock ? await pruneBases(deps, layout) : ok(undefined);
     return ok({
       backupDir: backupDir.value,
       backupPath,
       savedBlocks: savedBlocks.value,
-      count: written.filter(({ path }) => !isSameOrInside(layout.mergeDir, path)).length + moved.length,
+      count: new Set([
+        ...written.filter(({ path }) => !isSameOrInside(layout.mergeBasesDir, path)).map(({ path }) => path),
+        ...moved.map(({ from }) => from),
+      ]).size,
       stateChanged,
       rootMade,
       guardWrite,
-      pruneLines: pruned.ok ? [] : [{ level: 'warn', text: `Old merge bases could not be removed: ${printable(pruned.error.message)}.` }],
+      pruneLines: [
+        ...(cleared.ok ? [] : [{ level: 'warn' as const, text: packetCloseWarning(backupPath) }]),
+        ...(pruned.ok ? [] : [{ level: 'warn' as const, text: `Old merge bases could not be removed: ${printable(pruned.error.message)}.` }]),
+      ],
     });
   };
   const applied = needsLock ? await withStateLock(deps, layout, applyChanges) : await applyChanges();
