@@ -372,14 +372,21 @@ describe('the plan to write the guard', () => {
     expect(gitCommands()).not.toContain('config --unset core.hooksPath');
   });
 
-  it('leaves a previous copy of the guard folder in place', async () => {
+  it('replaces a previous guard copy with the folder from this run', async () => {
     const { deps } = await installed();
     const copy = `${GUARD}${stateGuard.copyWord}${deps.pid}`;
-    deps.seed(`${copy}/notes`, 'Keep this file.');
-    const error = failureOf(await installGuardWithUndo(deps, STATE));
-    expect(error.message).toContain(`Move the previous copy ${copy}`);
-    expect(deps.files.get(`${copy}/notes`)).toBe('Keep this file.');
+    deps.seed(`${copy}/notes`, 'Previous copy.');
+    deps.seed(HOOK, 'Current hook.');
+    const plan = await guardPlanOf(deps, STATE);
+    expect(plan).toMatchObject({ ok: true, value: { action: 'install' } });
+    if (!plan.ok || plan.value.action !== 'install') return;
+    const change = await installGuardWithUndo(deps, STATE, plan.value.expected);
+    expect(change).toMatchObject({ ok: true, value: { undo: expect.any(Function) } });
+    if (!change.ok || !('undo' in change.value)) return;
+    expect(deps.files.has(`${copy}/notes`)).toBe(false);
     expect(deps.files.get(HOOK)).toBe(HOOK_TEXT);
+    expect((await change.value.undo()).ok).toBe(true);
+    expect(deps.files.get(HOOK)).toBe('Current hook.');
   });
 
   it('is install for a state repo that has no guard', async () => {

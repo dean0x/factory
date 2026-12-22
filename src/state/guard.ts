@@ -367,13 +367,10 @@ const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore): 
   return problems.length === 0 ? ok(undefined) : failure(problems.join('; '));
 };
 
-/** Keep a previous copy for the owner. Check the plan at the last read before the move. */
+/** Check the plan before the move. Replace any copy from an earlier run. */
 const setFolderAside = async (
   deps: Deps, folder: string, copy: string, expected?: GuardSnapshot,
 ): Promise<CliResult<GuardDeferral | null>> => {
-  const stale = await deps.fs.lstat(copy);
-  if (!stale.ok) return stale;
-  if (stale.value !== null) return failure(`Move the previous copy ${visibleLine(copy)} away before you run the command again.`);
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
   if (expected !== undefined) {
@@ -382,6 +379,8 @@ const setFolderAside = async (
     if (!matches.value) return ok(guardChanged(commands.init));
   }
   if (read.value.kind === 'blocked') return folderRefusal(folder, read.value.block);
+  const stale = await deps.fs.remove(copy);
+  if (!stale.ok) return stale;
   const moved = await deps.fs.rename(folder, copy);
   return moved.ok ? ok(null) : moved;
 };
