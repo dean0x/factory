@@ -73,10 +73,6 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **release check** (was: ship): The release check tests that a release is ready and works after it is out. It never publishes. Not built yet.
 - **release scope**: A release scope lists the items and the version that the owner approved for a release. A delegated release check needs one.
 
-## Words of `factory upgrade`
-
-- **merge base**: A merge base is the text that factory saved for a role block before your edits. `upgrade` compares both your text and the new package text with this copy.
-
 ## Plain words
 
 Text that a user reads uses the plain word of this table. Code identifiers, config keys, flags and command names stay. A row marked `scanned` has a word that a scan finds with no false hits, and a test checks it. A row marked `by hand` has a word with a common plain meaning, so a person checks it. A row marked `-` has no word to scan. A note that starts with "glossary entry" gives the meaning of the entry of that word in the lists above.
