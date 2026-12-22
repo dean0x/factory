@@ -846,7 +846,7 @@ describe('init: the text of the coordinator follows a changed mode of a register
     expect(result.ok && result.value.json['files']).toContain('coordinator/CLAUDE.md');
   });
 
-  it('saves each changed role base and writes the coordinator file under the state lock during a mode change', async () => {
+  it.each([false, true])('saves bases under the lock and stops after a partial render: %s', async (partial) => {
     const old = textFor(OWNER);
     const parsed = parseBlocks(old);
     const settled = parseBlocks(textFor(DELEGATED));
@@ -868,7 +868,27 @@ describe('init: the text of the coordinator follows a changed mode of a register
       if (path.startsWith(baseDir)) expect(deps.files.has(lock), path).toBe(true);
       if (path === COORDINATOR_FILE) coordinatorLocks.push(deps.files.has(lock));
     });
-    expect((await runInit(watched, options())).ok).toBe(true);
+    let firstBase: string | null = null;
+    const source = partial ? withFailingWrites(watched, (path) => {
+      if (!path.startsWith(baseDir)) return false;
+      if (firstBase === null) {
+        firstBase = path;
+        return false;
+      }
+      deps.seed(firstBase, 'Owner text.');
+      return true;
+    }) : watched;
+    const result = await runInit(source, options());
+    expect(result.ok).toBe(true);
+    if (partial) {
+      const warnings = warningsOf(result).join(' ');
+      expect(warnings).toContain('Do not commit yet.');
+      expect(warnings).not.toContain('render it again');
+      expect(deps.files.get(COORDINATOR_FILE)).toBe(stale);
+      expect(deps.files.get(firstBase ?? '')).toBe('Owner text.');
+      expect(coordinatorLocks).toEqual([]);
+      return;
+    }
     const changedAgain = settled.value.filter(({ name, sha }) => mergeBlockNames.includes(name) &&
       !parsed.value.some((before) => before.name === name && before.sha === sha));
     const expected = new Map([...roles, ...changedAgain].map(({ sha, body }) => [`${baseDir}${sha}`, body]));
@@ -1405,9 +1425,12 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     const result = await runInit(withFsWatch(deps, (method, file) => {
       if (method === 'writeTextExclusive' && file === lock) deps.seed(path, late);
     }), options());
-    expect(result).toEqual({ ok: false, error: { kind: 'failure',
-      message: `${name} changed during the run. Run "factory init" again (nothing was changed)`,
-    } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`${name} changed during the run`) } });
+    if (path === MARKER) {
+      expect(messageOf(result)).toContain('Back: factory.local.yaml.');
+      expect(messageOf(result)).toContain('Do not commit yet.');
+      expect(messageOf(result)).not.toMatch(/run .*again/i);
+    }
     expect(deps.files).toEqual(expected);
     expect(stateGit(log).filter((command) => command.startsWith('add ') || command.startsWith('update-ref'))).toEqual([]);
   });
@@ -1546,6 +1569,27 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       expect(snapshot(deps)).toBe(before);
       expect(log.commands()).toContain('config --unset core.hooksPath');
       expect(deps.files.has(LOCK_FILE)).toBe(false);
+    });
+
+    it('names the local file and guard when the guard undo loses the lock', async () => {
+      const { deps } = existing({ state: 'no-marker' }, { ...terminal, prompt: person({ points: ['delegated', 'owner'] }) });
+      deps.seedDir(`${STATE}/.git`);
+      const guard = `${STATE}/.git/${stateGuard.folder}`;
+      const local = deps.files.get(LOCAL);
+      const source = failingWrite(deps, '/homes.json');
+      const result = await runInit({ ...source, fs: { ...source.fs, removeFile: async (path) => {
+        if (path.startsWith(`${guard}/`)) deps.seed(LOCK_FILE, 'Other run');
+        return source.fs.removeFile(path);
+      } } }, options());
+      expect(result.ok).toBe(false);
+      expect(messageOf(result)).toContain('Do not commit yet.');
+      expect(messageOf(result)).toContain('factory.local.yaml (keeps the new state)');
+      expect(messageOf(result)).toContain('.factory/.git/factory-guard (local change stays or cannot be checked)');
+      expect(messageOf(result)).toContain('.factory/node.json (keeps the new state)');
+      expect(messageOf(result)).not.toMatch(/run .*again/i);
+      expect(deps.files.get(LOCAL)).not.toBe(local);
+      expect(deps.files.has(MARKER)).toBe(true);
+      expect(deps.dirs.has(guard)).toBe(true);
     });
 
     it('holds the lock while it commits the marker, and lets the lock go after', async () => {

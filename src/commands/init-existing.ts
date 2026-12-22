@@ -37,17 +37,18 @@ import {
   guardFolderLabel,
   guardPlanOf,
   guardPlanWarnings,
+  guardRecoveryOf,
   installGuardWithUndo,
   type GuardChange,
   type GuardPlan,
 } from '../state/guard.js';
 import { stagingDirOf, stateRel, type Layout } from '../state/layout.js';
 import { STATE_LABEL } from '../state/load.js';
-import { beforeSaveWrite, landSave, prepareSave, undoSave, writeSave, type SaveJournal } from '../state/save.js';
+import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type LocalUndo, type SaveJournal, type UndoInput } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
-import { restoreFile, writeAll, type NewFile, type Written as FileWrite } from '../upgrade/apply.js';
+import { restoreFile, writeAll, type Written as FileWrite } from '../upgrade/apply.js';
 import { renderCoordinatorText, type CoordinatorRender } from '../upgrade/render.js';
 import { recordAcceptance, stateFilesOf, workerTextOf, type InitOptions, type PlannedAcceptance, type StateFile } from './init.js';
 import {
@@ -442,13 +443,16 @@ interface Applied {
 const COORDINATOR_PATH = join(dirs.coordinator, files.claudeMd);
 
 /** The warnings of the renders of the coordinator text. A block that stays as it was is named once, from the last render. */
-const renderWarnings = (home: string, tightened: CliResult<CoordinatorRender>, settled: CliResult<CoordinatorRender>): readonly string[] => {
+const renderWarnings = (home: string, tightened: CliResult<CoordinatorRender>, settled: CliResult<CoordinatorRender> | null): readonly string[] => {
+  const runs = settled === null ? [tightened] : [tightened, settled];
+  const partial = runs.find((run) => !run.ok && isPartialSave(run.error));
+  if (partial?.ok === false) return [`${partial.error.message} ${partial.error.hint ?? ''}`.trim()];
   const upgrade = `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}"`;
-  const failed = [tightened, settled].flatMap((run) =>
+  const failed = runs.flatMap((run) =>
     run.ok ? [] : [`The text in ${COORDINATOR_PATH} was not rendered again (${run.error.message}). ${upgrade} to render it again.`],
   );
   const kept =
-    settled.ok && settled.value.kept.length > 0
+    settled?.ok === true && settled.value.kept.length > 0
       ? [`${COORDINATOR_PATH} holds blocks that ${program} does not change here: ${settled.value.kept.join(', ')}. ${upgrade} to see why.`]
       : [];
   return [...new Set([...failed, ...kept])];
@@ -505,7 +509,8 @@ const applyWrites = async (
   if (!marker.ok) return marker;
   const journal: SaveJournal = { written: [], moved: [] };
   const lock = checkLock === undefined ? {} : { checkLock };
-  const undoMarker = (cause: CliError) => undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, ...lock });
+  const check = checkLock === undefined ? undefined : saveUndoCheck(deps, marker.value, journal, checkLock);
+  const checkHeld = checkLock === undefined ? undefined : saveUndoCheck(deps, null, journal, checkLock);
   if (marker.value !== null) {
     const ready = await beforeSaveWrite(deps, marker.value, checkLock);
     if (!ready.ok) return ready;
@@ -514,21 +519,36 @@ const applyWrites = async (
   const modeNotes = await settleLocalMode(deps, layout.home, true);
   if (!modeNotes.ok) return modeNotes;
 
-  const updates: NewFile[] = [];
-  if (plan.local !== null) {
-    const { text, previous } = plan.local;
-    updates.push({ path: layout.localConfigFile, text, expected: previous, mode: localFileModes.private });
-  }
+  const updates = plan.local === null ? [] : [{ path: layout.localConfigFile, text: plan.local.text,
+    expected: plan.local.previous, mode: localFileModes.private }];
   const written: FileWrite[] = [];
+  let guard: GuardChange | null = null;
+  let guardFault = false;
+  const undoMarker = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<never>> => {
+    journal.written.unshift(...written);
+    let restored = false;
+    const local: LocalUndo[] = guard === null && !guardFault ? [] : [{
+      restore: async (allowed) => {
+        const undone = await guard?.undo(allowed) ?? ok(undefined);
+        restored = undone.ok && !guardFault;
+        return undone;
+      },
+      inspect: async () => {
+        const path = join(layout.home, guardFolderLabel);
+        return [{ path, state: restored ? 'old' : 'other', ...(restored ? { restored: true } : {}) }];
+      },
+    }];
+    const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, ...lock, local, extraFiles: updates,
+      ...(land === undefined ? {} : { land }) });
+    return err(back.error);
+  };
+  const abort = (cause: CliError): Promise<CliResult<never>> => marker.value === null ? rollback(cause) : undoMarker(cause);
   const saved = await writeAll(deps, layout.home, updates, written, commands.init);
   for (const file of written) undo.push(() => restoreFile(deps, layout.home, file));
   if (!saved.ok) return rollback(saved.error);
   if (marker.value !== null) {
     const wrote = await writeSave(deps, marker.value, journal, checkLock);
-    if (!wrote.ok) {
-      const stillHeld = await checkLock?.();
-      return stillHeld?.ok === false ? err((await undoMarker(wrote.error)).error) : rollback(wrote.error);
-    }
+    if (!wrote.ok) return abort(wrote.error);
   }
 
   let committed = false;
@@ -548,15 +568,13 @@ const applyWrites = async (
     }
   }
 
-  let guard: GuardChange | null = null;
   if (checked.guard.action === 'install') {
-    const installed = await installGuardWithUndo(deps, layout.stateDir, checked.guard.expected);
+    const held = await check?.();
+    if (held?.ok === false) return abort(held.error);
+    const installed = await installGuardWithUndo(deps, layout.stateDir, checked.guard.expected, commands.init, check);
     if (!installed.ok) {
-      if (marker.value !== null) {
-        const back = await undoMarker(installed.error);
-        return back.kind === 'restored' && !back.lockLost ? rollback(installed.error) : err(back.error);
-      }
-      return rollback(installed.error);
+      guardFault = guardRecoveryOf(installed.error) !== null;
+      return abort(installed.error);
     }
     if ('action' in installed.value) {
       warnings.push(...guardPlanWarnings(installed.value));
@@ -569,8 +587,8 @@ const applyWrites = async (
     }
   }
 
-  const held = await checkLock?.();
-  if (held?.ok === false) return err((await undoMarker(held.error)).error);
+  const held = await checkHeld?.();
+  if (held?.ok === false) return abort(held.error);
   const recorded = await recordNode(deps, indexPath, {
     home: layout.home,
     id,
@@ -579,28 +597,29 @@ const applyWrites = async (
     origin: standing.registration === 'registered' ? 'own' : 'received',
   });
   if (!recorded.ok) {
-    if (marker.value !== null) {
-      const back = await undoMarker(failure(recorded.error).error);
-      if (back.kind !== 'restored' || back.lockLost) return err(back.error);
-    }
-    return rollback(
-      failure(recorded.error, `Fix the cause, then run "${commandText(commands.init)}" again. A second run works in the same folder.`).error,
-    );
+    return abort(failure(recorded.error,
+      `Fix the cause, then run "${commandText(commands.init)}" again. A second run works in the same folder.`).error);
   }
   // An entry that is saved with only its lock file left counts as written: the run keeps its work and warns.
   if (recorded.value.warning !== null) warnings.push(recorded.value.warning);
   const kept = await guard?.keep();
   if (kept?.ok === false) {
+    if (journal.stop?.lockLost === true) return undoMarker(kept.error);
     warnings.push('The copy of the old guard folder stays. Remove it by hand.');
   }
 
   if (marker.value !== null) {
-    const land = await landSave(deps, marker.value, journal, checkLock);
+    const stopped = journal.stop;
+    const land = stopped === undefined ? await landSave(deps, marker.value, journal, checkLock) : {
+      kind: 'keep' as const, cause: stopped.error, indexLocked: false, submitted: new Map(), keptIndex: [],
+      headMoved: stopped.headMoved, lockLost: stopped.lockLost,
+    };
     if (land.kind === 'saved') {
       committed = land.committed;
       warnings.push(...land.warnings);
       if (marker.value.buildCommit === false) warnings.push(`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`);
     } else {
+      if (land.lockLost) return undoMarker(land.cause, land);
       const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause: land.cause, ...lock, land });
       if (back.kind !== 'stays' || !back.headMoved || back.lockLost) return err(back.error);
       warnings.push(`${back.error.message} ${back.error.hint ?? ''}`.trim());
@@ -646,9 +665,9 @@ const applyExisting = async (
     ...config,
     core: { ...config.core, approval: plan.approvals.modes },
   });
-  const settled = change === null ? null : await renderCoordinatorText(deps, layout.home, config, approval, commands.init, checked.guards);
+  const settled = change === null || (tightened?.ok === false && isPartialSave(tightened.error))
+    ? null : await renderCoordinatorText(deps, layout.home, config, approval, commands.init, checked.guards);
   const accepted = await recordAcceptance(deps, plan.acceptance);
-  const renders = tightened !== null && settled !== null ? { tightened, settled } : null;
   return ok({
     committed,
     guarded,
@@ -656,16 +675,16 @@ const applyExisting = async (
     accepted: accepted.accepted,
     approval,
     text:
-      renders === null
+      tightened === null
         ? null
         : {
-            wrote: [renders.tightened, renders.settled].some((run) => run.ok && run.value.wrote),
-            current: renders.tightened.ok && renders.settled.ok && renders.settled.value.kept.length === 0,
+            wrote: [tightened, settled].some((run) => run?.ok === true && run.value.wrote),
+            current: tightened.ok && settled?.ok === true && settled.value.kept.length === 0,
           },
     warnings: [
       ...warnings,
       ...records.warnings,
-      ...(renders === null ? [] : renderWarnings(layout.home, renders.tightened, renders.settled)),
+      ...(tightened === null ? [] : renderWarnings(layout.home, tightened, settled)),
       ...accepted.warnings,
     ],
   });

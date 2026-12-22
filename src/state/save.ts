@@ -315,6 +315,8 @@ export const landSave = async (
 };
 
 export type UndoKind = 'restored' | 'stays' | 'part';
+const partialSave = Symbol();
+export const isPartialSave = (error: CliError): boolean => partialSave in error && error[partialSave] === true;
 type DiskState = 'old' | 'new' | 'other';
 
 /** A local undo must call check before each of its own changes and return the first failed check. */
@@ -463,7 +465,9 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     ? `${wait}Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${inspectGit}`
     : kind === 'stays' ? `${wait}${inspectGit} Commit or correct the files.${again}`
     : `${wait}${land?.indexLocked === true ? 'Check the .git/index.lock file. ' : ''}${cause.hint ?? again.trimStart()}`;
-  return { kind, error: failure(message, hint.trim() || undefined).error, back, kept, lockLost, headMoved };
+  const error = failure(message, hint.trim() || undefined).error;
+  const reported = kind === 'part' ? { ...error, [partialSave]: true } : error;
+  return { kind, error: reported, back, kept, lockLost, headMoved };
 };
 
 /** Run a simple save after its caller checks readiness and supplies the compared texts. */
