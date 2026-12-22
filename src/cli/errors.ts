@@ -6,7 +6,10 @@ export type CliErrorKind = 'usage' | 'failure' | 'not-ready' | 'safety';
  * An error of a command. The text after the reason is the remedy line: one line that names the fix. A security stop
  * has one always, so a stop with no remedy does not compile.
  */
-export type CliError =
+/** Local text only. JSON omits symbol keys, even after a spread. */
+export const localErrorDetails = Symbol();
+
+export type CliError = { readonly [localErrorDetails]?: readonly string[] } & (
   | { readonly kind: 'safety'; readonly message: string; readonly hint: string }
   | {
       readonly kind: Exclude<CliErrorKind, 'safety'>;
@@ -15,7 +18,14 @@ export type CliError =
       readonly code?: FailureCode;
       /** The exit code of the command when it is not the code of the kind. */
       readonly exitCode?: number;
-    };
+    });
+
+/** Add public facts and optional local details without changing the error kind or remedy. */
+export const withErrorFacts = (error: CliError, facts: readonly string[], details: readonly string[] = []): CliError => ({
+  ...error,
+  message: [error.message, ...facts].join(' '),
+  ...(details.length === 0 ? {} : { [localErrorDetails]: [...(error[localErrorDetails] ?? []), ...details] }),
+});
 
 /** The failure code of a git config list that can not be read. */
 export const gitConfigUnreadable = 'git-config-unreadable';

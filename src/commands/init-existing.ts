@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { setApprovalText } from '../config/edit.js';
 import { inspectSharedConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
@@ -433,6 +433,7 @@ interface Applied {
   readonly committed: boolean;
   /** True when the run wrote the delete guard into the state repo that was there. */
   readonly guarded: boolean;
+  readonly guardDetails: readonly string[];
   readonly warnings: readonly string[];
   readonly accepted: boolean;
   readonly approval: ApprovalModes;
@@ -490,6 +491,7 @@ const commitMarker = async (deps: Deps, layout: Layout): Promise<MarkerCommit> =
 interface Written {
   readonly committed: boolean;
   readonly guarded: boolean;
+  readonly guardDetails: readonly string[];
   readonly warnings: readonly string[];
 }
 
@@ -537,6 +539,7 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
 
   let committed = false;
   const warnings: string[] = [...modeNotes.value];
+  const guardDetails: string[] = [];
   if (repair.kind === 'folder') {
     const staging = stagingDirOf(layout.home, deps.pid);
     undo.push(() => deps.fs.remove(staging));
@@ -545,6 +548,7 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     undo.push(() => discardNewState(deps, layout, plan.stateFiles));
     committed = made.value.committed;
     warnings.push(...made.value.warnings);
+    guardDetails.push(...made.value.guardDetails);
     if (!committed) {
       warnings.push(`No git identity: the first commit of ${dirs.state} was not made. Set user.name and user.email, then commit there.`);
     }
@@ -559,7 +563,8 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     } else {
       guard = installed.value;
       undo.push(guard.undo);
-      warnings.push(...guardPlanWarnings(checked.guard));
+      warnings.push(...guardPlanWarnings(checked.guard, false));
+      guardDetails.push(...guardPlanWarnings(checked.guard, true));
     }
   }
 
@@ -579,7 +584,7 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
   if (recorded.value.warning !== null) warnings.push(recorded.value.warning);
   const kept = await guard?.keep();
   if (kept?.ok === false) {
-    warnings.push(`The copy of the old guard folder stays (${kept.error.message}). Remove it by hand.`);
+    warnings.push('The copy of the old guard folder stays. Remove it by hand.');
   }
 
   if (repair.kind === 'marker') {
@@ -587,7 +592,7 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     committed = marker.committed;
     warnings.push(...marker.warnings);
   }
-  return ok({ committed, guarded: guard !== null, warnings });
+  return ok({ committed, guarded: guard !== null, warnings, guardDetails });
 };
 
 /**
@@ -611,7 +616,7 @@ const applyExisting = async (
       ? await withStateLock(deps, layout, () => applyWrites(deps, checked, plan, indexPath))
       : await applyWrites(deps, checked, plan, indexPath);
   if (!wrote.ok) return wrote;
-  const { committed, guarded, warnings } = wrote.value;
+  const { committed, guarded, warnings, guardDetails } = wrote.value;
   // The text of the coordinator follows a changed mode, and it fails closed. The first render comes before any record is
   // written, and it counts each changed point as `owner`. The second render comes after the records and follows the modes
   // that count, so a point whose record failed stays `owner`. A run that changes no mode renders nothing.
@@ -633,6 +638,7 @@ const applyExisting = async (
   return ok({
     committed,
     guarded,
+    guardDetails,
     accepted: accepted.accepted,
     approval,
     text:
@@ -708,7 +714,10 @@ export const runExisting = async (
   if (!applied.ok) return applied;
   // The root is registered. A failure of the hook settings leaves it, and a second run of init finishes the step.
   const hook = await writeHookSettings(deps, home, options.yes, idleCompaction);
-  if (!hook.ok) return hook;
+  if (!hook.ok) {
+    const stays = applied.value.guarded ? [`Wrote the delete guard in ${guardFolderLabel}. It stays.`] : [];
+    return err(withErrorFacts(hook.error, [...stays, ...applied.value.warnings], applied.value.guardDetails));
+  }
   if (!received && options.json !== true && (await originOfHome(deps, home)) === 'own') {
     await runHomeTrust(deps, home, config.core.session.agent);
   }
@@ -744,7 +753,7 @@ export const runExisting = async (
       accepted: applied.value.accepted,
       warnings,
     },
-    warnings,
+    warnings: [...warnings, ...(options.json === true ? [] : applied.value.guardDetails)],
     failed: false,
   });
 };

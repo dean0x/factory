@@ -87,6 +87,7 @@ const TEMPLATE_REMEDY = `Remove the filter and hook settings from the git templa
 export interface MadeState {
   readonly committed: boolean;
   readonly warnings: readonly string[];
+  readonly guardDetails: readonly string[];
 }
 
 /**
@@ -141,5 +142,6 @@ export const makeStateFolder = async (
   if (!target.ok) return target;
   if (target.value !== null) return failure(`${dirs.state} was made by another program during the run`);
   const moved = await deps.fs.rename(staging, layout.stateDir);
-  return moved.ok ? ok({ committed, warnings: guardPlanWarnings(outcome) }) : moved;
+  return moved.ok ? ok({ committed, warnings: guardPlanWarnings(outcome, false),
+    guardDetails: outcome.action === 'install' ? guardPlanWarnings(outcome, true) : [] }) : moved;
 };

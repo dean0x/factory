@@ -1115,6 +1115,33 @@ describe('upgrade: the delete guard of the state repo', () => {
     });
   });
 
+  it.each([false, true])('puts the old guard back after a hook write fails (state changes: %s)', async (stateChanges) => {
+    const { deps } = await makeNode();
+    const extra = `${GUARD}/owner-hook`;
+    deps.seed(extra, 'extra hook');
+    deps.seed(HOOK, 'old hook');
+    const before = HOOKS.map((path) => text(deps, path));
+    const failing = withFailingWrites(deps, (path) => path === HOOKS[1]);
+    const error = refusal(await upgrade(failing, stateChanges ? newer : currentSpec));
+    expect(error.message).toContain('The old guard folder is back.');
+    expect(error.message.includes('The backup is in .factory/backups/2030-01-02T03-04-05-678Z.')).toBe(stateChanges);
+    expect(HOOKS.map((path) => text(deps, path))).toEqual(before);
+    expect(text(deps, extra)).toBe('extra hook');
+  });
+
+  it('names both folders when an undo cannot move the old guard back', async () => {
+    const { deps } = await makeNode();
+    deps.seed(HOOK, 'old hook');
+    const copy = `${GUARD}${stateGuard.copyWord}${deps.pid}`;
+    const broken = withFailingWrites(deps, (path) => path === HOOKS[1]);
+    const rename: FakeDeps['fs']['rename'] = async (from, to) =>
+      from === copy ? failure('cannot move the old guard back') : deps.fs.rename(from, to);
+    const error = refusal(await upgrade({ ...broken, fs: { ...broken.fs, rename } }, currentSpec));
+    expect(error.message).toContain(`Putting the guard back failed. The new guard folder is absent. The old guard folder stays in ${copy}.`);
+    expect(deps.dirs.has(GUARD)).toBe(false);
+    expect(text(deps, `${copy}/${stateGuard.hookFiles[0]}`)).toBe('old hook');
+  });
+
   it('names the guard changes when a later state write fails, and keeps the guard', async () => {
     const { deps } = await makeNode();
     const extra = `${GUARD}/post-commit`;
@@ -1123,7 +1150,9 @@ describe('upgrade: the delete guard of the state repo', () => {
     const error = refusal(await upgrade(failing, newer));
     expect(error.message).toContain('The files are as they were.');
     expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
-    expect(error.message).toContain('writes the delete guard: .factory/.git/factory-guard/post-commit.');
+    expect(error.message).toContain('The delete guard replaces or stops 1 path.');
+    expect(error.message).not.toContain('post-commit');
+    expect(JSON.stringify(error)).not.toContain('post-commit');
     expect(deps.files.has(extra)).toBe(false);
     for (const hook of HOOKS) expect(text(deps, hook)).toBe(hookText());
   });
@@ -6176,7 +6205,20 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec, { yes: true }));
     expect(error.message).toContain('disk full');
     expect(error.message).toContain('It stays.');
-    expect(error.message).toContain(`writes the delete guard: ${hook}.`);
+    expect(error.message).toContain('The delete guard replaces or stops 1 path.');
+    expect(JSON.stringify(error)).not.toContain(hook);
+    const fresh = (await olderFactory()).deps;
+    fresh.seed(`${HOME}/${hook}`, 'old hook');
+    const sink = captureSink();
+    expect(await runCli(['upgrade', '--home', HOME, '--yes'], renameFailing(fresh, COORDINATOR_SETTINGS), sink)).toBe(1);
+    expect(sink.errors.join('')).toContain(`writes the delete guard: ${hook}.`);
+    const jsonNode = (await olderFactory()).deps;
+    jsonNode.seed(`${HOME}/${hook}`, 'old hook');
+    const json = captureSink();
+    expect(await runCli(['upgrade', '--home', HOME, '--yes', '--json'], renameFailing(jsonNode, COORDINATOR_SETTINGS), json)).toBe(1);
+    expect(json.errors.join('')).not.toContain(hook);
+    expect(JSON.parse(json.out.join(''))).toMatchObject({ error: { message: expect.stringContaining('The delete guard replaces or stops 1 path.') } });
+    expect(json.out.join('')).not.toContain(hook);
     expect(text(deps, `${HOME}/${hook}`)).not.toBe('old hook');
     expect([...deps.files.keys()].some((file) => file.startsWith(`${BACKUP}/`))).toBe(false);
   });
@@ -6187,7 +6229,10 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const { deps } = await olderFactory();
     edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
     const spec = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
+    deps.seed(GITIGNORE, SHARE_LIST_PART.replace(SHARE_LIST_END, `!owner-only-rule\n${SHARE_LIST_END}`));
     const error = refusal(await upgrade(renameFailing(deps, copySettings('alpha')), spec, { yes: true, overwrite: ['coordinator'] }));
+    expect(error.message).toContain('.gitignore: render the share list again and drop 1 line');
+    expect(JSON.stringify(error)).not.toContain('owner-only-rule');
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('disk full');
     expect(error.message).toContain(`The state upgrade is done and committed. The backup is in ${STATE_BACKUP}.`);

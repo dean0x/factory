@@ -103,10 +103,10 @@ const roleTemplates = (config: FactoryConfig, modes: ApprovalModes, values: Guar
  */
 export const conflictingRoleGuard = (
   config: FactoryConfig, modes: ApprovalModes, guards: GuardReadState, name: string, body: string | null,
-  check: 'launch' | 'merge' = 'launch',
+  check: 'launch' | 'updated-text' = 'launch',
 ): string | null => {
   if (!isGuardOn(guards.values, guardIds.safetyBlock)) return null;
-  const requireOn = check === 'merge' || guards.record;
+  const requireOn = check === 'updated-text' || guards.record;
   const found = new Set(body === null ? [] : body.split('\n'));
   for (const guard of guardsFor(config.entry)) {
     if ((check === 'launch' && guards.record && !guard.harm) || guards.values[guard.id] === 'off') continue;

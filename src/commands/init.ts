@@ -1,6 +1,6 @@
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { appendBlocks, checkBlockFileSize, parseBlocks, renderBlock } from '../blocks/managed.js';
-import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
 import { isGithubLogin, slugify } from '../config/primitives.js';
 import { renderConfig } from '../config/render.js';
@@ -204,6 +204,8 @@ export interface InitResult {
   readonly accepted: boolean;
   /** The path of a share list backup, relative to the home. */
   readonly gitignoreBackup: string | null;
+  readonly guardWarnings: readonly string[];
+  readonly guardDetails: readonly string[];
   readonly warnings: readonly string[];
 }
 
@@ -908,7 +910,6 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
   const madeState = await makeStateFolder(deps, layout, staging, plan.stateFiles);
   if (!madeState.ok) return rollback(madeState.error);
   const identity = madeState.value.committed;
-  const stateWarnings = madeState.value.warnings;
   touched.state = true;
 
   if (!plan.received && dropped.length > 0 && plan.gitignoreOriginal !== null) {
@@ -1039,6 +1040,8 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
     approval: approvals.modes,
     accepted: accepted.accepted,
     gitignoreBackup: shareBackup === null ? null : relative(layout.home, shareBackup.path),
+    guardWarnings: madeState.value.warnings,
+    guardDetails: madeState.value.guardDetails,
     warnings: [
       ...(identity
         ? []
@@ -1047,7 +1050,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
               'Set user.name and user.email, then commit there.',
           ]),
       ...(rootCommitted || plan.received ? [] : [rootRepo.noIdentity]),
-      ...stateWarnings,
+      ...madeState.value.warnings,
       ...listWarnings,
       ...approvals.warnings,
       ...accepted.warnings,
@@ -1184,10 +1187,12 @@ export const runInit = async (
   const dropped = answered.root.dropped;
   const dropWarning = async (): Promise<string | null> => shareDropWarning(dropped, false, await backupPath());
   // A repeat init can finish the hook step only. Use guard confirm and guard set for the records.
+  const { guardWarnings, guardDetails } = applied.value;
+  const withGuardWarnings = (error: CliError) => withErrorFacts(error, guardWarnings, guardDetails);
   const hook = await writeHookSettings(deps, plan.value.home, options.yes, idleCompaction);
-  if (!hook.ok) return withInitGuardHint(withShareDrop(hook.error, await dropWarning()));
+  if (!hook.ok) return withInitGuardHint(withGuardWarnings(withShareDrop(hook.error, await dropWarning())));
   const guards = await recordInitGuards(deps, plan.value);
-  if (!guards.ok) return err(withShareDrop(guards.error, await dropWarning()));
+  if (!guards.ok) return err(withGuardWarnings(withShareDrop(guards.error, await dropWarning())));
   if (options.json !== true) await runHomeTrust(deps, home, plan.value.config.core.session.agent);
   const notes = truncated ? [`Only the first ${MAX_SCAN_ENTRIES} entries of ${deps.cwd} were read.`] : [];
   const warnings = [...plan.value.warnings, ...applied.value.warnings, ...hook.value.warnings, ...guards.value.warnings, ...notes];
@@ -1234,7 +1239,7 @@ export const runInit = async (
       accepted: applied.value.accepted,
       warnings: withShareWarning(false),
     },
-    warnings: withShareWarning(options.json !== true),
+    warnings: [...withShareWarning(options.json !== true), ...(options.json === true ? [] : guardDetails)],
     failed: false,
   });
 };

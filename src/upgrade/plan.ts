@@ -549,9 +549,9 @@ const boardQueueKeyLines = (plan: BoardQueueKeyPlan): OutLine[] =>
     : [];
 
 /** The lines for the delete guard of the state repo. A guard that is on gives no line. A guard that only a person can repair gives a warning. */
-const stateGuardLines = (plan: StateGuardPlan, dryRun: boolean): OutLine[] => {
+const stateGuardLines = (plan: StateGuardPlan, dryRun: boolean, showNames: boolean): OutLine[] => {
   if (plan.action === 'install' && !dryRun) return [];
-  const warnings = guardPlanWarnings(plan).map((text): OutLine => ({ level: 'warn', text }));
+  const warnings = guardPlanWarnings(plan, showNames).map((text): OutLine => ({ level: 'warn', text }));
   if (plan.action === 'install') {
     const write = `${guardFolderLabel}: write the delete guard hook and point ${stateGuard.hooksPathKey} at it`;
     return [{ level: 'text', text: write }, ...warnings];
@@ -570,7 +570,7 @@ export const planLines = (
   root: RootPlan,
   blocks: readonly BlockPlan[],
   upgrade: UpgradeSpec,
-  showShareLines: boolean,
+  showOwnerDetails: boolean,
   dryRun: boolean,
 ): OutLine[] => {
   const currentLine = (file: UpgradeFile, version: number): OutLine =>
@@ -681,8 +681,8 @@ export const planLines = (
     ...files.replaces.map(replaceLine),
     ...stateGitignoreLines(stateGitignore),
     ...boardQueueKeyLines(boardKey),
-    ...stateGuardLines(guard, dryRun),
-    ...rootLines(root, showShareLines),
+    ...stateGuardLines(guard, dryRun, showOwnerDetails),
+    ...rootLines(root, showOwnerDetails),
     ...blocks.map(blockLine),
   ];
 };

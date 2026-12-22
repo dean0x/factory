@@ -1840,6 +1840,40 @@ describe('init: the warning for another entry with the same node id', () => {
 describe('init: the hook settings of a registered root', () => {
   const settingsOf = (deps: FakeDeps): unknown => JSON.parse(deps.files.get(HOOK_FILE) ?? 'null');
 
+  it.each([false, true])('limits guard names to local text on a settings failure (JSON: %s)', async (json) => {
+    const guard = `${STATE}/.git/${stateGuard.folder}`;
+    const foreign = '/other/local-hooks';
+    const { deps } = existing({ hookInPlace: false, fixture: { hooksPath: { [STATE]: foreign } } });
+    const extra = `${guard}/owner-only-hook`;
+    deps.seed(extra, 'owner hook');
+    const sink = captureSink();
+    const args = ['init', '--home', ROOT, '--yes', ...(json ? ['--json'] : [])];
+    const write = deps.fs.writeTextExclusive;
+    const failing = { ...deps, fs: { ...deps.fs, writeTextExclusive: (path: string, text: string, mode: number) =>
+      path.includes('settings.local.json') ? Promise.resolve(failure('disk full')) : write(path, text, mode) } };
+    expect(await runCli(args, failing, sink)).toBe(1);
+    const stderr = sink.errors.join('');
+    expect(stderr).toContain('The delete guard replaces or stops 2 paths.');
+    expect(stderr.includes('owner-only-hook')).toBe(!json);
+    expect(stderr.includes(foreign)).toBe(!json);
+    expect(sink.out.join('')).not.toMatch(/owner-only-hook|local-hooks/);
+    expect(deps.files.has(extra)).toBe(false);
+  });
+
+  it('gives counts in the JSON warnings after a guard install', async () => {
+    const foreign = '/other/local-hooks';
+    const { deps } = existing({ fixture: { hooksPath: { [STATE]: foreign } } });
+    deps.seed(`${STATE}/.git/${stateGuard.folder}/owner-only-hook`, 'owner hook');
+    const sink = captureSink();
+    expect(await runCli(['init', '--home', ROOT, '--json', '--yes'], deps, sink)).toBe(0);
+    expect(sink.errors).toEqual([]);
+    const stdout = sink.out.join('');
+    expect(JSON.parse(stdout)).toMatchObject({ warnings: expect.arrayContaining([
+      'The delete guard replaces or stops 2 paths. Git runs only the hooks of .factory/.git/factory-guard, and factory runs no other hook.',
+    ]) });
+    expect(stdout).not.toMatch(/owner-only-hook|local-hooks/);
+  });
+
   it.each([false, true])('uses the config value %s in the pre-check and the write', async (idle) => {
     const { deps } = existing();
     const shared = deps.files.get(`${ROOT}/factory.yaml`) ?? '';

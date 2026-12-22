@@ -561,6 +561,13 @@ describe('the warnings of a plan to write the guard', () => {
 });
 
 describe('the warning for a guard that is off', () => {
+  it('counts a different hooks path without its value', async () => {
+    const { deps } = await installed();
+    expect((await setStateConfig(deps, STATE, 'core.hooksPath', '/other/local-hooks')).ok).toBe(true);
+    expect(await guardWarning(deps, STATE)).toBe(
+      `The delete guard of .factory is off: core.hooksPath names 1 path other than the guard folder. ${stateGuard.remedy}`,
+    );
+  });
   it('names the remedy factory upgrade for a guard that the install repairs', async () => {
     const made = await installed();
     made.deps.files.delete(HOOK);

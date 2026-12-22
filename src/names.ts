@@ -2046,8 +2046,8 @@ export const removeMergeRule = `Remove that line, then run "${commandText(comman
 
 /** An upgrade may name the position of a rule, but not its text. */
 export const upgradeTreeFailureReason = (line?: number): typeof upgradeTreeFailure |
-  `Rule on line ${number} of ${typeof dirs.state}/${typeof files.gitignore} includes the merge folder. ${typeof removeMergeRule}` =>
-  line === undefined ? upgradeTreeFailure : `Rule on line ${line} of ${dirs.state}/${files.gitignore} includes the merge folder. ${removeMergeRule}`;
+  `Rule on line ${number} of ${typeof dirs.state}/${typeof files.gitignore} includes the ${typeof dirs.merge} folder. ${typeof removeMergeRule}` =>
+  line === undefined ? upgradeTreeFailure : `Rule on line ${line} of ${dirs.state}/${files.gitignore} includes the ${dirs.merge} folder. ${removeMergeRule}`;
 
 /** Reasons for a tree action. A reason has no text from a target. */
 export const treeReasons = {
