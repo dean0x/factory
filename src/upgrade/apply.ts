@@ -388,8 +388,6 @@ export const writeAll = async (
   command: CommandText,
 ): Promise<CliResult<void>> => {
   for (const file of newFiles) {
-    const plain = await requireNoLinks(deps, home, [file.path]);
-    if (!plain.ok) return plain;
     const entry = await deps.fs.lstat(file.path);
     if (!entry.ok) return entry;
     if (entry.value !== null && entry.value !== 'file') {
@@ -398,6 +396,8 @@ export const writeAll = async (
           `Move it away, then run "${commandText(command)}" again`,
       );
     }
+    const plain = await requireNoLinks(deps, home, [file.path]);
+    if (!plain.ok) return plain;
     if (file.expected === null && entry.value !== null) return changedDuringRun(relative(home, file.path), command);
     const previous = await readIfFile(deps, file.path);
     if (!previous.ok) return previous;
