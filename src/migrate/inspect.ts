@@ -75,7 +75,7 @@ export const inspectParsed = <T>(raw: unknown, spec: VersionSpec<T>): DocState<T
 /** Turns the text of a file into a value. The error must not repeat the text: it names a position or a code. */
 export type TextParser = (text: string) => Result<unknown, string>;
 
-/** The state of a file and the text that the state comes from. The text is null when no text was read or parsed. */
+/** The state of a file and the text that the state comes from. The text is null when no text was read. */
 export interface FileRead<T> {
   readonly state: DocState<T>;
   readonly text: string | null;
@@ -95,7 +95,7 @@ export const readFileState = async <T>(
   const text = await deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
   if (!text.ok) return { state: { kind: 'unparsable', message: text.error.message }, text: null };
   const raw = parse(text.value);
-  if (!raw.ok) return { state: { kind: 'unparsable', message: raw.error }, text: null };
+  if (!raw.ok) return { state: { kind: 'unparsable', message: raw.error }, text: text.value };
 
   return { state: inspectParsed(raw.value, spec), text: text.value };
 };

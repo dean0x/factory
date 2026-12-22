@@ -228,7 +228,7 @@ export const writeSave = async (
 export type LandResult =
   | { readonly kind: 'saved'; readonly committed: boolean; readonly warnings: readonly string[] }
   | { readonly kind: 'undo' | 'keep'; readonly cause: CliError; readonly submitted: StateEntries; readonly keptIndex: readonly string[];
-      readonly lockLost: boolean; readonly indexLocked: boolean };
+      readonly lockLost: boolean; readonly indexLocked: boolean; readonly headMoved: boolean };
 
 const overlap = (a: string, b: string): boolean => a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 
@@ -247,8 +247,8 @@ export const landSave = async (
   const { stateDir, ready, entries, commit, message } = plan;
   const submitted = new Map<string, IndexEntry | null>();
   const keptIndex: string[] = [];
-  const stop = (kind: 'keep' | 'undo', cause: CliError, lockLost = false, indexLocked = false): LandResult =>
-    ({ kind, cause, submitted, keptIndex, lockLost, indexLocked });
+  const stop = (kind: 'keep' | 'undo', cause: CliError, lockLost = false, indexLocked = false, headMoved = false): LandResult =>
+    ({ kind, cause, submitted, keptIndex, lockLost, indexLocked, headMoved });
   const held = await checkLock();
   if (!held.ok) return stop('keep', held.error, true);
   const saved = async (owner = false): Promise<LandResult> => {
@@ -271,7 +271,7 @@ export const landSave = async (
       if (found.ok && paths.every((path) => sameEntry(entries.get(path), found.value.get(path)))) return saved(true);
     }
     const fact = !head.ok ? 'The last commit cannot be read. The commit can be there.' : 'The last state commit changed.';
-    return stop('keep', failure(`${cause.message} ${fact}`).error, false, indexLocked);
+    return stop('keep', failure(`${cause.message} ${fact}`).error, false, indexLocked, head.ok);
   };
   const current = await readStateIndex(deps, stateDir, paths);
   if (!current.ok) return afterFailure(current.error);
@@ -326,6 +326,7 @@ export interface UndoResult {
   readonly back: readonly string[];
   readonly kept: readonly string[];
   readonly lockLost: boolean;
+  readonly headMoved: boolean;
 }
 
 const inspectGit = `In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to inspect the files.`;
@@ -352,6 +353,7 @@ const partSources = (plan: PreparedSave | null, backups: UndoInput['backups'] = 
 export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult> => {
   const { home, plan, land, journal, cause, checkLock = noLock, local = [] } = input;
   let lockLost = land?.lockLost ?? false;
+  let headMoved = land?.headMoved ?? false;
   let stop: CliError | undefined = land?.kind === 'keep' ? cause : undefined;
   const checkHeld: CheckLock = async () => {
     const held = await checkLock();
@@ -363,6 +365,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     if (plan !== null) {
       const head = await stateHeadOf(deps, plan.stateDir);
       if (!head.ok || head.value !== plan.ready.head) {
+        headMoved = head.ok;
         const fault = failure(`The last state commit ${head.ok ? 'changed' : 'cannot be read'}.`);
         stop = fault.error;
         return fault;
@@ -461,7 +464,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     ? `${wait}Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${inspectGit}`
     : kind === 'stays' ? `${wait}${inspectGit} Commit or correct the files.${again}`
     : `${wait}${land?.indexLocked === true ? 'Check the .git/index.lock file. ' : ''}${cause.hint ?? again.trimStart()}`;
-  return { kind, error: failure(message, hint.trim() || undefined).error, back, kept, lockLost };
+  return { kind, error: failure(message, hint.trim() || undefined).error, back, kept, lockLost, headMoved };
 };
 
 /** Run a simple save after its caller checks readiness and supplies the compared texts. */

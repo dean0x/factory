@@ -225,7 +225,10 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
     const repo = repoAt(dir);
     // As real git does: `git init` makes the folder the top of a work tree.
     if (args[2] === 'init') {
-      if (fixture.noWorkTree?.includes(dir) !== true) cloned.set(dir, {});
+      if (fixture.noWorkTree?.includes(dir) !== true) {
+        cloned.set(dir, {});
+        if (/\/\.factory\.tmp-\d+$/.test(dir)) saves.set(dir, saveTranscript(fixture.saves?.[dir]?.files));
+      }
       return exited(0);
     }
     if (rest === 'config --list --show-scope --includes -z') {

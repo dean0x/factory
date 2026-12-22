@@ -1,11 +1,13 @@
-import { basename, dirname, join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { commitAll, gitInit, hasStateIdentity, requireStateConfigSafe, requireWorkTreeTop } from '../core/git.js';
+import { gitInit, hasStateIdentity, requireNoStateFilters, requireStateConfigSafe, requireWorkTreeTop, stateHeadOf } from '../core/git.js';
 import { ok } from '../core/result.js';
+import { requireNoLinks } from '../core/root-paths.js';
 import { createInFolder } from '../core/safe-write.js';
-import { commands, commandText, dirs, files, maxFileBytes, privateFile } from '../names.js';
-import { withStateLock } from '../state/state-lock.js';
+import { commands, commandText, dirs, files, privateFile, stateLock } from '../names.js';
+import { landSave, prepareSave } from '../state/save.js';
+import { moveToFreePath, restoreFile } from '../upgrade/apply.js';
 import { guardPlanOf, guardPlanWarnings, installGuard } from '../state/guard.js';
 import type { Layout } from '../state/layout.js';
 import type { StateFile } from './init.js';
@@ -14,7 +16,6 @@ const FIRST_COMMIT_MESSAGE = 'chore: initialize the state';
 
 export interface ShareBackup {
   readonly path: string;
-  readonly text: string;
 }
 
 /** Save the full old root ignore file. The first state commit is already complete. */
@@ -34,44 +35,42 @@ export const backupRootGitignore = async (deps: Deps, layout: Layout, text: stri
     folderMode: privateFile.folderMode,
   };
   const created = await createInFolder(deps, target, text);
-  return created.ok ? ok({ path: join(layout.backupsDir, target.name), text }) : created;
+  return created.ok ? ok({ path: join(layout.backupsDir, target.name) }) : created;
 };
 
-/** Only this run's unchanged backup may go with the state folder. */
-const checkBackupsForDiscard = async (deps: Deps, layout: Layout, backup: ShareBackup | null): Promise<CliResult<void>> => {
-  const name = relative(layout.home, layout.backupsDir);
-  const kind = await deps.fs.lstat(layout.backupsDir);
-  if (!kind.ok) return kind;
-  if (kind.value === null) return ok(undefined);
-  if (kind.value !== 'dir') return failure(`${name} is not a folder`);
-  const entries = await deps.fs.listLimited(layout.backupsDir, 2);
-  if (!entries.ok) return entries;
-  if (entries.value.length === 0) return ok(undefined);
-  if (backup === null || entries.value.length !== 1 || entries.value[0] !== basename(backup.path)) {
-    return failure(`${name} holds another file`);
-  }
-  const read = await deps.fs.openChecked(backup.path, { uid: null, access: 'content', maxBytes: maxFileBytes, decode: 'fatal' });
-  if (!read.ok) return read;
-  return read.value.state === 'opened' && read.value.text === backup.text
-    ? ok(undefined) : failure(`${name} changed after the write`);
-};
-
-/** Do not remove a new state folder if another writer now owns the lock or changed a file. */
-export const discardNewState = async (
-  deps: Deps, layout: Layout, stateFiles: readonly StateFile[], backup: ShareBackup | null = null,
-): Promise<CliResult<void>> => {
-  const checked = await withStateLock(deps, layout, async () => {
-    for (const { rel, text } of stateFiles) {
-      const file = join(layout.stateDir, rel);
-      const read = await deps.fs.openChecked(file, { uid: null, access: 'content', maxBytes: maxFileBytes, decode: 'fatal' });
-      if (!read.ok) return read;
-      if (read.value.state !== 'opened' || read.value.text !== text) {
-        return failure(`${file} changed after the write. Check the file before you remove ${dirs.state}`);
-      }
+/** Keep the files and Git data of a state folder that this run installed. */
+export const keepNewState = async (deps: Deps, { home, stateDir }: Layout): Promise<CliResult<string>> => {
+  const stays = (cause: string) => failure(`${stateDir} stays in place. ${cause}`,
+    `Look in ${stateDir} for your text. Move ${stateDir} outside ${home}, then run "${commandText(commands.init)}" again.`);
+  const parent = await deps.fs.lstat(home);
+  if (!parent.ok || parent.value !== 'dir') return stays('The factory folder cannot be checked as a plain folder.');
+  const kind = await deps.fs.lstat(stateDir);
+  if (!kind.ok) return stays(kind.error.message);
+  if (kind.value !== 'dir') return stays('The state path is not a plain folder.');
+  for (let number = 1; number <= 100; number += 1) {
+    const folder = join(home, `${dirs.state}.kept-${number}`);
+    const found = await deps.fs.lstat(folder);
+    if (!found.ok) return stays(found.error.message);
+    if (found.value !== null) continue;
+    const made = await deps.fs.mkdirOne(folder, privateFile.folderMode);
+    if (!made.ok) return stays(made.error.message);
+    const text = '*\n';
+    const ignore = await createInFolder(deps, { parent: home, folder, name: files.gitignore, mode: privateFile.fileMode }, text);
+    if (ignore.ok) {
+      const target = join(folder, 'state');
+      const plain = await requireNoLinks(deps, home, [folder]);
+      const source = plain.ok ? await deps.fs.lstat(stateDir) : plain;
+      const moved = !source.ok ? source : source.value === 'dir' ? await moveToFreePath(deps, stateDir, target, commands.init)
+        : failure('The state path is not a plain folder.');
+      if (moved.ok) return ok(target);
+      await restoreFile(deps, home, { path: ignore.value, text, previous: null });
+      if (plain.ok) await deps.fs.removeEmptyDir(folder);
+      return stays(moved.error.message);
     }
-    return checkBackupsForDiscard(deps, layout, backup);
-  });
-  return checked.ok ? deps.fs.remove(layout.stateDir) : checked;
+    await deps.fs.removeEmptyDir(folder);
+    return stays(ignore.error.message);
+  }
+  return stays('There is no free name for the kept state folder.');
 };
 
 /**
@@ -132,16 +131,34 @@ export const makeStateFolder = async (
     if (!guarded.ok) return guarded;
     outcome = guarded.value ?? outcome;
   }
+  const paths = stateFiles.map(({ rel }) => rel);
+  const filter = await requireNoStateFilters(deps, staging, new Set(paths), commands.init);
+  if (!filter.ok) return filter;
+  const locks = await deps.fs.mkdirOne(join(staging, dirs.locks), stateLock.folderMode);
+  if (!locks.ok) return locks;
   const committed = await hasStateIdentity(deps, staging);
+  const warnings = [...guardPlanWarnings(outcome, false)];
   if (committed) {
-    const first = await commitAll(deps, staging, FIRST_COMMIT_MESSAGE);
+    const head = await stateHeadOf(deps, staging);
+    if (!head.ok) return head;
+    if (head.value !== null) return failure('The staging repository already has a commit.');
+    const first = await prepareSave(deps, {
+      stateDir: staging, ready: { head: null, paths, oldEntries: new Map() },
+      files: stateFiles.map(({ rel, text }) => ({ path: rel, expected: null, text })),
+      message: FIRST_COMMIT_MESSAGE, command: commands.init,
+    });
     if (!first.ok) return first;
+    const landed = await landSave(deps, first.value, {
+      moved: [], written: stateFiles.map(({ rel, text }) => ({ path: join(staging, rel), previous: null, text })),
+    });
+    if (landed.kind !== 'saved') return failure(`cannot commit the state files: ${landed.cause.message}`);
+    warnings.push(...landed.warnings.map((warning) => warning.replace(`${staging}/`, `${layout.stateDir}/`)));
   }
 
-  const target = await deps.fs.stat(layout.stateDir);
+  const target = await deps.fs.lstat(layout.stateDir);
   if (!target.ok) return target;
   if (target.value !== null) return failure(`${dirs.state} was made by another program during the run`);
   const moved = await deps.fs.rename(staging, layout.stateDir);
-  return moved.ok ? ok({ committed, warnings: guardPlanWarnings(outcome, false),
+  return moved.ok ? ok({ committed, warnings,
     guardDetails: outcome.action === 'install' ? guardPlanWarnings(outcome, true) : [] }) : moved;
 };

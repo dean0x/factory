@@ -437,19 +437,23 @@ describe('factory init (built binary)', () => {
     expect(beside.code).toBe(0);
   });
 
-  it('exits 1 when the factory list cannot be written, makes no root, and lets a second init succeed', async () => {
+  it.each([1, 2])('keeps the state after %i list write failures, and lets the next init succeed', async (attempts) => {
     const stateHome = join(box.root, 'state');
     const listFolder = join(stateHome, 'factory');
     const lock = join(listFolder, 'homes.json.lock');
     // Another command holds the lock of the list. The write of the list is the last step of init, and it fails.
     await mkdir(listFolder, { recursive: true, mode: 0o700 });
     await writeHeldLock(lock);
-    const failed = await box.run(initArgs(), { env: { XDG_STATE_HOME: stateHome } });
-    expect(failed.code).toBe(1);
-    expect(failed.stdout).not.toContain('Created the node');
-    expect(failed.stderr).toContain('was not updated');
-    expect(failed.stderr).toContain('holds the lock');
-    expect(existsSync(box.node)).toBe(false);
+    const names = Array.from({ length: attempts }, (_, i) => `.factory.kept-${i + 1}`);
+    for (const name of names) {
+      const failed = await box.run(initArgs(), { env: { XDG_STATE_HOME: stateHome } });
+      expect(failed.code).toBe(1);
+      expect(failed.stdout).not.toContain('Created the node');
+      expect(failed.stderr).toContain('was not updated');
+      expect(failed.stderr).toContain('holds the lock');
+      expect(failed.stderr).toContain(join(box.node, name, 'state'));
+    }
+    expect((await readdir(box.node)).sort()).toEqual(names);
     expect(await readdir(listFolder)).toEqual(['homes.json.lock']);
 
     await rm(lock);

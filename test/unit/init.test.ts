@@ -37,7 +37,7 @@ import {
   type FakeDeps,
   type FakeOptions,
 } from '../helpers/fake-deps.js';
-import { gitHandler, STATE_GIT, STATE_READ, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { GUARD_STORE, GUARDED_HOME, guardStoreText, initGuardRecords, withGuardsOff } from '../helpers/guarded-node.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
@@ -45,6 +45,7 @@ import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
 const HOME = '/w/node';
+const KEPT = `${HOME}/.factory.kept-1/state`;
 /** init writes the root into the factory list as its last step, so every run needs a place for the list. */
 const ENV = { XDG_STATE_HOME: '/state', HOME: '/users/me' };
 const OWN_SETTINGS_WITH_DENY = { ...ownSettingsEntries, permissions: { deny: [
@@ -86,8 +87,11 @@ const setup = (fixture: GitFixture = {}, extra: FakeOptions = {}) => {
   return { deps, log };
 };
 
-const snapshot = (deps: FakeDeps): string =>
-  JSON.stringify([[...deps.files.entries()].sort(), [...deps.dirs].sort()]);
+const snapshot = (deps: FakeDeps, excludeKept = false): string => {
+  const folder = dirname(KEPT);
+  const keep = (path: string) => !excludeKept || (path !== folder && !path.startsWith(`${folder}/`));
+  return JSON.stringify([[...deps.files.entries()].filter(([path]) => keep(path)).sort(), [...deps.dirs].filter(keep).sort()]);
+};
 
 const failingWrite = (deps: Deps, suffix: string): Deps => withFailingWrites(deps, (path) => path.endsWith(suffix));
 
@@ -626,7 +630,7 @@ describe('init: block file limits', () => {
     const result = await applyInit(deps, plan.value);
     expect(messageOf(result)).toContain(`cannot read ${path}:`);
     expect(messageOf(result)).toContain(reason);
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before);
   });
 
   it('refuses to plan a worker file over the byte limit', () => {
@@ -1517,28 +1521,16 @@ describe('init: a project with no URL to share', () => {
 describe('init: the state repository', () => {
   it('creates the repository in the staging folder and makes the first commit when there is an identity', async () => {
     const { deps, log } = setup();
-    const result = await runInit(deps, options());
-    expect(result.ok && result.value.json['committed']).toBe(true);
     const staging = `${HOME}/.factory.tmp-4242`;
-    const git = log.calls.filter((call) => call.command === 'git' && call.args[1] === staging);
-    expect(git.map((call) => call.args.slice(2).join(' '))).toEqual([
-      'init -q',
-      `${STATE_GIT} rev-parse --is-inside-work-tree --show-prefix`,
-      // A git template can copy a key that names a program into the config of the new repository: the check comes before any step that stages.
-      `${STATE_GIT} config --list --show-scope --includes -z`,
-      // The plan of the guard reads the git folder and the setting, and again for the hooks that stop. The install reads the git folder
-      // once more and sets the path.
-      `${STATE_GIT} rev-parse --absolute-git-dir`,
-      `${STATE_READ} config core.hooksPath`,
-      `${STATE_GIT} rev-parse --absolute-git-dir`,
-      `${STATE_READ} config core.hooksPath`,
-      `${STATE_GIT} rev-parse --absolute-git-dir`,
-      `${STATE_GIT} config -- core.hooksPath ${GUARD_FOLDER}`,
-      `${STATE_GIT} config user.name`,
-      `${STATE_GIT} config user.email`,
-      `${STATE_GIT} add -A`,
-      `${STATE_GIT} -c commit.gpgsign=false commit -q -m chore: initialize the state`,
-    ]);
+    const result = await runInit(withFsWatch(deps, (method, path) => {
+      if (method === 'writeText' && path === `${staging}/node.json`) deps.seed(`${staging}/note.txt`, 'Owner text.');
+    }), options());
+    expect(result.ok && result.value.json['committed']).toBe(true);
+    const saved = log.saves(staging);
+    const commit = saved?.commits.get(saved.head ?? '');
+    expect(commit?.get('node.json')).toBe(deps.files.get(`${HOME}/.factory/node.json`));
+    expect(commit?.has('note.txt')).toBe(false);
+    expect(deps.files.get(`${HOME}/.factory/note.txt`)).toBe('Owner text.');
   });
 
   describe('a git template that copied a program key into the config of the new repository', () => {
@@ -1727,7 +1719,7 @@ describe('init: the state repository', () => {
     for (const name of ['factory.local.yaml', 'coordinator', '.factory', 'work-copies']) {
       expect(root?.split(' ')).not.toContain(name);
     }
-    expect(staged.filter((line) => line.includes('-A'))).toEqual(['add -A']);
+    expect(staged.filter((line) => line.includes('-A'))).toEqual([]);
   });
 
   it('warns and makes no root commit when there is no git identity, and the repo of the root is there', async () => {
@@ -1753,7 +1745,7 @@ describe('init: the state repository', () => {
 });
 
 describe('init: rollback', () => {
-  it('removes everything and restores CLAUDE.md when the config file cannot be written', async () => {
+  it('keeps the state and restores CLAUDE.md when the config file cannot be written', async () => {
     const { deps } = setup();
     deps.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
     const before = snapshot(deps);
@@ -1762,8 +1754,8 @@ describe('init: rollback', () => {
     if (!plan.ok) return;
     const result = await applyInit(failingWrite(deps, '/factory.yaml'), plan.value);
     expect(result).toMatchObject({ ok: false });
-    expect(messageOf(result)).toContain('nothing was changed');
-    expect(snapshot(deps)).toBe(before);
+    expect(messageOf(result)).toContain(KEPT);
+    expect(snapshot(deps, true)).toBe(before);
   });
 
   it.each(['coordinator/CLAUDE.md', '.gitignore', 'setup/coordinator.md', '.factory/roles/worker.md'])(
@@ -1779,9 +1771,9 @@ describe('init: rollback', () => {
       });
       const result = await runInit(failing, options());
       expect(result.ok).toBe(false);
-      expect(messageOf(result)).toContain(`${file} changed after the write`);
-      expect(messageOf(result)).toContain('Check the file');
-      expect(deps.files.get(target)).toBe('Later edit.\n');
+      expect(messageOf(result)).toContain(file.startsWith('.factory/') ? KEPT : `${file} changed after the write`);
+      if (!file.startsWith('.factory/')) expect(messageOf(result)).toContain('Check the file');
+      expect(deps.files.get(target.replace(`${HOME}/.factory/`, `${KEPT}/`))).toBe('Later edit.\n');
     },
   );
 
@@ -1796,7 +1788,7 @@ describe('init: rollback', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('removes the coordinator folder and the state folder when CLAUDE.md cannot be written', async () => {
+  it('removes the coordinator folder and keeps the state when CLAUDE.md cannot be written', async () => {
     const { deps } = setup();
     const before = snapshot(deps);
     const plan = await planInit(deps, options());
@@ -1804,18 +1796,17 @@ describe('init: rollback', () => {
     if (!plan.ok) return;
     const result = await applyInit(failingWrite(deps, '/CLAUDE.md'), plan.value);
     expect(result.ok).toBe(false);
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before.replace('"/w"]]', '"/w","/w/node"]]'));
   });
 
-  it('removes the new folders when the config file cannot be written', async () => {
+  it('keeps the new home and state when the config file cannot be written', async () => {
     const { deps } = setup();
-    const before = snapshot(deps);
     const plan = await planInit(deps, options({ home: '/w/fresh/home' }));
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     const result = await applyInit(failingWrite(deps, '/factory.yaml'), plan.value);
-    expect(messageOf(result)).toContain('nothing was changed');
-    expect(snapshot(deps)).toBe(before);
+    expect(messageOf(result)).toContain('/w/fresh/home/.factory.kept-1/state');
+    expect(await deps.fs.list('/w/fresh/home')).toEqual(ok(['.factory.kept-1']));
   });
 
   it('keeps a file that another writer put in the new home folder, and names the folders that stay', async () => {
@@ -1827,11 +1818,11 @@ describe('init: rollback', () => {
     const result = await applyInit(failingWrite(deps, '/factory.yaml'), plan.value);
     expect(result.ok).toBe(false);
     expect(deps.files.get('/w/fresh/home/other.txt')).toBe('not from this run');
-    expect([...deps.files.keys()].some((path) => path.includes('.factory'))).toBe(false);
+    expect(deps.files.has('/w/fresh/home/.factory.kept-1/state/node.json')).toBe(true);
     const message = messageOf(result);
     expect(message).not.toContain('nothing was changed');
-    expect(message).toContain('/w/fresh/home: ENOTEMPTY');
-    expect(message).toContain('/w/fresh: ENOTEMPTY');
+    expect(message).toContain('/w/fresh/home/.factory.kept-1/state');
+    expect(message).not.toContain('ENOTEMPTY');
   });
 
   it('writes CLAUDE.md, .gitignore, the local file, the shared file, the factory list and then the setup acceptance with the atomic write', async () => {
@@ -1862,7 +1853,7 @@ describe('init: rollback', () => {
     expect(deps.files.get(`${HOME}/coordinator/CLAUDE.md`)).toBe('Owner text.\n');
   });
 
-  it('removes .gitignore, the setup text and the new folders when the shared file cannot be written', async () => {
+  it('removes .gitignore and the setup text when the shared file cannot be written', async () => {
     const { deps } = setup();
     const before = snapshot(deps);
     const plan = await planInit(deps, options());
@@ -1870,12 +1861,12 @@ describe('init: rollback', () => {
     if (!plan.ok) return;
     const result = await applyInit(failingWrite(deps, '/factory.yaml'), plan.value);
     expect(result.ok).toBe(false);
-    expect(messageOf(result)).toContain('nothing was changed');
+    expect(messageOf(result)).toContain(KEPT);
     for (const path of ['.gitignore', 'setup/coordinator.md', 'coordinator/CLAUDE.md']) {
       expect(deps.files.has(`${HOME}/${path}`)).toBe(false);
     }
     for (const dir of ['setup', 'coordinator', '.factory']) expect(deps.dirs.has(`${HOME}/${dir}`)).toBe(false);
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before.replace('"/w"]]', '"/w","/w/node"]]'));
   });
 
   it('puts the text of a person back into .gitignore, and keeps a setup text that was there, when the shared file cannot be written', async () => {
@@ -1906,8 +1897,8 @@ describe('init: rollback', () => {
     const result = await applyInit(deps, plan.value);
     expect(result.ok).toBe(false);
     expect(messageOf(result)).toContain('cannot commit the config files');
-    expect(messageOf(result)).toContain('nothing was changed');
-    expect(snapshot(deps)).toBe(before);
+    expect(messageOf(result)).toContain(KEPT);
+    expect(snapshot(deps, true)).toBe(before.replace('"/w"]]', '"/w","/w/node"]]'));
   });
 
   it('never removes a git folder that was in the root before the run, and changes nothing else', async () => {
@@ -1921,19 +1912,18 @@ describe('init: rollback', () => {
     expect(result.ok).toBe(false);
     expect(messageOf(result)).toContain('holds a git repository already');
     expect(deps.files.get(`${HOME}/.git/HEAD`)).toBe('ref: refs/heads/trunk\n');
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before);
   });
 
   it('writes no shared file, and leaves no local file, when the local file cannot be written', async () => {
     const { deps } = setup();
-    const before = snapshot(deps);
     const plan = await planInit(deps, options({ home: '/w/fresh/home' }));
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     const result = await applyInit(failingWrite(deps, '/factory.local.yaml'), plan.value);
     expect(result.ok).toBe(false);
-    expect(messageOf(result)).toContain('nothing was changed');
-    expect(snapshot(deps)).toBe(before);
+    expect(messageOf(result)).toContain('/w/fresh/home/.factory.kept-1/state');
+    expect(await deps.fs.list('/w/fresh/home')).toEqual(ok(['.factory.kept-1']));
     expect(deps.files.has('/w/fresh/home/factory.yaml')).toBe(false);
   });
 
@@ -1970,23 +1960,29 @@ describe('init: rollback', () => {
     expect(deps.files.get(`${HOME}/coordinator/CLAUDE.md`)).not.toBe('Owner text.\n');
   });
 
-  it('names the folder that it cannot remove, and does not say that nothing was changed', async () => {
-    const { deps } = setup();
-    const plan = await planInit(deps, options());
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
-    const stuck: Deps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        remove: async (path) => (path === `${HOME}/.factory` ? failure(`cannot remove ${path}: EBUSY`) : deps.fs.remove(path)),
-      },
+  it.each(['link', 'rename', 'taken'])('keeps the state when the kept path has a %s case', async (fault) => {
+    const state = `${HOME}/.factory`;
+    const { deps } = setup({}, { links: fault === 'link' ? { '/later-state': '/elsewhere' } : {} });
+    if (fault === 'taken') deps.seed(dirname(KEPT), 'Owner file.');
+    const fs: Deps['fs'] = { ...deps.fs,
+      lstat: (path) => fault === 'link' && path === state && deps.files.has(`${state}/note.txt`)
+        ? deps.fs.lstat('/later-state') : deps.fs.lstat(path),
+      rename: (from, to) => from === state && fault === 'rename' ? Promise.resolve(failure('EXDEV')) : deps.fs.rename(from, to),
     };
-    const result = await applyInit(failingWrite(stuck, '/factory.yaml'), plan.value);
+    const result = await runInit(withFailingWrites({ ...deps, fs }, (path) => {
+      if (path !== INDEX) return false;
+      deps.seed(`${state}/note.txt`, 'Owner note.');
+      return true;
+    }), options());
     expect(result.ok).toBe(false);
-    const message = messageOf(result);
-    expect(message).not.toContain('nothing was changed');
-    expect(message).toContain(`cannot remove ${HOME}/.factory: EBUSY`);
+    if (fault === 'taken') {
+      expect(deps.files.get(dirname(KEPT))).toBe('Owner file.');
+      expect(deps.files.get(`${HOME}/.factory.kept-2/state/note.txt`)).toBe('Owner note.');
+    } else {
+      expect(deps.files.get(`${state}/note.txt`)).toBe('Owner note.');
+      expect(deps.dirs.has(dirname(KEPT))).toBe(false);
+      expect(messageOf(result)).toContain(`Move ${state} outside ${HOME}`);
+    }
   });
 
   it('leaves the folder as it was and says so when the staging folder cannot be renamed', async () => {
@@ -2013,7 +2009,7 @@ describe('init: rollback', () => {
     const deps = createFakeDeps({
       cwd: '/w',
       env: ENV,
-      run: (call) => (call.args.includes('commit') ? exited(1) : handler(call)),
+      run: (call) => (call.args.includes('update-ref') ? exited(1) : handler(call)),
     });
     deps.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
     const before = snapshot(deps);
@@ -2514,15 +2510,15 @@ describe('init: a project URL', () => {
       const NESTED = '/w/new/deep/place';
       const nested = (): InitOptions => options({ home: NESTED, projects: [URL_API] });
 
-      it('removes the folders that this run made, deepest first, when a later step fails', async () => {
+      it('keeps the state and removes the clone when a later step fails', async () => {
         const deps = cloneSetup({});
 
         const result = await runInit(failingWrite(deps, '/factory.yaml'), nested());
 
         expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
         expect(messageOf(result)).toContain('Removed the clone that this run made: /w/new/deep/place/api.');
-        expect(messageOf(result)).toContain('Removed the folders that this run made: /w/new/deep/place, /w/new/deep, /w/new.');
-        expect([...deps.dirs].filter((dir) => dir.startsWith('/w/new'))).toEqual([]);
+        expect(messageOf(result)).toContain(`${NESTED}/.factory.kept-1/state`);
+        expect(await deps.fs.list(NESTED)).toEqual(ok(['.factory.kept-1']));
         expect(deps.dirs.has('/w')).toBe(true);
       });
 
@@ -2543,8 +2539,8 @@ describe('init: a project URL', () => {
 
         const result = await runInit(failingWrite(deps, '/factory.yaml'), nested());
 
-        expect(messageOf(result)).toContain('Removed the folders that this run made: /w/new/deep/place, /w/new/deep.');
-        expect(deps.dirs.has('/w/new/deep')).toBe(false);
+        expect(messageOf(result)).toContain(`${NESTED}/.factory.kept-1/state`);
+        expect(await deps.fs.list(NESTED)).toEqual(ok(['.factory.kept-1']));
         expect(deps.files.get('/w/new/mine.txt')).toBe('mine');
       });
 
@@ -2554,8 +2550,8 @@ describe('init: a project URL', () => {
         const result = await runInit(failingWrite(deps, '/factory.yaml'), nested());
 
         expect(deps.files.has('/w/new/stray.txt')).toBe(true);
-        expect(deps.dirs.has('/w/new/deep')).toBe(false);
-        expect(messageOf(result)).toContain('These folders could not be removed: /w/new (cannot remove /w/new: ENOTEMPTY).');
+        expect(await deps.fs.list(NESTED)).toEqual(ok(['.factory.kept-1']));
+        expect(messageOf(result)).not.toContain('These folders could not be removed');
       });
 
       it('removes the folders that it made when it cannot make the next one, and runs no clone', async () => {
@@ -3023,11 +3019,11 @@ describe('init: when the factory list can not be written', () => {
     const result = await runInit(listFails(deps), options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain(`The factory list ${INDEX} was not updated`);
-    expect(messageOf(result)).toContain('nothing was changed');
+    expect(messageOf(result)).toContain(KEPT);
     expect(messageOf(result)).not.toContain('Created the node');
     expect(deps.files.has(`${HOME}/.git/HEAD`)).toBe(false);
     expect(deps.files.has(INDEX)).toBe(false);
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before.replace('"/w"]]', '"/w","/w/node"]]'));
   });
 
   it('through the command line prints the error and no success line, and exits 1', async () => {
@@ -3074,7 +3070,7 @@ describe('init: when the factory list can not be written', () => {
     expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(true);
   });
 
-  it('removes the clones and the folders that the run made, and keeps a clone that was there before', async () => {
+  it('removes the clones but keeps the state after a list write failure', async () => {
     const url = 'https://host/acme/api.git';
     const { handler } = gitHandler();
     const deps: FakeDeps = createFakeDeps({
@@ -3088,7 +3084,7 @@ describe('init: when the factory list can not be written', () => {
     const result = await runInit(listFails(deps), options({ home: '/w/new/root', projects: [url] }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain('Removed the clone that this run made: /w/new/root/api.');
-    expect([...deps.dirs, ...deps.files.keys()].filter((path) => path.startsWith('/w/new'))).toEqual([]);
+    expect(await deps.fs.list('/w/new/root')).toEqual(ok(['.factory.kept-1']));
     expect(deps.dirs.has('/w')).toBe(true);
   });
 
@@ -3133,7 +3129,7 @@ describe('init: when the factory list can not be written', () => {
     expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(false);
     expect(deps.files.has(`${HOME}/.git/HEAD`)).toBe(false);
     expect(deps.files.has(INDEX)).toBe(false);
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before);
   });
 
   it.each([
@@ -3167,10 +3163,10 @@ describe('init: when the factory list can not be written', () => {
     const result = await applyInit(deps, plan.value);
 
     expect(result).toMatchObject({ ok: false, error: {
-      kind: 'failure', message: `${name} was made or changed by another program during the run (nothing was changed)`,
+      kind: 'failure', message: expect.stringContaining(`${name} was made or changed by another program during the run`),
     } });
     expect(deps.files.get(`${HOME}/${name}`)).toBe(late);
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before);
   });
 
   it('keeps a shared file that appeared after the plan, and writes no list entry', async () => {
@@ -3214,7 +3210,7 @@ describe('init: when the factory list can not be written', () => {
     expect(deps.files.get(`${HOME}/readme.txt`)).toBe('not from this run\n');
     expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(false);
     expect(deps.files.has(`${HOME}/factory.local.yaml`)).toBe(false);
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before);
   });
 });
 
@@ -3349,9 +3345,9 @@ describe('init: the root .gitignore and the setup text', () => {
 
     const result = await runInit(used, options());
 
-    expect(result).toMatchObject({ ok: false, error: { message: `cannot write ${BACKUP}: disk full (nothing was changed)` } });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(`cannot write ${BACKUP}: disk full`) } });
     expect(written).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
+    expect(snapshot(deps, true)).toBe(before);
   });
 
   it('does not replace or remove a backup file that appears before the create-only write', async () => {
@@ -3361,21 +3357,23 @@ describe('init: the root .gitignore and the setup text', () => {
     });
     const result = await runInit(used, options());
     expect(result).toMatchObject({ ok: false, error: {
-      message: `cannot write ${BACKUP}: it exists already. These steps of the undo failed, so some changes stay: .factory/backups holds another file.`,
+      message: expect.stringContaining(`cannot write ${BACKUP}: it exists already`),
     } });
-    expect(deps.files.get(BACKUP)).toBe('Other backup.\n');
+    expect(deps.files.get(BACKUP.replace(`${HOME}/.factory/`, `${KEPT}/`))).toBe('Other backup.\n');
     expect(deps.files.get(GITIGNORE)).toBe(ORIGINAL);
   });
 
-  it('discards the backup after the undo restores the old .gitignore', async () => {
+  it('keeps the backup after the undo restores the old .gitignore', async () => {
     const deps = withOldShareList();
     const before = snapshot(deps);
     const local = `${HOME}/factory.local.yaml`;
     const result = await runInit(failingWrite(deps, '/factory.local.yaml'), options());
     expect(result).toMatchObject({ ok: false, error: {
-      message: `cannot write ${local}: disk full (nothing was changed). .gitignore: render the share list again and drop 1 line. Put your lines after the end marker. The undo restored .gitignore.`,
+      message: expect.stringContaining(`cannot write ${local}: disk full`),
     } });
-    expect(snapshot(deps)).toBe(before);
+    expect(messageOf(result)).toContain('The undo restored .gitignore.');
+    expect(messageOf(result)).toContain(DROP_WARNING.replace('.factory/', '.factory.kept-1/state/'));
+    expect(snapshot(deps, true)).toBe(before);
   });
 
   it.each([
@@ -3394,10 +3392,11 @@ describe('init: the root .gitignore and the setup text', () => {
     const result = await runInit(used, options());
 
     expect(result).toMatchObject({ ok: false, error: {
-      message: `cannot write ${local}: disk full. These steps of the undo failed, so some changes stay: ${problem}. ${DROP_WARNING}`,
+      message: expect.stringContaining(`These steps of the undo failed, so some changes stay: ${problem}.`),
     } });
     expect(deps.files.get(GITIGNORE)).toBe(fault === 'an owner edit' ? late : written);
-    expect(deps.files.get(BACKUP)).toBe(ORIGINAL);
+    expect(messageOf(result)).toContain(DROP_WARNING.replace('.factory/', '.factory.kept-1/state/'));
+    expect(deps.files.get(BACKUP.replace(`${HOME}/.factory/`, `${KEPT}/`))).toBe(ORIGINAL);
   });
 
   it.each(['hook settings', 'guard record'])('names the backup but not the owner line after a failed %s step', async (step) => {
@@ -3629,10 +3628,9 @@ describe('init: the setup texts and the link rule', () => {
     expect(await deps.fs.lstat(home)).toEqual(ok(null));
     expect(deps.files.get(GUARD_STORE)).toBe(before);
 
-    const owner = { ...deps, stdinIsTTY: true, stdoutIsTTY: true, fs: { ...deps.fs, mkdir: async (...args: Parameters<typeof deps.fs.mkdir>) => {
-      // The lock writes to the resolved folder. The fake keeps the alias and the real path separate.
-      if (args[0] === `${home}/.factory/locks`) deps.seedDir(`${realHome}/.factory/locks`);
-      return deps.fs.mkdir(...args);
+    const owner = { ...deps, stdinIsTTY: true, stdoutIsTTY: true, fs: { ...deps.fs, rename: async (from: string, to: string) => {
+      if (to === `${home}/.factory`) deps.seedDir(`${realHome}/.factory/locks`);
+      return deps.fs.rename(from, to);
     } } };
     const result = await runInit(owner, asking({ home }));
     expect(result.ok, messageOf(result)).toBe(true);

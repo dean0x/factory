@@ -2,7 +2,8 @@ import { dirname, join, resolve } from 'node:path';
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { actionTreeWords, commands, commandText, env, files, flags, flagText, places, program, roles, treeReasons, type CommandText } from '../names.js';
 import { layoutOf } from '../state/layout.js';
-import { inspectState, STATE_LABEL } from '../state/load.js';
+import { parseJsonText, STATE_LABEL, STATE_SPEC } from '../state/load.js';
+import { readFileState } from '../migrate/inspect.js';
 import type { Deps } from './deps.js';
 import { deepestListedRootOf, entryOfHome, findHomeInIndex, homeHoldingFolder, indexPathOf, readHomeIndex } from './home-index.js';
 import { folderKeyOf, isInUserClaudeFolder, realPathOf, requireOutsideUserClaudeFolder } from './paths.js';
@@ -162,29 +163,32 @@ const listingOf = async (deps: Deps, home: string, checkedRealHome: boolean): Pr
  * The problem with the factory marker, or null when the marker is there and valid at a known state version (an older
  * version is no problem: the state check of `doctor` names `upgrade` for it).
  */
-export const markerProblemOf = async (deps: Deps, home: string): Promise<CliResult<RootProblem | null>> => {
-  const stateDir = await deps.fs.stat(layoutOf(home).stateDir);
-  if (!stateDir.ok) return stateDir;
-  if (stateDir.value !== null && stateDir.value !== 'dir') return ok({ kind: 'state-not-folder' });
-  const marker = await inspectState(deps, home);
-  switch (marker.kind) {
-    case 'valid':
-    case 'older':
-      return ok(null);
-    case 'newer':
-      return ok({ kind: 'marker-newer', reason: 'is from a newer version' });
-    case 'missing':
-      return ok({ kind: 'marker', reason: 'is missing' });
-    case 'unparsable':
-      return ok({ kind: 'marker', reason: 'does not parse' });
-    case 'invalid':
-    case 'unsafe':
-      return ok({ kind: 'marker', reason: 'is not valid' });
-    default: {
-      const unreachable: never = marker;
-      return unreachable;
+export const markerReadOf = async (deps: Deps, home: string): Promise<CliResult<{
+  readonly problem: RootProblem | null; readonly text: string | null;
+}>> => {
+  const layout = layoutOf(home);
+  const dir = await deps.fs.stat(layout.stateDir);
+  if (!dir.ok) return dir;
+  if (dir.value !== null && dir.value !== 'dir') return ok({ problem: { kind: 'state-not-folder' }, text: null });
+  const { state, text } = await readFileState(deps, layout.nodeJson, parseJsonText, STATE_SPEC);
+  const problemOf = (): RootProblem | null => {
+    switch (state.kind) {
+      case 'valid':
+      case 'older': return null;
+      case 'newer': return { kind: 'marker-newer', reason: 'is from a newer version' };
+      case 'missing': return { kind: 'marker', reason: 'is missing' };
+      case 'unparsable': return { kind: 'marker', reason: 'does not parse' };
+      case 'invalid':
+      case 'unsafe': return { kind: 'marker', reason: 'is not valid' };
+      default: { const unreachable: never = state; return unreachable; }
     }
-  }
+  };
+  return ok({ problem: problemOf(), text });
+};
+
+export const markerProblemOf = async (deps: Deps, home: string): Promise<CliResult<RootProblem | null>> => {
+  const read = await markerReadOf(deps, home);
+  return read.ok ? ok(read.value.problem) : read;
 };
 
 /**

@@ -110,7 +110,7 @@ export const checkHomeIsNew = async (deps: Deps, home: string): Promise<CliResul
   if (stateKind.value !== null) {
     return failure(
       `${dirs.state} already exists in ${home}`,
-      `Remove it, or use another folder. Then run "${commandText(commands.init)}" again.`,
+      `Move it away, or use another folder. Then run "${commandText(commands.init)}" again.`,
     );
   }
   const homeKind = await deps.fs.stat(home);

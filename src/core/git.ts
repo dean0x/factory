@@ -1003,7 +1003,7 @@ const addMoveNames = (paths: Set<string>, entries: Iterable<string>, moves: read
   }
 };
 
-const requireNoStateFilters = async (
+export const requireNoStateFilters = async (
   deps: Deps, dir: string, paths: ReadonlySet<string>, command: CommandText,
 ): Promise<CliResult<void>> => {
   if (paths.size === 0) return ok(undefined);
