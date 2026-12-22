@@ -18,7 +18,7 @@ import { isChange, planBlock } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import type { UpgradeSpec } from '../../src/upgrade/spec.js';
 import { createFakeDeps, exited, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
-import { gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
+import { gitHandler, noGitFilters, traceGitLimits, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
@@ -1171,7 +1171,7 @@ describe('upgrade merge', () => {
     const plans = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);
     let builds = 0;
     let moved = false;
-    const result = await writeBlockPlans({ ...deps, run: async (command, args, options) => {
+    const { run, steps } = traceGitLimits(async (command, args, options) => {
       if (args.includes('check-attr') && outcome === 'filter' && options?.input?.includes('roles/worker.md\0')) {
         const answer = noGitFilters(options.input);
         if (answer.ok) return exited(0, answer.value.stdout.replace('roles/worker.md\0filter\0unspecified', 'roles/worker.md\0filter\0driver'));
@@ -1183,7 +1183,8 @@ describe('upgrade merge', () => {
         return exited(1, '', 'ref refused');
       }
       return git.handler({ command, args, ...options, cwd: options?.cwd });
-    } }, HOME, plans, commands.start);
+    });
+    const result = await writeBlockPlans({ ...deps, run }, HOME, plans, commands.start);
     const saved = git.log.saves(layout.stateDir);
     if (outcome === 'filter') {
       expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('roles/worker.md') } });
@@ -1197,6 +1198,10 @@ describe('upgrade merge', () => {
       expect(result).toMatchObject({ ok: false, error: { message: 'The last commit of .factory changed before the write.' } });
       expect(read(deps, layout.workerMd)).toBe(worker);
     } else if (outcome === 'part') {
+      expect(steps).toHaveLength(42);
+      expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);
+      expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
+      expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(225_000);
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('roles/worker.md'),
         hint: expect.stringContaining('Do not commit yet.') } });
       expect(JSON.stringify(result)).not.toMatch(/run .*again/i);

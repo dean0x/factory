@@ -64,7 +64,7 @@ import { blockInputOf, blockTemplatesFor, workerFileTemplatesFor } from '../../s
 import { loadConfig } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { ACCEPTANCES, acceptFiles } from '../helpers/setup-acceptance.js';
-import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler, traceGitLimits, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import {
   OLD_ROADMAPS_README,
@@ -3517,6 +3517,18 @@ describe('upgrade: a node of schema 1', () => {
     expect(gitSince().some((line) => line.startsWith('status'))).toBe(false);
     expect(snapshot(deps)).toEqual(before);
     expect(deps.dirs.has(BACKUP)).toBe(false);
+  });
+
+  it('bounds the locked Git steps of a schema 1 upgrade with a refused branch step', async () => {
+    const { deps } = makeOldNode({ run: (inner) => (call) => call.args.includes('update-ref') ? exited(1) : inner(call) });
+    const lock = join(layoutOf(HOME).locksDir, stateLock.name + stateLock.lock.suffix);
+    const { run, steps } = traceGitLimits(deps.run, () => deps.files.has(lock));
+    const error = refusal(await upgrade({ ...deps, run }));
+    expect(error.message).toContain('cannot advance the state commit');
+    expect(steps).toHaveLength(50);
+    expect(steps.filter((ms) => ms === 15_000)).toHaveLength(11);
+    expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
+    expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(297_000);
   });
 
   it('has a worker line to edit', () => {

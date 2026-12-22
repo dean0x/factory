@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { failure } from '../../src/cli/errors.js';
+import type { Deps } from '../../src/core/deps.js';
 import { exited, missingProgram, type RunCall, type RunHandler } from './fake-deps.js';
 
 export interface FakeRepo {
@@ -150,6 +151,24 @@ const unpinned = (args: readonly string[]): readonly string[] =>
   args[2] === '-c' && args[3] === FILE_MONITOR_OFF_WORD && args[4] === '--git-dir' && args[6] === '--work-tree'
     ? [...args.slice(0, 2), ...args.slice(2 + PIN_WORDS)]
     : withoutStateWords(args);
+
+/** Count overlapping Git calls as one step with the largest limit. */
+export const traceGitLimits = (run: Deps['run'], underLock: () => boolean = () => true) => {
+  const steps: number[] = [];
+  let pending = 0;
+  const traced: Deps['run'] = async (tool, args, options) => {
+    if (tool !== 'git' || !underLock()) return run(tool, args, options);
+    if (pending === 0) steps.push(0);
+    pending++;
+    steps[steps.length - 1] = Math.max(steps.at(-1) ?? 0, options?.timeoutMs ?? Number.POSITIVE_INFINITY);
+    try {
+      return await run(tool, args, options);
+    } finally {
+      pending--;
+    }
+  };
+  return { run: traced, steps };
+};
 
 /** What `git --version` prints for a git that is new enough. */
 export const DEFAULT_GIT_VERSION = 'git version 2.45.1\n';

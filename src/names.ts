@@ -2261,8 +2261,9 @@ export const activeMachine = {
  * folder. A writer tries `attempts` times and waits `waitMs` between two tries, so it waits 4.75 seconds at most, then it stops with
  * exit 1 and names the lock file. A lock that is older than `staleMs` was left by a process that ended, and the next writer takes it.
  * The lock file holds the token of its writer, so a writer that ran past `staleMs` does not remove the lock file of the writer that
- * took its lock over. `staleMs` is larger than the longest locked run: about 13 git calls on the upgrade path with a limit of
- * 15 seconds each (195 seconds at most), and a backup.
+ * took its lock over. The sums of the Git call limits are at most 297 seconds for the longest upgrade trace and 225 seconds
+ * for a render with a new ignore rule. Count calls that run together once. These sums are not bounds of real time.
+ * The backup and file steps have no time limit. Check the lock to prove that the run still holds it.
  */
 export const stateLock = {
   name: 'state',
