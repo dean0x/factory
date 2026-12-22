@@ -10,7 +10,7 @@ import { userFileLockPath } from '../../src/core/private-file.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, env, guardIds, guardRecords, maxFileBytes, mergeLimits, privateFile, stateLock } from '../../src/names.js';
+import { blockNames, env, guardIds, guardRecords, maxDisplayWidth, maxFileBytes, mergeLimits, privateFile, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
@@ -71,6 +71,8 @@ interface PacketFixture {
   readonly off?: readonly string[];
   readonly rename?: boolean;
   readonly controlInOwner?: boolean;
+  readonly ownerExtra?: string;
+  readonly beforeBlock?: string;
   readonly guardConflict?: boolean;
   readonly noStateChange?: boolean;
 }
@@ -87,7 +89,7 @@ const beforeGuardChange = async (deps: FakeDeps) => {
   return { line, base: [...lines, oldBase].join('\n'), owner: [...lines.filter((text) => text !== line), oldBase].join('\n') };
 };
 
-const packetNode = async ({ record, off = [], rename, controlInOwner, guardConflict, noStateChange }: PacketFixture = {}) => {
+const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', guardConflict, noStateChange }: PacketFixture = {}) => {
   const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
   valueOf(await runInit(deps, { home, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner',
@@ -104,9 +106,9 @@ const packetNode = async ({ record, off = [], rename, controlInOwner, guardConfl
   const packageBefore = guardConflict ? await beforeGuardChange(deps) : null;
   const edit = controlInOwner ? `${ownerLine}\u001b` : ownerLine;
   const initial = packageBefore?.base ?? oldBase;
-  const owner = packageBefore?.owner ?? `${before.body}\n${edit}`;
+  const owner = packageBefore?.owner ?? `${before.body}\n${edit}${ownerExtra}`;
   if (packageBefore !== null) deps.seed(join(layout.mergeBasesDir, sha256Hex(initial)), initial);
-  deps.seed(layout.claudeMd, replaceBlock(text, before, valueOf(renderBlock({ ...before, body: owner }, sha256Hex(initial)))));
+  deps.seed(layout.claudeMd, replaceBlock(text, before, beforeBlock + valueOf(renderBlock({ ...before, body: owner }, sha256Hex(initial)))));
   const target = rename ? blockNames.manager : name;
   const packetPath = join(layout.mergePacketsDir, `${target}.json`);
   const upgraded = valueOf(await upgrade(deps));
@@ -134,7 +136,8 @@ const commits = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutState
 const stopped = async (deps: FakeDeps, source: Deps = deps, words: readonly string[] = command) => {
   const files = new Map(deps.files);
   const result = await apply(source, words);
-  expect(deps.files).toEqual(files);
+  expect(deps.files.size).toBe(files.size);
+  for (const [path, text] of files) expect(deps.files.get(path) === text, path).toBe(true);
   return result;
 };
 const caseWithFault = async (change: (fixture: Fixture) => void, reason: string, remedy: string) => {
@@ -219,6 +222,19 @@ describe('packet apply', () => {
     const result = await stopped(deps, { ...deps, [stream]: false });
     expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('needs a terminal window') });
     expect(result.err).toContain('factory packet apply coordinator');
+    expect(deps.prompts).toEqual([]);
+  });
+
+  it.each([false, true])('refuses without the prompt terminal (lost during checks: %s)', async (lostAfterChecks) => {
+    const { deps } = await packetNode();
+    let checks = 0;
+    const source = {
+      ...afterQuestion(deps, () => undefined, 'no'),
+      promptTerminal: () => checks++ === 0 && lostAfterChecks ? { columns: 80 } : null,
+    };
+    const result = await stopped(deps, source);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('apply needs a terminal window') });
+    expect(result.err).toContain('in a terminal window with no redirect');
     expect(deps.prompts).toEqual([]);
   });
 
@@ -345,18 +361,126 @@ describe('packet apply', () => {
     await apply(afterQuestion(deps, () => undefined, 'no'));
     const prompt = deps.prompts[0] ?? '';
     const lines = prompt.split('\n');
-    expect(lines.splice(-3)).toEqual(['2 new lines not in either input.', '', `Apply this draft to block ${name}? [y/N] `]);
-    // The equal and removed lines give the text of the owner in order. The equal and added lines give the draft in order.
-    const side = (mark: string) => lines.filter((line) => line.startsWith('  ') || line.startsWith(mark)).map((line) => line.slice(2).replace('[new] ', ''));
+    expect(lines.splice(-4)).toEqual(['2 new lines not in either input.', '0 package lines are not in the draft.', '', `Apply this draft to block ${name}? [y/N] `]);
+    // Join the rows of each line on the owner or draft side of the diff.
+    const side = (mark: string) => {
+      const text: string[] = [];
+      for (const line of lines.filter((row) => row.startsWith('  ') || row.startsWith(mark))) {
+        const row = line.startsWith('+ [new] ') ? line.slice(8) : line.slice(2);
+        if (row.startsWith('> ')) text[text.length - 1] += row.slice(2);
+        else text.push(row);
+      }
+      return text;
+    };
     expect(side('- ')).toEqual(packet.owner.replace('\u001b', '\\x1b').split('\n'));
     expect(side('+ ')).toEqual(read(deps, draftPath).split('\n'));
     expect(lines.filter((line) => line.includes('[new]'))).toEqual([`+ [new] ${newLine}`, `+ [new] ${newLine}`]);
     expect(prompt).not.toContain('\u001b');
   });
 
-  it('refuses a new at-sign line and gives its line number', async () => {
-    await caseWithFault(({ deps, draftPath, draft }) => deps.seed(draftPath, `${draft}\n@other.md`),
-      'starts with @', 'factory packet apply coordinator');
+  it.each([50, 80, 120, 140])('marks each row of a wide diff at %s columns', async (columns) => {
+    const lineOf = (label: string, rest: string) => `${label}${' '.repeat(240)}${rest}`;
+    const equal = lineOf('Same.', 'End.');
+    const removed = lineOf('Old.', 'End.');
+    const added = lineOf('New.', '- End.');
+    const wide = `Wide. ${'界'.repeat(130)}`;
+    const { deps, draftPath, draft } = await packetNode({ ownerExtra: `\n${equal}\n${removed}` });
+    deps.seed(draftPath, `${draft}\n${equal}\n${added}\n${wide}`);
+    const decline = afterQuestion(deps, () => undefined, 'no');
+    let checks = 0;
+    const width = Math.min(columns, maxDisplayWidth);
+    const source = { ...decline, promptTerminal: () => ({ columns: checks++ === 0 ? maxDisplayWidth : columns }) };
+    expect(await stopped(deps, source)).toMatchObject({ exit: 0 });
+    const dry = await stopped(deps, source, [...command, '--dry-run']);
+    for (const shown of [deps.prompts[0] ?? '', dry.out]) {
+      const rows = shown.split('\n');
+      expect(rows.every((row) => row.length <= width)).toBe(true);
+      for (const [mark, text, label] of [['  ', equal, 'Same.'], ['- ', removed, 'Old.'], ['+ [new] ', added, 'New.'], ['+ [new] ', wide, 'Wide.']] as const) {
+        const [first = '', ...following] = rows.slice(rows.findIndex((row) => row.startsWith(`${mark}${label}`)));
+        const end = following.findIndex((row) => !row.startsWith(`${mark}> `));
+        const continued = end < 0 ? following : following.slice(0, end);
+        expect(continued.length).toBeGreaterThan(0);
+        expect(first.slice(mark.length) + continued.map((row) => row.slice(mark.length + 2)).join('')).toBe(text);
+        expect([first, ...continued].every((row) => row.length + (row.match(/界/g)?.length ?? 0) <= width)).toBe(true);
+      }
+    }
+  });
+
+  it('refuses before the question if the terminal cannot fit a marked row', async () => {
+    const { deps } = await packetNode();
+    const source = { ...afterQuestion(deps, () => undefined, 'no'), promptTerminal: () => ({ columns: 10 }) };
+    const result = await stopped(deps, source);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('the terminal is too narrow for a marked review') });
+    expect(result.err).toContain('Make the terminal window wider.');
+    expect(deps.prompts).toEqual([]);
+  });
+
+  it('counts absent package lines by text, without blank lines or a JSON field', async () => {
+    const { deps, draftPath, draft } = await packetNode();
+    const lines = draft.split('\n').filter((line) => line !== '');
+    const [removed, moved, ...rest] = lines;
+    expect(removed).toBeDefined();
+    expect(moved).toBeDefined();
+    deps.seed(draftPath, [...rest, moved].join('\n'));
+    expect(await stopped(deps, afterQuestion(deps, () => undefined, 'no'))).toMatchObject({ exit: 0 });
+    expect(deps.prompts[0]).toContain('1 package line is not in the draft.\n\nApply');
+    const noTerminal = { ...deps, stdoutIsTTY: false, promptTerminal: () => null };
+    const result = await stopped(deps, noTerminal, [...command, '--dry-run']);
+    expect(result.out).toContain('0 new lines not in either input.\n1 package line is not in the draft.');
+    const json = await stopped(deps, noTerminal, [...command, '--dry-run', '--json']);
+    expect(JSON.parse(json.out)).not.toHaveProperty('missingPackageLines');
+  });
+
+  it.each([
+    ['@guide.md', 1],
+    [' @guide.md', 1],
+    ['- @guide.md', 1],
+    ['See @guide.md', 1],
+    ['    @guide.md', 1],
+    ['    `Example @guide.md`', 1],
+    ['````\n@guide.md\n```', 2],
+    ['```\n@guide.md', 2],
+    ['```info`\n@guide.md\n```', 2],
+    ['```\n@guide.md\n``` \n```', 2],
+    ['    ```\n\n```\n@guide.md\n```', 4],
+    ['> ```\n\n```\n@guide.md\n```', 4],
+    ['1. ```\n\n```\n@guide.md\n```', 4],
+    ['`@guide.md`` and @guide.md', 1],
+    ['`Example @guide.md` and `', 1],
+    ['\\`Example @guide.md`', 1],
+    ['`An open span\n`Example @guide.md`', 2],
+    ['`Example @guide.md` then see @guide.md', 1],
+  ] as const)('refuses an import outside clear code at draft offset %s (%s)', async (extra, offset) => {
+    const { deps, draftPath, draft } = await packetNode();
+    deps.seed(draftPath, `${draft}\n\n${extra}`);
+    const result = await stopped(deps, afterQuestion(deps, () => undefined, 'no'));
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`line ${draft.split('\n').length + 1 + offset} of the draft file is new and has an @ import`) });
+    expect(result.err).toContain('Remove the import or put it in code marks.');
+    expect(result.err).toContain('factory packet apply coordinator');
+    expect(result.err).not.toContain('guide.md');
+    expect(deps.prompts).toEqual([]);
+  });
+
+  it.each([
+    ['a backtick fence from before the block', '```md\n', '@guide.md\n   ````'],
+    ['a tilde fence', '', '~~~~md\n@guide.md\n~~~\n@guide.md\n~~~~'],
+    ['a backtick span with equal runs', '', 'See ``the ` example @guide.md``.'],
+    ['a new paragraph', '', '`An open span\n\n`Example @guide.md`'],
+    ['a block marker', '`An open span\n', '`Example @guide.md`'],
+    ['an email address', '', 'Write to test@example.org.'],
+  ])('accepts %s', async (_label, beforeBlock, extra) => {
+    const { deps, draftPath, draft } = await packetNode({ beforeBlock });
+    deps.seed(draftPath, beforeBlock === '' ? `${draft}\n\n${extra}` : `${extra}\n${draft}`);
+    const result = await stopped(deps, afterQuestion(deps, () => undefined, 'no'));
+    expect(result).toMatchObject({ exit: 0, out: expect.stringContaining('Nothing changed.') });
+    expect(deps.prompts).toHaveLength(1);
+  });
+
+  it('accepts an import line that the owner body has', async () => {
+    const extra = '\n@guide.md';
+    const { deps, draftPath, draft } = await packetNode({ ownerExtra: extra });
+    deps.seed(draftPath, draft + extra);
+    expect(await stopped(deps, afterQuestion(deps, () => undefined, 'no'))).toMatchObject({ exit: 0 });
   });
 
   it('refuses an oversized review without text or a question', async () => {
@@ -371,6 +495,55 @@ describe('packet apply', () => {
     const shown = result.err + result.out;
     for (const text of [ownerLine, 'zzz', ...f.packet.incoming.split('\n').filter((line) => line.trim() !== '')]) expect(shown).not.toContain(text);
     expect(f.deps.prompts).toEqual([]);
+  });
+
+  it.each(['shorten the block', 'replace the old block name'])('gives a working remedy when no draft can fit: %s', async (remedy) => {
+    const ownerExtra = `\n${'Private test note. '.padEnd(1_100, '.').concat('\n').repeat(31).trimEnd()}`;
+    const { deps, packet, packetPath, draftPath, target, draft } = await packetNode({ ownerExtra, rename: remedy === 'replace the old block name' });
+    const words = ['packet', 'apply', target];
+    const result = await stopped(deps, afterQuestion(deps, () => undefined, 'no'), words);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('the block in coordinator/CLAUDE.md is over the display limit, so no draft can pass') });
+    expect(result.err).toContain('Shorten the block in coordinator/CLAUDE.md and run "factory upgrade".');
+    expect(result.err).toContain('factory upgrade --overwrite coordinator');
+    expect(result.err).toContain('.factory/backups/<time>-block-coordinator.md');
+    expect(result.err + result.out).not.toContain('Private test note.');
+    expect(deps.prompts).toEqual([]);
+    expect(deps.files.get(draftPath) === draft).toBe(true);
+    expect(deps.files.has(packetPath)).toBe(true);
+    deps.advance(1_000);
+
+    let backedUp = packet.owner;
+    if (remedy === 'shorten the block') {
+      const old = read(deps, layout.claudeMd);
+      deps.seed(layout.claudeMd, old.replace(ownerExtra, ''));
+      expect(await apply(deps, ['upgrade'])).toMatchObject({ exit: 0 });
+      const current = mergePacketSchema.parse(JSON.parse(read(deps, packetPath)));
+      expect(current.id).not.toBe(packet.id);
+      backedUp = current.owner;
+      deps.seed(mergedPathOf(layout, current), draft);
+      expect(await apply(deps, words)).toMatchObject({ exit: 0, out: expect.stringContaining('Applied the draft') });
+      expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+    } else {
+      expect(await apply(deps, ['upgrade', '--overwrite', name])).toMatchObject({ exit: 0 });
+      expect(findBlock(read(deps, layout.claudeMd), target).body).toBe(packet.incoming);
+    }
+    expect(deps.files.has(packetPath)).toBe(false);
+    const backup = [...deps.files.keys()].find((path) => path.startsWith(`${layout.backupsDir}/`) && path.endsWith(`-block-${name}.md`));
+    expect(backup === undefined ? false : read(deps, backup) === `${backedUp}\n`).toBe(true);
+  });
+
+  it('lets a shorter draft fit after a full diff exceeds the display limit', async () => {
+    const ownerExtra = `\n${'Owner note. '.padEnd(1_000, '.').concat('\n').repeat(9).trimEnd()}`;
+    const { deps, draftPath, draft } = await packetNode({ ownerExtra });
+    const decline = afterQuestion(deps, () => undefined, 'no');
+    const extra = Array.from({ length: mergeLimits.maxEdits + 1 }, (_, index) => `Draft line ${index}.`.padEnd(80, '.')).join('\n');
+    deps.seed(draftPath, `${draft}\n${extra}`);
+    const result = await stopped(deps, decline);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('the review exceeds the display limit') });
+    expect(result.err).toContain('Shorten it, then run "factory packet apply coordinator" again.');
+    expect(deps.prompts).toEqual([]);
+    deps.seed(draftPath, draft);
+    expect(await stopped(deps, decline)).toMatchObject({ exit: 0, out: expect.stringContaining('Nothing changed.') });
   });
 
   describe.each([false, true])('with setup-text guard off: %s', (off) => {
@@ -725,7 +898,7 @@ describe('packet apply', () => {
   it.each<readonly [string, string, (f: Fixture) => Deps | void]>([
     ['a missing guard line', 'lacks the text of the on guard',
       ({ deps, draftPath, draft, guardLine }) => { deps.seed(draftPath, `${draft.split('\n').filter((line) => line !== guardLine).join('\n')}\n${newLine}`); }],
-    ['a new at-sign line', 'starts with @', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n@${newLine}`); }],
+    ['a new import line', 'is new and has an @ import', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n@${newLine}`); }],
     ['a marker line', 'is not plain body text', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n<!-- factory:begin ${newLine} -->`); }],
     ['a long review', 'display limit', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n${`${newLine}\n`.repeat(1_300)}`); }],
     ['a stale packet', 'stale', ({ deps }) => { deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(oldBase, newLine)); }],

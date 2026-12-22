@@ -110,7 +110,24 @@ describe('factory packet apply (built binary)', () => {
     const refused = await box.run(applyWords, { cwd: box.node, program: next, input: 'y\n' });
     expect(refused).toMatchObject({ code: 4, stdout: '' });
     expect(refused.stderr).toContain('apply needs a terminal window');
-    expect(refused.stderr).toContain('Run "factory packet apply coordinator" in a terminal window outside a factory session.');
+    expect(refused.stderr).toContain('Run "factory packet apply coordinator" in a terminal window with no redirect.');
+    expect(await filesNow()).toEqual(before);
+  }, CASE_MS);
+
+  it.skipIf(gate !== 'run')('refuses a terminal run when standard error goes to a file', async () => {
+    const before = await filesNow();
+    const reviewFile = join(box.root, 'review.txt');
+    const refused = await runInTerminal(box, [
+      '/bin/sh', '-c', 'printf "Ready for the test? "; "$@" 2> "$REVIEW_FILE"', 'sh', process.execPath, next, ...applyWords,
+    ], {
+      cwd: box.node, env: { REVIEW_FILE: reviewFile }, totalMs: 15_000,
+      exchanges: [{ prompt: /Ready for the test\? $/, answer: '' }],
+    });
+    const message = await box.read(reviewFile);
+    expect(refused.code).toBe(4);
+    expect(message).toContain('apply needs a terminal window');
+    expect(message).toContain('Run "factory packet apply coordinator" in a terminal window with no redirect.');
+    expect(message).not.toContain(OWNER_LINE);
     expect(await filesNow()).toEqual(before);
   }, CASE_MS);
 

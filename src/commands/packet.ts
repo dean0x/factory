@@ -16,7 +16,7 @@ import { err, ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { allGuardsOn, isGuardOn } from '../guards/effective.js';
 import { blockRenamesOf } from '../migrate/files.js';
-import { blockMergeActions, blockNames, commandText, commands, dirs, files, guardIds, maxFileBytes, mergeBlockNames,
+import { blockMergeActions, blockNames, commandText, commands, dirs, files, guardIds, maxDisplayWidth, maxFileBytes, mergeBlockNames,
   packetApplyOf, places, roles, schemaIds, type PacketApplyCommand } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, type Layout } from '../state/layout.js';
@@ -51,10 +51,13 @@ const withRetry = (error: CliError, command: PacketApplyCommand): CliError => {
   return { ...error, hint: [error.hint, retry(command)].filter(Boolean).join(' ') };
 };
 
+const terminalRefusal = (command: PacketApplyCommand) => safetyRefusal('apply needs a terminal window',
+  `Run "${commandText(command)}" in a terminal window with no redirect.`);
+
 export const requireApplyChannel = (deps: Deps, command: PacketApplyCommand, dryRun: boolean): CliResult<void> => {
-  const remedy = `Run "${commandText(command)}" in a terminal window outside a ${places.session}.`;
-  if (inFactorySession(deps)) return safetyRefusal(`a ${places.session} cannot apply a packet`, remedy);
-  if (!dryRun && (!deps.stdinIsTTY || !deps.stdoutIsTTY)) return safetyRefusal('apply needs a terminal window', remedy);
+  if (inFactorySession(deps)) return safetyRefusal(`a ${places.session} cannot apply a packet`,
+    `Run "${commandText(command)}" in a terminal window outside a ${places.session}.`);
+  if (!dryRun && (!deps.stdinIsTTY || !deps.stdoutIsTTY || deps.promptTerminal() === null)) return terminalRefusal(command);
   return ok(undefined);
 };
 
@@ -119,7 +122,7 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
   const guard = conflictingMergedRoleGuard(config, modes, guards.state, name, body.value);
   if (guard !== null) return safetyRefusal(`the draft file lacks the text of the on guard ${guard}`,
     `Put the guard text back in the draft file and run "${commandText(command)}" again. Or turn off ${guard} and run "${commandText(commands.upgrade)}" again.`);
-  return ok({ deps: guards.deps, guards: guards.state, comparedPrefix: prefix.value, plan, file: file.value, body: body.value, owner: block.body });
+  return ok({ deps: guards.deps, guards: guards.state, comparedPrefix: prefix.value, plan, file: file.value, body: body.value, block, original });
 };
 
 const nodeStateChange = async (deps: Deps, { layout, spec }: ApplyRequest, plan: BlockPlan) => {
@@ -265,25 +268,29 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   const request = { layout, command, stored: stored.value, draft: draft.value, registry, spec: specFor(registry) };
   const planned = await planApply(deps, request);
   if (!planned.ok) return err(withRetry(planned.error, command));
-  const { body, owner, plan } = planned.value;
-  const review = packetReviewOf(draft.value, owner, plan.template.body, body, command);
-  if (!review.ok) return review;
+  const { body, block: owner, original, plan } = planned.value;
   const { packet } = stored.value;
+  const { binding } = packet;
+  const record = dryRun ? null : await prepareApplyRecord(deps, layout.home, {
+    block, from: binding.from, to: binding.to, baseHash: binding.baseHash, writtenHash: sha256Hex(body),
+  });
+  if (record !== null && !record.ok) return err(withRetry(record.error, command));
+  const terminal = deps.promptTerminal();
+  if (!dryRun && terminal === null) return terminalRefusal(command);
+  const review = packetReviewOf(draft.value, {
+    block: owner, prefix: original.slice(0, owner.start), incoming: plan.template.body, body,
+  }, command, terminal?.columns ?? maxDisplayWidth);
+  if (!review.ok) return review;
   const output = (action: 'preview' | 'declined' | 'applied', lines: CommandOutput['lines'], done?: ApplyFacts): CliResult<CommandOutput> => ok({
     lines, warnings: [], failed: false,
     json: { schema: schemaIds.packetApply, action, id: packet.id, block, baseHash: packet.binding.baseHash,
       ownerHash: packet.binding.ownerHash, newHash: packet.binding.newHash, draftHash: sha256Hex(draft.value.text),
       newLines: review.value.newLines, ...done },
   });
-  if (dryRun) return output('preview', [
+  if (record === null) return output('preview', [
     { level: 'text', text: `Would apply the draft to block ${block}.` },
-    ...(deps.stdoutIsTTY && !json ? review.value.lines : [review.value.count]).map((text) => ({ level: 'text' as const, text })),
+    ...(deps.stdoutIsTTY && !json ? review.value.lines : review.value.counts).map((text) => ({ level: 'text' as const, text })),
   ]);
-  const { binding } = packet;
-  const record = await prepareApplyRecord(deps, layout.home, {
-    block, from: binding.from, to: binding.to, baseHash: binding.baseHash, writtenHash: sha256Hex(body),
-  });
-  if (!record.ok) return err(withRetry(record.error, command));
   const answer = await deps.prompt([...review.value.lines, '', `Apply this draft to block ${block}? [y/N] `].join('\n'));
   if (!answer.ok) return err(withRetry(answer.error, command));
   if (!ACCEPT_ANSWER.test(answer.value.trim())) return output('declined', [{ level: 'text', text: 'Nothing changed.' }]);

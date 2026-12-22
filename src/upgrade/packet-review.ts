@@ -1,14 +1,15 @@
-import { relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { parseBlocks, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { diffText } from '../blocks/merge-text.js';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
-import { removedByDisplay, visibleLine } from '../cli/output.js';
+import { removedByDisplay, visibleLine, wrapText } from '../cli/output.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
-import { commandText, files, mergeLimits, roles, type PacketApplyCommand } from '../names.js';
+import { commandText, commands, dirs, files, maxDisplayWidth, mergeLimits, overwriteCommand, roles, type PacketApplyCommand } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import { plainSetupText } from '../state/setup-text.js';
 import type { PacketDraft } from './merge-store.js';
+import { importLinesOf } from './packet-imports.js';
 
 /** The last line end closes the draft file, as editors write it. A block body has none, so it is not part of the body. */
 export const draftBodyOf = (layout: Layout, draft: PacketDraft, command: PacketApplyCommand): CliResult<string> => {
@@ -33,28 +34,70 @@ export const changesOnlyBlock = (original: string, composed: string, block: Pars
     original.slice(0, block.start) === composed.slice(0, target.start) && original.slice(block.end) === composed.slice(target.end);
 };
 
+const prefixes = { equal: '  ', remove: '- ', insert: '+ ' } as const;
+const NEW_MARK = '+ [new] ';
+const CONTINUED = '> ';
+const MIN_REVIEW_WIDTH = NEW_MARK.length + CONTINUED.length + 2;
+
+const reviewRows = (mark: string, text: string, width: number): readonly string[] => {
+  const visible = visibleLine(text);
+  const cells = /[^ -~]/u.test(visible) ? 2 : 1;
+  return wrapText(visible, Math.floor((width - mark.length - CONTINUED.length) / cells))
+    .map((row, index) => `${mark}${index === 0 ? '' : CONTINUED}${row}`);
+};
+
+const newCount = (count: number): string => `${count} new ${count === 1 ? 'line' : 'lines'} not in either input.`;
+const packageCount = (count: number): string => `${count} package ${count === 1 ? 'line is' : 'lines are'} not in the draft.`;
+const overLimit = (rows: readonly string[]): boolean => Buffer.byteLength(rows.join('\n')) > mergeLimits.maxReviewBytes;
+
+const sizeRefusal = (draft: PacketDraft, block: ParsedBlock, width: number, command: PacketApplyCommand): CliResult<never> => {
+  const hash = `Draft hash: ${sha256Hex(draft.text)}`;
+  const read = `Read the draft with "cat -- ${visibleLine(shellWord(draft.path))}".`;
+  // Use the shortest count lines. The count in another draft can take less space.
+  const owner = block.body === '' ? [] : block.body.split('\n').flatMap((line) => reviewRows(prefixes.equal, line, width));
+  if (!overLimit([...owner, newCount(1), packageCount(1)])) return safetyRefusal(`the review exceeds the display limit. ${hash}`,
+    `${read} Shorten it, then run "${commandText(command)}" again.`);
+  const file = join(dirs.coordinator, files.claudeMd);
+  const backup = join(dirs.state, dirs.backups, `<time>-block-${block.name}.md`);
+  return safetyRefusal(`the block in ${file} is over the display limit, so no draft can pass. ${hash}`,
+    `${read} Shorten the block in ${file} and run "${commandText(commands.upgrade)}". ` +
+    `Or run "${overwriteCommand(block.name)}" to replace the block and keep the old text in ${backup}.`);
+};
+
+interface ReviewInput {
+  readonly block: ParsedBlock;
+  readonly prefix: string;
+  readonly incoming: string;
+  readonly body: string;
+}
+
 export const packetReviewOf = (
-  draft: PacketDraft, owner: string, incoming: string, body: string, command: PacketApplyCommand,
-): CliResult<{ readonly lines: readonly string[]; readonly newLines: number; readonly count: string }> => {
-  const known = new Set([...owner.split('\n'), ...incoming.split('\n')]);
+  draft: PacketDraft, { block, prefix, incoming, body }: ReviewInput, command: PacketApplyCommand, columns: number,
+): CliResult<{ readonly lines: readonly string[]; readonly newLines: number; readonly counts: readonly string[] }> => {
+  const width = Math.min(columns, maxDisplayWidth);
+  if (width < MIN_REVIEW_WIDTH) return safetyRefusal('the terminal is too narrow for a marked review',
+    `Make the terminal window wider. Then run "${commandText(command)}" again.`);
+  const packageLines = incoming.split('\n');
+  const known = new Set([...block.body.split('\n'), ...packageLines]);
+  const draftLines = body === '' ? [] : body.split('\n');
+  const imports = importLinesOf(prefix, draftLines);
   let newLines = 0;
-  for (const [index, line] of body.split('\n').entries()) {
+  for (const [index, line] of draftLines.entries()) {
     if (known.has(line)) continue;
-    if (line.startsWith('@')) return safetyRefusal(`line ${index + 1} of the draft file starts with @ and is new`,
-      `Remove that line. Then run "${commandText(command)}" again.`);
+    if (imports.has(index)) return safetyRefusal(`line ${index + 1} of the draft file is new and has an @ import`,
+      `Remove the import or put it in code marks. Then run "${commandText(command)}" again.`);
     newLines += 1;
   }
 
-  const tooLarge = () => safetyRefusal(`the review exceeds the display limit. Draft hash: ${sha256Hex(draft.text)}`,
-    `Read the draft with "cat -- ${visibleLine(shellWord(draft.path))}". Shorten it, then run "${commandText(command)}" again.`);
-  const diff = diffText(owner, body);
+  const draftText = new Set(draftLines);
+  const missing = packageLines.filter((line) => line.trim() !== '' && !draftText.has(line)).length;
+  const counts = [newCount(newLines), packageCount(missing)];
+  const diff = diffText(block.body, body);
   const ordered = diff.ok ? diff.value : diff.error.kind === 'over-work' ? diff.error.fullDiff : null;
-  if (ordered === null) return tooLarge();
-  const prefixes = { equal: '  ', remove: '- ', insert: '+ ' } as const;
-  const count = `${newLines} new ${newLines === 1 ? 'line' : 'lines'} not in either input.`;
-  const lines = [...ordered.map(({ kind, line }) =>
-    `${prefixes[kind]}${kind === 'insert' && !known.has(line) ? '[new] ' : ''}${visibleLine(line)}`), count];
-  return Buffer.byteLength(lines.join('\n')) > mergeLimits.maxReviewBytes ? tooLarge() : ok({ lines, newLines, count });
+  if (ordered === null) return sizeRefusal(draft, block, width, command);
+  const lines = [...ordered.flatMap(({ kind, line }) =>
+    reviewRows(kind === 'insert' && !known.has(line) ? NEW_MARK : prefixes[kind], line, width)), ...counts];
+  return overLimit(lines) ? sizeRefusal(draft, block, width, command) : ok({ lines, newLines, counts });
 };
 
 const checkTexts = {
