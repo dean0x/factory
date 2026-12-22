@@ -1377,6 +1377,25 @@ describe('upgrade: the state lock', () => {
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
+  it.each(['changed', 'unknown'])('keeps a render when the commit fails and HEAD is %s', async (outcome) => {
+    const { deps, gitSince } = await makeNode({ run: (inner) => {
+      let failed = false;
+      return (call) => {
+        if (call.args.includes('commit')) {
+          failed = true;
+          return exited(1);
+        }
+        if (!call.args.includes('HEAD')) return inner(call);
+        if (!failed) return exited(0, 'abc123\n');
+        return outcome === 'unknown' ? exited(128) : exited(0, 'def456\n');
+      };
+    } });
+    const result = await writeBlockPlans(deps, HOME, await workerChanges(deps), commands.start);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('git log -1 --stat') } });
+    expect(text(deps, WORKER)).toContain('New worker text.');
+    expect(gitSince().some((command) => command.startsWith('reset'))).toBe(false);
+  });
+
   it('block render takes the state lock for a file outside the state repo', async () => {
     const { deps } = await makeNode();
     const statuses = await inspectBlocks(deps, HOME, withBlock('coordinator', 'New coordinator text.'));
@@ -2897,11 +2916,8 @@ describe('upgrade: when a step fails after the backup', () => {
   });
 
   it('says that the files could not be put back when two files fail', async () => {
-    const { deps } = await makeNode();
-    const failing = withFailingWrites(
-      deps,
-      (path, attempt) => (path === NODE_JSON && attempt >= 1) || (path === CLAUDE && attempt === 2),
-    );
+    const { deps } = await makeNode({ run: (inner) => (call) => call.args.includes('commit') ? exited(1) : inner(call) });
+    const failing = withFailingWrites(deps, (path, attempt) => (path === NODE_JSON || path === CLAUDE) && attempt === 2);
     const error = refusal(await upgrade(failing, newer));
     expect(error.message).toContain('2 files could not be restored');
     expect(error.message).toContain('Restore them from .factory/backups/');
@@ -3552,6 +3568,22 @@ describe('upgrade: a node of schema 1', () => {
       expect(error.hint).toContain('Move or remove one of the two files');
       expect(snapshot(deps)).toEqual(before);
       expect(refusal(await upgrade(deps, currentSpec, { dryRun: true })).message).toContain('the target exists');
+    });
+
+    it('keeps a new owner file at the old place when a later write fails', async () => {
+      const { deps } = makeOldNode();
+      const old = text(deps, OLD.claude);
+      const failing = withFailingWrites(deps, (path) => {
+        if (path !== CONFIG) return false;
+        expect(deps.files.has(OLD.claude)).toBe(false);
+        deps.seed(OLD.claude, 'Later owner file.');
+        return true;
+      });
+      const error = refusal(await upgrade(failing));
+      expect(error.message).toContain('CLAUDE.md changed during the run');
+      expect(error.message).toContain('factory upgrade');
+      expect(text(deps, OLD.claude)).toBe('Later owner file.');
+      expect(text(deps, CLAUDE)).toBe(old);
     });
 
     it('puts the file back at the old place when a later write fails', async () => {

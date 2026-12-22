@@ -6,6 +6,7 @@ import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, initRootRepo } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
 import { ok } from '../core/result.js';
+import { requireNoLinks } from '../core/root-paths.js';
 import { inspectParsed, isRecord, requireValid } from '../migrate/inspect.js';
 import { isTextMigration, runMigrations, runTextMigrations, type TextMigration } from '../migrate/runner.js';
 import {
@@ -29,9 +30,21 @@ import type { UpgradeFile, UpgradeSpec } from './spec.js';
 
 export interface Written {
   readonly path: string;
+  readonly text: string;
   /** The text before the change, or null when the file did not exist. */
   readonly previous: string | null;
 }
+
+/** A rollback must not replace an edit that came after our write, or remove a new file in its place. */
+export const restoreFile = async (deps: Deps, home: string, entry: Written): Promise<CliResult<void>> => {
+  const { path, text, previous } = entry;
+  const plain = await requireNoLinks(deps, home, [path]);
+  if (!plain.ok) return plain;
+  const current = await readIfFile(deps, path);
+  if (!current.ok) return current;
+  if (current.value !== text) return failure(`${relative(home, path)} changed after the write. Check the file before you restore it`);
+  return previous === null ? deps.fs.removeFile(path) : deps.fs.writeTextAtomic(path, previous, home);
+};
 
 /** The paths of `paths` that are in the state repo, relative to it, each one once. */
 export const inStateRepo = (layout: Layout, paths: readonly string[]): readonly string[] => [
@@ -266,6 +279,14 @@ export interface Moved {
   readonly madeDir: string | null;
 }
 
+/** Both a move and its undo require a free destination. Rename alone can replace a later owner file. */
+const moveToFreePath = async (deps: Deps, from: string, to: string): Promise<CliResult<void>> => {
+  const target = await deps.fs.lstat(to);
+  if (!target.ok) return target;
+  if (target.value !== null) return changedDuringRun(to, commands.upgrade);
+  return deps.fs.rename(from, to);
+};
+
 /** Move the files and the folders. Each move goes to `moved` as soon as it is done. */
 export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: Moved[]): Promise<CliResult<void>> => {
   for (const move of moves) {
@@ -275,7 +296,7 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
     const made = await deps.fs.mkdir(parent);
     if (!made.ok) return made;
     const madeDir = parentKind.value === null ? parent : null;
-    const result = await deps.fs.rename(move.fromPath, move.toPath);
+    const result = await moveToFreePath(deps, move.fromPath, move.toPath);
     if (!result.ok) {
       // The move did not happen, so the folder that it made is empty. Removing it is only tidiness.
       if (madeDir !== null) await deps.fs.removeEmptyDir(madeDir);
@@ -297,13 +318,18 @@ export const restore = async (
   moved: readonly Moved[] = [],
 ): Promise<readonly string[]> => {
   const problems: string[] = [];
+  const kept = new Set<string>();
   for (const entry of [...written].reverse()) {
-    const result =
-      entry.previous === null ? await deps.fs.remove(entry.path) : await deps.fs.writeTextAtomic(entry.path, entry.previous, home);
-    if (!result.ok) problems.push(result.error.message);
+    const result = await restoreFile(deps, home, entry);
+    if (!result.ok) {
+      kept.add(entry.path);
+      problems.push(result.error.message);
+    }
   }
   for (const move of [...moved].reverse()) {
-    const back = await deps.fs.rename(move.to, move.from);
+    if (kept.has(move.to)) continue;
+    const plain = await requireNoLinks(deps, home, [move.from, move.to]);
+    const back = plain.ok ? await moveToFreePath(deps, move.to, move.from) : plain;
     if (!back.ok) {
       problems.push(back.error.message);
       continue;
@@ -326,7 +352,7 @@ export interface NewFile {
 }
 
 /**
- * Write the files whose text changes. Each file is inside the node home `home`. Each old text goes to `written` first.
+ * Write the files whose text changes. Each file is inside the node home `home`. Record only successful atomic writes.
  * A path that is not a plain file is a stop before the write, a link to a file also, because `restore` removes a path that
  * the run made.
  * `command` is the command that the person runs again after the stop.
@@ -356,11 +382,9 @@ export const writeAll = async (
       const folder = await deps.fs.mkdir(dirname(file.path));
       if (!folder.ok) return folder;
     }
-    const entryToRestore = { path: file.path, previous: previous.value };
-    if (file.expected === undefined) written.push(entryToRestore);
     const result = await deps.fs.writeTextAtomic(file.path, file.text, home, file.mode);
     if (!result.ok) return result;
-    if (file.expected !== undefined) written.push(entryToRestore);
+    written.push({ path: file.path, text: file.text, previous: previous.value });
   }
   return ok(undefined);
 };

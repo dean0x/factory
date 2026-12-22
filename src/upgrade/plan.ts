@@ -47,7 +47,7 @@ import { renameQueueKey } from './board-key.js';
 import type { BlockSet, GuardsOf, ModesOf, UpgradeFile, UpgradeSpec } from './spec.js';
 
 export type FilePlan =
-  | { readonly kind: 'current'; readonly version: number; readonly raw: unknown }
+  | { readonly kind: 'current'; readonly version: number; readonly raw: unknown; readonly text: string | null }
   | {
       readonly kind: 'migrate';
       readonly from: number;
@@ -101,7 +101,7 @@ export const planFile = async (deps: Deps, path: string, file: UpgradeFile): Pro
   switch (state.kind) {
     case 'valid':
       return ok((file.notices?.(state.raw) ?? []).length === 0
-        ? { kind: 'current', version: state.version, raw: state.raw }
+        ? { kind: 'current', version: state.version, raw: state.raw, text }
         : { kind: 'migrate', from: state.version, to: state.version, steps: [], raw: state.raw, text });
     case 'older': {
       const steps = planMigrations(state.version, file.spec.supported, file.migrations);
@@ -196,6 +196,7 @@ export interface MovePlan {
 export interface ReplacePlan {
   readonly path: string;
   readonly filePath: string;
+  readonly original: string;
   readonly action: 'replace' | 'keep';
   readonly text: string;
 }
@@ -329,16 +330,13 @@ export const planStateGitignore = async (deps: Deps, layout: Layout): Promise<Cl
 };
 
 /** What the run does to the queue key of the board file: rename it to the key of the recipe (`rename`), or nothing (`current`). */
-export type BoardQueueKeyAction = 'rename' | 'current';
-
-export interface BoardQueueKeyPlan {
-  readonly action: BoardQueueKeyAction;
+export type BoardQueueKeyPlan = {
   readonly filePath: string;
-  /** The key that the recipe gives for the queue. */
   readonly queueKey: string;
-  /** The new text of the board file. It is null when the key is current. */
-  readonly text: string | null;
-}
+} & (
+  | { readonly action: 'current'; readonly text: null }
+  | { readonly action: 'rename'; readonly text: string; readonly original: string }
+);
 
 /**
  * The plan for the queue key of `board.json`. An old board holds the queue under the default key of the core, and the recipe may give
@@ -357,7 +355,7 @@ export const planBoardQueueKey = async (deps: Deps, layout: Layout, queueKey: st
   if (text === null || text === undefined) return ok(current);
   const renamed = renameQueueKey(text, queueKey);
   if (!renamed.ok) return renamed;
-  return ok(renamed.value === null ? current : { action: 'rename', filePath, queueKey, text: renamed.value });
+  return ok(renamed.value === null ? current : { action: 'rename', filePath, queueKey, text: renamed.value, original: text });
 };
 
 /** What the run does to the delete guard of the state repo: write it again (`install`), nothing (`current`), or only warn (`unsupported`). */
@@ -413,7 +411,7 @@ export const planFiles = async (
     const current = await deps.fs.readText(filePath);
     if (!current.ok) return current;
     const action = sha256Hex(current.value) === replace.oldSha256 ? 'replace' : 'keep';
-    replaces.push({ path: join(dirs.state, replace.path), filePath, action, text: replace.text });
+    replaces.push({ path: join(dirs.state, replace.path), filePath, action, text: replace.text, original: current.value });
   }
   return ok({ moves, replaces });
 };

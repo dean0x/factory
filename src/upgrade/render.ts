@@ -2,7 +2,7 @@ import { inspectBlocks } from '../blocks/status.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { commitPaths, requireStateRepoCommit, unstagePaths, type RepoPaths } from '../core/git.js';
+import { commitPaths, requireStateRepoCommit, stateHeadOf, unstagePaths, type RepoPaths } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { allOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
@@ -48,6 +48,8 @@ const writeAndCommit = async (
     if (!ready.ok) return ready;
   }
 
+  const before = touched.length > 0 ? await stateHeadOf(deps, layout.stateDir) : ok(null);
+  if (!before.ok) return before;
   const bases = await baseFilesFor(deps, layout, changes.map(({ template }) => template), command);
   if (!bases.ok) return bases;
   const written: Written[] = [];
@@ -56,6 +58,13 @@ const writeAndCommit = async (
   const committed = wrote.ok && paths.present.length > 0 ? await commitPaths(deps, layout.stateDir, paths, COMMIT_MESSAGE) : wrote;
   if (committed.ok) return ok(written.length > 0);
 
+  if (wrote.ok) {
+    // Git can report an error after the commit. Undo only a confirmed failure.
+    const after = await stateHeadOf(deps, layout.stateDir);
+    if (!after.ok || after.value !== before.value) {
+      return failure(`${committed.error.message}. The files stay. Run "git log -1 --stat" in ${layout.stateDir} to check the commit.`);
+    }
+  }
   const problems = await restore(deps, home, written);
   const unstaged = wrote.ok ? await unstagePaths(deps, layout.stateDir, paths) : ok(undefined);
   const notes = [...problems, ...(unstaged.ok ? [] : [unstaged.error.message])];
@@ -65,7 +74,7 @@ const writeAndCommit = async (
 /**
  * Write the new text of each file that holds one of these planned blocks: the same edit and the same atomic write as
  * `upgrade`. Every write takes the state lock, even when there is no commit. If another writer holds the lock for the whole wait,
- * the failure names the lock file, and nothing is written. A failed write or commit puts every file back as it was.
+ * the failure names the lock file, and nothing is written. A confirmed failure puts back files that still match our writes.
  * `command` is the command that the person runs
  * again after a stop. The value is true when a file was written.
  */

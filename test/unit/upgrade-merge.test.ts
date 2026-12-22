@@ -439,6 +439,44 @@ describe('upgrade merge', () => {
     expect(baseFiles(deps)).toEqual(before);
   });
 
+  it('keeps a later factory marker and rolls back the merge if the marker changes after the backup', async () => {
+    const deps = await editedNode();
+    const saved = read(deps, layout.claudeMd);
+    const spec = specWith(incoming, layout, target, blockOf(saved).version + 1);
+    const later = `${read(deps, layout.nodeJson)}\n`;
+    const watched = withFsWatch(deps, (method, file) => {
+      if (method === 'writeTextAtomic' && file === basePath(incoming)) deps.seed(layout.nodeJson, later);
+    });
+    const error = errorOf(await upgrade(watched, spec));
+    expect(error.message).toContain('node.json changed during the run');
+    expect(error.message).toContain('factory upgrade');
+    expect(read(deps, layout.nodeJson)).toBe(later);
+    expect(read(deps, layout.claudeMd)).toBe(saved);
+    expect(deps.files.has(basePath(incoming))).toBe(false);
+  });
+
+  it('keeps later edits to a merged block and a new base if a state write fails', async () => {
+    const deps = await editedNode();
+    const saved = read(deps, layout.claudeMd);
+    const spec = specWith(incoming, layout, target, blockOf(saved).version + 1);
+    const later = 'Later text.';
+    const failing = withFailingWrites(deps, (file) => {
+      if (file !== layout.nodeJson) return false;
+      expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
+      expect(read(deps, basePath(incoming))).toBe(incoming);
+      deps.seed(layout.claudeMd, later);
+      deps.seed(basePath(incoming), later);
+      return true;
+    });
+    const error = errorOf(await upgrade(failing, spec));
+    expect(error.message).toContain('2 files could not be restored');
+    expect(error.message).toContain('CLAUDE.md changed after the write');
+    expect(error.message).toContain('Check the file');
+    expect(error.message).not.toContain(later);
+    expect(read(deps, layout.claudeMd)).toBe(later);
+    expect(read(deps, basePath(incoming))).toBe(later);
+  });
+
   it('prunes only old hash files after the write and keeps the old base in the full backup', async () => {
     const deps = await editedNode();
     const ignored = join(layout.mergeBasesDir, 'notes');

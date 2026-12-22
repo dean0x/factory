@@ -296,7 +296,7 @@ const guardStays = (write: GuardWrite): string => {
  * A refusal (exit 4 for a lost id, exit 1 for a board that can not be read) changes no file. The text is null when the plan has no
  * rename, and when the file is current by now.
  */
-const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPlan): Promise<CliResult<string | null>> => {
+const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPlan): Promise<CliResult<NewFile | null>> => {
   if (plan.action !== 'rename') return ok(null);
   const again = await planBoardQueueKey(deps, layout, plan.queueKey);
   if (!again.ok) return again;
@@ -305,7 +305,7 @@ const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPl
   const head = await stateHeadOf(deps, layout.stateDir);
   if (!head.ok) return head;
   const kept = await requireNoLostIds(deps, layout.stateDir, head.value !== null, text, commands.upgrade);
-  return kept.ok ? ok(text) : kept;
+  return kept.ok ? ok({ path: plan.filePath, text, expected: again.value.original }) : kept;
 };
 
 interface UpgradeGuardRead {
@@ -646,7 +646,7 @@ const upgradeAt = async (
 
   const rootIgnore = root.value.gitignore;
   // Block, base and root ignore writes need the lock even when the state commit has no paths.
-  const needsLock = touched.length > 0 || preview.value.length > 0 || rootIgnore.text !== null;
+  const needsLock = touched.length > 0 || preview.value.length > 0 || files.moves.length > 0 || rootIgnore.text !== null;
   const applyChanges = async (): Promise<CliResult<Applied>> => {
     // The ready check of the state repo includes the check of its git config. A run that does not use that check makes the one of the guard.
     const ready = touchesState
@@ -761,16 +761,17 @@ const upgradeAt = async (
     const newFiles: NewFile[] = [
       ...bases.value,
       ...blockTexts.value,
-      ...replacements.map((replace) => ({ path: replace.filePath, text: replace.text })),
-      ...(stateText.value === null ? [] : [{ path: layout.nodeJson, text: stateText.value }]),
-      ...(boardText.value === null ? [] : [{ path: boardKey.value.filePath, text: boardText.value }]),
+      ...replacements.map((replace) => ({ path: replace.filePath, text: replace.text, expected: replace.original })),
+      ...(stateText.value === null ? [] : [{ path: layout.nodeJson, text: stateText.value, expected: state.value.text }]),
+      ...(boardText.value === null ? [] : [boardText.value]),
       ...(rootIgnore.text === null ? [] : [{ path: rootIgnore.filePath, text: rootIgnore.text, expected: rootIgnore.original }]),
       // The local file comes before the shared file, which is the last to change. A run that stops between the two leaves
       // the old shared file with all its keys.
       ...(localText.value === null
         ? []
-        : [{ path: layout.localConfigFile, text: localText.value.text, mode: localFileModes.private }]),
-      ...(configText.value === null ? [] : [{ path: layout.configFile, text: configText.value.text }]),
+        : [{ path: layout.localConfigFile, text: localText.value.text, mode: localFileModes.private,
+            expected: local.value.kind === 'create' ? null : local.value.text }]),
+      ...(configText.value === null ? [] : [{ path: layout.configFile, text: configText.value.text, expected: config.value.text }]),
     ];
     const wrote = await writeAll(deps, home, newFiles, written, commands.upgrade);
     if (!wrote.ok) return abort(wrote.error.message);
