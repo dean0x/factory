@@ -183,6 +183,13 @@ const notAGuardRead = (command: string): boolean => !command.startsWith('config'
 
 const text = (deps: FakeDeps, path: string): string => deps.files.get(path) ?? '';
 const snapshot = (deps: FakeDeps): Map<string, string> => new Map(deps.files);
+const editAfterBackup = (deps: FakeDeps, path: string, late: string): FakeDeps => ({
+  ...deps, fs: { ...deps.fs, copyTree: async (...args) => {
+    const copied = await deps.fs.copyTree(...args);
+    if (copied.ok && args[0] === `${HOME}/.factory`) deps.seed(path, late);
+    return copied;
+  } },
+});
 const lineTexts = (output: CommandOutput): string[] => output.lines.map((line) => line.text);
 
 const edit = (deps: FakeDeps, path: string, from: string, to: string): void => {
@@ -611,6 +618,17 @@ describe('upgrade: effective guard values', () => {
       expect(lineTexts(success(await upgrade(deps)))).toContain('Nothing to upgrade.');
     });
 
+    it.each(cases)('keeps an edit of %s made after the backup', async (_name, path, line) => {
+      const { deps, gitSince } = await makeNode();
+      deps.seed(path, `${text(deps, path)}\n${line}\n`);
+      const late = `${text(deps, path)}# Later owner note.\n`;
+      const error = refusal(await upgrade(editAfterBackup(deps, path, late)));
+      expect(error.message).toBe(`${path.slice(HOME.length + 1)} changed during the run. Run "factory upgrade" again. The files are as they were. The backup is in ${BACKUP.slice(HOME.length + 1)}.`);
+      expect(text(deps, path)).toBe(late);
+      expect(gitWrites(gitSince())).toEqual([]);
+      expect(settingWrites(gitSince())).toEqual([]);
+    });
+
     it.each(cases)('names the removal from %s in a dry run and changes no file', async (_name, path, line, _kept, notice) => {
       const { deps } = await makeNode();
       deps.seed(path, `${text(deps, path)}\n${line}\n`);
@@ -717,6 +735,20 @@ describe('upgrade: file limits', () => {
     expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(`cannot read ${path}: the bytes are not valid UTF-8`) } });
     expect(snapshot(deps)).toEqual(before);
     expect(gitWrites(gitSince())).toEqual([]);
+  });
+
+  it.each([
+    ['too many bytes', (deps: FakeDeps) => deps.seed(CLAUDE, `${text(deps, CLAUDE)}\n${'x'.repeat(maxFileBytes)}`), `larger than ${maxFileBytes} bytes`],
+    ['invalid UTF-8', (deps: FakeDeps) => deps.invalidUtf8.add(CLAUDE), 'the bytes are not valid UTF-8'],
+  ] as const)('refuses %s in the coordinator file before any write', async (_name, fault, reason) => {
+    const { deps, gitSince } = await makeNode({ newLocalGuards: true });
+    fault(deps);
+    const before = snapshot(deps);
+    const error = refusal(await upgrade(deps));
+    expect(error.message).toContain(`cannot read ${CLAUDE}: ${reason}`);
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitWrites(gitSince())).toEqual([]);
+    expect(settingWrites(gitSince())).toEqual([]);
   });
 
   it.each([true, false])('refuses a block replacement that exceeds the file limit (dry run: %s)', async (dryRun) => {
@@ -1935,6 +1967,17 @@ describe('upgrade: the queue key of the board', () => {
     expect(lockHeld.slice(0, 2)).toEqual([false, true]);
     expect(lockHeld.slice(1)).not.toContain(false);
     expect(text(deps, BOARD)).toBe(boardWith(softwareQueueKey, ['B-1', 'B-2']));
+  });
+
+  it('keeps an edit of board.json made after the backup', async () => {
+    const { deps, gitSince } = await makeNode();
+    deps.seed(BOARD, boardWith('queue', ['B-1']));
+    const late = boardWith('queue', ['B-1', 'B-2']);
+    const error = refusal(await upgrade(editAfterBackup(deps, BOARD, late)));
+    expect(error.message).toBe('.factory/board.json changed during the run. Run "factory upgrade" again. The files are as they were. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
+    expect(text(deps, BOARD)).toBe(late);
+    expect(stagesAndCommits(gitSince())).toEqual([]);
+    expect(settingWrites(gitSince())).toEqual([]);
   });
 
   it('puts the old board back when the commit fails, and keeps it in the backup', async () => {
@@ -3647,6 +3690,18 @@ describe('upgrade: a node of schema 1', () => {
       expect(output.warnings).toEqual([savedMigrationWarning]);
       expect(gitWrites(gitSince()).find((command) => command.startsWith('add -A'))).toContain('roadmaps/README.md');
       expect(text(deps, `${BACKUP}/.factory/roadmaps/README.md`)).toBe(OLD_ROADMAPS_README);
+    });
+
+    it('keeps an edit of the roadmap README made after the backup', async () => {
+      const { deps, gitSince } = makeOldNode();
+      const late = `${text(deps, OLD.roadmaps)}\nLater owner note.\n`;
+      const error = refusal(await upgrade(editAfterBackup(deps, OLD.roadmaps, late)));
+      expect(error.message).toBe(
+        '.factory/roadmaps/README.md changed during the run. Run "factory upgrade" again. The files are as they were. ' +
+        'The backup is in .factory/backups/2030-01-02T03-04-05-678Z. Wrote the delete guard in .factory/.git/factory-guard. It stays.',
+      );
+      expect(text(deps, OLD.roadmaps)).toBe(late);
+      expect(gitWrites(gitSince())).toEqual([]);
     });
 
     it('is kept when the owner edited it, with a note that names the file and the help for the words', async () => {

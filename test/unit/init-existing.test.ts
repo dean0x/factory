@@ -12,7 +12,7 @@ import { locateHome } from '../../src/core/home.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { blockNames, commands, env, guardIds, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, mergeBlockNames, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
@@ -26,6 +26,7 @@ import {
   registerRoot,
   withFailingRemoves,
   withFailingWrites,
+  withFsWatch,
   type FakeDeps,
   type FakeOptions,
 } from '../helpers/fake-deps.js';
@@ -844,24 +845,34 @@ describe('init: the text of the coordinator follows a changed mode of a register
     expect(result.ok && result.value.json['files']).toContain('coordinator/CLAUDE.md');
   });
 
-  it('saves a rendered role base under the state lock during a mode change', async () => {
+  it('saves each changed role base and writes the coordinator file under the state lock during a mode change', async () => {
     const old = textFor(OWNER);
     const parsed = parseBlocks(old);
-    const role = parsed.ok ? parsed.value.find(({ name }) => name === blockNames.coordinator) : undefined;
-    if (role === undefined) throw new Error('coordinator block is absent');
-    const stale = renderBlock({ ...role, body: 'Earlier package text.' });
-    if (!stale.ok) throw new Error(stale.error.message);
-    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) }, replaceBlock(old, role, stale.value));
+    const settled = parseBlocks(textFor(DELEGATED));
+    if (!parsed.ok || !settled.ok) throw new Error('expected valid blocks');
+    const names: readonly string[] = [blockNames.coordinator, blockNames.context];
+    const roles = parsed.value.filter(({ name }) => names.includes(name));
+    expect(roles).toHaveLength(names.length);
+    const stale = [...roles].reverse().reduce((text, role) => {
+      const rendered = renderBlock({ ...role, body: `Earlier ${role.name} text.` });
+      if (!rendered.ok) throw new Error(rendered.error.message);
+      return replaceBlock(text, role, rendered.value);
+    }, old);
+    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) }, stale);
     const lock = `${STATE}/locks/${stateLock.name}${stateLock.lock.suffix}`;
-    const base = `${STATE}/merge/bases/${role.sha}`;
-    const wroteUnderLock: boolean[] = [];
-    const wrapped = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args: Parameters<typeof deps.fs.writeTextAtomic>) => {
-      if (args[0] === base) wroteUnderLock.push(deps.files.has(lock));
-      return deps.fs.writeTextAtomic(...args);
-    } } };
-    expect((await runInit(wrapped, options())).ok).toBe(true);
-    expect(deps.files.get(base)).toBe(role.body);
-    expect(wroteUnderLock).toEqual([true]);
+    const baseDir = `${STATE}/merge/bases/`;
+    const coordinatorLocks: boolean[] = [];
+    const watched = withFsWatch(deps, (method, path) => {
+      if (method !== 'writeTextAtomic') return;
+      if (path.startsWith(baseDir)) expect(deps.files.has(lock), path).toBe(true);
+      if (path === COORDINATOR_FILE) coordinatorLocks.push(deps.files.has(lock));
+    });
+    expect((await runInit(watched, options())).ok).toBe(true);
+    const changedAgain = settled.value.filter(({ name, sha }) => mergeBlockNames.includes(name) &&
+      !parsed.value.some((before) => before.name === name && before.sha === sha));
+    const expected = new Map([...roles, ...changedAgain].map(({ sha, body }) => [`${baseDir}${sha}`, body]));
+    expect(new Map([...deps.files].filter(([path]) => path.startsWith(baseDir)))).toEqual(expected);
+    expect(coordinatorLocks).toEqual([true, true]);
   });
 
   it('writes the text again when the owner ends a delegation, and the text names the owner', async () => {
@@ -1375,6 +1386,24 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(deps.files.get(MARKER)).toBe(bytes);
     expect(snapshot(deps)).toBe(before);
     expect(stateGit(log).some((command) => command.includes('commit'))).toBe(false);
+  });
+
+  it.each([
+    ['factory.local.yaml', LOCAL, (text: string) => `${text}\n# Later owner note.\n`],
+    ['.factory/node.json', MARKER, () => `${NODE_MARKER}\n`],
+  ] as const)('keeps a late edit of %s before the planned write', async (name, path, edit) => {
+    const { deps, log } = existing({ state: 'broken-marker' }, { ...terminal, prompt: person({ points: ['delegated', 'owner'] }) });
+    const late = edit(deps.files.get(path) ?? '');
+    const expected = new Map(deps.files).set(path, late);
+    const lock = `${STATE}/locks/${stateLock.name}${stateLock.lock.suffix}`;
+    const result = await runInit(withFsWatch(deps, (method, file) => {
+      if (method === 'writeTextExclusive' && file === lock) deps.seed(path, late);
+    }), options());
+    expect(result).toEqual({ ok: false, error: { kind: 'failure',
+      message: `${name} changed during the run. Run "factory init" again (nothing was changed)`,
+    } });
+    expect(deps.files).toEqual(expected);
+    expect(stateGit(log).filter((command) => command.startsWith('add ') || command.includes('commit'))).toEqual([]);
   });
 
   it('keeps a later marker edit when the factory list write fails', async () => {

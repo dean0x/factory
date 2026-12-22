@@ -5,7 +5,7 @@ import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import { applyInit, recordInitGuards, type InitOptions } from '../../src/commands/init.js';
+import { applyInit, recordInitGuards, stateFilesOf, type InitOptions } from '../../src/commands/init.js';
 import { collectSetup, decideAcceptance } from '../../src/commands/init-received.js';
 import { declinedHookText, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -626,6 +626,15 @@ describe('init: block file limits', () => {
     expect(messageOf(result)).toContain(`cannot read ${path}:`);
     expect(messageOf(result)).toContain(reason);
     expect(snapshot(deps)).toBe(before);
+  });
+
+  it('refuses to plan a worker file over the byte limit', () => {
+    const templates = layer2Blocks.filter(({ target }) => target === 'workerFile');
+    const atLimit = 'é'.repeat(maxFileBytes / 2);
+    expect(stateFilesOf(templates, atLimit, 'queue').ok).toBe(true);
+    expect(stateFilesOf(templates, `${atLimit}\n`, 'queue')).toEqual({ ok: false, error: { kind: 'failure',
+      message: `.factory/roles/worker.md would be larger than ${maxFileBytes} bytes`,
+    } });
   });
 
   it('refuses to append blocks to a file at the byte limit', async () => {
