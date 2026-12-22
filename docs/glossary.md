@@ -62,6 +62,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 
 ## Words of the software recipe
 
+- **merge base**: A merge base is a copy of the package text for a role block. It stays in `.factory/merge/bases/`, outside state commits. Before `start` writes a role block that needs a base, it adds and commits a missing `merge/` ignore rule.
 - **software project**: In the software recipe, a project is one git repo, and a work copy is a git work tree of it.
 - **pull request**: A pull request is a proposed change to a project that waits for a review. The merge check reads it.
 - **merge**: To merge is to add the change of a pull request to the main line of the project. The approval point `merge` guards it.

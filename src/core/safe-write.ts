@@ -163,7 +163,7 @@ export const withFolderLock = async <T>(
   target: FolderTarget,
   lock: FolderLock,
   work: () => Promise<CliResult<T>>,
-  options: { readonly liveness?: LivenessInput; readonly onHeld?: () => CliResult<T> } = {},
+  options: { readonly liveness?: LivenessInput; readonly onHeld?: () => CliResult<T>; readonly heldHint?: string } = {},
 ): Promise<CliResult<T>> => {
   if (!isPlainName(target.name)) return notPlainName(target);
   const folder = await realFolderOf(deps, target, 'withParents');
@@ -173,7 +173,8 @@ export const withFolderLock = async <T>(
   if (!taken.ok) return failure(taken.error);
   if (taken.value.kind === 'link') return safetyRefusal(`cannot write ${lockPath}: it is a link`, LINK_REMEDY);
   if (taken.value.kind === 'held') {
-    return options.onHeld?.() ?? failure(`cannot write ${join(folder.value, target.name)}: another process holds the lock ${lockPath}`);
+    return options.onHeld?.()
+      ?? failure(`cannot write ${join(folder.value, target.name)}: another process holds the lock ${lockPath}`, options.heldHint);
   }
   const { token } = taken.value;
   try {

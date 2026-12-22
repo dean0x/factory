@@ -901,7 +901,10 @@ const gitSafetyRows: readonly GuardRow[] = [
     name: 'A commit needs a list of paths, and it never adds the whole tree',
     applies: 'Every commit of the program',
     harm: true,
-    sites: at('src/core/git.ts', 'commitPaths'),
+    sites: [
+      ...at('src/core/git.ts', 'commitPaths', 'commitOnlyStatePath', 'requireCleanStatePath'),
+      ...at('src/upgrade/render.ts', 'writeMergeIgnore'),
+    ],
   }),
   alwaysOnRow({
     id: 'work-tree-top',

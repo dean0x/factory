@@ -359,6 +359,18 @@ export const commitPaths = async (
   return added.ok ? stateStep(deps, dir, [...NO_SIGNING, ...commitWords(message)], COMMIT_STATE) : added;
 };
 
+/** Give Git an index entry for a new file before a path-only commit. */
+export const markStatePathForCommit = (deps: Deps, dir: string, path: string): Promise<CliResult<void>> =>
+  stateStep(deps, dir, ['add', '--intent-to-add', '--force', '--', path], 'mark the new state file for commit');
+
+/** Commit one state file without taking other paths from the index, even if they appear after the ready check. */
+export const commitOnlyStatePath = async (deps: Deps, dir: string, path: string, message: string): Promise<CliResult<void>> => {
+  const result = await deps.run('git', [...stateGit(dir), ...NO_SIGNING, ...commitWords(message), '--only', '--', path],
+    { timeoutMs: GIT_TIMEOUT_MS });
+  if (!result.ok) return result;
+  return result.value.exitCode === 0 ? ok(undefined) : exitFailure(COMMIT_STATE, result.value.exitCode, result.value.stderr);
+};
+
 /** Remove the staged changes of `paths` from the index. The files keep their text, and other staged changes stay. */
 export const unstagePaths = (deps: Deps, dir: string, paths: RepoPaths): Promise<CliResult<void>> =>
   stateStep(deps, dir, ['reset', '-q', '--', ...paths.present, ...paths.gone], 'clear the staged files');
@@ -695,7 +707,9 @@ const programKeysOf = (stdout: string): readonly string[] | null => {
  * safety guard of the node above the state folder is off, a key that names a program is no stop; a list that git can not give
  * still is.
  */
-export const requireStateConfigSafe = async (deps: Deps, stateDir: string, command: CommandName): Promise<CliResult<void>> => {
+export const requireStateConfigSafe = async (
+  deps: Deps, stateDir: string, command: CommandName, alwaysCheck = false,
+): Promise<CliResult<void>> => {
   const again = `then run "${commandText(command)}" again.`;
   const cannotRead = `cannot read the git config of ${dirs.state}`;
   const unreadable = (detail: string): CliResult<never> =>
@@ -715,7 +729,7 @@ export const requireStateConfigSafe = async (deps: Deps, stateDir: string, comma
   const keys = programKeysOf(result.value.stdout);
   if (keys === null) return unreadable('git printed a list that is not in the form that was expected');
   const [first] = keys;
-  if (first === undefined || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir))) return ok(undefined);
+  if (first === undefined || (!alwaysCheck && !(await guardOnAtState(deps, guardIds.gitSafety, stateDir)))) return ok(undefined);
   const unset = `git -C ${dirs.state} config --unset ${shellWord(first)}`;
   return safetyRefusal(
     `the local git config of ${dirs.state} sets ${shownPaths(keys)}, which ${keys.length === 1 ? 'names' : 'name'} a program, so ${program} makes no git change there`,
@@ -798,6 +812,38 @@ export const requireStateRepoCommit = async (
   return requireStateRepoReady(deps, stateDir, touched, changing, command);
 };
 
+/** A repair that the command makes on its own must not take an owner's edit, even with the Git guard off. */
+export const requireCleanStatePath = async (
+  deps: Deps, dir: string, path: string, command: CommandName,
+): Promise<CliResult<void>> => {
+  const again = `then run "${commandText(command)}" again.`;
+  const repo = await deps.fs.lstat(join(dir, GIT_ENTRY));
+  if (!repo.ok) return repo;
+  if (repo.value === null) {
+    return failure(`${dirs.state} is not a git repository`, `Restore the state Git repository from a backup, ${again}`);
+  }
+  if (repo.value !== 'dir') {
+    return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Restore the state Git folder from a backup, ${again}`);
+  }
+  const safe = await requireStateConfigSafe(deps, dir, command, true);
+  if (!safe.ok) return safe;
+  if (!(await isWorkTreeRoot(deps, dir))) {
+    return failure(`${dirs.state} is not the top of a usable git work tree`, `Restore the state Git repository from a backup, ${again}`);
+  }
+  const status = await stateStatusOf(deps, dir, ['--no-renames']);
+  if (!status.ok) return failure(status.error.message, `Fix the error from "git -C ${dirs.state} status", ${again}`);
+  if (status.value.some((entry) => entry.path === path)) {
+    return failure(`${dirs.state}/${path} has uncommitted changes`, `Commit the change in ${dirs.state}, ${again}`);
+  }
+  const staged = status.value.filter((entry) => ![' ', '?', '!'].includes(entry.index)).length;
+  if (staged > 0) {
+    return failure(`${dirs.state} has ${staged} other staged ${staged === 1 ? 'change' : 'changes'}`,
+      `Commit the staged changes in ${dirs.state}, ${again}`);
+  }
+  return await hasIdentity(deps, dir) ? ok(undefined)
+    : failure('git has no user.name and user.email', `Set both with "git config --global", ${again}`);
+};
+
 const statusEntriesOf = (result: CliResult<RunOutput>, dir: string): CliResult<readonly StatusEntry[]> => {
   const what = `cannot read the changes of ${dir}`;
   if (!result.ok) return failure(`${what}: ${result.error.message}`);
@@ -818,9 +864,11 @@ export const statusOf = async (deps: Deps, dir: string, gitDir: string): Promise
  * The changes in the index and in the work tree of the state repo at `dir`, as `statusOf`. A staged submodule pointer shows, because
  * a commit takes the whole index. The work tree of a submodule is not read, so git starts no program in it.
  */
-export const stateStatusOf = async (deps: Deps, dir: string): Promise<CliResult<readonly StatusEntry[]>> =>
+export const stateStatusOf = async (
+  deps: Deps, dir: string, extra: readonly string[] = [],
+): Promise<CliResult<readonly StatusEntry[]>> =>
   statusEntriesOf(
-    await deps.run('git', [...stateGit(dir), ...STATUS_WORDS, '--ignore-submodules=dirty'], { timeoutMs: GIT_TIMEOUT_MS }),
+    await deps.run('git', [...stateGit(dir), ...STATUS_WORDS, '--ignore-submodules=dirty', ...extra], { timeoutMs: GIT_TIMEOUT_MS }),
     dir,
   );
 

@@ -10,7 +10,7 @@ import { ok } from '../../src/core/result.js';
 import { allOn } from '../../src/guards/effective.js';
 import { guardsFor } from '../../src/guards/registry.js';
 import type { GuardValues } from '../../src/guards/types.js';
-import { blockNames, commands, env, files, guardDenyWords, guardIds, guardValues, setupFileOf } from '../../src/names.js';
+import { blockNames, commands, env, files, guardDenyWords, guardIds, guardValues, maxFileBytes, setupFileOf, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
@@ -140,9 +140,47 @@ const fileSnapshot = (deps: FakeDeps) => [deps.files.get(layoutOf(HOME).claudeMd
 const paneStarts = (tmux: ReturnType<typeof tmuxHandler>['log']) =>
   tmux.calls.filter((call) => call.args[0] === 'new-session' || call.args[0] === 'split-window');
 
+const layout = layoutOf(HOME);
+const oldIgnore = STATE_GITIGNORE.replace(`${MERGE_GITIGNORE_LINE}\n`, '');
+const ignoreNotice = 'Added merge/ to .factory/.gitignore, so Git ignores the stored package texts.';
+const makeOldNode = async (origin: (typeof origins)[number]) => {
+  const { deps, tmux, config } = await make(origin, sampleConfig(), false);
+  const role = templates(config).find(({ name }) => name === blockNames.coordinator);
+  if (role === undefined) throw new Error('role block is absent');
+  deps.seed(layout.claudeMd, (deps.files.get(layout.claudeMd) ?? '').replace(
+    must(renderBlock(role)), must(renderBlock({ ...role, body: 'Old role text.\n' })),
+  ));
+  deps.seed(layout.stateGitignoreFile, oldIgnore);
+  return { deps, role, tmux };
+};
+const isIgnoreCommit = (args: readonly string[]): boolean =>
+  args[1] === layout.stateDir && args.includes('commit') && args.at(-1) === files.gitignore;
+const ignoreCommits = (deps: FakeDeps) => deps.calls.filter(({ command, args }) => command === 'git' && isIgnoreCommit(args));
+
 describe('start without the merge ignore rule', () => {
-  const layout = layoutOf(HOME);
-  const oldIgnore = STATE_GITIGNORE.replace(`${MERGE_GITIGNORE_LINE}\n`, '');
+  it('does not update the ignore file in a dry run that would render a role', async () => {
+    const { deps, tmux } = await makeOldNode('own');
+    const sink = captureSink();
+    const before = new Map(deps.files);
+    expect(await runCli(['start', '--home', HOME, '--dry-run'], deps, sink)).toBe(0);
+    expect(deps.files).toEqual(before);
+    expect(ignoreCommits(deps)).toEqual([]);
+    expect(deps.warned).not.toContain(ignoreNotice);
+    expect(paneStarts(tmux)).toEqual([]);
+  });
+
+  it('adds every line of the shared plan and reports only the count for the other lines', async () => {
+    const { deps } = await makeOldNode('own');
+    deps.seed(layout.stateGitignoreFile, oldIgnore.replace('reviews/\n', ''));
+    const sink = captureSink();
+    expect(await runCli(['start', '--home', HOME, '--yes', '--json'], deps, sink), sink.errors.join('')).toBe(0);
+    expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+    expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([
+      'Added merge/ and 1 other rule to .factory/.gitignore. Git ignores the stored package texts.',
+    ]);
+    expect(sink.errors.join('')).toBe('');
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ started: true });
+  });
 
   it('renders the intact safety block', async () => {
     const { deps, config } = await make('own', sampleConfig(), false);
@@ -285,19 +323,76 @@ for (const origin of origins) {
         expect(paneStarts(tmux)).toEqual([]);
       });
     }
-    it(`start names upgrade when the state ignore rule is absent in the ${origin} folder`, async () => {
-      const { deps, tmux, config } = await make(origin, sampleConfig(), false);
-      const changed = { ...config, core: { ...config.core, guards: { 'approval-merge': 'off' as const } } };
-      seedConfig(deps, HOME, changed);
-      must(await recordValues(deps, changed));
-      const layout = layoutOf(HOME);
-      deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE.replace('merge/\n', ''));
-      const before = fileSnapshot(deps);
-      expectRefusal(await launch(deps, 'start'), 'factory upgrade');
-      expect(fileSnapshot(deps)).toEqual(before);
-      expect(deps.dirs.has(layout.mergeDir)).toBe(false);
-      expect(paneStarts(tmux)).toEqual([]);
+    it(`start commits the ignore rule before it writes the role in the ${origin} folder`, async () => {
+      const { deps, role, tmux } = await makeOldNode(origin);
+      const base = `${layout.mergeBasesDir}/${sha256Hex(role.body)}`;
+      const sink = captureSink();
+      const run = deps.run;
+      const checked = { ...deps, run: async (...args: Parameters<FakeDeps['run']>) => {
+        if (args[0] === 'git' && isIgnoreCommit(args[1])) {
+          expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+          expect(deps.files.has(base)).toBe(false);
+          expect(deps.files.get(layout.claudeMd)).not.toContain(must(renderBlock(role)));
+        }
+        return run(...args);
+      } };
+      expect(await runCli(['start', '--home', HOME, '--yes'], checked, sink), sink.errors.join('')).toBe(0);
+      expect(ignoreCommits(deps)).toHaveLength(1);
+      expect(deps.files.get(base)).toBe(role.body);
+      expect(deps.files.get(layout.claudeMd)).toContain(must(renderBlock(role)));
+      expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([ignoreNotice]);
+      expect(paneStarts(tmux).length).toBeGreaterThan(0);
     });
+
+    it(`start leaves the ignore commit when a later block write fails in the ${origin} folder`, async () => {
+      const { deps, role, tmux } = await makeOldNode(origin);
+      const before = fileSnapshot(deps);
+      const failed = await launch(withFailingWrites(deps, (path) => path === layout.claudeMd), 'start');
+      expect(failed).toEqual({ ok: false, error: { kind: 'failure', message: `cannot write ${layout.claudeMd}: disk full` } });
+      expect(fileSnapshot(deps)).toEqual(before);
+      expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
+      expect(ignoreCommits(deps)).toHaveLength(1);
+      expect(paneStarts(tmux)).toEqual([]);
+      expect(must(await launch(deps, 'start')).failed).toBe(false);
+      expect(deps.files.get(layout.claudeMd)).toContain(must(renderBlock(role)));
+      expect(ignoreCommits(deps)).toHaveLength(1);
+      expect(deps.warned.filter((line) => line.startsWith('Added '))).toEqual([ignoreNotice]);
+    });
+
+    it.each(['negation', 'link', 'large', 'invalid UTF-8', 'lock'] as const)(
+      `start leaves every file unchanged after a %s refusal in the ${origin} folder`, async (fault) => {
+        const { deps, tmux } = await makeOldNode(origin);
+        const ignore = layout.stateGitignoreFile;
+        const lock = `${layout.locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
+        const lstat = deps.fs.lstat;
+        const checked = { ...deps, fs: { ...deps.fs, lstat: (path: string) =>
+          fault === 'link' && path === ignore ? Promise.resolve(ok('link' as const)) : lstat(path),
+        } };
+        if (fault === 'negation') deps.seed(ignore, `!/merge/\n${oldIgnore}`);
+        if (fault === 'large') deps.seed(ignore, 'x'.repeat(maxFileBytes + 1));
+        if (fault === 'invalid UTF-8') deps.invalidUtf8.add(ignore);
+        if (fault === 'lock') deps.seed(lock, 'busy');
+        const expected = {
+          negation: ['safety', '.factory/.gitignore has a rule on line 1 that includes the merge folder',
+            'Remove that line. Commit the change in .factory, then run "factory start" again.'],
+          link: ['safety', '.factory/.gitignore is a link, so factory does not use it',
+            'Replace the link with a plain file. Commit any change in .factory, then run "factory start" again.'],
+          large: ['failure', `cannot read ${ignore}: larger than ${maxFileBytes} bytes`,
+            'Put back a plain UTF-8 file within the size limit. Commit any change in .factory, then run "factory start" again.'],
+          'invalid UTF-8': ['failure', `cannot read ${ignore}: the bytes are not valid UTF-8`,
+            'Put back a plain UTF-8 file within the size limit. Commit any change in .factory, then run "factory start" again.'],
+          lock: ['failure', `cannot write ${layout.locksDir}/${stateLock.name}: another process holds the lock ${lock}`,
+            'Wait for the other process to finish, then run "factory start" again.'],
+        }[fault];
+        const before = new Map(deps.files);
+        expect(await launch(checked, 'start')).toMatchObject({ ok: false, error: {
+          kind: expected[0], message: expected[1], hint: expected[2],
+        } });
+        expect(deps.files).toEqual(before);
+        expect(ignoreCommits(deps)).toEqual([]);
+        expect(paneStarts(tmux)).toEqual([]);
+      },
+    );
 
     it(`start stops and names upgrade if a base write fails in the ${origin} folder`, async () => {
       const { deps, tmux, config } = await make(origin, sampleConfig(), false);

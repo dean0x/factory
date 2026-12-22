@@ -37,6 +37,7 @@ import {
   setupFileOf,
   stateGuard,
   workerFileWarning,
+  type CommandName,
 } from '../names.js';
 import { readBoardFiles } from '../state/board-commit.js';
 import { locateShareList, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
@@ -317,17 +318,25 @@ const stateGitignoreActionOf = (original: string | null, text: string): StateGit
  * lacks a line: the plan adds each missing line and keeps every other line as it is. A link at the path stops the plan
  * (exit 4), and a path that is not a file stops it too (exit 1). The plan reads only.
  */
-export const planStateGitignore = async (deps: Deps, layout: Layout): Promise<CliResult<StateGitignorePlan>> => {
-  const plain = await requireNoLinks(deps, layout.home, [layout.stateGitignoreFile]);
+export const planStateGitignore = async (
+  deps: Deps, layout: Layout, command: CommandName = commands.upgrade,
+): Promise<CliResult<StateGitignorePlan>> => {
+  const again = `then run "${commandText(command)}" again.`;
+  const commit = `Commit any change in ${dirs.state}, ${again}`;
+  const plain = await requireNoLinks(deps, layout.home, [layout.stateGitignoreFile],
+    `Replace the link with a plain file. ${commit}`);
   if (!plain.ok) return plain;
-  const current = await stateGitignoreOf(deps, layout, commands.upgrade);
-  if (!current.ok) return current;
+  const current = await stateGitignoreOf(deps, layout, command);
+  const file = join(dirs.state, files.gitignore);
+  const remedy = `Put back a plain UTF-8 file within the size limit. ${commit}`;
+  if (!current.ok) return err({ ...current.error, hint: remedy });
   const { original, text, added } = current.value;
+  if (original?.includes('\0')) return failure(`${file} has a NUL byte`, remedy);
   const line = negatedLineByName(original ?? '', MERGE_GITIGNORE_LINE);
   if (line !== undefined) {
-    const file = join(dirs.state, files.gitignore);
+    const hint = command === commands.upgrade ? removeMergeRule : `Remove that line. Commit the change in ${dirs.state}, ${again}`;
     return err({ kind: 'safety', message: `${file} has a rule on line ${line} that includes the merge folder`,
-      hint: removeMergeRule, [mergeIgnoreRuleLine]: line });
+      hint, [mergeIgnoreRuleLine]: line });
   }
   const action = stateGitignoreActionOf(original, text);
   return ok({ action, filePath: layout.stateGitignoreFile, text: action === 'current' ? null : text, added, original });
