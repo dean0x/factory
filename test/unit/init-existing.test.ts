@@ -1486,18 +1486,21 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(result.ok && result.value.json['committed']).toBe(false);
   });
 
-  it('makes no commit and gives no warning when the marker has the text that git holds', async () => {
+  it.each([true, false])('makes no commit or warning when the new marker matches HEAD (git identity: %s)', async (identity) => {
     const sample = existing({ state: 'no-marker' });
     expect((await runInit(sample.deps, options({ yes: true }))).ok).toBe(true);
+    const marker = sample.deps.files.get(MARKER) ?? '';
     const { deps, log } = existing({ state: 'broken-marker', fixture: {
-      saves: { [STATE]: { files: { 'node.json': sample.deps.files.get(MARKER) ?? '' } } },
+      identity, saves: { [STATE]: { files: { 'node.json': marker } } },
     } });
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');
+    expect(deps.files.get(MARKER)).toBe(marker);
     expect(stateGit(log).some((command) => command.startsWith('update-ref') || command.startsWith('add'))).toBe(false);
     expect(warningsOf(result).join('\n')).not.toContain('commit');
     expect(result.ok && result.value.json['committed']).toBe(false);
+    if (!identity) expect(stateGit(log)).not.toContain('hash-object -w --stdin');
   });
 
   it.each(['unchanged HEAD', 'unchanged HEAD with local and guard writes', 'moved HEAD', 'owner edit'])('reports a failed marker save with %s', async (fault) => {

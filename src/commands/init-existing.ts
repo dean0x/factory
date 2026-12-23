@@ -614,7 +614,9 @@ const applyWrites = async (
     if (land.kind === 'saved') {
       committed = land.committed;
       warnings.push(...land.warnings);
-      if (marker.value.buildCommit === false) warnings.push(`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`);
+      if (marker.value.buildCommit === false && marker.value.entries.size !== 0) {
+        warnings.push(`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`);
+      }
     } else {
       const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause: land.cause, ...lock, land,
         restoredText: `${STATE_LABEL} is back as it was.`,

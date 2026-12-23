@@ -2,8 +2,8 @@ import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
-  advanceStateHead, buildStateCommit, changeStateIndex, GIT_ENTRY, readStateIndex, sameEntry, stateEntriesForCommit, stateHeadOf,
-  storeStateBlob, type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
+  advanceStateHead, buildStateCommit, changeStateIndex, GIT_ENTRY, readStateIndex, sameEntry, stateBlobId, stateEntriesForCommit,
+  stateHeadOf, type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { namedItems, requireNoLinks, shownPath } from '../core/root-paths.js';
@@ -138,10 +138,10 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
   }
   const sized = requireWithinCap(texts);
   if (!sized.ok) return sized;
-  if (input.buildCommit === false) return ok({ ...input, entries: new Map(), commit: null });
+  const buildCommit = input.buildCommit !== false;
   const blobs = await Promise.all([...texts].map(async ([path, text]) => {
     if (text === null) return ok([path, null] as const);
-    const id = await storeStateBlob(deps, stateDir, text);
+    const id = await stateBlobId(deps, stateDir, text, buildCommit);
     const mode = ready.oldEntries.get(path)?.mode === '100755' ? '100755' : '100644';
     return id.ok ? ok([path, { id: id.value, mode }] as const) : id;
   }));
@@ -150,8 +150,11 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
     const [path, entry] = blob.value;
     entries.set(path, entry);
   }
-  for (const [path, entry] of entries) if (sameEntry(entry, ready.oldEntries.get(path))) entries.delete(path);
-  if (entries.size === 0) return ok({ ...input, entries, commit: null });
+  for (const [path, entry] of entries) {
+    const old = ready.oldEntries.get(path);
+    if (buildCommit ? sameEntry(entry, old) : entry?.id === old?.id) entries.delete(path);
+  }
+  if (!buildCommit || entries.size === 0) return ok({ ...input, entries, commit: null });
   if (entries.has(BOARD)) {
     const entry = entries.get(BOARD);
     let board = texts.get(BOARD) ?? null;

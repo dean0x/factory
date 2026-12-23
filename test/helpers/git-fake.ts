@@ -401,10 +401,10 @@ const saveTranscript = (files: Readonly<Record<string, string>> | undefined) => 
   const id = () => (++ordinal).toString(16).padStart(40, '0');
   const blobIds = new Map<string, string>();
   const blobs = new Map<string, string>();
-  const blobOf = (text: string) => {
+  const blobOf = (text: string, store = true) => {
     const found = blobIds.get(text) ?? id();
     blobIds.set(text, found);
-    blobs.set(found, text);
+    if (store) blobs.set(found, text);
     return found;
   };
   const trees = new Map<string, SavedTree>();
@@ -427,7 +427,10 @@ const saveTranscript = (files: Readonly<Record<string, string>> | undefined) => 
     const contains = (path: string) => afterDash.length === 0 || afterDash.some((root) => path === root || path.startsWith(`${root}/`));
     const bad = () => failure(`unexpected Git save call: ${words.join(' ')}`);
     if (command === 'rev-parse' && words.at(-1) === 'HEAD') return head === null ? exited(first === '-q' ? 1 : 128) : exited(0, `${head}\n`);
-    if (command === 'hash-object' && first === '-w' && second === '--stdin' && call.input !== undefined) return exited(0, `${blobOf(call.input)}\n`);
+    if (command === 'hash-object' && call.input !== undefined) {
+      if (first === '-w' && second === '--stdin') return exited(0, `${blobOf(call.input)}\n`);
+      if (first === '--stdin' && second === undefined) return exited(0, `${blobOf(call.input, false)}\n`);
+    }
     if (command === 'cat-file' && first === 'blob' && second !== undefined) return blobs.has(second) ? exited(0, blobs.get(second)) : bad();
     if (command === 'read-tree' && first === '--no-sparse-checkout' && picked !== undefined && second !== undefined) {
       const tree = second === '--empty' ? emptyTree : commits.get(second);

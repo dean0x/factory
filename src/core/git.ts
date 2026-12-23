@@ -827,8 +827,9 @@ const objectFrom = async (run: GitRun, words: readonly string[], what: string): 
   return isObjectId(id) ? ok(id) : failure(`cannot ${what}: git printed an invalid object id`);
 };
 
-export const storeStateBlob = (deps: Deps, dir: string, input: string): Promise<CliResult<string>> =>
-  objectFrom(saveGit(deps, dir, { input }), ['hash-object', '-w', '--stdin'], 'store the state text');
+export const stateBlobId = (deps: Deps, dir: string, input: string, store: boolean): Promise<CliResult<string>> =>
+  objectFrom(saveGit(deps, dir, { input }), ['hash-object', ...(store ? ['-w'] : []), '--stdin'],
+    store ? 'store the state text' : 'get the id of the state text');
 
 export const changeStateIndex = async (
   deps: Deps, dir: string, entries: StateEntries, indexFile?: string,
