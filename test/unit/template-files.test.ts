@@ -250,14 +250,17 @@ it.each([
   [' M decision-profile/README-format.md\0', `${add}.${again}`],
   [' D decision-profile/README-format.md\0', `${commit}.${again}`],
   ['MM decision-profile/README-format.md\0', `${diff}${again}`],
+  [' M decision-profile/README-format.md\0 D roadmaps/README.md\0', `${add}. Run "${git} commit -m 'Keep my edit' -- roadmaps/README.md".${again}`],
+  ['M  decision-profile/README-format.md\0', `${add}.${again}`],
   ['MM decision-profile/README-format.md\0M  unrelated\0', null],
   ['D  decision-profile/README-format.md\0', null],
+  ['R  decision-profile/README-format.md\0board.md\0', null],
   [' M decision-profile/README-format.md\0', `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\uFE0F/.factory'],
 ] as const)('uses the ready hint for status %j', async (status, hint, stateDir: string = repo) => {
   const fixture = gitHandler({ status: { [stateDir]: status } });
   const deps = createFakeDeps({ cwd: dirname(stateDir), run: fixture.handler });
   deps.seedDir(join(stateDir, '.git'));
-  expect(await requireStateRepoCommit(deps, stateDir, [profile.path], 'the upgrade', commands.upgrade, {
+  expect(await requireStateRepoCommit(deps, stateDir, [profile.path, 'roadmaps/README.md'], 'the upgrade', commands.upgrade, {
     dirtyHint: templateFileReadyHint(stateDir, templateFiles, []),
   })).toMatchObject({ ok: false, error: { hint: hint ??
     'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.' } });

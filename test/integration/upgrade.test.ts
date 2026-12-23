@@ -844,7 +844,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
 
   const profilePath = 'decision-profile/README-format.md';
   it.each([
-    ['open', false], ['open', true], ['ignored', true], ['absent', true], ['staged', false], ['staged', true],
+    ['open', false], ['open', true], ['ignored', true], ['absent', true], ['staged', false], ['staged', true], ['staged only', true],
     ['skip-worktree', true], ['assume-unchanged', true], ['core.bare', false], ['core.worktree', false],
   ] as const)('stops a template update for %s (git-safety off: %s)', async (fault, off) => {
     await initNode();
@@ -868,13 +868,13 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     const upgrade = (...args: string[]) => box.run(['upgrade', '--home', box.node, ...args]);
     const old = await box.read(join(FIXTURE, '.factory', profilePath));
     const flags = fault === 'absent' ? ['--overwrite', 'profile-format'] : [];
-    if (fault === 'staged') {
-      await writeFile(path, 'Staged edit.\n');
+    if (fault === 'staged' || fault === 'staged only') {
+      await writeFile(path, fault === 'staged' ? 'Staged edit.\n' : old);
       expect((await git('add', '--', profilePath)).code).toBe(0);
     }
     if (fault === 'skip-worktree' || fault === 'assume-unchanged') expect((await git('update-index', `--${fault}`, '--', profilePath)).code).toBe(0);
     if (fault === 'absent') await rm(path);
-    else await writeFile(path, old);
+    else if (fault !== 'staged only') await writeFile(path, old);
     if (fault === 'ignored') expect((await git('check-ignore', '--', profilePath)).code).toBe(0);
     if (fault === 'core.bare' || fault === 'core.worktree') expect((await git('config', '--local', fault, fault === 'core.bare' ? 'true' : box.root)).code).toBe(0);
     const head = (await git('rev-parse', 'HEAD')).stdout;

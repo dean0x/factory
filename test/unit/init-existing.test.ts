@@ -1296,7 +1296,7 @@ describe('init: a root with no state folder', () => {
     const before = outsideState(deps);
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
-    for (const name of ['node.json', 'board.json', 'waiting.json', 'decision-log.json', '.gitignore', 'roles/worker.md']) {
+    for (const name of ['node.json', 'board.json', 'waiting.json', 'decision-log.json', '.gitignore', 'roles/worker.md', 'decision-profile/README-format.md', 'roadmaps/README.md']) {
       expect(deps.files.has(`${STATE}/${name}`), name).toBe(true);
     }
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');

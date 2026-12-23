@@ -126,6 +126,7 @@ describe('upgrade --tree', () => {
     if (edit === 'late edit') {
       expect(deps.files.get(path)).toBe('Late edit.\n');
       expect(stdout).not.toContain('changed during the run');
+      expect(stdout).toContain('leaf  layer 1  fail  Run "factory upgrade --home <path>" to check the upgrade failure.\n      leaf  layer 1  not reached');
       return;
     }
     expect(snapshot(deps, LONG_LEAF)).toEqual(before);

@@ -3471,13 +3471,16 @@ describe('upgrade: template files', () => {
   const merged = 'Private owner rule.\nShared line.\nNew end.\nLast line.\n';
   const spec: UpgradeSpec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((item) => item.name !== 'profile-format'
     ? item : { ...item, version: 2, bases: [base], text: incoming }) };
+  const road = 'roadmaps/README.md';
+  const both = { ...spec, templateFiles: spec.templateFiles.map((item) => ({ ...item, version: 2, bases: [base], text: incoming })) };
   const marker = (blocks = {}) => jsonText({ schema_version: S, created_with: '0.6.0', blocks });
-  const fixture = async (saved: string | null, run?: (inner: RunHandler) => RunHandler) => {
+  const fixture = async (saved: string | null, run?: (inner: RunHandler) => RunHandler, savedRoad?: string) => {
     const node = await makeNode({ ...(run === undefined ? {} : { run }),
-      stateFiles: { 'node.json': marker({ 'profile-format': 1 }), ...(saved === null ? {} : { [path]: saved }) } });
+      stateFiles: { 'node.json': marker({ 'profile-format': 1 }), ...(saved === null ? {} : { [path]: saved }), ...(savedRoad === undefined ? {} : { [road]: savedRoad }) } });
     node.deps.seed(NODE_JSON, marker({ 'profile-format': 1 }));
     if (saved === null) node.deps.files.delete(file);
     else node.deps.seed(file, saved);
+    if (savedRoad !== undefined) node.deps.seed(`${HOME}/.factory/${road}`, savedRoad);
     return node;
   };
   const skipped = '+ New rule.';
@@ -3485,7 +3488,10 @@ describe('upgrade: template files', () => {
   const conflict = `${skipped}\n${label} has a conflict. Your edits stay. The package lines above were skipped.`;
   const backupNote = `The backup is in ${relative(HOME, BACKUP)}/${label}.`;
   const command = 'git -C /w/node/.factory --work-tree=.';
-  const keep = `${command} commit -m 'Keep my edit' -- ${path}`;
+  it('shows the skipped lines of both template files', async () => {
+    const { deps } = await fixture(owner, undefined, owner);
+    expect(success(await upgrade(deps, both)).warnings).toEqual([expect.stringContaining(conflict), expect.stringContaining(conflict.replace(label, `.factory/${road}`))]);
+  });
 
   it.each([
     ['replace', base, incoming], ['merge', `${base}Owner note.`, `${incoming}Owner note.`], ['replace', null, incoming],
@@ -3498,6 +3504,8 @@ describe('upgrade: template files', () => {
     }
     const run = success(await upgrade(deps, spec, { overwrite: original === null ? ['profile-format'] : [] }));
     expect(run.json).toMatchObject({ committed: true, replaces: [{ path: label, action }] });
+    if (action === 'replace') expect(run.json).not.toHaveProperty('warnings');
+    if (action === 'merge') expect(text(deps, `${BACKUP}/${label}`)).toBe(original);
     expect(text(deps, file)).toBe(expected);
     expect(JSON.parse(text(deps, NODE_JSON))).toMatchObject({ blocks: { 'profile-format': 2 } });
     expect(gitWrites(gitSince())).toEqual([`update-index ${path} node.json`, 'update-ref chore: upgrade the state']);
@@ -3520,6 +3528,7 @@ describe('upgrade: template files', () => {
     await deps.fs.remove(BACKUP);
     success(await upgrade(deps, spec, { overwrite: ['profile-format'] }));
     expect(text(deps, file)).toBe(incoming);
+    expect(text(deps, `${BACKUP}/${label}`)).toBe(merged);
   });
 
   it('gives one warning with no owner text when the merge exceeds the edit limit', async () => {
@@ -3536,31 +3545,35 @@ describe('upgrade: template files', () => {
     ...['guard on', 'guard off', 'ignored', 'record only', 'late edit', 'blob fault', 'index fault'].map((fault) => [fault, [], ''] as const),
     ['absent', ['profile-format'], ' --overwrite profile-format'], ['late creation', ['profile-format'], ''],
     ['guard on overwrite', ['roadmaps-readme', 'profile-format'], ' --overwrite roadmaps-readme --overwrite profile-format'],
+    ['named overwrite', ['profile-format'], ' --overwrite profile-format'], ['second file edit', [], ''], ['second file late edit', [], ''],
   ] as const)(
     'stops before any state write for %s', async (fault, overwrite, retryFlags) => {
       let target: FakeDeps | undefined;
       const absent = fault === 'absent' || fault === 'late creation';
       const dirty = fault.startsWith('guard ');
+      const checked = fault.startsWith('second file') ? road : path;
+      const label = `.factory/${checked}`;
+      const file = `${HOME}/${label}`;
+      const late = fault.endsWith('late edit') || fault === 'late creation';
       const { deps, gitSince } = await fixture(fault === 'ignored' || fault === 'late creation' ? null : base, (inner) => (call) => {
         if (fault === 'blob fault' && call.args.includes('hash-object') && call.input === base) return exited(0, '');
         if (fault === 'index fault' && call.args.includes('--stage')) return exited(0, 'invalid\0');
         if (!call.args.includes('status')) return inner(call);
-        if (fault === 'late edit' || fault === 'late creation') target?.seed(file, owner);
+        if (late) target?.seed(file, owner);
         return dirty ? exited(0, ` M ${path}\0`) : inner(call);
-      });
+      }, checked === road ? base : undefined);
       target = deps;
-      const late = fault === 'late edit' || fault === 'late creation';
-      if (fault === 'guard off' || late) {
+      if (fault === 'guard off' || fault === 'named overwrite' || checked === road || late) {
         deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: {"git-safety": "off"}\n`);
         deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.gitSafety], deps.now()));
       }
       if (absent) deps.files.delete(file);
-      if (dirty || fault === 'ignored' || fault === 'record only' || fault === 'index fault') deps.seed(file, owner);
+      if (dirty || fault === 'ignored' || fault === 'record only' || fault === 'index fault' || fault === 'named overwrite' || fault === 'second file edit') deps.seed(file, owner);
       deps.seed(`${NODE_GUARD_FOLDER}/${stateGuard.hookFiles[0]}`, 'Old hook.\n');
       const before = snapshot(deps);
       const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
         ? { ...item, text: 'New rule.\nShared line.\nOld end.\nLast line.\n' } : item) } : spec;
-      const error = refusal(await upgrade(deps, input, { overwrite: [...overwrite] }));
+      const error = refusal(await upgrade(deps, checked === road ? both : input, { overwrite: [...overwrite] }));
       if (late) {
         expect(error.message).toBe(`${label} changed during the run`);
         expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory upgrade" again.');
@@ -3572,7 +3585,7 @@ describe('upgrade: template files', () => {
         expect(error.hint).toBeUndefined();
       } else {
         expect(error.message).toBe(fault.startsWith('guard on') ? `.factory has changes in files that the upgrade changes: ${path}` : `${label} has uncommitted changes`);
-        expect(error.hint).toBe(`Run "${absent ? '' : `${command} add -f -- ${path} && `}${keep}". Then run "factory upgrade${retryFlags}" again.`);
+        expect(error.hint).toBe(`Run "${absent ? '' : `${command} add -f -- ${checked} && `}${command} commit -m 'Keep my edit' -- ${checked}". Then run "factory upgrade${retryFlags}" again.`);
       }
       if (late) before.set(file, owner);
       expect(snapshot(deps)).toEqual(before);
