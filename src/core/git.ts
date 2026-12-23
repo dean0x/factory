@@ -1254,6 +1254,26 @@ export const stateConfigValue = async (
 export const setStateConfig = (deps: Deps, dir: string, key: string, value: string): Promise<CliResult<void>> =>
   stateStep(deps, dir, ['config', '--', key, value], `set ${key}`);
 
+/** Read effective fetch and push addresses, including Git URL rewrites. Null means an address could not be read. */
+export const stateRemoteUrls = async (
+  deps: Deps, dir: string, remaining: () => number,
+): Promise<readonly (string | null)[]> => {
+  const run = (words: readonly string[]) => stateGit(deps, dir, { timeoutMs: remaining() })(words);
+  const split = ({ stdout }: RunOutput): string[] => stdout === '' ? [] : stdout.replace(/\n$/, '').split('\n');
+  const listed = await run(['remote']);
+  if (!listed.ok || listed.value.exitCode !== 0) return [null];
+  const names = split(listed.value);
+  if (names.length > 16 || names.some((name) => !isBranchName(name))) return [null];
+  const addresses = await Promise.all(names.flatMap((name) => [[], ['--push']].map(async (mode) => {
+    if (remaining() <= 1) return [null];
+    const got = await run(['remote', 'get-url', '--all', ...mode, '--', name]);
+    if (!got.ok || got.value.exitCode !== 0) return [null];
+    const urls = split(got.value);
+    return urls.length === 0 || urls.length > 16 ? [null] : urls;
+  })));
+  return addresses.flat();
+};
+
 /** The exit code of `git config --unset` for a setting that is not in the file. */
 const CONFIG_KEY_ABSENT = 5;
 

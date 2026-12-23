@@ -5,7 +5,7 @@ import { ignoredPathsOf, isPlainPath, readStateIndex, requireCleanStatePath, req
 import { err, ok, type Result } from '../core/result.js';
 import { LINK_REMEDY } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { commandText, dirs, maxFileBytes, type CommandText } from '../names.js';
+import { commandText, decisionPages, dirs, maxFileBytes, type CommandText } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
 import { requireGuardOn } from './guard.js';
 import { prepareSave, requireWithinCap, savePrepared, saveState, type PreparedSave, type SaveFile, type SaveInput, type UndoKind } from './save.js';
@@ -185,7 +185,7 @@ const pagePlan = async (
   if (!isPlainPath(path) || !path.startsWith(root) || !/^\d{4}\/\d{2}\/[a-z0-9_-]{1,64}\.md$/i.test(path.slice(root.length))) {
     return failure('The decision page path is not valid.');
   }
-  const files = [{ path, expected, text }, ...(index === undefined ? [] : [{ path: `${root}index.md`, expected: null, text: index }])];
+  const files = [{ path, expected, text }, ...(index === undefined ? [] : [{ path: `${root}${decisionPages.indexFile}`, expected: null, text: index }])];
   const size = requireWithinCap(new Map(files.map((file) => [file.path, file.text])));
   if (!size.ok) return size;
   const paths = [...base.ready.paths];

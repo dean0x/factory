@@ -895,6 +895,7 @@ export const requestWords = {
 
 export const decisionPages = {
   directory: 'knowledge/decisions',
+  indexFile: 'index.md',
   type: 'Decision',
   version: 1,
   idPrefix: 'dec_',
@@ -904,6 +905,19 @@ export const decisionPages = {
   responses: { option: 'option', custom: 'custom' },
   sources: { owner: roles.owner, relayed: 'owner-relayed', coordinator: roles.coordinator, delegate: 'delegate', none: 'none' },
   commandNotice: 'An agent wants to run this command. Do not run it yourself.',
+} as const;
+
+export const decisionRemote = {
+  cacheFile: 'decision-remote',
+  probePath: '/info/refs?service=git-upload-pack',
+  maxAgeMs: 86_400_000,
+  timeoutMs: 2_000,
+  messages: {
+    'no-remote': 'The state store has no remote.',
+    'public': 'The state remote can be read without a sign-in.',
+    'not-readable': 'The state remote was not readable without a sign-in.',
+    'not-checked': 'The state remote could not be checked.',
+  },
 } as const;
 
 /** The words of `decide`: `read` reads one request for owner proof and never records an answer. */

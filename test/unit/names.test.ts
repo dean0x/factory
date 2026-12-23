@@ -882,12 +882,13 @@ describe('the old words and the jargon words in the text of the source', () => {
 
   /**
    * The old words and the scanned jargon words that a string literal of the source holds, with the file. Comments and
-   * import paths are not text. A name of an older layout in `names.ts` is no text either, and neither is a name on disk.
+   * import paths are not text. The names on disk and the Git service path in `names.ts` are not display text.
    */
   const plainWordHits = (source: string, path: string): string[] =>
     literalsOf(source)
       .filter((literal) => !PATH_LITERAL.test(literal))
-      .filter((literal) => path !== NAMES_FILE || !(OLD_LAYOUT_NAMES.has(literal) || DISK_NAMES.has(literal)))
+      .filter((literal) => path !== NAMES_FILE || !(OLD_LAYOUT_NAMES.has(literal) || DISK_NAMES.has(literal) ||
+        literal === '/info/refs?service=git-upload-pack'))
       .flatMap((literal) => plainWordsIn(literal).map((word) => `${relative(SRC, path)}: "${literal}" holds ${word}`));
 
   it('scans every folder that prints text, and the top files of src', () => {
