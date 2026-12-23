@@ -211,6 +211,7 @@ export const commandLines = {
   requestClose: `${commands.request} ${requestCommands.close}`,
   requestLog: `${commands.request} ${requestCommands.log}`,
   requestDoc: `${commands.request} ${requestCommands.doc}`,
+  decisionsRepair: 'decisions repair',
   queueSet: `${commands.queue} ${queueCommands.set}`,
   queueShow: `${commands.queue} ${queueCommands.show}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
@@ -895,6 +896,8 @@ export const requestWords = {
 
 export const decisionPages = {
   directory: 'knowledge/decisions',
+  eventFolder: 'decision-events',
+  eventSuffix: '.json',
   indexFile: 'index.md',
   type: 'Decision',
   version: 1,

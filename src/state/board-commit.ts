@@ -1,11 +1,11 @@
 import { join } from 'node:path';
 import { asSentence, failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { ignoredPathsOf, isPlainPath, readStateIndex, requireCleanStatePath, requireStateRepoCommit, sameEntry, stateBlobId, type StateRepoReady } from '../core/git.js';
+import { ignoredPathsOf, isPlainPath, readStateIndex, requireCleanStatePath, requireStateRepoCommit, sameEntry, stateBlobId, stateHeadOf, type StateRepoReady } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
 import { LINK_REMEDY } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { commandText, decisionPages, dirs, maxFileBytes, type CommandText } from '../names.js';
+import { commandLines, commandText, decisionPages, dirs, maxFileBytes, type CommandText } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
 import { requireGuardOn } from './guard.js';
 import { prepareSave, requireWithinCap, savePrepared, saveState, type PreparedSave, type SaveFile, type SaveInput, type UndoKind } from './save.js';
@@ -143,12 +143,13 @@ const boardResult = (saved: Awaited<ReturnType<typeof saveState>>): BoardCommitR
 };
 
 const checkedPageFile = async (
-  deps: Deps, layout: Layout, base: PreparedSave, path: string, expected: string | null, checkLock: CheckLock,
+  deps: Deps, layout: Layout, base: SaveInput, path: string, expected: string | null, checkLock: CheckLock,
+  allowOtherStaged: boolean,
 ): Promise<CliResult<StateRepoReady>> => {
   const { stateDir, ready, command } = base;
   const before = await currentTextOf(deps, layout, path);
   if (!before.ok) return before;
-  const clean = await requireCleanStatePath(deps, stateDir, path, command, [], { allowOtherStaged: true });
+  const clean = await requireCleanStatePath(deps, stateDir, path, command, [], { allowOtherStaged });
   if (!clean.ok) return clean;
   if (clean.value.head !== ready.head) return failure('The last state commit changed.');
   const ignored = await ignoredPathsOf(deps, stateDir, [path]);
@@ -178,7 +179,7 @@ const checkedPageFile = async (
 };
 
 const pagePlan = async (
-  deps: Deps, layout: Layout, base: PreparedSave, page: BoardPage, checkLock: CheckLock,
+  deps: Deps, layout: Layout, base: SaveInput, page: BoardPage, checkLock: CheckLock, allowOtherStaged = false,
 ): Promise<CliResult<PreparedSave>> => {
   const { path, text, expected, index } = page;
   const root = `${stateRel.decisionPages}/`;
@@ -192,7 +193,7 @@ const pagePlan = async (
   const oldEntries = new Map(base.ready.oldEntries);
   for (const { path, expected } of files) {
     if (paths.includes(path)) return failure('The decision page path is already in the board change.');
-    const checked = await checkedPageFile(deps, layout, base, path, expected, checkLock);
+    const checked = await checkedPageFile(deps, layout, base, path, expected, checkLock, allowOtherStaged);
     if (!checked.ok) return checked;
     paths.push(path);
     for (const [name, entry] of checked.value.oldEntries) oldEntries.set(name, entry);
@@ -200,6 +201,22 @@ const pagePlan = async (
   return prepareSave(deps, {
     ...base, ready: { head: base.ready.head, paths, oldEntries }, files: [...base.files, ...files],
   }, checkLock);
+};
+
+/** Save a page alone under a lock, from the same commit that supplied the board evidence. */
+export const saveDecisionPageLocked = async (
+  deps: Deps, layout: Layout, head: string | null, page: BoardPage, command: CommandText, checkLock: CheckLock,
+): Promise<BoardCommitResult> => {
+  const held = await checkLock();
+  if (!held.ok) return held;
+  const plan = await pagePlan(deps, layout, {
+    stateDir: layout.stateDir, ready: { head, paths: [], oldEntries: new Map() }, files: [], command, message: 'chore: save a kept decision page',
+  }, page, checkLock);
+  if (!plan.ok) return plan;
+  if (plan.value.commit !== null) return boardResult(await savePrepared(deps, plan.value, checkLock));
+  const current = await stateHeadOf(deps, layout.stateDir);
+  if (!current.ok) return current;
+  return current.value === head ? ok({ committed: false }) : failure('The last state commit changed.');
 };
 
 const checkBoardAgain = async (
@@ -231,14 +248,14 @@ const commitWithPage = async (
   if (!base.ok) return base;
   const page = await preparePage(now, updates, checkLock);
   const extra = page.ok ? page.value : null;
-  const plan = extra === null ? page.ok ? base : page : await pagePlan(deps, layout, base.value, extra, checkLock);
+  const plan = extra === null ? page.ok ? base : page : await pagePlan(deps, layout, base.value, extra, checkLock, true);
   const before = await checkBoardAgain(deps, layout, input, now, checkLock, 'the proof');
   if (!before.ok) return before;
   const restoredText = 'The board files are as they were.';
   const options = { restoredText, ...(proof === undefined ? {} : { beforeWrite: () => proof(updates) }) };
   const saved = await savePrepared(deps, plan.ok ? plan.value : base.value, checkLock, options);
   const result = boardResult(saved);
-  const warn = (cause: CliError) => deps.warn(`The decision page was not saved. ${asSentence(cause.message)} Run "${commandText('decisions repair')}".`);
+  const warn = (cause: CliError) => deps.warn(`The decision page was not saved. ${asSentence(cause.message)} Run "${commandText(commandLines.decisionsRepair)}".`);
   if (!plan.ok || extra === null) {
     if (result.ok && !plan.ok) warn(plan.error);
     return withoutPage(result);
