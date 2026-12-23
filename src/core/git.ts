@@ -889,21 +889,14 @@ const RAW_TREE_PAIR = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [AMDT]$/;
 const verifyStateCommit = async (
   run: GitRun, head: string | null, commit: string, oldEntries: ReadonlyMap<string, TreeEntry>, entries: StateEntries,
 ): Promise<CliResult<void>> => {
-  const words = head === null ? ['ls-tree', '-r', '-l', '-z', commit]
-    : ['diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-abbrev', '--ignore-submodules=none', head, commit];
-  const records = readyRecords(await run(words), 'cannot read the new state commit');
+  const trees = head === null ? ['--root', '--no-commit-id', commit] : [head, commit];
+  const records = readyRecords(await run(['diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-abbrev', '--ignore-submodules=none', ...trees]),
+    'cannot read the new state commit');
   if (!records.ok) return records;
   const seen = new Set<string>();
   const unexpected = () => failure('the new state commit does not match the checked paths, modes and ids');
-  for (let at = 0; at < records.value.length; at += head === null ? 1 : 2) {
-    const record = records.value[at] ?? '';
-    if (head === null) {
-      const entry = treeEntryOf(record);
-      if (entry === null || !isObjectId(entry.id) || seen.has(entry.path) || !sameEntry(entries.get(entry.path), entry)) return unexpected();
-      seen.add(entry.path);
-      continue;
-    }
-    const [, beforeMode, afterMode, beforeId, afterId] = RAW_TREE_PAIR.exec(record) ?? [];
+  for (let at = 0; at < records.value.length; at += 2) {
+    const [, beforeMode, afterMode, beforeId, afterId] = RAW_TREE_PAIR.exec(records.value[at] ?? '') ?? [];
     const path = records.value[at + 1];
     if (path === undefined || !entries.has(path) || seen.has(path) || beforeMode === undefined || afterMode === undefined ||
         beforeId === undefined || afterId === undefined || !isObjectId(beforeId) || !isObjectId(afterId)) return unexpected();

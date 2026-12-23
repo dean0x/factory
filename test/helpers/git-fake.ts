@@ -471,7 +471,7 @@ const saveTranscript = (files: Readonly<Record<string, string>> | undefined) => 
       return exited(0, `${commit}\n`);
     }
     if (command === 'diff-tree') {
-      const before = commits.get(words.at(-2) ?? '');
+      const before = words.includes('--root') ? new Map<string, never>() : commits.get(words.at(-2) ?? '');
       const after = commits.get(words.at(-1) ?? '');
       if (before === undefined || after === undefined) return bad();
       return exited(0, savedChanges(before, after).map((path) => {
