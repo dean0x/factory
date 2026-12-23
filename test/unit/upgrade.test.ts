@@ -1262,6 +1262,7 @@ describe('upgrade: the delete guard of the state repo', () => {
     const { deps, gitSince } = await makeNode();
     const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
     const before = text(deps, NODE_JSON);
+    const list = deps.files.get(INDEX);
     deps.seed(HOOK, 'old hook');
     const failing = withFailingWrites(deps, (path) => {
       if (path !== HOOKS[1]) return false;
@@ -1274,6 +1275,7 @@ describe('upgrade: the delete guard of the state repo', () => {
     expect(text(deps, HOOK)).toBe(hookText());
     expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('old hook');
     expect(text(deps, NODE_JSON)).toBe(before);
+    expect(deps.files.get(INDEX)).toBe(list);
     expect(gitSince().some((command) => command.startsWith('update-ref'))).toBe(false);
   });
 
@@ -4552,6 +4554,32 @@ describe('upgrade: a node of schema 1', () => {
     expect(error.message).toContain('The files covered by the undo are as they were.');
     expect(live(deps)).toEqual(before);
     expect(deps.dirs.has(ROLES)).toBe(false);
+  });
+
+  it('keeps the completed move and stops writes when the lock is lost in a move', async () => {
+    const { deps, gitSince } = makeOldNode();
+    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+    const coordinator = text(deps, OLD.claude);
+    let filesAtFailure: Map<string, string> | undefined;
+    let writesAtFailure = 0;
+    const stuck: FakeDeps = {
+      ...deps,
+      fs: { ...deps.fs, rename: async (from, to) => {
+        if (from !== OLD.protocol) return deps.fs.rename(from, to);
+        deps.seed(lock, 'Other command\n');
+        filesAtFailure = snapshot(deps);
+        writesAtFailure = deps.atomicWrites.length;
+        return failure(`cannot rename ${from}: EXDEV`);
+      } },
+    };
+    const error = refusal(await upgrade(stuck));
+    expect(error.message).toContain('CLAUDE.md -> coordinator/CLAUDE.md (move stays)');
+    expect(deps.files.get(CLAUDE)).toBe(coordinator);
+    expect(deps.dirs.has(ROLES)).toBe(true);
+    expect(deps.files).toEqual(filesAtFailure);
+    expect(deps.atomicWrites).toHaveLength(writesAtFailure);
+    expect(deps.atomicWrites.filter((path) => path === INDEX || path === '/state/factory/apply-records.json')).toEqual([]);
+    expect(gitWrites(gitSince())).toEqual([]);
   });
 
   it('leaves no empty roles folder when the first move fails', async () => {

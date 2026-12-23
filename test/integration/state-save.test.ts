@@ -256,6 +256,11 @@ it.each(['stays', 'part'] as const)('only asks for a lock check when a change re
   const text = `${result.error.message} ${result.error.hint}`;
   expect(text).toContain('Check the .factory/.git/index.lock file.');
   expect(text).not.toContain('remove .factory/.git/index.lock');
+  if (kind === 'part') {
+    expect(text).toContain('Do not commit yet.');
+    expect(text).not.toContain('Commit or correct the files');
+    expect(text).not.toMatch(/run .*again/i);
+  }
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(kind === 'part' ? 'owner\n' : 'new\n');
 });
 

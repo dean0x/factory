@@ -108,7 +108,8 @@ describe('factory init (built binary)', () => {
       const args = ['--home', home, '--name', node, '--owner-name', 'Test Owner', '--owner-github', 'test-owner'];
       const result = await runInTerminal(box, [process.execPath, DIST, 'init', '--yes', ...args]);
       expect(result.code, result.screen).toBe(0);
-      expectShortOutput(result.screen.slice(result.screen.indexOf('Created the node')).trim());
+      const output = result.screen.slice(result.screen.indexOf('Created the node')).trim();
+      expectShortOutput(output.replaceAll(await realpath(home), '<node folder>'));
       const role = await box.read(join(home, 'coordinator', 'CLAUDE.md'));
       const blocks = parseBlocks(role);
       expect(blocks.ok && blocks.value.every((block) => verifyBlock(block) === 'intact')).toBe(true);

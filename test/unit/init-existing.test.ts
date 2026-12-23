@@ -1476,11 +1476,12 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(deps.files.get(MARKER)).toBe('Later edit.');
   });
 
-  it('registers, writes the marker, makes no commit and warns when git has no identity', async () => {
-    const { deps, log } = existing({ state: 'no-marker', fixture: { identity: false } });
+  it.each(['no-marker', 'broken-marker'] as const)('registers, writes the marker, makes no commit and warns when git has no identity: %s', async (state) => {
+    const { deps, log } = existing({ state, fixture: { identity: false } });
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');
+    expect(deps.files.get(MARKER)).not.toBe(NODE_MARKER);
     expect(stateGit(log).some((command) => command.startsWith('update-ref'))).toBe(false);
     expect(warningsOf(result).join('\n')).toContain('No git identity');
     expect(result.ok && result.value.json['committed']).toBe(false);
