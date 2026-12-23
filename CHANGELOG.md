@@ -2,35 +2,44 @@
 
 ## [Unreleased]
 
-### Changed
+## [0.6.0] - 2026-12-23
 
-- Factory commands always use the repository of their own folder.
-- A state save commits only the changes that factory checked. It keeps a later file edit out of the commit and warns if it finds one. A commit you make during the save stays. If it already has the checked changes, the save counts as complete.
-- Factory can save to a state repo with no commits or with a detached HEAD. In a detached state, it leaves the branches alone. State saves do not use a Git commit template or signing. A temporary index or its lock left by a stopped save does not block the next save.
-- If changes stay after a failed save, the message names the files and staged entries to check. Factory puts back only changes that still match its own writes. If only part goes back, the message names both lists. It also gives commit ids and backup paths when available. Compare a file outside `.factory` with the named backup. Do not commit or repeat the command yet. If all new files stay, commit them to complete the change. Repeat the command only if you do not keep the change. If `start` or `init` stopped before its other steps, run it again after the commit.
-- If a Git lock file stops a save, the message names the file. It tells you to wait for Git or to remove the file before the next run.
-- `packet apply` checks that the block matches the reviewed draft before it saves the apply record. After the draft is in the file, an edit elsewhere gives only a warning. An edit in the reviewed block stops the apply with exit code 1, and the packet stays open. If an apply fails after a write, the message gives the record status and names any closed paths that stay. A commit of `node.json` alone does not always complete the apply.
-- If the active machine mark cannot be saved, `start`, `shutdown` and `reboot` warn and go on. The warning can report a change on disk without a confirmed commit.
-- If a marker repair stays on disk after another commit, `init` can finish with a warning instead of an error. Other repair failures can leave the factory list entry in place. The message names what stays.
-- If the new shared config stays after a failed `upgrade`, the command tries to update the factory list unless it lost the state lock. The command still reports a failure.
+A factory command now saves only the text that it checked. Your own edits stay, also when you edit or commit during a command. If the first `factory init` fails, it keeps the files in the new state folder, and you can run it again.
+
+After the package update, run `factory upgrade --dry-run` and then `factory upgrade` in the factory folder.
 
 ### Breaking changes
 
-- The clean-up of a failed first `init` could delete files in the new state folder. Now it deletes nothing in that folder. Once `.factory/` is in place, the factory folder stays. `init` moves the state folder to `.factory.kept-<n>/state` and names it. If it cannot move the folder, it tells you how to move it before you run `init` again.
-- With `git-safety` off, a factory commit does not take your staged changes. The save leaves your staged entries intact. With the guard on, other staged changes still stop the save.
-- A Git filter on a path of the save or an unfinished merge stops a state save even with `git-safety` off. The message tells you what to change.
-- A save stops if Git tracks a state file under another letter case. The message gives the steps to the expected name.
-- A save stops if an index mark (`assume-unchanged` or `skip-worktree`) hides the edits of a file that it changes. The message gives the command that removes the mark.
-- A save stops in a state folder that Git itself refuses. The message gives the error of Git.
+Each stop below leaves your files as they are. The message names the files and the command to run.
+
+- **A failed first `init` keeps the state folder.** Before, `init` removed that folder and its files. Now it moves the folder to `.factory.kept-<n>/state` in the factory folder and names the new path. What to do: correct the cause, then run `factory init` again. Copy your own text from the kept folder, then remove that folder when you do not need it. If `init` cannot move the folder, follow the message before the next run. (#131)
+- **With `git-safety` off, a factory commit does not include your staged changes.** They stay staged. What to do: commit them yourself with `git -C .factory commit`. With the guard on, other staged changes stop the save, as before. (#131)
+- **A Git filter on a state file or an unfinished merge stops a save, also with `git-safety` off.** What to do: remove the filter attribute from the files that the message names, or finish the merge. Then run the command again. (#131)
+- **A save stops if Git tracks a state file under another letter case**, for example `Board.json`. What to do: run the `git mv` command from the message, commit the new name, then run the command again. (#131)
+- **A save stops if an index mark hides the edits of a file that it changes.** The marks are `assume-unchanged` and `skip-worktree`. What to do: run the `git update-index` command from the message, check the file, then run the command again. (#131)
+- **A save stops in a state folder that Git itself refuses.** The message gives the error of Git. What to do: run `git -C .factory status`, correct the cause, then run the command again. (#131)
+
+### Changed
+
+- If you edit a file during a save, the edit stays on disk and out of the factory commit. The command warns if it finds such an edit. (#131)
+- If you commit during a save, your commit stays. If it already holds the checked changes, the save is complete. (#131)
+- If a save fails, factory puts back only the files that still hold its own text. If only part of the change goes back, the message lists the files that went back and the files that stay. Do not commit or repeat the command until you compare them. If all new files stay, commit them to complete the change. (#131)
+- If a Git lock file stops a save, the message names the file. Wait for Git to finish. If no Git process runs, remove the file, then run the command again. (#131)
+- `packet apply` stops with exit code 1 if you edit the reviewed block during the command. The packet stays open. An edit in another part of the file gives only a warning. (#131)
+- `start`, `shutdown` and `reboot` warn and go on if they cannot save the mark of the active machine. (#131)
+- Factory commands always use the repository of their own folder. (#131)
+- Factory can save in a state repo with no commit or with a detached HEAD. State saves use no commit template and no commit signature. (#131)
+- After a failed `upgrade`, the new shared config can stay on disk. The command then tries to update the factory list, but it still reports a failure. (#131)
 
 ### Known limits
 
-- A process stop can leave state files changed or staged without a commit. `upgrade`, `decide` and `packet apply` can leave work incomplete even if Git shows no changes. Factory gives no warning and does not repair this state.
-- An edit between a file comparison and its write can still be lost. A new commit does not always stop the restore of the current file.
-- A failed save can put back only part of its changes. Use the message to make the files fit together. Git can later remove a commit that no branch holds. With `git-safety` off, the old commit may omit an earlier edit. A backup can hold that edit.
+- If the process stops during a save, state files can stay changed or staged with no commit. No command warns you or repairs this. Run `git -C .factory status` to see the files. `upgrade`, `decide` and `packet apply` can be incomplete even if Git shows no change.
+- Factory compares a file just before it writes the file. An edit between these two steps can still be lost.
+- After a failed save, only part of the change can go back. Use the lists in the message to make the files agree. Git can later remove a commit that no branch holds, so do this soon.
+- With `core.ignoreStat=true` in the Git config, Git sets an index mark after each save, so the next save of the same file stops. Run `git -C .factory config core.ignoreStat false`, then the command from the message.
 - A state file with CRLF line ends and a Git line-end rule can show as changed after a save.
-- A lost state lock stops the list update for `upgrade`. If the new config stays on disk, a repeat `upgrade` can say `Nothing to upgrade.` even if the state commit is still missing.
-- Factory does not remove kept state folders from failed `init` runs. `doctor` does not list them. The failed run names the folder. This does not apply to the temporary folder before `.factory/` is in place.
+- If `upgrade` loses the state lock, it does not update the factory list. If the new config stays on disk, the next `upgrade` can print `Nothing to upgrade.` although the state commit is missing. Use `git -C .factory status` to check.
+- Factory does not remove the `.factory.kept-<n>` folders, and `doctor` does not list them.
 
 ## [0.5.0] - 2026-12-22
 
