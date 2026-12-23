@@ -35,8 +35,8 @@ const BOARD = 'board.json';
 
 const git = (args: readonly string[]): Promise<RunResult> => box.git(stateDir, args);
 
-const mustGit = async (args: readonly string[], dir = stateDir): Promise<RunResult> => {
-  const result = await box.git(dir, args);
+const mustGit = async (args: readonly string[]): Promise<RunResult> => {
+  const result = await git(args);
   if (result.code !== 0) throw new Error(`git ${args.join(' ')} failed (${result.code}): ${result.stderr}`);
   return result;
 };
