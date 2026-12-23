@@ -46,7 +46,8 @@ const setup = async (config: Repo = {}, fixture: GitFixture = {}) => {
     ...(oldBoard === null ? {} : { 'board.json': oldBoard }),
     ...(config.waiting === undefined ? {} : { 'waiting.json': config.waiting }),
   };
-  const { handler, log } = gitHandler({ ...fixture, saves: { [STATE]: config.unborn ? {} : { files: initial } } });
+  const { handler, log } = gitHandler({ repos: { [STATE]: {} }, ignored: { [STATE]: [] }, ...fixture,
+    saves: { [STATE]: config.unborn ? {} : { files: initial } } });
   const seen: string[] = [];
   let attempted = false;
   const answer = (call: RunCall): CliResult<RunOutput> => {
@@ -767,4 +768,131 @@ describe('the board commit helper: the read with no lock', () => {
     expect(result.ok).toBe(false);
     expect(seen).toEqual([]);
   });
+});
+
+const PAGE_REL = 'knowledge/decisions/2030/01/example.md';
+const PAGE = `${STATE}/${PAGE_REL}`;
+const PAGE_TEXT = '# A decision\n';
+const BOARD_BEFORE = board(['B-1', 'B-2']);
+const BOARD_AFTER = board(['B-1', 'B-2', 'B-3']);
+const WITH_PAGE = 'The decision page was not saved.';
+
+const pageRequest = (deps: FakeDeps, steps: string[], extra: Partial<BoardChange> = {}): BoardChange => request({
+  change: async () => ok(texts({ 'board.json': BOARD_AFTER })),
+  preparePage: async (before: BoardTexts) => {
+    steps.push(`event:${deps.files.has(LOCK_FILE)}:${before.get('board.json') === BOARD_BEFORE}`);
+    return ok({ path: PAGE_REL, expected: null, text: PAGE_TEXT, index: '# Decision log\n', afterCommit: async () => {
+      steps.push(`remove:${deps.files.has(LOCK_FILE)}`);
+    } });
+  },
+  beforeWrite: async () => {
+    steps.push(`proof:${deps.files.has(LOCK_FILE)}:${deps.files.get(BOARD) === BOARD_BEFORE}`);
+    return ok(undefined);
+  },
+  ...extra,
+});
+
+describe('the board commit helper: a decision page', () => {
+  it('keeps the event before the proof and removes it after the commit of all texts', async () => {
+    const { deps, saved } = await setup();
+    const steps: string[] = [];
+    const result = await commitBoardChange(deps, LAYOUT, pageRequest(deps, steps));
+    expect(result, deps.warned.join('\n')).toEqual({ ok: true, value: { committed: true, pageCommitted: true } });
+    expect(saved()?.landedPaths).toEqual([['board.json', PAGE_REL, 'knowledge/decisions/index.md']]);
+    const state = saved();
+    expect(state?.commits.get(state.head ?? '')?.get(PAGE_REL)).toBe(PAGE_TEXT);
+    expect(state?.commits.get(state.head ?? '')?.get('knowledge/decisions/index.md')).toBe('# Decision log\n');
+    expect(steps).toEqual(['event:true:true', 'proof:true:true', 'remove:true']);
+  });
+
+  it.each(['ignored path', 'link', 'folder', 'size', 'hand edit', 'path outside the page folder'])(
+    'omits the page after a fault before proof: %s', async (fault) => {
+      const { deps, saved } = await setup({}, fault === 'ignored path' ? { ignored: { [STATE]: [PAGE_REL] } } : {});
+      const steps: string[] = [];
+      if (fault === 'hand edit') deps.seed(PAGE, '# An edit\n');
+      if (fault === 'folder') await deps.fs.mkdir(PAGE);
+      const original = pageRequest(deps, steps);
+      const watched = fault === 'link' ? { ...deps, fs: { ...deps.fs,
+        lstat: (path: string) => path === `${STATE}/knowledge` ? Promise.resolve(ok('link' as const)) : deps.fs.lstat(path),
+      } } : deps;
+      const result = await commitBoardChange(watched, LAYOUT, { ...original, preparePage: async () => {
+        const page = await original.preparePage?.(texts({ 'board.json': BOARD_BEFORE }), texts({}), async () => ok(undefined));
+        if (page?.ok !== true || page.value === null) return failure('no page in the test');
+        return ok({ ...page.value, path: fault === 'path outside the page folder' ? 'other.md' : PAGE_REL,
+          text: fault === 'size' ? OVER : PAGE_TEXT });
+      } });
+      expect(result).toEqual({ ok: true, value: { committed: true, pageCommitted: false } });
+      expect(saved()?.landedPaths).toEqual([['board.json']]);
+      expect(steps).toEqual(['event:true:true', 'proof:true:true']);
+      expect(deps.warned[0]).toContain(WITH_PAGE);
+      if (fault === 'hand edit') expect(deps.files.get(PAGE)).toBe('# An edit\n');
+    },
+  );
+
+  it('tries again without the page under the same lock and does not call the proof again', async () => {
+    const { deps, saved } = await setup();
+    const steps: string[] = [];
+    const watched = withFailingWrites(deps, (path) => {
+      if (path === BOARD || path === PAGE) steps.push(`${path === BOARD ? 'board' : 'page'}:${deps.files.get(LOCK_FILE)}`);
+      return path === PAGE;
+    });
+    const result = await commitBoardChange(watched, LAYOUT, pageRequest(deps, steps));
+    expect(result).toEqual({ ok: true, value: { committed: true, pageCommitted: false } });
+    expect(steps.slice(0, 2)).toEqual(['event:true:true', 'proof:true:true']);
+    expect(steps.slice(2).map((step) => step.split(':')[0])).toEqual(['board', 'page', 'board', 'board']);
+    expect(new Set(steps.slice(2).map((step) => step.split(':')[1])).size).toBe(1);
+    expect(saved()?.landedPaths).toEqual([['board.json']]);
+    expect(deps.warned[0]).toContain('disk full');
+  });
+
+  it('returns a proof refusal as it is, with no write or second call', async () => {
+    const { deps, saved } = await setup();
+    const steps: string[] = [];
+    const stopped = failure('the owner store lock is held');
+    const result = await commitBoardChange(deps, LAYOUT, pageRequest(deps, steps, { beforeWrite: async () => {
+      steps.push('proof');
+      return stopped;
+    } }));
+    expect(result).toEqual(stopped);
+    expect(steps).toEqual(['event:true:true', 'proof']);
+    expect(deps.files.get(BOARD)).toBe(BOARD_BEFORE);
+    expect(deps.files.has(PAGE)).toBe(false);
+    expect(saved()?.landedPaths).toEqual([]);
+  });
+
+  it.each(['lost lock', 'moved head', 'partial undo', 'staged change', 'changed board text', 'second write fails'])(
+    'reports the remaining state after a page write fails: %s', async (fault) => {
+      const { deps, saved } = await setup({ waiting: '{"rows":[]}\n' });
+      const steps: string[] = [];
+      let failedPage = false;
+      const watched = withFailingWrites({ ...deps, run: async (cmd, args, opts) => {
+        if (failedPage && fault === 'moved head' && args.includes('rev-parse') && args.at(-1) === 'HEAD') {
+          return exited(0, `${'a'.repeat(40)}\n`);
+        }
+        if (failedPage && fault === 'staged change' && args.includes('status')) return exited(0, 'M  other.md\0');
+        return deps.run(cmd, args, opts);
+      } }, (path, attempt) => {
+        if (path === PAGE) {
+          failedPage = true;
+          if (fault === 'lost lock') deps.files.delete(LOCK_FILE);
+          if (fault === 'changed board text') deps.seed(WAITING, '{"rows":[1]}\n');
+          return true;
+        }
+        if (path === BOARD) steps.push('board write');
+        return path === BOARD && ((fault === 'partial undo' && attempt === 2) || (fault === 'second write fails' && attempt === 3));
+      });
+      const error = await failureOf(watched, pageRequest(deps, steps, { touched: ['board.json', 'waiting.json'] }));
+      expect(saved()?.landedPaths).toEqual([]);
+      expect(steps.filter((step) => step.startsWith('proof:'))).toEqual(['proof:true:true']);
+      expect(steps.filter((step) => step === 'board write')).toHaveLength(
+        fault === 'second write fails' ? 3 : fault === 'lost lock' || fault === 'moved head' ? 1 : 2);
+      expect(error.message).toContain('disk full');
+      if (fault === 'lost lock') expect(error).toMatchObject({ commitOutcome: 'part', lockLost: true });
+      if (fault === 'moved head') expect(error).toMatchObject({ commitOutcome: 'part', headMoved: true });
+      if (fault === 'partial undo') expect(error.commitOutcome).toBe('part');
+      if (fault === 'staged change') expect(error.message).toContain('staged changes');
+      if (fault === 'changed board text') expect(error.message).toContain('The board files changed before the second try.');
+      if (fault === 'second write fails') expect(error.message.match(/disk full/g)).toHaveLength(2);
+    },
+  );
 });

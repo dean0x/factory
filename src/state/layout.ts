@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { dirs, files } from '../names.js';
+import { decisionPages, dirs, files } from '../names.js';
 
 /** Paths inside the state folder. */
 export const stateRel = {
@@ -8,6 +8,7 @@ export const stateRel = {
   board: files.board,
   waiting: files.waiting,
   decisionLog: files.decisionLog,
+  decisionPages: decisionPages.directory,
   profileReadme: join(dirs.profile, files.profileReadme),
   profileIndex: join(dirs.profile, files.profileIndex),
   profileDecisions: join(dirs.profile, dirs.decisions),

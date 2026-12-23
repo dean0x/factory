@@ -497,9 +497,16 @@ export const saveState = async (
 ) => {
   const prepared = await prepareSave(deps, input, checkLock);
   if (!prepared.ok) return { kind: 'refused', error: prepared.error } as const;
+  return savePrepared(deps, prepared.value, checkLock, board);
+};
+
+/** Write and land a save that already passed the text and commit checks. */
+export const savePrepared = async (
+  deps: Deps, plan: PreparedSave, checkLock: CheckLock,
+  board?: { readonly beforeWrite?: () => Promise<CliResult<void>>; readonly restoredText?: string },
+) => {
   const before = await board?.beforeWrite?.();
   if (before?.ok === false) return { kind: 'refused', error: before.error } as const;
-  const plan = prepared.value;
   const journal: SaveJournal = { moved: [], written: [] };
   const undo = { home: dirname(plan.stateDir), plan, journal, checkLock,
     ...(board?.restoredText === undefined ? {} : { restoredText: board.restoredText }) };

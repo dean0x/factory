@@ -795,6 +795,8 @@ export interface StateReadyOptions {
   readonly folderMoves?: readonly StateFolderMove[];
   /** Paths that can have work tree changes. Staged changes and conflicts still have their own checks. */
   readonly allowDirty?: readonly string[];
+  /** Refuse staged changes even when the Git guard is off. */
+  readonly requireUnstaged?: true;
   /** A hint for a dirty-path stop. Undefined keeps the general hint. */
   readonly dirtyHint?: (entries: readonly StatusEntry[], message: string) => string | undefined;
 }
@@ -1135,14 +1137,15 @@ export const requireStateRepoReady = async (
   touched: readonly string[],
   changing: string,
   command: CommandText,
-  { folderMoves = [], allowDirty = [], dirtyHint }: StateReadyOptions = {},
+  { folderMoves = [], allowDirty = [], requireUnstaged, dirtyHint }: StateReadyOptions = {},
 ): Promise<CliResult<StateRepoReady>> => {
   const ready = await readReadyState(deps, stateDir, touched, command, folderMoves, false);
   if (!ready.ok) return ready;
   const { checked, status } = ready.value;
   const staged = stagedChanges(status);
   const changed = status.filter(({ path }) => checked.paths.some((root) => pathWithin(path, root)) && !allowDirty.includes(path));
-  if (staged.length + changed.length === 0 || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir))) return ok(checked);
+  if (!(requireUnstaged && staged.length > 0) &&
+    (staged.length + changed.length === 0 || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir)))) return ok(checked);
   const [entries, what] = staged.length > 0 ? [staged, 'staged changes'] : [changed, `changes in files that ${changing} changes`];
   const message = `${dirs.state} has ${what}: ${shownPaths(entries.map(({ path }) => path))}`;
   return failure(message, dirtyHint?.(entries, message) ?? readyHint(command));
