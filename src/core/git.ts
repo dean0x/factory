@@ -795,6 +795,8 @@ export interface StateReadyOptions {
   readonly folderMoves?: readonly StateFolderMove[];
   /** Paths that can have work tree changes. Staged changes and conflicts still have their own checks. */
   readonly allowDirty?: readonly string[];
+  /** A hint for a dirty-path stop. Undefined keeps the general hint. */
+  readonly dirtyHint?: (entries: readonly StatusEntry[], message: string) => string | undefined;
 }
 
 const pathWithin = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`);
@@ -1133,7 +1135,7 @@ export const requireStateRepoReady = async (
   touched: readonly string[],
   changing: string,
   command: CommandText,
-  { folderMoves = [], allowDirty = [] }: StateReadyOptions = {},
+  { folderMoves = [], allowDirty = [], dirtyHint }: StateReadyOptions = {},
 ): Promise<CliResult<StateRepoReady>> => {
   const ready = await readReadyState(deps, stateDir, touched, command, folderMoves, false);
   if (!ready.ok) return ready;
@@ -1141,11 +1143,9 @@ export const requireStateRepoReady = async (
   const staged = stagedChanges(status);
   const changed = status.filter(({ path }) => checked.paths.some((root) => pathWithin(path, root)) && !allowDirty.includes(path));
   if (staged.length + changed.length === 0 || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir))) return ok(checked);
-  if (staged.length > 0) {
-    return failure(`${dirs.state} has staged changes: ${shownPaths(staged.map(({ path }) => path))}`, readyHint(command));
-  }
-  return failure(`${dirs.state} has changes in files that ${changing} changes: ${shownPaths(changed.map(({ path }) => path))}`,
-    readyHint(command));
+  const [entries, what] = staged.length > 0 ? [staged, 'staged changes'] : [changed, `changes in files that ${changing} changes`];
+  const message = `${dirs.state} has ${what}: ${shownPaths(entries.map(({ path }) => path))}`;
+  return failure(message, dirtyHint?.(entries, message) ?? readyHint(command));
 };
 
 const noIdentity = (command: CommandText): CliResult<never> =>

@@ -1323,18 +1323,23 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect((await box.run(['start', '--dry-run', '--home', box.node])).code).toBe(0);
   });
 
-  it('writes a marker that was broken and not committed, and makes no commit, since git holds the same text', async () => {
+  it('commits only the marker on the first repair and makes no commit on the second', async () => {
     await registered();
     const state = join(box.node, '.factory');
-    await writeFile(join(state, 'node.json'), '{not json');
-    const before = await commitCount(state);
-    const result = await box.run(['init', '--yes', '--json'], { cwd: box.node });
-    expect(result.code).toBe(0);
-    expect((JSON.parse(result.stdout) as { warnings: string[] }).warnings.join('\n')).not.toContain('not committed');
-    expect(await commitCount(state)).toBe(before);
-    expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
-    expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
-    expect((await box.run(['start', '--dry-run', '--home', box.node])).code).toBe(0);
+    for (const newCommits of [1, 0]) {
+      const before = await commitCount(state);
+      await writeFile(join(state, 'node.json'), '{not json');
+      const result = await box.run(['init', '--yes', '--json'], { cwd: box.node });
+      expect(result.code).toBe(0);
+      expect((JSON.parse(result.stdout) as { warnings: string[] }).warnings.join('\n')).not.toContain('not committed');
+      expect(await commitCount(state)).toBe(before + newCommits);
+      if (newCommits === 1) {
+        expect((await box.git(state, ['show', '--format=', '--name-only', 'HEAD'])).stdout.trimEnd()).toBe('node.json');
+      }
+      expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
+      expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
+      expect((await box.run(['start', '--dry-run', '--home', box.node])).code).toBe(0);
+    }
   });
 
   it('exits 4 and changes nothing when .factory is a file', async () => {

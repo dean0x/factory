@@ -2553,6 +2553,12 @@ export const blockNames = {
   workRules: 'work-rules',
 } as const;
 
+/** Record and overwrite names for the plain files that `upgrade` can update. */
+export const templateFileNames = {
+  profileFormat: 'profile-format',
+  roadmapsReadme: 'roadmaps-readme',
+} as const;
+
 /** The blocks whose text a person writes in the setup folder. A missing one is added by `upgrade`. */
 export const setupBlockNames: readonly string[] = [blockNames.setup, blockNames.setupWorker];
 
@@ -2705,8 +2711,6 @@ export const schema1 = {
   protocolFile: 'protocol.md',
   briefsDir: 'briefs',
   protocolBlock: 'protocol',
-  /** The sha256, as hex, of `roadmaps/README.md` as `init` of version 0.1.0 wrote it. */
-  roadmapsReadmeSha256: '2f9168abccda69f6ed71c8c1339ee899ad39e20c606838c750bae4d5346fad2c',
 } as const;
 
 /**

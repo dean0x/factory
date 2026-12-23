@@ -24,7 +24,7 @@ import { jsonText } from '../state/files.js';
 import { STATE_SPEC, parseJsonText } from '../state/load.js';
 import { queueKeyOf, type ApprovalModes, type RecipeRegistry } from '../recipes/index.js';
 import { nodeStateSchema } from '../state/schema.js';
-import { blockInputOf, blockTemplatesFor, roleBlockRenames } from '../templates/index.js';
+import { blockInputOf, blockTemplatesFor, roleBlockRenames, templateFiles, type TemplateFile } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 
 /** How `upgrade` handles one versioned file. */
@@ -63,6 +63,7 @@ export interface UpgradeSpec {
   /** The local file. It is the only writer of that file. */
   readonly local: UpgradeFile;
   readonly state: UpgradeFile;
+  readonly templateFiles: readonly TemplateFile[];
   /** The files that move, and the blocks that get a new name, when the state migrates. */
   readonly files: readonly FileStep[];
   /** The files that move outside the state folder. A move happens whatever the version of the state is. */
@@ -200,6 +201,7 @@ export const specFor = (registry: RecipeRegistry): UpgradeSpec => ({
     migrations: stateMigrations,
     finish: finisher(nodeStateSchema, jsonText),
   },
+  templateFiles,
   files: fileSteps,
   rootMoves,
   localPartOf: (config) => splitConfigValue(config).local,

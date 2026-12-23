@@ -1,7 +1,8 @@
 import { COORDINATOR_LAYER, WORKER_LAYER, type FactoryConfig } from '../config/schema.js';
 import type { GuardValues } from '../guards/types.js';
 import type { BlockRename } from '../migrate/files.js';
-import { blockNames } from '../names.js';
+import { blockNames, templateFileNames } from '../names.js';
+import { stateRel } from '../state/layout.js';
 import { approvalLines, ownerModes, type ApprovalModes, type RecipeEntry } from '../recipes/index.js';
 import { CONTEXT_PARTS, WORKER_CONTEXT_PARTS } from './context.js';
 import { PROFILE_INDEX_LINES, PROFILE_README_LINES } from './decision-profile.js';
@@ -139,3 +140,36 @@ export const fileTemplates = {
   setupCoordinator: fillTemplate(SETUP_COORDINATOR_LINES),
   setupWorker: fillTemplate(SETUP_WORKER_LINES),
 } as const;
+
+export interface TemplateFile {
+  readonly name: string;
+  /** Path inside the state folder. */
+  readonly path: string;
+  readonly version: number;
+  readonly text: string;
+  /** Texts of versions 1 through version - 1, in order. */
+  readonly bases: readonly string[];
+  readonly oldHashes: readonly string[];
+}
+
+export const templateFiles: readonly TemplateFile[] = [
+  {
+    name: templateFileNames.profileFormat,
+    path: stateRel.profileReadme,
+    version: 1,
+    text: `${fileTemplates.profileReadme}\n`,
+    bases: [],
+    oldHashes: [
+      '0c8150eb1425efa114059422e6fb87e5d4d4cd7e338a8fa7031d5785a81dd976',
+      '74238854d7f199cd1643a22c0492c0e06e0c93513b102871d33a1c36e81f0422',
+    ],
+  },
+  {
+    name: templateFileNames.roadmapsReadme,
+    path: stateRel.roadmapsReadme,
+    version: 1,
+    text: fileTemplates.roadmapsReadme,
+    bases: [],
+    oldHashes: ['2f9168abccda69f6ed71c8c1339ee899ad39e20c606838c750bae4d5346fad2c'],
+  },
+];

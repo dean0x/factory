@@ -340,13 +340,13 @@ const localChangeOf = async (
   return parsed.ok ? ok({ text: edited.value, previous: local.value }) : parsed;
 };
 
-/** The text of the marker, from the same templates that make a new state folder. */
+/** The state files for a folder or marker repair. A marker repair records no template file version. */
 const stateFilesFor = (
-  config: FactoryConfig, rendered: SetupTexts, points: readonly ApprovalPoint[], guards: GuardValues,
+  config: FactoryConfig, rendered: SetupTexts, points: readonly ApprovalPoint[], guards: GuardValues, kind: 'folder' | 'marker',
 ): CliResult<readonly StateFile[]> => {
   const templates = blockTemplatesFor(blockInputOf(config, rendered, ownerModes(points), guards));
   const worker = workerTextOf(templates);
-  return worker.ok ? stateFilesOf(templates, worker.value, queueKeyOf(config.entry)) : worker;
+  return worker.ok ? stateFilesOf(templates, worker.value, queueKeyOf(config.entry), kind) : worker;
 };
 
 const markerTextOf = (stateFiles: readonly StateFile[]): CliResult<string> => {
@@ -404,7 +404,7 @@ const planOf = async (
   let stateFiles: readonly StateFile[] = [];
   let marker: string | null = null;
   if (repair.kind !== 'none') {
-    const made = stateFilesFor(config, renderedTexts(decision, setup), points, checked.guards);
+    const made = stateFilesFor(config, renderedTexts(decision, setup), points, checked.guards, repair.kind);
     if (!made.ok) return made;
     stateFiles = made.value;
     if (repair.kind === 'marker') {

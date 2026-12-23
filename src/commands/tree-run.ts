@@ -132,7 +132,7 @@ const textOf = <T>(verdict: OutLine, machine: readonly MachineCheck[], rows: rea
   const lines = [verdict];
   let omitted = hiddenLines;
   const add = (line: OutLine): void => {
-    if (lines.length < treeLimits.maxLines) lines.push({ ...line, text: displayLine(line.text) });
+    if (lines.length < treeLimits.maxLines) lines.push({ ...line, text: displayLine(line.text, line.fullWidth ? Infinity : maxDisplayWidth) });
     else omitted += 1;
   };
   if (machine.length > 0) add({ level: 'heading', text: 'Machine' });

@@ -6,15 +6,16 @@ import { ok } from '../../src/core/result.js';
 import { isRecord } from '../../src/migrate/inspect.js';
 import { claudeSettingKeys, env, guardIds, maxDisplayWidth, reportLimits, schemaIds, stateGuard, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
+import * as upgradeSpec from '../../src/upgrade/spec.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, seedGuardedHome, withFirstConfigReadFault } from '../helpers/guarded-node.js';
-import { currentSpec, inspectConfig, runUpgrade } from '../helpers/package-registry.js';
+import { currentSpec, inspectConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
-import { schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
+import { OLD_ROADMAPS_README, schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
 import { ACCEPTANCES } from '../helpers/setup-acceptance.js';
-import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, setup } from '../helpers/tree.js';
+import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
 const INDEX = '/state/factory/homes.json';
 const SETTINGS = '/.claude/settings.local.json';
@@ -59,7 +60,8 @@ const seedOld = (deps: FakeDeps, home: string, id: string, display = 'Alex') => 
 };
 
 const legacyTree = (childOwner = 'Alex') => {
-  const git = gitHandler({ saves: Object.fromEntries([ROOT, LEAF, DECOY].map((home) => [layoutOf(home).stateDir, { files: {} }])) });
+  const files = { 'roadmaps/README.md': OLD_ROADMAPS_README };
+  const git = gitHandler({ saves: Object.fromEntries([ROOT, LEAF, DECOY].map((home) => [layoutOf(home).stateDir, { files }])) });
   const deps = createFakeDeps({ cwd: ROOT, env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: git.handler });
   seedOld(deps, ROOT, 'root');
   seedOld(deps, LEAF, 'leaf', childOwner);
@@ -87,7 +89,92 @@ const specWithMigratedChild = () => {
   };
 };
 
+const LONG_LEAF = `/nodes/${'long-'.repeat(24)}leaf`;
+const setupLongLeaf = async () => {
+  const deps = await setup();
+  withoutEntry(deps, LEAF);
+  expect((await runInit(deps, {
+    home: LONG_LEAF, name: 'leaf', layer: '1', yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
+  })).ok).toBe(true);
+  await patchNode(deps, BRANCH, (core) => ({ ...core, children: [link('leaf', LONG_LEAF)] }));
+  return deps;
+};
+
 describe('upgrade --tree', () => {
+  it.each(['late edit', 'dirty status', 'changed bytes', 'kept edit'])('checks child template notices: %s', async (edit) => {
+    const deps = await setupLongLeaf();
+    const dir = `${LONG_LEAF}/.factory`;
+    const path = `${dir}/roadmaps/README.md`;
+    const kept = edit === 'kept edit';
+    const original = kept ? `${OLD_ROADMAPS_README}\nOwner note.\n` : OLD_ROADMAPS_README;
+    const saved = kept || edit === 'late edit' ? original : 'Previously saved text.\n';
+    deps.seed(path, original);
+    const before = snapshot(deps, LONG_LEAF);
+    const git = gitHandler({ saves: { [dir]: { files: { 'roadmaps/README.md': saved } } },
+      hooksPath: { [dir]: `${dir}/.git/factory-guard` }, status: edit === 'dirty status' ? { [dir]: ' M roadmaps/README.md\0' } : {} });
+    const tracked = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<FakeDeps['run']>[2]) => {
+      if (command !== 'git' || args[1] !== dir) return deps.run(command, args, options);
+      if (edit === 'late edit' && args.includes('status')) deps.seed(path, 'Late edit.\n');
+      return git.handler({ command, args, cwd: options?.cwd, ...options });
+    } };
+    const spec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) => file.name === 'roadmaps-readme'
+      ? { ...file, version: 2, bases: [OLD_ROADMAPS_README] } : file) };
+    const mock = vi.spyOn(upgradeSpec, 'specFor').mockReturnValueOnce(spec);
+    const { exitCode, stdout } = await cli(tracked, kept ? '--quiet' : '--yes');
+    mock.mockRestore();
+    expect(exitCode).toBe(kept ? 0 : 1);
+    if (edit === 'late edit') {
+      expect(deps.files.get(path)).toBe('Late edit.\n');
+      expect(stdout).not.toContain('changed during the run');
+      expect(stdout).toContain('leaf  layer 1  fail  Run "factory upgrade --home <path>" to check the upgrade failure.\n      leaf  layer 1  not reached');
+      return;
+    }
+    expect(snapshot(deps, LONG_LEAF)).toEqual(before);
+    const leaf = kept ? stdout : stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));
+    const gitPrefix = `git -C ${LONG_LEAF}/.factory --work-tree=.`;
+    const command = kept ? `factory upgrade --home ${LONG_LEAF}`
+      : `${gitPrefix} add -f -- roadmaps/README.md && ${gitPrefix} commit -m 'Keep my edit' -- roadmaps/README.md`;
+    expect(leaf.split('\n').find((line) => line.includes('roadmaps/README.md'))).toContain(`Run "${command}"`);
+  });
+
+  it('updates an intact child file and leaves a merge for the edited child at home', async () => {
+    const deps = await setup();
+    const path = 'roadmaps/README.md';
+    const base = 'Old rule.\nShared line.\n';
+    const next = 'New rule.\nShared line.\n';
+    const edited = `${base}Owner note.\n`;
+    const marker = layoutOf(LEAF).nodeJson;
+    const node = JSON.parse(deps.files.get(marker) ?? '') as { blocks: Record<string, number> };
+    delete node.blocks['roadmaps-readme'];
+    deps.seed(marker, JSON.stringify(node));
+    for (const [home, content] of [[ROOT, next], [BRANCH, next], [SIBLING, base], [LEAF, edited]] as const) {
+      deps.seed(`${home}/.factory/${path}`, content);
+    }
+    const saves = { [`${LEAF}/.factory`]: { files: { [path]: edited } }, [`${SIBLING}/.factory`]: { files: { [path]: base } } };
+    const git = gitHandler({ saves, hooksPath: Object.fromEntries(Object.keys(saves).map((dir) => [dir, `${dir}/.git/factory-guard`])) });
+    const tracked = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<FakeDeps['run']>[2]) =>
+      Object.hasOwn(saves, args[1] ?? '') && command === 'git' ? git.handler({ command, args, cwd: options?.cwd, ...options }) : deps.run(command, args, options) };
+    const spec = (version: number, text: string, bases: string[]) => ({ ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) =>
+      file.name === 'roadmaps-readme' ? { ...file, version, text, bases } : file) });
+    const options = { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true };
+    const later = spec(2, next, [base]);
+    const tree = await runUpgrade(tracked, options, later);
+    if (!tree.ok) throw new Error(tree.error.message);
+    expect(tree.value.json).toMatchObject({ ok: true, nodes: [{ id: 'root' }, { id: 'branch' },
+      { id: 'leaf', result: { replaces: [{ path: `.factory/${path}`, action: 'keep' }] } },
+      { id: 'sibling', result: { replaces: [{ path: `.factory/${path}`, action: 'replace' }] } },
+    ] });
+    expect(tree.value.lines.filter(({ text }) => text.includes(`.factory/${path}`))).toMatchObject([
+      { level: 'warn', text: expect.stringContaining('Run "factory upgrade --home /nodes/leaf"') },
+    ]);
+    const leaf = `${LEAF}/.factory/${path}`;
+    expect([deps.files.get(leaf), deps.files.get(marker), deps.files.get(`${SIBLING}/.factory/${path}`)]).toEqual([edited, JSON.stringify(node), next]);
+    const home = { ...options, home: LEAF, tree: false };
+    expect(await runUpgrade(tracked, home, spec(1, base, []))).toMatchObject({ ok: true, value: { warnings: [], json: { changed: false, replaces: [] } } });
+    expect(await runUpgrade(tracked, home, later)).toMatchObject({ ok: true, value: { json: { replaces: [{ action: 'merge' }] } } });
+    expect(deps.files.get(leaf)).toBe(`${next}Owner note.\n`);
+  });
+
   it('names the state ignore file and line without its text', async () => {
     const deps = await setup();
     const file = layoutOf(ROOT).stateGitignoreFile;

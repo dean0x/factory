@@ -1296,7 +1296,7 @@ describe('init: a root with no state folder', () => {
     const before = outsideState(deps);
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
-    for (const name of ['node.json', 'board.json', 'waiting.json', 'decision-log.json', '.gitignore', 'roles/worker.md']) {
+    for (const name of ['node.json', 'board.json', 'waiting.json', 'decision-log.json', '.gitignore', 'roles/worker.md', 'decision-profile/README-format.md', 'roadmaps/README.md']) {
       expect(deps.files.has(`${STATE}/${name}`), name).toBe(true);
     }
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');
@@ -1371,7 +1371,10 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
     expect(deps.files.get(`${STATE}/board.json`)).toBe(board);
-    expect((await inspectState(deps, ROOT)).kind).toBe('valid');
+    const marker = await inspectState(deps, ROOT);
+    expect(marker.kind === 'valid' && Object.keys(marker.value.blocks).filter(
+      (name) => name === 'profile-format' || name === 'roadmaps-readme',
+    )).toEqual([]);
     expect(deps.atomicWrites.filter((path) => path.startsWith(`${STATE}/`))).toEqual([MARKER]);
     expect(stateGit(log)).not.toContain('init -q');
     expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'own' });

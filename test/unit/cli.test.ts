@@ -782,6 +782,13 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(result.out).toContain('Usage: factory self reset [--home DIR]');
   });
 
+  it('names both template files under the overwrite flag in upgrade help', async () => {
+    const result = await run(['upgrade', '--help']);
+    expect(result.code).toBe(0);
+    const flag = result.out.split('\n').find((line) => line.trimStart().startsWith('--overwrite NAME '));
+    expect(flag).toContain('Files: profile-format (.factory/decision-profile/README-format.md), roadmaps-readme (.factory/roadmaps/README.md).');
+  });
+
   it('says in the help of upgrade that the yes flag agrees to the new hook events of the work copies and of the coordinator', async () => {
     const result = await run(['upgrade', '--help']);
     expect(result.code).toBe(0);

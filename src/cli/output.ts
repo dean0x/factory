@@ -6,6 +6,8 @@ export type LineLevel = 'text' | 'heading' | 'ok' | 'warn' | 'fail';
 export interface OutLine {
   readonly level: LineLevel;
   readonly text: string;
+  /** Keep the full command on one line. */
+  readonly fullWidth?: boolean;
 }
 
 export interface JsonDoc {
@@ -100,7 +102,7 @@ export const renderInternalError = (cause: unknown): string =>
 
 export const renderText =(output: CommandOutput, style: Style, quiet: boolean): string => {
   const shown = output.lines.filter((line) => !quiet || line.level === 'warn' || line.level === 'fail');
-  return shown.map((line) => `${style.paint(line.level, printable(line.text), output.width)}\n`).join('');
+  return shown.map((line) => `${style.paint(line.level, printable(line.text), line.fullWidth ? undefined : output.width)}\n`).join('');
 };
 
 /**
