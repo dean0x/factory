@@ -10,6 +10,7 @@ import { guardSourceOf } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 
 let box: Sandbox;
@@ -303,11 +304,7 @@ it.each(['stays', 'part'] as const)('only asks for a lock check when a change re
   const text = `${result.error.message} ${result.error.hint}`;
   expect(text).toContain('Check the .factory/.git/index.lock file.');
   expect(text).not.toContain('remove .factory/.git/index.lock');
-  if (kind === 'part') {
-    expect(text).toContain('Do not commit yet.');
-    expect(text).not.toContain('Commit or correct the files');
-    expect(text).not.toMatch(/run .*again/i);
-  }
+  if (kind === 'part') expectPartSaveOutput(text);
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(kind === 'part' ? 'owner\n' : 'new\n');
 });
 
@@ -333,6 +330,7 @@ it('names an index lock that comes during the undo', async () => {
   expect(result).toMatchObject({ kind: 'part', error: { message: expect.stringContaining('The state index is locked (.factory/.git/index.lock).') } });
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
   expect(await git('show', ':note')).toBe('new\n');
+  if (result.kind === 'part') expectPartSaveOutput(`${result.error.message}\n${result.error.hint}`);
 });
 
 it('does not write after HEAD moves or becomes unreadable', async () => {
@@ -499,13 +497,12 @@ it.each(['head', 'lock', 'second write'] as const)('names the full plan after an
   expect(result.lockLost).toBe(fault === 'lock');
   expect(result.error.hint).toContain('Do not commit yet');
   expect(result.error.hint).toContain('Keep each of your edits');
-  expect(result.error.message).not.toContain('again');
   expect(result.error.message).toContain(`Checked commit: ${plan.ready.head}`);
   expect(result.error.message).toContain(`Built commit: ${plan.commit}`);
   expect(result.error.message).toContain(fault === 'second write' ? 'Back: none' : 'Back: .factory/other');
   expect(result.error.message).toContain('Files and entries that stay: .factory/note');
   if (fault === 'second write') expect(result.error.message).toContain('other (not written)');
-  expect(result.error.hint).not.toMatch(/run .* again|commit (?:or|the files)/i);
+  expectPartSaveOutput(`${result.error.message}\n${result.error.hint}`);
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
   expect(await readFile(join(stateDir, 'other'), 'utf8')).toBe('old\n');
 });

@@ -66,6 +66,7 @@ import { countReadsOf } from '../helpers/read-count.js';
 import { ACCEPTANCES, acceptFiles } from '../helpers/setup-acceptance.js';
 import { gitHandler, traceGitLimits, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import {
   OLD_ROADMAPS_README,
   schema1Doc,
@@ -3174,7 +3175,7 @@ describe('upgrade: when a step fails after the backup', () => {
       'Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ' +
       'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Compare each listed file outside .factory with the named backup.',
     );
-    expect(`${error.message} ${error.hint}`).not.toMatch(/\bagain\b|Run "/);
+    expectPartSaveOutput(`${error.message}\n${error.hint}`);
   });
 
   it('says that the files could not be put back when two files fail', async () => {
@@ -4095,6 +4096,31 @@ describe('upgrade: a node of schema 1', () => {
         }
       },
     );
+
+    it('names init for a folder that is not in the factory list if all new files stay after a lost lock', async () => {
+      const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+      let current: FakeDeps | undefined;
+      const { deps } = makeOldNode({ run: (inner) => (call) => {
+        if (call.args.includes('update-index') && call.stateRepo?.indexFile === undefined) current?.seed(lock, 'Other command\n');
+        return inner(call);
+      } });
+      current = deps;
+      const error = refusal(await upgrade(deps));
+      expect(error.message).toContain('Use "factory init" to add this folder to the factory list.');
+      expect(error.hint).toBe(
+        'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files to complete this change. ' +
+        'Run "factory upgrade" again only if you do not keep the change.',
+      );
+      expect(deps.files.has(INDEX)).toBe(false);
+    });
+
+    it('gives no command for the factory list after a part went back', async () => {
+      const { deps } = makeOldNode({ run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)) });
+      const error = refusal(await upgrade(withFailingWrites(deps, (path, attempt) => path === INDEX || (path === CONFIG && attempt === 2))));
+      expect(error.message).toContain('was not updated');
+      expect(error.hint).toContain('Do not commit yet.');
+      expect(`${error.message} ${error.hint}`).not.toMatch(/\bagain\b|Run "/);
+    });
 
     it('writes no index when there is nothing to upgrade', async () => {
       const { deps } = makeOldNode();

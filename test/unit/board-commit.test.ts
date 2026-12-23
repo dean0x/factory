@@ -17,6 +17,7 @@ import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { exited, withFailingWrites, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { HAND_KINDS, HOME, installed, make, OFF_CASES, STATE } from '../helpers/guard-fixture.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 
 const LAYOUT = layoutOf(HOME);
 const BOARD = `${STATE}/board.json`;
@@ -532,6 +533,7 @@ describe('the board commit helper: the typed outcome after the first file write'
     const error = await failureOf(failing, request({ change }));
     expect(error.commitOutcome).toBe('part');
     expect(error.message).toContain('disk full');
+    expectPartSaveOutput(`${error.message}\n${error.hint}`);
   });
 
   it('says stays when the head cannot be read after a git error, and puts nothing back', async () => {

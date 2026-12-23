@@ -77,6 +77,7 @@ import { APPROVAL_ID, APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequ
 import { boardRepo, type BoardRepo } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, withFailingWrites, withFsWatch } from '../helpers/fake-deps.js';
 import { HOOK, linkAt } from '../helpers/guard-fixture.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { publishBoard } from '../helpers/publish-recipe.js';
 import { sampleBoard } from '../helpers/sample-config.js';
 
@@ -2867,7 +2868,7 @@ describe('the local connector: record the answer of the owner', () => {
       expect(error.hint).toContain('Do not commit yet');
       expect(error.message).toContain('Back:');
       expect(error.message).toContain(`${fileNames.waiting} (keeps the new state)`);
-      expect(error.hint).not.toContain('again');
+      expectPartSaveOutput(`${error.message}\n${error.hint}`);
     });
 
     it('succeeds and names the waiting file if its text changes after the write', async () => {
@@ -2915,8 +2916,7 @@ describe('the local connector: record the answer of the owner', () => {
       expect(error.message).toContain(`${fileNames.decisionLog} (not written)`);
       expect(error.message).toContain(`${fileNames.waiting} (keeps the new state)`);
       expect(error.hint).toContain(SAVED);
-      expect(error.hint).toContain('Do not commit yet');
-      expect(error.hint).not.toMatch(/run .*again/i);
+      expectPartSaveOutput(`${error.message}\n${error.hint}`);
     });
 
     it('adds no saved line to a failure that comes before the store write', async () => {
