@@ -357,7 +357,8 @@ export interface UndoResult {
   readonly headMoved: boolean;
 }
 
-const noRetry = (text: string) => text.replace(/(?:[. ]+(?:Move it away, then run|Run) "[^"\n]+" again\.?\s*)$/i, '').trim();
+const retryEnd = / +((?:Move it away, then run|Run) "[^"\n]+" again)\.?\s*$/i;
+const noRetry = (text: string) => text.replace(retryEnd, '').trim();
 
 /** Name only the entries that each commit actually holds. Non-state text comes from the caller's backups. */
 const partSources = (plan: PreparedSave | null, backups: readonly SaveBackup[] = []): string[] => {
@@ -387,11 +388,13 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   const facts: string[] = [];
   const kept: string[] = [];
   const pathName = (path: string) => shownPath(relative(home, path));
-  let allOld = true;
+  let noSaveChanges = true;
   let allNew = true;
-  const note = (name: string, state: DiskState, detail: string, didRestore = false) => {
-    allOld &&= state === 'old';
+  let ownerEdit = false;
+  const note = (name: string, state: DiskState | 'owner-edit', detail: string, didRestore = false) => {
+    noSaveChanges &&= state === 'old' || state === 'owner-edit';
     allNew &&= state === 'new';
+    ownerEdit ||= state === 'owner-edit';
     if (didRestore && state === 'old') back.push(name);
     else if (detail !== '') kept.push(`${name} (${detail})`);
   };
@@ -438,11 +441,21 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     const source = move === undefined ? path : move.from + path.slice(move.to.length);
     const current = await readSaveText(deps, home, path);
     const old = source === path ? current : await readSaveText(deps, home, source);
-    const isOld = old.ok && old.value === expected && (source === path || (current.ok && current.value === null));
-    const state = isOld ? 'old' : current.ok && current.value === text ? 'new' : 'other';
-    const detail = !current.ok ? 'cannot be checked' : !written.has(path) ? 'not written'
-      : state === 'other' ? 'changed; your edit stays' : state === 'new' ? 'keeps the new state' : '';
-    note(pathName(path), state, detail, restored.has(path));
+    if (!current.ok || !old.ok) {
+      note(pathName(path), 'other', 'cannot be checked');
+      continue;
+    }
+    const isOld = old.value === expected && (source === path || current.value === null);
+    const state = isOld ? 'old' : current.value === text ? 'new' : 'other';
+    if (!written.has(path)) {
+      const atSource = source !== path && current.value === null;
+      const value = atSource ? old.value : current.value;
+      if (state === 'other' && value !== expected && value !== text) note(pathName(atSource ? source : path), 'owner-edit', 'your edit stays');
+      else note(pathName(path), state, 'not written');
+    } else {
+      const detail = state === 'other' ? 'changed; your edit stays' : state === 'new' ? 'keeps the new state' : '';
+      note(pathName(path), state, detail, restored.has(path));
+    }
   }
   for (const { from, to } of moves) {
     const plain = await requireNoLinks(deps, home, [from, to]);
@@ -460,21 +473,23 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   for (const action of local) for (const { path, state, restored } of await action.inspect()) {
     note(pathName(path), state, state === 'old' ? '' : 'local change stays or cannot be checked', restored === true);
   }
-  const kind = allOld ? 'restored' : allNew && back.length === 0 ? 'stays' : 'part';
+  const kind = noSaveChanges ? 'restored' : allNew && back.length === 0 ? 'stays' : 'part';
+  const restoredText = ownerEdit ? 'No change of this save is left.' : input.restoredText ?? 'The files are as they were.';
   const names = `Back: ${back.join(', ') || 'none'}. Files and entries that stay: ${kept.join(', ') || 'none'}.`;
   const { error: stop, lockLost = false, headMoved = false } = journal.stop ?? {};
   if (stop !== undefined && stop !== cause) facts.unshift(stop.message);
   const details = [noRetry(cause.message), ...facts];
   const message = [...(lockLost ? details.map((text) => text.replaceAll(` ${stateSaveWords.waitForLock}`, '')) : details),
-    kind === 'restored' ? input.restoredText ?? 'The files are as they were.' : '',
+    kind === 'restored' ? restoredText : '',
     ...(kind !== 'restored' || kept.length !== 0 || lockLost ? [names] : []),
     ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups)),
     lockLost ? stateSaveWords.waitForLock : '',
     land?.indexLocked && kind !== 'restored' ? `Check the ${INDEX_LOCK} file.` : ''].filter(Boolean).join(' ');
   const again = plan === null ? '' : ` Then run "${commandText(plan.command)}" again.`;
+  const ownerRetry = ownerEdit && plan === null ? retryEnd.exec(cause.message)?.[1] : undefined;
   const retry = land?.indexLocked && plan !== null
     ? `Wait for Git to finish. If no Git process runs, remove ${INDEX_LOCK}. Run "${commandText(plan.command)}" again.`
-    : cause.hint ?? again.trimStart();
+    : cause.hint ?? (ownerRetry === undefined ? again.trimStart() : `${ownerRetry}.`);
   const hint = kind === 'part'
     ? `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`
     : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit or correct the files.${again}` : retry;

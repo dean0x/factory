@@ -634,8 +634,8 @@ describe('upgrade: effective guard values', () => {
       deps.seed(path, `${text(deps, path)}\n${line}\n`);
       const late = `${text(deps, path)}# Later owner note.\n`;
       const error = refusal(await upgrade(editAfterBackup(deps, path, late)));
-      expect(error.message).toContain(`${relative(HOME, path)} (not written)`);
-      expect(error.hint).toContain('Do not commit yet.');
+      expect(error.message).toContain(`${relative(HOME, path)} (your edit stays)`);
+      expect(error.hint).toMatch(/run "factory upgrade" again\./i);
       expect(text(deps, path)).toBe(late);
       expect(gitWrites(gitSince())).toEqual([]);
       expect(settingWrites(gitSince())).toEqual([]);
@@ -869,7 +869,7 @@ describe('upgrade: the root .gitignore', () => {
     } };
 
     expect(await upgrade({ ...deps, fs })).toMatchObject({
-      ok: false, error: { message: expect.stringContaining('.gitignore (not written)') },
+      ok: false, error: { message: expect.stringContaining('.gitignore (your edit stays)') },
     });
     expect(text(deps, GITIGNORE)).toBe(MINE);
   });
@@ -2118,8 +2118,8 @@ describe('upgrade: the queue key of the board', () => {
     deps.seed(BOARD, boardWith('queue', ['B-1']));
     const late = boardWith('queue', ['B-1', 'B-2']);
     const error = refusal(await upgrade(editAfterBackup(deps, BOARD, late)));
-    expect(error.message).toContain('.factory/board.json (not written)');
-    expect(error.hint).toContain('Do not commit yet.');
+    expect(error.message).toContain('.factory/board.json (your edit stays)');
+    expect(error.hint).toMatch(/run "factory upgrade" again\./i);
     expect(text(deps, BOARD)).toBe(late);
     expect(stagesAndCommits(gitSince())).toEqual([]);
     expect(settingWrites(gitSince())).toEqual([]);
@@ -3838,8 +3838,8 @@ describe('upgrade: a node of schema 1', () => {
       const { deps, gitSince } = makeOldNode();
       const late = `${text(deps, OLD.roadmaps)}\nLater owner note.\n`;
       const error = refusal(await upgrade(editAfterBackup(deps, OLD.roadmaps, late)));
-      expect(error.message).toContain('.factory/roadmaps/README.md (not written)');
-      expect(error.hint).toContain('Do not commit yet.');
+      expect(error.message).toContain('.factory/roadmaps/README.md (your edit stays)');
+      expect(error.hint).toMatch(/run "factory upgrade" again\./i);
       expect(text(deps, OLD.roadmaps)).toBe(late);
       expect(gitWrites(gitSince())).toEqual([]);
     });

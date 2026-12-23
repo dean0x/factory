@@ -561,7 +561,8 @@ describe('upgrade merge', () => {
     const result = await upgrade(watched, specWith(`${conflicted}\nMore package text.`));
     expect(deps.files.get(draft)).toBe('Later draft text.');
     expect(result).toMatchObject({ ok: false, error: {
-      message: expect.stringMatching(/draft file changed.*backup/i), hint: expect.stringContaining('Do not commit yet.'),
+      message: expect.stringMatching(/draft file changed.*No change of this save is left.*backup/i),
+      hint: 'Move this item away, then run "factory upgrade" again.',
     } });
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect(deps.files.has(packetPath)).toBe(true);
@@ -694,8 +695,8 @@ describe('upgrade merge', () => {
       if (method === 'writeTextAtomic' && file === basePath(incoming)) deps.seed(layout.claudeMd, changed);
     });
     const result = await upgrade(watched);
-    expect(errorOf(result).message).toContain('coordinator/CLAUDE.md (not written)');
-    expect(errorOf(result).hint).toContain('Do not commit yet.');
+    expect(errorOf(result).message).toContain('coordinator/CLAUDE.md (your edit stays)');
+    expect(errorOf(result).hint).toMatch(/run "factory upgrade" again\./i);
     expect(read(deps, layout.claudeMd)).toBe(changed);
     expect(deps.files.has(basePath(incoming))).toBe(false);
   });
@@ -969,8 +970,8 @@ describe('upgrade merge', () => {
       if (method === 'writeTextAtomic' && file === basePath(incoming)) deps.seed(layout.nodeJson, later);
     });
     const error = errorOf(await upgrade(watched, spec));
-    expect(error.message).toContain('node.json changed during the run');
-    expect(error.hint).toContain('Do not commit yet.');
+    expect(error.message).toContain('.factory/node.json (your edit stays)');
+    expect(error.hint).toMatch(/run "factory upgrade" again\./i);
     expect(read(deps, layout.nodeJson)).toBe(later);
     expect(read(deps, layout.claudeMd)).toBe(saved);
     expect(deps.files.has(basePath(incoming))).toBe(false);

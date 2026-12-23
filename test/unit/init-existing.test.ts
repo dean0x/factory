@@ -1428,8 +1428,9 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`${name} changed during the run`) } });
     if (path === MARKER) {
       expect(messageOf(result)).toContain('Back: factory.local.yaml.');
-      expect(messageOf(result)).toContain('Do not commit yet.');
-      expect(messageOf(result)).not.toMatch(/run .*again/i);
+      expect(messageOf(result)).toContain('.factory/node.json (your edit stays)');
+      expect(messageOf(result)).toContain('No change of this save is left.');
+      expect(messageOf(result)).toMatch(/run "factory init" again\./i);
     }
     expect(deps.files).toEqual(expected);
     expect(stateGit(log).filter((command) => command.startsWith('add ') || command.startsWith('update-ref'))).toEqual([]);

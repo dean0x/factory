@@ -336,6 +336,32 @@ it('keeps a new file that appears when the parent folder is made', async () => {
   expect(await git('ls-tree', 'HEAD', '--', 'notes')).toBe('');
 });
 
+it.each(['note', 'second'] as const)('leaves no save changes after an owner edit of %s before its write', async (ownerPath) => {
+  const files = ownerPath === 'note' ? [file('note')] : [file('note'), file('second')];
+  await init(files);
+  const plan = get(await prepare(files));
+  const written = journal();
+  const edit = () => writeFile(join(stateDir, ownerPath), 'owner\n');
+  if (ownerPath === 'note') await edit();
+  const target: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args) => {
+    const result = await deps.fs.writeTextAtomic(...args);
+    if (result.ok && ownerPath === 'second' && args[0] === join(stateDir, 'note')) await edit();
+    return result;
+  } } };
+  const wrote = await writeSave(target, plan, written);
+  expect(wrote).toMatchObject({ ok: false, error: { message: expect.stringContaining('changed during the run') } });
+  if (wrote.ok) return;
+  const result = await undoSave(deps, { home: box.root, plan, journal: written, cause: wrote.error,
+    restoredText: 'The files covered by the undo are as they were.' });
+  expect(result).toMatchObject({ kind: 'restored', back: ownerPath === 'note' ? [] : ['.factory/note'],
+    kept: [`.factory/${ownerPath} (your edit stays)`], error: { hint: expect.stringMatching(/run "factory upgrade" again\./i) } });
+  expect(result.error.message).toContain('No change of this save is left.');
+  expect(result.error.message).not.toMatch(/as they were|Built commit:/);
+  expect(await readFile(join(stateDir, ownerPath), 'utf8')).toBe('owner\n');
+  if (ownerPath === 'second') expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
+  expect(await git('status', '--short')).toBe(` M ${ownerPath}\n`);
+});
+
 it.each(['head', 'lock', 'second write'] as const)('names the full plan after an interrupted undo: %s', async (fault) => {
   await init([file('note'), file('other')]);
   const plan = get(await prepare([file('note'), file('other')]));
