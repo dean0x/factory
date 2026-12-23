@@ -7,7 +7,7 @@ import type { Deps } from '../core/deps.js';
 import { readStateIndex, sameEntry, stateBlobId, type StateReadyOptions, type StateRepoReady } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
-import { blockMergeActions, commands, commandText, dirs, flags, flagText, helpTopics, program, templateFileNames } from '../names.js';
+import { blockMergeActions, commands, commandText, dirs, flags, flagText, helpTopics, program, roles, templateFileNames } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { TemplateFile } from '../templates/index.js';
 import { changedDuringRun, readSaveText } from './apply.js';
@@ -37,6 +37,7 @@ const lineCounts = (text: string): ReadonlyMap<string, number> => {
 };
 const pathOf = (template: TemplateFile): string => join(dirs.state, template.path);
 const pathSurvivesDisplay = (path: string): boolean => path === displayLine(path, Infinity);
+const GO_TO_FOLDER = `Go to the folder of this ${roles.node}.`;
 const overwriteRemedy = (name: string): string =>
   `Run "${commandText(commands.upgrade)} ${flagText(flags.overwrite)} ${name}" to take the package text.`;
 
@@ -75,7 +76,7 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
   if (options.tree) {
     const remedy = pathSurvivesDisplay(layout.home)
       ? `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${printable(shellWord(layout.home))}" to check for a merge.`
-      : `Go to the folder of this node. Then run "${commandText(commands.upgrade)}" to check for a merge.`;
+      : `${GO_TO_FOLDER} Then run "${commandText(commands.upgrade)}" to check for a merge.`;
     return { action: 'keep', template, line: { level: 'warn', fullWidth: true, text:
       `${path} was edited, so ${program} keeps it. ${remedy}`,
     } };
@@ -151,7 +152,7 @@ const templateEditHint = (stateDir: string, path: string, absent: boolean, stage
   const file = shellWord(path);
   const commit = `${git} commit -m 'Keep my edit' -- ${file}`;
   const add = absent ? '' : `${git} add -f -- ${file} && `;
-  return (absolute ? '' : 'Go to the folder of this node. ') + (staged
+  return (absolute ? '' : `${GO_TO_FOLDER} `) + (staged
     ? `Review the staged edit with "${git} diff --cached -- ${file}". Commit or remove the staged edit first.`
     : `Run "${add}${commit}".`);
 };
