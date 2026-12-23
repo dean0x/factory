@@ -609,7 +609,7 @@ const applyWrites = async (
   if (marker.value !== null) {
     const stopped = journal.stop;
     const land = stopped === undefined ? await landSave(deps, marker.value, journal, checkLock) : {
-      kind: 'keep' as const, cause: stopped.error, indexLocked: false, submitted: new Map(), keptIndex: [],
+      kind: 'keep' as const, cause: stopped.error, lockFile: null, submitted: new Map(), keptIndex: [],
       headMoved: stopped.headMoved, lockLost: stopped.lockLost,
     };
     if (land.kind === 'saved') {

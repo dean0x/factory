@@ -940,7 +940,7 @@ export const changeStateIndex = async (
   const result = await saveGit(deps, dir, { input, ...(indexFile === undefined ? {} : { indexFile }) })(['update-index', '-z', '--index-info']);
   if (!result.ok) return failure(`cannot change the state index: ${result.error.message}`);
   if (result.value.exitCode === 0) return ok('changed');
-  if (/Unable to create '[^\n]*index\.lock': File exists/.test(result.value.stderr)) return ok('locked');
+  if (lockFileIn(result.value.stderr)?.endsWith('index.lock')) return ok('locked');
   return exitFailure('change the state index', result.value.exitCode, result.value.stderr);
 };
 
@@ -967,8 +967,17 @@ export const readStateIndex = async (deps: Deps, dir: string, paths: readonly st
   return ok(entries);
 };
 
-export const advanceStateHead = (deps: Deps, dir: string, next: string, old: string | null, message: string): Promise<CliResult<void>> =>
-  gitStepWith(saveGit(deps, dir), ['update-ref', '-m', message, HEAD_REV, next, old ?? ''], 'advance the state commit');
+/** Git names a lock file in its first fatal line. General advice comes after it. */
+export const advanceStateHead = async (deps: Deps, dir: string, next: string, old: string | null, message: string): Promise<CliResult<void>> => {
+  const what = 'cannot advance the state commit';
+  const result = await saveGit(deps, dir)(['update-ref', '-m', message, HEAD_REV, next, old ?? '']);
+  if (!result.ok) return failure(`${what}: ${result.error.message}`);
+  if (result.value.exitCode === 0) return ok(undefined);
+  const fatal = result.value.stderr.split('\n').find((line) => line.startsWith('fatal:'));
+  return failure(`${what}: git exited with ${result.value.exitCode}${fatal === undefined ? '' : ` (${fatal})`}`);
+};
+
+export const lockFileIn = (text: string): string | null => /Unable to create '([^'\n]+\.lock)': File exists/.exec(text)?.[1] ?? null;
 
 const RAW_TREE_PAIR = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [AMDT]$/;
 

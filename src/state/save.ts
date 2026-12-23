@@ -2,7 +2,7 @@ import { dirname, join, relative } from 'node:path';
 import { asSentence, failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
-  advanceStateHead, buildStateCommit, changeStateIndex, GIT_ENTRY, readStateIndex, sameEntry, stateBlobId, stateEntriesForCommit,
+  advanceStateHead, buildStateCommit, changeStateIndex, GIT_ENTRY, lockFileIn, readStateIndex, sameEntry, stateBlobId, stateEntriesForCommit,
   stateHeadOf, type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
@@ -219,7 +219,7 @@ export const writeSave = async (
 export type LandResult =
   | { readonly kind: 'saved'; readonly committed: boolean; readonly warnings: readonly string[] }
   | { readonly kind: 'undo' | 'keep'; readonly cause: CliError; readonly submitted: StateEntries; readonly keptIndex: readonly string[];
-      readonly lockLost: boolean; readonly indexLocked: boolean; readonly headMoved: boolean };
+      readonly lockLost: boolean; readonly lockFile: string | null; readonly headMoved: boolean };
 
 const overlap = (a: string, b: string): boolean => a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 
@@ -233,6 +233,7 @@ const matchingIndexChanges = (current: StateEntries, before: StateEntries, after
 };
 
 const INDEX_LOCK = `${dirs.state}/${GIT_ENTRY}/index.lock`;
+const INDEX_LOCKED = `The state index is locked (${INDEX_LOCK}).`;
 
 export const landSave = async (
   deps: Deps, plan: PreparedSave, journal: SaveJournal, checkLock: CheckLock = noLock,
@@ -242,8 +243,8 @@ export const landSave = async (
   const keptIndex: string[] = [];
   // Entries that differ from the save. The same version in the index is no reason for a warning after a complete save.
   const otherIndex: string[] = [];
-  const stop = (kind: 'keep' | 'undo', cause: CliError, lockLost = false, indexLocked = false, headMoved = false): LandResult =>
-    ({ kind, cause, submitted, keptIndex, lockLost, indexLocked, headMoved });
+  const stop = (kind: 'keep' | 'undo', cause: CliError, lockLost = false, lockFile: string | null = null, headMoved = false): LandResult =>
+    ({ kind, cause, submitted, keptIndex, lockLost, lockFile, headMoved });
   const held = await checkLock();
   if (!held.ok) return stop('keep', held.error, true);
   const saved = async (owner = false): Promise<LandResult> => {
@@ -257,16 +258,16 @@ export const landSave = async (
   };
   if (commit === null) return saved();
   const paths = [...entries.keys()];
-  const afterFailure = async (cause: CliError, indexLocked = false): Promise<LandResult> => {
+  const afterFailure = async (cause: CliError, lockFile: string | null = null): Promise<LandResult> => {
     const head = await stateHeadOf(deps, stateDir);
     if (head.ok && head.value === commit) return saved();
-    if (head.ok && head.value === ready.head) return stop('undo', cause, false, indexLocked);
+    if (head.ok && head.value === ready.head) return stop('undo', cause, false, lockFile);
     if (head.ok && head.value !== null) {
       const found = await stateEntriesForCommit(deps, stateDir, head.value, paths);
       if (found.ok && paths.every((path) => sameEntry(entries.get(path), found.value.get(path)))) return saved(true);
     }
     const fact = !head.ok ? 'The last commit cannot be read. The commit can be there.' : 'The last state commit changed.';
-    return stop('keep', failure(`${cause.message} ${fact}`).error, false, indexLocked, head.ok);
+    return stop('keep', failure(`${cause.message} ${fact}`).error, false, lockFile, head.ok);
   };
   const current = await readStateIndex(deps, stateDir, paths);
   if (!current.ok) return afterFailure(current.error);
@@ -287,12 +288,12 @@ export const landSave = async (
   if (!changed.ok) return afterFailure(changed.error);
   if (changed.value === 'locked') {
     submitted.clear();
-    return afterFailure(failure(`The state index is locked (${INDEX_LOCK}).`).error, true);
+    return afterFailure(failure(INDEX_LOCKED).error, INDEX_LOCK);
   }
   const beforeRef = await checkLock();
   if (!beforeRef.ok) return stop('keep', beforeRef.error, true);
   const advanced = await advanceStateHead(deps, stateDir, commit, ready.head, message);
-  return advanced.ok ? saved() : afterFailure(advanced.error);
+  return advanced.ok ? saved() : afterFailure(advanced.error, lockFileIn(advanced.error.message));
 };
 
 export type UndoKind = 'restored' | 'stays' | 'part';
@@ -371,6 +372,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   let noSaveChanges = true;
   let allNew = true;
   let ownerEdit = false;
+  let lockFile = land?.lockFile ?? null;
   const note = (name: string, state: DiskState | 'owner-edit', detail: string, didRestore = false) => {
     noSaveChanges &&= state === 'old' || state === 'owner-edit';
     allNew &&= state === 'new';
@@ -389,7 +391,8 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     if (changes.size > 0 && (await check()).ok) {
       const restored = await changeStateIndex(deps, stateDir, changes, plan.commit);
       putBack = restored.ok && restored.value === 'changed';
-      if (!putBack) facts.push('The index entries could not be put back. Use "git diff --cached".');
+      if (restored.ok && restored.value === 'locked') lockFile = INDEX_LOCK;
+      if (!putBack) facts.push(`${lockFile === INDEX_LOCK ? `${INDEX_LOCKED} ` : ''}The index entries could not be put back. Use "git diff --cached".`);
     }
     for (const path of paths) {
       const restored = putBack && changes.has(path);
@@ -466,11 +469,11 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     ...(kind !== 'restored' || stay.length !== 0 ? [names] : []),
     ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups)),
     lockLost ? stateSaveWords.waitForLock : '',
-    land?.indexLocked && kind !== 'restored' ? `Check the ${INDEX_LOCK} file.` : ''].filter(Boolean).join(' ');
+    lockFile !== null && kind !== 'restored' ? `Check the ${shownPath(lockFile)} file.` : ''].filter(Boolean).join(' ');
   const again = plan === null ? '' : `Run "${commandText(plan.command)}" again`;
   const step = (ownerEdit && plan === null ? retryEnd.exec(cause.message)?.[1] : undefined) ?? again;
-  const retry = land?.indexLocked && plan !== null
-    ? `Wait for Git to finish. If no Git process runs, remove ${INDEX_LOCK}. ${again}.`
+  const retry = lockFile !== null
+    ? `Wait for Git to finish. If no Git process runs, remove ${shownPath(lockFile)}. ${again}.`
     : cause.hint ?? (step && `${step}.`);
   const hint = kind === 'part'
     ? `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`

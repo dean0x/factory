@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, readdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
@@ -294,7 +294,7 @@ it.each(['stays', 'part'] as const)('only asks for a lock check when a change re
   get(await writeSave(deps, plan, written));
   await writeFile(join(stateDir, '.git', 'index.lock'), 'lock');
   const land = await landSave(deps, plan, written);
-  expect(land).toMatchObject({ kind: 'undo', indexLocked: true });
+  expect(land).toMatchObject({ kind: 'undo', lockFile: '.factory/.git/index.lock' });
   if (land.kind !== 'undo') return;
   if (kind === 'part') await writeFile(join(stateDir, 'note'), 'owner\n');
   const checkLock = async () => kind === 'stays' ? stopped('Lost the lock.') : ok(undefined);
@@ -309,6 +309,30 @@ it.each(['stays', 'part'] as const)('only asks for a lock check when a change re
     expect(text).not.toMatch(/run .*again/i);
   }
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(kind === 'part' ? 'owner\n' : 'new\n');
+});
+
+it.each(['HEAD.lock', 'refs/heads/main.lock'])('names the lock file %s before the next run', async (name) => {
+  await init();
+  const lock = join(await realpath(stateDir), '.git', name);
+  await writeFile(lock, 'lock');
+  const result = await saveState(deps, await inputFor([file('note')]));
+  expect(result).toMatchObject({ kind: 'restored', error: {
+    message: `cannot advance the state commit: git exited with 128 (fatal: update_ref failed for ref 'HEAD': cannot lock ref 'HEAD': Unable to create '${lock}': File exists.). The files are as they were.`,
+    hint: `Wait for Git to finish. If no Git process runs, remove ${lock}. Run "factory upgrade" again.`,
+  } });
+  expect(await git('status', '--porcelain')).toBe('');
+  await unlink(lock);
+  expect(await saveState(deps, await inputFor([file('note')]))).toMatchObject({ kind: 'saved' });
+});
+
+it('names an index lock that comes during the undo', async () => {
+  await init();
+  const lock = join(stateDir, '.git', 'index.lock');
+  const target = runAt('update-ref', () => writeFile(lock, 'lock').then(() => stopped('branch step failed')));
+  const result = await saveState(target, await inputFor([file('note')]));
+  expect(result).toMatchObject({ kind: 'part', error: { message: expect.stringContaining('The state index is locked (.factory/.git/index.lock).') } });
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
+  expect(await git('show', ':note')).toBe('new\n');
 });
 
 it('does not write after HEAD moves or becomes unreadable', async () => {
