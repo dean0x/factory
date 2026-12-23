@@ -1,4 +1,3 @@
-import { LineCounter, parseDocument } from 'yaml';
 import { z } from 'zod';
 import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import { accessFaultOf } from '../core/access.js';
@@ -7,6 +6,7 @@ import type { GuardConfig } from '../core/guard-records.js';
 import type { NodeIdentity } from '../core/home.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
+import { parseYamlText } from '../core/yaml-text.js';
 import { describeIssues } from '../core/zod.js';
 import {
   inspectFile,
@@ -35,24 +35,6 @@ import {
 } from './schema.js';
 
 const CONFIG_LABEL = files.config;
-
-/**
- * Parse YAML text. Aliases are not allowed, and duplicate keys are errors.
- * An error holds the line and the error code only, because the YAML message can repeat the source text.
- */
-export const parseYamlText = (text: string): Result<unknown, string> => {
-  const lineCounter = new LineCounter();
-  const doc = parseDocument(text, { uniqueKeys: true, prettyErrors: false, lineCounter });
-  const first = doc.errors[0];
-  if (first !== undefined) {
-    return err(`line ${lineCounter.linePos(first.pos[0]).line}: ${first.code}`);
-  }
-  try {
-    return ok(doc.toJS({ maxAliasCount: 0 }));
-  } catch {
-    return err('aliases are not allowed');
-  }
-};
 
 /** The shared file, `factory.yaml`: its own key `schema` and its own version. The registry sets the recipes it accepts. */
 export const sharedSpecFor = (registry: RecipeRegistry): VersionSpec<SharedConfig> => ({

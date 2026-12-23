@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { localFileAccess, parseYamlText, settleLocalMode } from '../../src/config/load.js';
+import { localFileAccess, settleLocalMode } from '../../src/config/load.js';
+import { parseYamlText } from '../../src/core/yaml-text.js';
 import { renderConfig } from '../../src/config/render.js';
 import { sharedOf, type FactoryConfig } from '../../src/config/schema.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';

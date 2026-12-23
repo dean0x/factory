@@ -9,7 +9,7 @@ import { exitCodeOf, failure, type CliError } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import { checkNodeBlocks } from '../../src/commands/doctor.js';
-import { parseYamlText } from '../../src/config/load.js';
+import { parseYamlText } from '../../src/core/yaml-text.js';
 import { CONFIG_SCHEMA_VERSION, mixConfigValue } from '../../src/config/schema.js';
 import { isRecord } from '../../src/migrate/inspect.js';
 import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settings.js';

@@ -1,16 +1,16 @@
 import { isAbsolute, posix } from 'node:path';
 import { z } from 'zod';
+import { SLUG_PATTERN } from '../core/slug.js';
+
+export { isSlug } from '../core/slug.js';
 
 const MAX_PATH_CHARS = 4096;
-const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SLUG_RULE = 'must be a slug: a-z, 0-9 and hyphen, at most 40 characters, no leading hyphen';
 const MAX_SLUG_LENGTH = 40;
 const BRANCH_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const GITHUB_LOGIN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 
 export const isGithubLogin = (text: string): boolean => GITHUB_LOGIN_PATTERN.test(text);
-
-export const isSlug = (text: string): boolean => SLUG_PATTERN.test(text);
 
 export const isBranchName = (text: string): boolean => BRANCH_PATTERN.test(text);
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { durationMinutes, isSlug, slugify } from '../../src/config/primitives.js';
-import { parseYamlText } from '../../src/config/load.js';
+import { parseYamlText } from '../../src/core/yaml-text.js';
 import { renderConfig } from '../../src/config/render.js';
 import {
   CONFIG_SCHEMA_VERSION, fixedGuardKeyWarnings, localConfigSchema, localOf, mergeConfig, mixConfigValue, sharedOf, splitConfigValue,

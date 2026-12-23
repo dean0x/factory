@@ -1,5 +1,5 @@
 import { failure, type CliResult } from '../cli/errors.js';
-import { LOCAL_SPEC, parseYamlText, sharedSpecFor } from '../config/load.js';
+import { LOCAL_SPEC, sharedSpecFor } from '../config/load.js';
 import { renderLocalConfig, renderSharedConfig } from '../config/render.js';
 import {
   localConfigSchema,
@@ -10,6 +10,7 @@ import {
   type SharedConfig,
 } from '../config/schema.js';
 import { ok } from '../core/result.js';
+import { parseYamlText } from '../core/yaml-text.js';
 import { describeIssues } from '../core/zod.js';
 import { configMigrations } from '../migrate/config.js';
 import { fileSteps, rootMoves, type BlockRename, type FileStep, type RootMove } from '../migrate/files.js';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseYamlText } from '../../src/config/load.js';
+import { parseYamlText } from '../../src/core/yaml-text.js';
 import { renderConfig } from '../../src/config/render.js';
 import { addChildText, removeChildText, removeGuardKeysText, setApprovalText, setGuardText } from '../../src/config/edit.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';

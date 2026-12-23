@@ -11,8 +11,8 @@
  * from `templateValues` below.
  */
 
-import { isSlug } from './config/primitives.js';
 import { err, ok, type Result } from './core/result.js';
+import { isSlug } from './core/slug.js';
 
 export const program = 'factory';
 
@@ -891,6 +891,19 @@ export const requestWords = {
   freeKept: { key: 'kept', text: 'The worker stays.' },
   maxCellChars: 60,
   maxOptionsChars: 30,
+} as const;
+
+export const decisionPages = {
+  directory: 'knowledge/decisions',
+  type: 'Decision',
+  version: 1,
+  idPrefix: 'dec_',
+  threadPrefix: 'thr_',
+  keys: { decision: 'decision', question: 'question', project: 'project', priority: 'priority', request: 'request' },
+  scopes: { node: 'node', project: 'project' },
+  responses: { option: 'option', custom: 'custom' },
+  sources: { owner: roles.owner, relayed: 'owner-relayed', coordinator: roles.coordinator, delegate: 'delegate', none: 'none' },
+  commandNotice: 'An agent wants to run this command. Do not run it yourself.',
 } as const;
 
 /** The words of `decide`: `read` reads one request for owner proof and never records an answer. */
