@@ -269,7 +269,7 @@ export const landSave = async (
       if (found.ok && paths.every((path) => sameEntry(entries.get(path), found.value.get(path)))) return saved(true);
     }
     const fact = !head.ok ? 'The last commit cannot be read. The commit can be there.' : 'The last state commit changed.';
-    return stop('keep', failure(`${cause.message} ${fact}`).error, false, lockFile, head.ok);
+    return stop('keep', failure(`${asSentence(cause.message)} ${fact}`).error, false, lockFile, head.ok);
   };
   const current = await readStateIndex(deps, stateDir, paths);
   if (!current.ok) return afterFailure(current.error);

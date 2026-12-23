@@ -165,6 +165,7 @@ describe('an owner commit during a save', () => {
       env: { PATH: `${bin}:${path}`, REAL_PATH: path, OWNER_REPO: stateDir() },
     });
     expect(failed.code, failed.stderr).toBe(1);
+    expect(failed.stderr).toMatch(/\(fatal: [^\n]*\)\. The last state commit changed\. Back: none\. /);
     expect(failed.stderr.trim().split('\n').at(-1)).toBe(
       'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files to complete this change. ' +
       'Run "factory item" again only if you do not keep the change.',
