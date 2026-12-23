@@ -232,6 +232,7 @@ describe('attributes of state save paths', () => {
       const run = vi.fn(target.run);
       expect(await ready({ ...target, run })).toMatchObject({ ok: false, error: {
         kind: 'safety', message: expect.stringMatching(/board\.json.*filter.*checked/),
+        hint: expect.stringContaining('use "git status", "git diff" and "git diff --cached" to check the files before you commit.'),
       } });
       expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
       expect(existsSync(marker)).toBe(false);
@@ -299,7 +300,7 @@ describe('an unfinished state merge', () => {
     for (const target of targets) {
       for (const result of [await ready(target), await requireStateRepoReady(target, stateDir, otherCase, 'the upgrade', commands.upgrade)]) {
         expect(result).toMatchObject({ ok: false, error: {
-          message: expect.stringContaining(BOARD), hint: expect.stringMatching(/^Finish the merge(?!.*git -C)/),
+          message: expect.stringContaining(BOARD), hint: expect.stringMatching(/^Finish the (merge|open change)(?!.*git -C)/),
         } });
       }
     }

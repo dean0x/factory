@@ -883,7 +883,7 @@ const requireExactNames = (tracked: readonly TrackedPath[], roots: readonly stri
   const inIndex = (name: string): boolean => tracked.some(({ tag, path }) => path === name && tag !== NOT_IN_INDEX);
   const [from, to] = [shellWord(first.path), shellWord(expected)];
   const step = !inIndex(first.path) ? '' : ` with "git -C ${dirs.state} ${inIndex(expected) ? `rm -q --cached -- ${from}` : `mv -- ${from} ${to}`}"`;
-  const unfinished = inIndex(first.path) || inIndex(expected) ? '' : `Finish the merge or the removal of ${first.path} first. `;
+  const unfinished = inIndex(first.path) || inIndex(expected) ? '' : `Finish the open change of ${first.path} first. `;
   const names = [...new Set(others.map(({ path }) => `${path} (expected: ${expectedOf(path)})`))];
   return failure(`Git tracks files of ${dirs.state} under another letter case: ${shownPaths(names)}`,
     readyHint(command, `${unfinished}Use the name ${expected} in Git${step}, and commit it. `));

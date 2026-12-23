@@ -142,6 +142,7 @@ it.each([
   expect(await git('status', '--porcelain')).toBe('');
 });
 
+const CHECK_FIRST = 'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit.';
 const BOARD_TEXT = '{"items":[{"id":"keep"}]}\n';
 it.each([
   ['in the index and the last commit', [], [['mv', '--', 'Board.json', 'board.json']], []],
@@ -160,7 +161,7 @@ it.each([
     const hint = result.ok ? '' : result.error.hint ?? '';
     expect(hint.match(/git -C \.factory [^"]+/g) ?? []).toEqual(steps.map((words) => `git -C .factory ${words.join(' ')}`));
     expect(hint).not.toContain('reset');
-    expect(hint).toContain('In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.');
+    expect(hint).toContain(`${CHECK_FIRST} Then run "factory upgrade" again.`);
   }
   expect(await state()).toEqual(before);
 
@@ -200,7 +201,9 @@ it.each([
   const before = await state();
   for (const target of [deps, noGuards()]) {
     const result = await ready(['note'], target);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: 'an index mark in .factory hides the edits of these files: note' } });
+    expect(result).toMatchObject({ ok: false, error: {
+      kind: 'failure', message: 'an index mark in .factory hides the edits of these files: note', hint: expect.stringContaining(CHECK_FIRST),
+    } });
     expect((result.ok ? '' : result.error.hint ?? '').match(/git -C \.factory [^"]+/g))
       .toEqual(remedies.map((option) => `git -C .factory update-index ${option} note`));
   }
