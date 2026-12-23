@@ -613,6 +613,7 @@ const upgradeAt = async (
     ...roleSizeWarnings.map((text): OutLine => ({ level: 'warn', text })),
   ];
   const warnings = lines.filter((line) => line.level === 'warn').map((line) => line.text);
+  const skips = templatePlans.flatMap((plan) => plan.action === 'skip' ? [plan.line] : []);
   const summary = {
     config: { from: config.value.kind === 'current' ? config.value.version : config.value.from, to: upgrade.config.spec.supported },
     local: {
@@ -652,14 +653,14 @@ const upgradeAt = async (
   ): CliResult<UpgradeOutput> =>
     ok({
       lines: tree ? [...lines.filter((line) => line.level === 'warn'), ...extra]
-        : [...lines, ...extra.filter((line) => !templateNotes.includes(line))],
+        : [...lines, ...extra].filter((line) => !skips.includes(line) && !templateNotes.includes(line)),
       json: {
         schema: schemaIds.upgrade,
         home,
         dryRun: options.dryRun,
         changed: changesStay || guardPlan.action === 'install',
         ...summary,
-        ...(templateNotes.length === 0 ? {} : { warnings: templateNotes.map(({ text }) => text) }),
+        ...(skips.length + templateNotes.length === 0 ? {} : { warnings: [...skips, ...templateNotes].map(({ text }) => text) }),
         stateGuard: guardPlan.action,
         ...(guardAffectedPaths(guardPlan) === 0 ? {} : { stateGuardAffectedPaths: guardAffectedPaths(guardPlan) }),
         ...(guardSaved === null ? {} : { stateGuardBackup: guardSaved }),

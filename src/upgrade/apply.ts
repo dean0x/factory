@@ -217,9 +217,7 @@ const copyIntoBackup = async (deps: Deps, layout: Layout, target: string, skipBa
 };
 
 /**
- * Copy the files that upgrade can change. The run-time folders `state/` and `locks/` are left out:
- * upgrade writes only the config file, CLAUDE.md, the worker file and the state file, and it never writes into them.
- * A link to a file is copied as a regular file with the content of its target.
+ * Copy the files that upgrade can change, including both template files. Refuse links in the copied state tree.
  * If a copy fails, the folder that this run made is removed, so that no part-copied backup stays.
  */
 export const backup = async (deps: Deps, home: string, skipBases: readonly string[] = []): Promise<CliResult<string>> => {

@@ -3526,18 +3526,21 @@ describe('upgrade: template files', () => {
   it('gives one warning with no owner text when the merge exceeds the edit limit', async () => {
     const { deps } = await fixture(`${owner}${'Private owner rule.\n'.repeat(mergeLimits.maxEdits + 1)}`);
     const result = success(await upgrade(deps, spec));
-    expect(result.warnings).toEqual([`${label} exceeds the merge edit limit. ${remedy}`]);
-    expect(result.json).toMatchObject({ changed: false, replaces: [] });
+    const warning = `${label} exceeds the merge edit limit. ${remedy}`;
+    expect(result.warnings).toEqual([warning]);
+    expect(lineTexts(result)).not.toContain(warning);
+    expect(result.json).toMatchObject({ changed: false, replaces: [], warnings: [warning] });
     expect(JSON.stringify(result)).not.toContain('Private owner rule.');
   });
 
-  it.each(['guard on', 'guard off', 'ignored', 'absent', 'record only', 'late edit', 'late creation', 'blob fault'] as const)(
+  it.each(['guard on', 'guard off', 'ignored', 'absent', 'record only', 'late edit', 'late creation', 'blob fault', 'index fault'] as const)(
     'stops before any state write for %s', async (fault) => {
       let target: FakeDeps | undefined;
       const absent = fault === 'absent' || fault === 'late creation';
       const dirty = fault === 'guard on' || fault === 'guard off';
       const { deps, gitSince } = await fixture(fault === 'ignored' || fault === 'late creation' ? null : base, (inner) => (call) => {
         if (fault === 'blob fault' && call.args.includes('hash-object') && call.input === base) return exited(0, '');
+        if (fault === 'index fault' && call.args.includes('--stage')) return exited(0, 'invalid\0');
         if (!call.args.includes('status')) return inner(call);
         if (fault === 'late edit' || fault === 'late creation') target?.seed(file, owner);
         return dirty ? exited(0, ` M ${path}\0`) : inner(call);
@@ -3549,7 +3552,7 @@ describe('upgrade: template files', () => {
         deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.gitSafety], deps.now()));
       }
       if (absent) deps.files.delete(file);
-      if (dirty || fault === 'ignored' || fault === 'record only') deps.seed(file, owner);
+      if (dirty || fault === 'ignored' || fault === 'record only' || fault === 'index fault') deps.seed(file, owner);
       deps.seed(`${NODE_GUARD_FOLDER}/${stateGuard.hookFiles[0]}`, 'Old hook.\n');
       const before = snapshot(deps);
       const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
@@ -3558,6 +3561,9 @@ describe('upgrade: template files', () => {
       if (late) {
         expect(error.message).toBe(`${label} changed during the run`);
         expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory upgrade" again.');
+      } else if (fault === 'index fault') {
+        expect(error.message).toBe(`${label}: git printed an unexpected state index entry`);
+        expect(error.hint).toBeUndefined();
       } else if (fault === 'blob fault') {
         expect(error.message).toBe(`${label}: cannot get the id of the state text: git printed an invalid object id`);
         expect(error.hint).toBeUndefined();

@@ -78,14 +78,18 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
   }
   const lf = original.endsWith('\n') ? '\n' : '';
   if (merged.value.kind === 'clean') return { action: 'merge', template, original, text: merged.value.text + lf };
-  const { ownerText } = merged.value;
+  const { ownerText, hunks } = merged.value;
   const changes = diffText(base, incoming);
   if (!changes.ok) return skip(`${path} exceeds the merge limits. ${overwriteRemedy(name)}`);
   const written = new Set(ownerText.split('\n'));
+  let baseLine = -1;
   const skipped = changes.value.flatMap(({ kind, line }) => {
+    if (kind !== 'insert') baseLine += 1;
     if (line.trim() === '') return [];
     if (kind === 'insert' && !written.has(line)) return [`+ ${line}`];
-    if (kind === 'remove' && written.has(line)) return [`- ${line}`];
+    if (kind === 'remove' && hunks.some(({ start, end, owner }) => start <= baseLine && baseLine < end && owner.includes(line))) {
+      return [`- ${line}`];
+    }
     return [];
   });
   return skipped.length === 0

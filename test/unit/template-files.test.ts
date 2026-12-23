@@ -174,6 +174,11 @@ it('lists a package removal that the owner version still holds', async () => {
   expect(result.file).toMatchObject({ action: 'conflict', skipped: ['- old rule'], text: 'my note\nold rule\nshared\nend\n' });
 });
 
+it('does not report a clean removal when the same line stays elsewhere', async () => {
+  const result = await plan(`${edited}shared\n`, { ...second, bases: [`${first}shared\n`] });
+  expect(result.file).toMatchObject({ action: 'conflict', text: edited, skipped: ['+ new rule'] });
+});
+
 it('keeps the owner location of a shared addition with no skipped line', async () => {
   const result = await plan('a\nx\nb\nc\nd\ne\n', { ...second, bases: ['a\nb\nc\nd\ne\n'], text: 'a\nb\nx\nc\nD\ne\n' });
   expect(result.file).toMatchObject({ action: 'merge', text: 'a\nx\nb\nc\nD\ne\n' });
