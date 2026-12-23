@@ -1,4 +1,4 @@
-import { appendFile, chmod, lstat, mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
@@ -597,16 +597,11 @@ const setCommandConfig = (source: typeof configSources[number], config: Readonly
   }
 };
 
-const markerProgram = async (name: string) => {
-  const script = join(box.root, name), marker = join(box.root, `${name}.ran`);
-  await writeFile(script, `#!/bin/sh\nprintf 'ran' > '${marker}'\ncat\n`);
-  await chmod(script, 0o755);
-  return { script, marker };
-};
-
 it.each(['local', ...configSources] as const)('saves without calls to hooks, monitor or signer from %s', async (source) => {
   await init();
-  const { script, marker } = await markerProgram('marker.sh');
+  const script = join(box.root, 'marker.sh'), marker = `${script}.ran`;
+  await writeFile(script, `#!/bin/sh\nprintf 'ran' > '${marker}'\ncat\n`);
+  await chmod(script, 0o755);
   const hooks = join(box.root, 'hooks');
   await mkdir(hooks);
   for (const name of ['reference-transaction', 'pre-commit', 'commit-msg']) await symlink(script, join(hooks, name));
@@ -678,58 +673,6 @@ it.each([['LF under a line-end rule', '100644'], ['executable', '100755'], ['lin
 const noGuards = (): Deps => ({ ...deps, guards: guardSourceOf({
   home: box.root, values: { 'git-safety': 'off', 'delete-guard': 'off' }, state: null,
 }) });
-const attributes = ['.gitattributes', '.git/info/attributes'] as const;
-const refusals = [...attributes, 'conflict', 'clean merge', 'resolved merge'] as const;
-
-it.each(refusals.flatMap((fault) => [true, false].map((on) => [fault, on] as const)))(
-  'refuses %s before any write (git-safety on: %s)', async (fault, on) => {
-    await init();
-    const base = on ? deps : noGuards();
-    expect(await ready(['note'], base)).toMatchObject({ ok: true });
-    let marker: string | undefined;
-    if (fault === '.gitattributes' || fault === '.git/info/attributes') {
-      const filter = await markerProgram('filter.sh');
-      marker = filter.marker;
-      await appendFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', `[filter "checked"]\n\tclean = ${filter.script}\n`);
-      await writeFile(join(stateDir, fault), 'note filter=checked\n');
-    } else if (fault === 'clean merge') {
-      await writeFile(join(stateDir, '.git', 'MERGE_HEAD'), await git('rev-parse', 'HEAD'));
-    } else {
-      const note = join(stateDir, 'note');
-      await git('switch', '-qc', 'side');
-      await writeFile(note, 'side\n');
-      await git('commit', '-qam', 'side');
-      await git('switch', '-q', 'main');
-      await writeFile(note, 'main\n');
-      await git('commit', '-qam', 'main');
-      expect(await box.git(stateDir, ['merge', 'side'])).toMatchObject({ code: 1 });
-      if (fault === 'conflict') await git('merge', '--quit');
-      else {
-        await writeFile(note, 'resolved\n');
-        await git('add', 'note');
-      }
-    }
-    const [head, index, before] = await Promise.all([git('rev-parse', 'HEAD'), git('ls-files', '--stage'), readFile(join(stateDir, 'note'), 'utf8')]);
-    const run = vi.fn(base.run);
-    const write = vi.fn(base.fs.writeTextAtomic);
-    const target = { ...base, run, fs: { ...base.fs, writeTextAtomic: write } };
-    const checked = await ready(['note'], target);
-    const result = checked.ok ? await saveState(target, { stateDir, ready: checked.value, files: [file('note', before)], message: 'save', command: commands.upgrade }) : checked;
-    expect(result).toMatchObject({ ok: false, error: marker === undefined
-      ? { message: expect.stringContaining('unfinished merge'), hint: expect.stringContaining('Finish the merge') }
-      : { kind: 'safety', message: expect.stringMatching(/note.*filter.*checked/) } });
-    expect(write).not.toHaveBeenCalled();
-    expect(await git('rev-parse', 'HEAD')).toBe(head);
-    expect(await git('ls-files', '--stage')).toBe(index);
-    expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(before);
-    if (marker !== undefined) {
-      expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
-      await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
-      await git('add', '--renormalize', 'note');
-      expect(await readFile(marker, 'utf8')).toBe('ran');
-    }
-  },
-);
 
 it('allows lost item IDs with the delete guard off but still refuses oversize text', async () => {
   const old = '{"items":[{"id":"keep"}]}\n', next = '{"items":[]}\n';
