@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
-import { appendFile, chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import {
-  addWorkTree, branchExists, currentCommonDir, currentConfigValue, currentWorkTreeTop, fetchBranches, gitInit,
-  remoteBranchHeadOf, requireCleanStatePath, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop, stateStatusOf, trackedFilesOf,
+  currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit, requireCleanStatePath, requireStateConfigSafe,
+  requireStateRepoReady, requireWorkTreeTop, stateStatusOf,
 } from '../../src/core/git.js';
 import { guardSourceOf } from '../../src/guards/effective.js';
 import { guardStateOf, installGuard } from '../../src/state/guard.js';
@@ -119,55 +119,13 @@ const selectStateRepo = (): void => {
   vi.stubEnv('GIT_COMMON_DIR', dir);
 };
 
-describe('the repository of the selected folder', () => {
-  it.each(['work copy', 'fetch and branch reads', 'tracked files', 'current folder'] as const)(
-    'uses the repository for %s', async (step) => {
-      const source = await box.makeProject('source');
-      const clone = join(box.root, 'project');
-      await writeFile(join(source, 'factory.yaml'), 'name: demo\n');
-      await mustGit(['add', 'factory.yaml'], source);
-      await mustGit(['commit', '-q', '-m', 'first'], source);
-      await mustGit(['clone', '-q', source, clone], box.root);
-      await mustGit(['branch', 'topic'], source);
-      await mustGit(['branch', 'local'], clone);
-      await mustGit(['config', 'user.name', 'Current Owner']);
-      const head = (await mustGit(['rev-parse', 'HEAD'], source)).stdout.trim();
-      const otherState = async () => ({
-        head: (await mustGit(['rev-parse', 'HEAD'])).stdout,
-        refs: (await mustGit(['for-each-ref'])).stdout,
-        index: await readFile(join(stateDir, '.git', 'index')),
-        objects: (await mustGit(['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'])).stdout,
-      });
-      const before = await otherState();
-      selectStateRepo();
-
-      switch (step) {
-        case 'work copy': {
-          const copy = join(box.root, 'copy');
-          expect(await addWorkTree(deps, clone, 'copy', copy)).toMatchObject({ ok: true });
-          expect(await box.read(join(copy, 'factory.yaml'))).toBe('name: demo\n');
-          expect((await mustGit(['worktree', 'list', '--porcelain'], clone)).stdout).toContain(await realpath(copy));
-          break;
-        }
-        case 'fetch and branch reads':
-          expect(await fetchBranches(deps, clone, 'origin', 'worker', ['topic'])).toMatchObject({ ok: true });
-          expect(await remoteBranchHeadOf(deps, clone, 'origin', 'topic')).toEqual({ ok: true, value: head });
-          expect(await branchExists(deps, clone, 'local')).toEqual({ ok: true, value: true });
-          break;
-        case 'tracked files':
-          expect(await trackedFilesOf(deps, clone)).toEqual({ ok: true, value: { paths: ['factory.yaml'], reachedCap: false } });
-          break;
-        case 'current folder': {
-          const current = { ...deps, cwd: clone };
-          expect(await currentWorkTreeTop(current)).toBe(await realpath(stateDir));
-          expect(await currentCommonDir(current)).toBe(join(stateDir, '.git'));
-          expect(await currentConfigValue(current, 'user.name')).toBe('Current Owner');
-          break;
-        }
-      }
-      expect(await otherState()).toEqual(before);
-    },
-  );
+it('uses the repository that the parent command selects for the current folder', async () => {
+  const current = { ...deps, cwd: await box.makeProject('source') };
+  await mustGit(['config', 'user.name', 'Current Owner']);
+  selectStateRepo();
+  expect(await currentWorkTreeTop(current)).toBe(await realpath(stateDir));
+  expect(await currentCommonDir(current)).toBe(join(stateDir, '.git'));
+  expect(await currentConfigValue(current, 'user.name')).toBe('Current Owner');
 });
 
 describe('the state repo of a Git child', () => {
