@@ -416,7 +416,7 @@ const upgradeAt = async (
   const rootMoved = await planRootMoves(base, layout, upgrade.rootMoves);
   if (!rootMoved.ok) return rootMoved;
   // The moves outside the state folder come first. A block file is read at its old place until the move is done.
-  const files: FilesPlan = { ...stateFiles.value, moves: [...rootMoved.value, ...stateFiles.value.moves] };
+  const files: FilesPlan = { moves: [...rootMoved.value, ...stateFiles.value.moves] };
   const root = await planRoot(base, layout);
   if (!root.ok) return root;
   const stateGitignore = await planStateGitignore(base, layout);
@@ -647,15 +647,18 @@ const upgradeAt = async (
     hookFailure?: CliError,
     guardPlan = guard.value,
     changesStay = otherChanges,
+    templateNotes: readonly OutLine[] = [],
   ): CliResult<UpgradeOutput> =>
     ok({
-      lines: [...(tree ? lines.filter((line) => line.level === 'warn') : lines), ...extra],
+      lines: tree ? [...lines.filter((line) => line.level === 'warn'), ...extra]
+        : [...lines, ...extra.filter((line) => !templateNotes.includes(line))],
       json: {
         schema: schemaIds.upgrade,
         home,
         dryRun: options.dryRun,
         changed: changesStay || guardPlan.action === 'install',
         ...summary,
+        ...(templateNotes.length === 0 ? {} : { warnings: templateNotes.map(({ text }) => text) }),
         stateGuard: guardPlan.action,
         ...(guardAffectedPaths(guardPlan) === 0 ? {} : { stateGuardAffectedPaths: guardAffectedPaths(guardPlan) }),
         ...(guardSaved === null ? {} : { stateGuardBackup: guardSaved }),
@@ -680,9 +683,10 @@ const upgradeAt = async (
 
   if (!changed) return done(tree ? [] : [{ level: 'text', text: 'Nothing to upgrade.' }], null, false);
   if (options.dryRun) {
-    const dryLines = [...valueLines(), ...templateLines(), ...hookPlanLines(hooks.value, { yes: options.yes, tree }),
+    const templateNotes = templateLines();
+    const dryLines = [...valueLines(), ...templateNotes, ...hookPlanLines(hooks.value, { yes: options.yes, tree }),
       { level: 'text' as const, text: 'Dry run: no file was changed.' }];
-    return done(dryLines, null, false, [], hooks.value.map((change) => change.file));
+    return done(dryLines, null, false, [], hooks.value.map((change) => change.file), undefined, guard.value, otherChanges, templateNotes);
   }
 
   const guardFailed = (error: CliError, backupPath: string | null): CliResult<UpgradeOutput> => {
@@ -998,10 +1002,11 @@ const upgradeAt = async (
   const guardLines = guardWriteLines(guardWrite, !tree);
 
   const oldBackups = await pruneBackups(deps, home, backupDir);
+  const templateNotes = templateLines(backupPath);
   const keptLines: readonly OutLine[] = [
     ...savedBlocks.map((saved): OutLine => ({ level: 'ok', text: `Kept the old text of block ${saved.block} in ${saved.path}.` })),
     ...closedLines,
-    ...templateLines(backupPath),
+    ...templateNotes,
   ];
   // The hook settings come last: the state is upgraded and registered by now, and a stop here names what is left to do.
   const hookApplied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
@@ -1040,6 +1045,8 @@ const upgradeAt = async (
     hookApplied.value.changed,
     undefined,
     guardWrite.plan,
+    otherChanges,
+    templateNotes,
   );
 };
 

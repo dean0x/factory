@@ -16,7 +16,7 @@ import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settin
 import { setStateConfig, stateConfigValue, unsetStateConfig } from '../../src/core/git.js';
 import {
   applyRecords, blockNames, boardKeys, commands, commandText, env, files, guardConfigWords, guardIds, guardRecordWords, hookNames, roleText, setupBlockNames, stateGuard,
-  maxFileBytes, stateLock,
+  maxFileBytes, mergeLimits, stateLock,
 } from '../../src/names.js';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
@@ -3413,8 +3413,7 @@ describe('upgrade: when the state repo holds changes of the owner', () => {
     const error = await refusedWith(['M  board.md']);
     expect(error.kind).toBe('failure');
     expect(error.message).toBe('.factory has staged changes: board.md');
-    expect(error.hint).toContain('"git diff --cached"');
-    expect(error.hint).toContain('factory upgrade');
+    expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.');
   });
 
   it('refuses when a new file is staged', async () => {
@@ -3459,6 +3458,155 @@ describe('upgrade: when the state repo holds changes of the owner', () => {
     const before = snapshot(deps);
     expect(refusal(await upgrade(deps, newer)).message).toContain(`cannot read the changes of ${HOME}/.factory`);
     expect(snapshot(deps)).toEqual(before);
+  });
+});
+
+describe('upgrade: template files', () => {
+  const path = 'decision-profile/README-format.md';
+  const label = `.factory/${path}`;
+  const file = `${HOME}/${label}`;
+  const base = 'Old rule.\nShared line.\nOld end.\nLast line.\n';
+  const incoming = 'New rule.\nShared line.\nNew end.\nLast line.\n';
+  const owner = 'Private owner rule.\nShared line.\nOld end.\nLast line.\n';
+  const merged = 'Private owner rule.\nShared line.\nNew end.\nLast line.\n';
+  const spec: UpgradeSpec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((item) => item.name !== 'profile-format'
+    ? item : { ...item, version: 2, bases: [base], text: incoming }) };
+  const marker = (blocks = {}) => jsonText({ schema_version: S, created_with: '0.6.0', blocks });
+  const fixture = async (saved: string | null, run?: (inner: RunHandler) => RunHandler) => {
+    const node = await makeNode({ ...(run === undefined ? {} : { run }),
+      stateFiles: { 'node.json': marker({ 'profile-format': 1 }), ...(saved === null ? {} : { [path]: saved }) } });
+    node.deps.seed(NODE_JSON, marker({ 'profile-format': 1 }));
+    if (saved === null) node.deps.files.delete(file);
+    else node.deps.seed(file, saved);
+    return node;
+  };
+  const skipped = '+ New rule.';
+  const remedy = 'Run "factory upgrade --overwrite profile-format" to take the package text.';
+  const conflict = `${skipped}\n${label} has a conflict. Factory kept your edits.`;
+  const backupNote = `The backup is in ${relative(HOME, BACKUP)}/${label}.`;
+  const command = 'git -C /w/node/.factory --work-tree=.';
+  const keep = `${command} commit -m 'Keep my edit' -- ${path}`;
+  const again = ' Then run "factory upgrade" again.';
+
+  it.each([
+    ['replace', base, incoming], ['merge', `${base}Owner note.`, `${incoming}Owner note.`], ['replace', null, incoming],
+  ] as const)('records the %s of a template and saves both paths once', async (action, original, expected) => {
+    const { deps, gitSince } = await fixture(original);
+    if (original === null) expect(success(await upgrade(deps, spec)).warnings).toEqual([]);
+    const run = success(await upgrade(deps, spec, { overwrite: original === null ? ['profile-format'] : [] }));
+    expect(run.json).toMatchObject({ committed: true, replaces: [{ path: label, action }] });
+    expect(text(deps, file)).toBe(expected);
+    expect(JSON.parse(text(deps, NODE_JSON))).toMatchObject({ blocks: { 'profile-format': 2 } });
+    expect(gitWrites(gitSince())).toEqual([`update-index ${path} node.json`, 'update-ref chore: upgrade the state']);
+  });
+
+  it('shows only skipped package text and lets overwrite take it after a conflict', async () => {
+    const { deps } = await fixture(owner);
+    for (const dryRun of [true, false]) {
+      const result = success(await upgrade(deps, spec, { dryRun }));
+      const warning = `${conflict} ${dryRun ? '' : `${backupNote} `}${remedy}`;
+      expect(result.warnings).toEqual([warning]);
+      expect([...lineTexts(result), ...result.warnings].filter((line) => line.includes(label))).toEqual([warning]);
+      expect(result.json).toMatchObject({ warnings: [warning], replaces: [{ path: label, action: 'conflict', skipped: [skipped] }] });
+      expect(JSON.stringify(result)).not.toContain('Private owner rule.');
+    }
+    expect(text(deps, `${BACKUP}/${label}`)).toBe(owner);
+    expect(text(deps, file)).toBe(merged);
+    expect(JSON.parse(text(deps, NODE_JSON))).toMatchObject({ blocks: { 'profile-format': 2 } });
+    expect(success(await upgrade(deps, spec)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+    await deps.fs.remove(BACKUP);
+    success(await upgrade(deps, spec, { overwrite: ['profile-format'] }));
+    expect(text(deps, file)).toBe(incoming);
+  });
+
+  it('gives one warning with no owner text when the merge exceeds the edit limit', async () => {
+    const { deps } = await fixture(`${owner}${'Private owner rule.\n'.repeat(mergeLimits.maxEdits + 1)}`);
+    const result = success(await upgrade(deps, spec));
+    expect(result.warnings).toEqual([`${label} exceeds the merge edit limit. ${remedy}`]);
+    expect(result.json).toMatchObject({ changed: false, replaces: [] });
+    expect(JSON.stringify(result)).not.toContain('Private owner rule.');
+  });
+
+  it.each(['guard on', 'guard off', 'ignored', 'absent', 'record only', 'late edit', 'late creation', 'blob fault'] as const)(
+    'stops before any state write for %s', async (fault) => {
+      let target: FakeDeps | undefined;
+      const absent = fault === 'absent' || fault === 'late creation';
+      const dirty = fault === 'guard on' || fault === 'guard off';
+      const { deps, gitSince } = await fixture(fault === 'ignored' || fault === 'late creation' ? null : base, (inner) => (call) => {
+        if (fault === 'blob fault' && call.args.includes('hash-object') && call.input === base) return exited(0, '');
+        if (!call.args.includes('status')) return inner(call);
+        if (fault === 'late edit' || fault === 'late creation') target?.seed(file, owner);
+        return dirty ? exited(0, ` M ${path}\0`) : inner(call);
+      });
+      target = deps;
+      const late = fault === 'late edit' || fault === 'late creation';
+      if (fault === 'guard off' || late) {
+        deps.seed(LOCAL, `${text(deps, LOCAL)}\nguards: {"git-safety": "off"}\n`);
+        deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [guardIds.gitSafety], deps.now()));
+      }
+      if (absent) deps.files.delete(file);
+      if (dirty || fault === 'ignored' || fault === 'record only') deps.seed(file, owner);
+      deps.seed(`${NODE_GUARD_FOLDER}/${stateGuard.hookFiles[0]}`, 'Old hook.\n');
+      const before = snapshot(deps);
+      const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
+        ? { ...item, text: 'New rule.\nShared line.\nOld end.\nLast line.\n' } : item) } : spec;
+      const error = refusal(await upgrade(deps, input, { overwrite: absent ? ['profile-format'] : [] }));
+      if (late) expect(error.message).toBe(`${label} changed during the run`);
+      else if (fault === 'blob fault') {
+        expect(error.message).toBe(`${label}: cannot get the id of the state text: git printed an invalid object id`);
+        expect(error.hint).toBeUndefined();
+      } else {
+        expect(error.message).toBe(fault === 'guard on' ? `.factory has changes in files that the upgrade changes: ${path}` : `${label} has uncommitted changes`);
+        expect(error.hint).toBe(`Run "${absent ? '' : `${command} add -f -- ${path} && `}${keep}".${again}`);
+      }
+      if (late) before.set(file, owner);
+      expect(snapshot(deps)).toEqual(before);
+      expect(deps.dirs.has(BACKUP)).toBe(false);
+      expect(gitWrites(gitSince())).toEqual([]);
+      expect(settingWrites(gitSince())).toEqual([]);
+    },
+  );
+
+  it.each(['hook write', 'lost lock', 'part undo', 'full undo'] as const)(
+    'reports the conflict only if the changes stay after %s', async (fault) => {
+      const lock = join(layoutOf(HOME).locksDir, stateLock.name + stateLock.lock.suffix);
+      let target: FakeDeps | undefined;
+      const { deps } = await fixture(owner, (inner) => (call) => {
+        if (call.args.includes('update-ref')) {
+          if (fault === 'lost lock') target?.seed(lock, 'Other command\n');
+          if (fault.endsWith('undo')) return exited(1);
+        }
+        return inner(call);
+      });
+      target = deps;
+      const settings = `${HOME}/coordinator/.claude/settings.local.json`;
+      if (fault === 'hook write') deps.seed(settings, jsonText(ownSettingsEntries));
+      const broken = fault === 'hook write' ? { ...deps, fs: { ...deps.fs,
+        rename: async (from: string, to: string) => to === settings ? failure('disk full') : deps.fs.rename(from, to),
+      } } : withFailingWrites(deps, (path, attempt) => fault === 'part undo' && path === file && attempt === 2);
+      const error = refusal(await upgrade(broken, spec));
+      expect(error.message).toContain(fault === 'hook write' ? 'disk full' : fault === 'lost lock' ? 'The state commit is saved.' : 'cannot advance the state commit');
+      expect(text(deps, file)).toBe(fault === 'full undo' ? owner : merged);
+      const notice = `${conflict} ${backupNote} ${remedy}`;
+      if (fault === 'full undo') expect(error.message).not.toContain(skipped);
+      else expect(error.message).toContain(notice);
+      expect(text(deps, `${BACKUP}/${label}`)).toBe(owner);
+    },
+  );
+
+  it.each([false, true])('leaves both files and their records alone when there is no new text (edited: %s)', async (edited) => {
+    const road = `${HOME}/.factory/roadmaps/README.md`;
+    const { deps, gitSince } = await makeNode({ stateFiles: { 'node.json': marker() },
+      run: (inner) => (call) => edited && call.args.includes('status') ? exited(0, ` M ${path}\0 M roadmaps/README.md\0`) : inner(call) });
+    deps.seed(NODE_JSON, marker());
+    if (edited) for (const item of [file, road]) deps.seed(item, owner);
+    const before = snapshot(deps);
+    const update = edited ? blocksSpec(withBlock('coordinator', 'New coordinator text.')) : currentSpec;
+    expect(success(await upgrade(deps, update)).json).toMatchObject({ changed: edited, replaces: [] });
+    for (const item of [file, road]) expect(text(deps, item)).toBe(before.get(item));
+    expect(Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks)).not.toContain('profile-format');
+    expect(Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks)).not.toContain('roadmaps-readme');
+    expect(gitWrites(gitSince())).toEqual(edited ? ['update-index node.json', 'update-ref chore: upgrade the state'] : []);
   });
 });
 
@@ -3862,6 +4010,39 @@ describe('upgrade: a node of schema 1', () => {
       expect(live(deps)).toEqual(before);
       expect(deps.dirs.has(`${HOME}/coordinator`)).toBe(false);
     });
+  });
+
+  it.each(['replace', 'keep', 'overwrite'] as const)('plans both released files in the schema upgrade: %s', async (action) => {
+    const profile = 'decision-profile/README-format.md';
+    const originalProfile = await readFile(new URL(`../fixtures/node-0.1.0/.factory/${profile}`, import.meta.url), 'utf8');
+    const editedRoad = `${OLD_ROADMAPS_README}\nOur track rules.\n`;
+    const { deps, gitSince } = makeOldNode({ seed: (node) => {
+      node.seed(`${OLD.state}/${profile}`, originalProfile);
+      if (action !== 'replace') node.seed(OLD.roadmaps, editedRoad);
+    } });
+    const later: UpgradeSpec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) =>
+      ({ ...file, version: 2, bases: [file.text], text: `New ${file.name} rules.\n` })) };
+    const result = success(await upgrade(deps, later, { overwrite: action === 'overwrite' ? ['roadmaps-readme'] : [] }));
+    expect(result.json).toMatchObject({ committed: true, replaces: [
+      { path: `.factory/${profile}`, action: 'replace' },
+      { path: '.factory/roadmaps/README.md', action: action === 'keep' ? 'keep' : 'replace' },
+    ] });
+    expect(text(deps, `${OLD.state}/${profile}`)).toBe('New profile-format rules.\n');
+    expect(text(deps, OLD.roadmaps)).toBe(action === 'keep' ? editedRoad : 'New roadmaps-readme rules.\n');
+    const records = JSON.parse(text(deps, NODE_JSON)).blocks;
+    expect(records['profile-format']).toBe(2);
+    expect(records['roadmaps-readme']).toBe(action === 'keep' ? undefined : 2);
+    expect(result.warnings.some((line) => line.includes('It can hold old names: run "factory help words"'))).toBe(action === 'keep');
+    expect(gitWrites(gitSince()).filter((line) => line.startsWith('update-ref'))).toEqual(['update-ref chore: upgrade the state']);
+    if (action === 'keep') {
+      const before = { ...later, templateFiles: later.templateFiles.map((file) => file.name === 'roadmaps-readme'
+        ? { ...file, version: 1, bases: [], text: fileTemplates.roadmapsReadme } : file) };
+      expect(success(await upgrade(deps, before)).json).toMatchObject({ changed: false, replaces: [] });
+      await deps.fs.remove(BACKUP);
+      expect(success(await upgrade(deps, later)).json).toMatchObject({ committed: true });
+      expect(JSON.parse(text(deps, NODE_JSON)).blocks['roadmaps-readme']).toBe(2);
+      expect(text(deps, OLD.roadmaps)).toContain('Our track rules.');
+    }
   });
 
   describe('the roadmap README', () => {

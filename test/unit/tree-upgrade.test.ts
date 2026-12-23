@@ -12,7 +12,7 @@ import { gitHandler } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, seedGuardedHome, withFirstConfigReadFault } from '../helpers/guarded-node.js';
 import { currentSpec, inspectConfig, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
-import { schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
+import { OLD_ROADMAPS_README, schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
 import { ACCEPTANCES } from '../helpers/setup-acceptance.js';
 import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, setup } from '../helpers/tree.js';
 
@@ -59,7 +59,8 @@ const seedOld = (deps: FakeDeps, home: string, id: string, display = 'Alex') => 
 };
 
 const legacyTree = (childOwner = 'Alex') => {
-  const git = gitHandler({ saves: Object.fromEntries([ROOT, LEAF, DECOY].map((home) => [layoutOf(home).stateDir, { files: {} }])) });
+  const files = { 'roadmaps/README.md': OLD_ROADMAPS_README };
+  const git = gitHandler({ saves: Object.fromEntries([ROOT, LEAF, DECOY].map((home) => [layoutOf(home).stateDir, { files }])) });
   const deps = createFakeDeps({ cwd: ROOT, env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: git.handler });
   seedOld(deps, ROOT, 'root');
   seedOld(deps, LEAF, 'leaf', childOwner);
