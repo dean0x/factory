@@ -339,6 +339,20 @@ it('keeps owner entries staged at the same path and at another path', async () =
   for (const path of ['note', 'keep']) expect(await git('show', `:${path}`)).toBe('owner\n');
 });
 
+it.each(['owner commit', 'staged entry'] as const)('gives no warning about the index if the %s has the same version', async (by) => {
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  await git('add', 'note');
+  if (by === 'owner commit') await git('commit', '-qm', 'owner commit');
+  expect(await landSave(deps, plan, written)).toMatchObject({
+    kind: 'saved', warnings: by === 'owner commit' ? ['An owner commit holds the checked entries.'] : [],
+  });
+  expect(await git('status', '--porcelain')).toBe('');
+  expect(await git('show', 'HEAD:note')).toBe('new\n');
+});
+
 it('keeps an owner entry that is staged below the path of a new file', async () => {
   await init();
   const files = [{ path: 'area', expected: null, text: 'new\n' }];
@@ -583,7 +597,11 @@ it.each(['second write', 'index error', 'index time limit', 'branch refusal'] as
     };
     const result = await saveState(target, await inputFor(files));
     expect(faultSeen).toBe(true);
-    expect(result).toMatchObject({ kind: 'restored', error: { message: expect.stringContaining('The files are as they were') } });
+    const reason = {
+      'second write': 'second write', 'index error': 'cannot change the state index: index error',
+      'index time limit': 'cannot change the state index: index time limit', 'branch refusal': 'cannot advance the state commit: git exited with 128',
+    }[fault];
+    expect(result).toMatchObject({ kind: 'restored', error: { message: `${reason}. The files are as they were.`, hint: 'Run "factory upgrade" again.' } });
     expect(await git('rev-parse', 'HEAD')).toBe(head);
     expect(await git('ls-files', '--stage')).toBe(originalIndex);
     for (const { path } of files) expect(await readFile(join(stateDir, path), 'utf8')).toBe('old\n');

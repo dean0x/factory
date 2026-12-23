@@ -512,7 +512,8 @@ describe('the board commit helper: the typed outcome after the first file write'
     const failing = withFailingWrites(deps, (path) => path === WAITING);
     const { change } = changing(ok(texts({ 'board.json': NEXT, 'waiting.json': '{"rows":[]}\n' })));
     const error = await failureOf(failing, request({ touched: ['board.json', 'waiting.json'], change }));
-    expect(error.message).toContain('disk full');
+    expect(error.message).toBe(`cannot write ${WAITING}: disk full. The files are as they were.`);
+    expect(error.hint).toBe('Run "factory start" again.');
     expect(error.commitOutcome).toBe('restored');
   });
 

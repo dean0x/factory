@@ -1,5 +1,5 @@
 import { dirname, join, relative } from 'node:path';
-import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
   advanceStateHead, buildStateCommit, changeStateIndex, GIT_ENTRY, readStateIndex, sameEntry, stateBlobId, stateEntriesForCommit,
@@ -240,12 +240,14 @@ export const landSave = async (
   const { stateDir, ready, entries, commit, message } = plan;
   const submitted = new Map<string, IndexEntry | null>();
   const keptIndex: string[] = [];
+  // Entries that differ from the save. The same version in the index is no reason for a warning after a complete save.
+  const otherIndex: string[] = [];
   const stop = (kind: 'keep' | 'undo', cause: CliError, lockLost = false, indexLocked = false, headMoved = false): LandResult =>
     ({ kind, cause, submitted, keptIndex, lockLost, indexLocked, headMoved });
   const held = await checkLock();
   if (!held.ok) return stop('keep', held.error, true);
   const saved = async (owner = false): Promise<LandResult> => {
-    const warnings = keptIndex.map((path) => `The staged entry for ${shownPath(path)} stays. Use "git diff --cached" in ${dirs.state}.`);
+    const warnings = otherIndex.map((path) => `The staged entry for ${shownPath(path)} stays. Use "git diff --cached" in ${dirs.state}.`);
     if (owner) warnings.push(stateSaveWords.checkedOwnerCommit);
     for (const { path, text } of journal.written) {
       const current = await readSaveText(deps, dirname(stateDir), path);
@@ -271,7 +273,10 @@ export const landSave = async (
   const changes = matchingIndexChanges(current.value, ready.oldEntries, entries);
   for (const path of paths) {
     if (changes.has(path)) submitted.set(path, current.value.get(path) ?? null);
-    else keptIndex.push(path);
+    else {
+      keptIndex.push(path);
+      if (!sameEntry(current.value.get(path), entries.get(path))) otherIndex.push(path);
+    }
   }
   const stillHeld = await checkLock();
   if (!stillHeld.ok) {
@@ -294,6 +299,7 @@ export type UndoKind = 'restored' | 'stays' | 'part';
 const partialSave = Symbol();
 export const isPartialSave = (error: CliError): boolean => partialSave in error && error[partialSave] === true;
 type DiskState = 'old' | 'new' | 'other';
+const NOT_WRITTEN = 'not written';
 
 /** A local undo must call check before each of its own changes and return the first failed check. */
 export interface LocalUndo {
@@ -425,7 +431,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
       const atSource = source !== path && current.value === null;
       const value = atSource ? old.value : current.value;
       if (state === 'other' && value !== expected && value !== text) note(pathName(atSource ? source : path), 'owner-edit', 'your edit stays');
-      else note(pathName(path), state, 'not written');
+      else note(pathName(path), state, NOT_WRITTEN);
     } else {
       const detail = state === 'other' ? 'changed; your edit stays' : state === 'new' ? 'keeps the new state' : '';
       note(pathName(path), state, detail, restored.has(path));
@@ -449,13 +455,15 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   }
   const kind = noSaveChanges ? 'restored' : allNew && back.length === 0 ? 'stays' : 'part';
   const restoredText = ownerEdit ? 'No change of this save is left.' : input.restoredText ?? 'The files are as they were.';
-  const names = `Back: ${back.join(', ') || 'none'}. Files and entries that stay: ${kept.join(', ') || 'none'}.`;
+  // After a full undo, a file that was never written is not a change that stays.
+  const stay = kind === 'restored' ? kept.filter((name) => !name.endsWith(`(${NOT_WRITTEN})`)) : kept;
+  const names = `Back: ${back.join(', ') || 'none'}. Files and entries that stay: ${stay.join(', ') || 'none'}.`;
   const { error: stop, lockLost = false, headMoved = false } = journal.stop ?? {};
   if (stop !== undefined && stop !== cause) facts.unshift(stop.message);
-  const details = [noRetry(cause.message), ...facts];
+  const details = [noRetry(cause.message), ...facts].map(asSentence);
   const message = [...(lockLost ? details.map((text) => text.replaceAll(` ${stateSaveWords.waitForLock}`, '')) : details),
     kind === 'restored' ? restoredText : '',
-    ...(kind !== 'restored' || kept.length !== 0 || lockLost ? [names] : []),
+    ...(kind !== 'restored' || stay.length !== 0 ? [names] : []),
     ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups)),
     lockLost ? stateSaveWords.waitForLock : '',
     land?.indexLocked && kind !== 'restored' ? `Check the ${INDEX_LOCK} file.` : ''].filter(Boolean).join(' ');
@@ -469,7 +477,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit the files to complete this change.${plan === null ? '' : ` ${again} only if you do not keep the change.`}` : retry;
   const error = failure(message, hint.trim() || undefined).error;
   const reported = kind === 'part' ? { ...error, [partialSave]: true } : error;
-  return { kind, error: reported, back, kept, lockLost, headMoved };
+  return { kind, error: reported, back, kept: stay, lockLost, headMoved };
 };
 
 /**

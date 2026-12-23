@@ -1,5 +1,5 @@
 import { err, ok } from '../core/result.js';
-import { failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { guardOn } from '../guards/effective.js';
@@ -229,7 +229,7 @@ export const clearMark = async (deps: Deps, home: string, command: CommandName):
   const fact = disk === 'removed' ? `The mark is removed on disk (${files.activeMachine}). The removal has no confirmed commit.`
     : disk === 'unknown' ? `Cannot check ${files.activeMachine} on disk.`
     : `The mark of the active machine is not cleared (${files.activeMachine}${disk === 'present' ? ' is on disk' : ''}).`;
-  deps.warn([fact, message, hint].filter(Boolean).join(' '));
+  deps.warn([fact, asSentence(message), hint].filter(Boolean).join(' '));
   return 'failed';
 };
 

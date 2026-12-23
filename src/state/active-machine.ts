@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { failure, gitConfigUnreadable, hasCode, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, gitConfigUnreadable, hasCode, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { requireStateRepoCommit } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
@@ -169,7 +169,7 @@ const otherMachineWarning = (other: ActiveMark): string =>
 
 /** The warning for a mark that is not written: the reason, and the remedy of the error when it has one. */
 const notMarked = (reason: string, hint?: string): string =>
-  `The mark of the active machine is not written: ${reason}.${hint === undefined ? '' : ` ${hint}`}`;
+  `${asSentence(`The mark of the active machine is not written: ${reason}`)}${hint === undefined ? '' : ` ${hint}`}`;
 
 const notMarkedBy = (error: CliError): string => notMarked(error.message, error.hint);
 
@@ -211,7 +211,7 @@ const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: st
   const fact = saved.kind === 'stays'
     ? `The new mark is in ${files.activeMachine} on disk. The save has no confirmed commit.`
     : saved.kind === 'part' ? `Check the mark in ${files.activeMachine} on disk.` : 'The mark of the active machine is not written.';
-  deps.warn([fact, saved.error.message, saved.error.hint].filter(Boolean).join(' '));
+  deps.warn([fact, asSentence(saved.error.message), saved.error.hint].filter(Boolean).join(' '));
   return ok({ claimed: false, other });
 };
 
