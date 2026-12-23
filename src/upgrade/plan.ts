@@ -25,7 +25,6 @@ import {
   flags,
   flagText,
   guardIds,
-  helpTopics,
   maxFileBytes,
   mergeBlockNames,
   overwriteCommand,
@@ -49,6 +48,7 @@ import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
 import type { MergePacket } from './packet-data.js';
 import type { BlockSet, GuardsOf, ModesOf, UpgradeFile, UpgradeSpec } from './spec.js';
+import type { TemplateFilePlan } from './template-files.js';
 
 export type FilePlan =
   | { readonly kind: 'current'; readonly version: number; readonly raw: unknown; readonly text: string | null }
@@ -195,24 +195,11 @@ export interface MovePlan {
   readonly toPath: string;
 }
 
-/**
- * A file that gets a new text. `path` is inside the node home, for the output. The file is replaced when it still holds
- * the text that the old version wrote, and kept when anything else is in it.
- */
-export interface ReplacePlan {
-  readonly path: string;
-  readonly filePath: string;
-  readonly original: string;
-  readonly action: 'replace' | 'keep';
-  readonly text: string;
-}
-
 export interface FilesPlan {
   readonly moves: readonly MovePlan[];
-  readonly replaces: readonly ReplacePlan[];
 }
 
-export const NO_FILES_PLAN: FilesPlan = { moves: [], replaces: [] };
+export const NO_FILES_PLAN: FilesPlan = { moves: [] };
 
 /**
  * The moves outside the state folder. A source that is not a file, or that holds no managed block, is skipped: a file
@@ -387,11 +374,7 @@ export type StateGuardPlan = GuardPlan;
  */
 export const planStateGuard = (deps: Deps, layout: Layout): Promise<CliResult<StateGuardPlan>> => guardPlanOf(deps, layout.stateDir);
 
-/**
- * The file moves and the new file texts of the steps that take the state to the current version.
- * A source that does not exist is skipped. A target that exists stops the upgrade. A file to replace that does not
- * exist is skipped, and one that a person edited is kept.
- */
+/** Plan the file moves for this state upgrade. Skip a missing source. Stop if the target exists. */
 export const planFiles = async (
   deps: Deps,
   layout: Layout,
@@ -419,18 +402,7 @@ export const planFiles = async (
     }
     moves.push({ from, to, fromPath, toPath });
   }
-  const replaces: ReplacePlan[] = [];
-  for (const replace of chosen.flatMap((step) => step.replaces)) {
-    const filePath = join(layout.stateDir, replace.path);
-    const kind = await deps.fs.stat(filePath);
-    if (!kind.ok) return kind;
-    if (kind.value !== 'file') continue;
-    const current = await deps.fs.readText(filePath);
-    if (!current.ok) return current;
-    const action = sha256Hex(current.value) === replace.oldSha256 ? 'replace' : 'keep';
-    replaces.push({ path: join(dirs.state, replace.path), filePath, action, text: replace.text, original: current.value });
-  }
-  return ok({ moves, replaces });
+  return ok({ moves });
 };
 
 /**
@@ -577,6 +549,7 @@ export const planLines = (
   local: LocalPlan,
   state: FilePlan,
   files: FilesPlan,
+  templates: readonly TemplateFilePlan[],
   stateGitignore: StateGitignorePlan,
   boardKey: BoardQueueKeyPlan,
   guard: StateGuardPlan,
@@ -687,21 +660,17 @@ export const planLines = (
     }
   };
   const moveLines = files.moves.map((move): OutLine => ({ level: 'text', text: `move ${move.from} to ${move.to}` }));
-  const replaceLine = (replace: ReplacePlan): OutLine =>
-    replace.action === 'replace'
-      ? { level: 'text', text: `replace ${replace.path} with the new text` }
-      : {
-          level: 'warn',
-          text:
-            `${replace.path} was edited, so ${program} keeps it. It can hold old names: ` +
-            `run "${commandText(commands.help)} ${helpTopics.words}" for the current names.`,
-        };
+  const templateLines = templates.flatMap((plan): OutLine[] => {
+    if (plan.action === 'replace') return [{ level: 'text', text: `replace ${join(dirs.state, plan.template.path)} with the new text` }];
+    if (plan.action === 'keep' || plan.action === 'skip') return [plan.line];
+    return [];
+  });
   return [
     fileLine(config, upgrade.config),
     fileLine(local, upgrade.local),
     fileLine(state, upgrade.state),
     ...moveLines,
-    ...files.replaces.map(replaceLine),
+    ...templateLines,
     ...stateGitignoreLines(stateGitignore),
     ...boardQueueKeyLines(boardKey),
     ...stateGuardLines(guard, dryRun, showOwnerDetails),

@@ -1,7 +1,7 @@
 import { COORDINATOR_LAYER, WORKER_LAYER, type FactoryConfig } from '../config/schema.js';
 import type { GuardValues } from '../guards/types.js';
 import type { BlockRename } from '../migrate/files.js';
-import { blockNames, schema1, templateFileNames } from '../names.js';
+import { blockNames, templateFileNames } from '../names.js';
 import { stateRel } from '../state/layout.js';
 import { approvalLines, ownerModes, type ApprovalModes, type RecipeEntry } from '../recipes/index.js';
 import { CONTEXT_PARTS, WORKER_CONTEXT_PARTS } from './context.js';
@@ -170,6 +170,6 @@ export const templateFiles: readonly TemplateFile[] = [
     version: 1,
     text: fileTemplates.roadmapsReadme,
     bases: [],
-    oldHashes: [schema1.roadmapsReadmeSha256],
+    oldHashes: ['2f9168abccda69f6ed71c8c1339ee899ad39e20c606838c750bae4d5346fad2c'],
   },
 ];

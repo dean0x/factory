@@ -7,7 +7,7 @@ import { fileSteps, stepsBetween } from '../../src/migrate/files.js';
 import { planMigrations, runMigrations } from '../../src/migrate/runner.js';
 import { stateMigrations } from '../../src/migrate/state.js';
 import { nodeStateSchema } from '../../src/state/schema.js';
-import { fileTemplates } from '../../src/templates/index.js';
+import { templateFiles } from '../../src/templates/index.js';
 import { parseMixed, sampleConfig } from '../helpers/sample-config.js';
 import { OLD_ROADMAPS_README, schema1Doc, schema1DocWithProject, schema1Project } from '../helpers/schema1.js';
 
@@ -259,16 +259,10 @@ describe('file steps', () => {
     expect(step?.renames).toEqual([{ from: 'protocol', to: 'worker' }]);
   });
 
-  it('replaces roadmaps/README.md with the new template, only while it holds the text of 0.1.0', () => {
-    const [step] = fileSteps;
-    expect(step?.replaces).toEqual([
-      {
-        path: 'roadmaps/README.md',
-        oldSha256: sha256Hex(OLD_ROADMAPS_README),
-        text: fileTemplates.roadmapsReadme,
-      },
-    ]);
-    expect(step?.replaces[0]?.text).not.toBe(OLD_ROADMAPS_README);
+  it('recognizes the roadmap README of version 0.1.0', () => {
+    const file = templateFiles.find(({ name }) => name === 'roadmaps-readme');
+    expect(file).toMatchObject({ path: 'roadmaps/README.md', oldHashes: [sha256Hex(OLD_ROADMAPS_README)] });
+    expect(file?.text).not.toBe(OLD_ROADMAPS_README);
   });
 
   it('picks the steps between two versions', () => {
@@ -278,7 +272,7 @@ describe('file steps', () => {
   });
 
   it('puts the steps in the order of their versions', () => {
-    const later = { from: 2, to: 3, moves: [], renames: [], replaces: [] };
+    const later = { from: 2, to: 3, moves: [], renames: [] };
     const steps = [later, ...fileSteps];
     expect(stepsBetween(steps, 1, 3).map((step) => step.from)).toEqual([1, 2]);
   });

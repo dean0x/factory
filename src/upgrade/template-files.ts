@@ -116,8 +116,8 @@ const templateEditHint = (stateDir: string, path: string, absent: boolean, stage
   const commit = `${git} commit -m 'Keep my edit' -- ${file}`;
   const add = absent ? '' : `${git} add -f -- ${file} && `;
   return staged
-    ? `Review the staged edit with ${git} diff --cached -- ${file}. Commit or remove the staged edit first.`
-    : `Run ${add}${commit}.`;
+    ? `Review the staged edit with "${git} diff --cached -- ${file}". Commit or remove the staged edit first.`
+    : `Run "${add}${commit}".`;
 };
 
 const tryUpgradeAgain = ` Then run "${commandText(commands.upgrade)}" again.`;

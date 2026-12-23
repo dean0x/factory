@@ -549,7 +549,7 @@ describe('upgrade: effective guard values', () => {
   });
 
   it('keeps guard values and their effective state through a split config rewrite', async () => {
-    const { handler } = gitHandler({ saves: { [`${HOME}/.factory`]: {} } });
+    const { handler } = gitHandler({ saves: { [`${HOME}/.factory`]: { files: { 'roadmaps/README.md': OLD_ROADMAPS_README } } } });
     const deps = createFakeDeps({ cwd: '/w', env: { PATH: '/bin', ...INDEX_ENV }, run: handler });
     seedSchema1Node(deps, HOME);
     const guards: GuardValues = { 'install-rules': 'off', 'resume-routines': 'on', 'approval-merge': 'off' };
@@ -2588,7 +2588,7 @@ describe('upgrade: managed blocks', () => {
     const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['nope'] }));
     expect(error.kind).toBe('usage');
     expect(error.message).toContain('unknown block nope');
-    expect(error.hint).toBe('The blocks are: coordinator, safety, work-rules, context, worker, worker-context, setup, setup-worker.');
+    expect(error.hint).toBe('The blocks are: coordinator, safety, work-rules, context, worker, worker-context, setup, setup-worker. The files are: profile-format, roadmaps-readme.');
   });
 
   it('refuses an intact block with a newer marker version', async () => {
@@ -2975,6 +2975,8 @@ describe('upgrade: the blocks of a layer', () => {
       'worker-context': versionOf('worker-context'),
       setup: versionOf('setup'),
       'setup-worker': versionOf('setup-worker'),
+      'profile-format': 1,
+      'roadmaps-readme': 1,
     });
     expect(output.json).toMatchObject({ committed: true });
     expect(gitSince().some((command) => command.endsWith('chore: upgrade the state'))).toBe(true);
@@ -3023,6 +3025,8 @@ describe('upgrade: the blocks of a layer', () => {
       'worker-context': versionOf('worker-context'),
       setup: versionOf('setup'),
       'setup-worker': versionOf('setup-worker'),
+      'profile-format': 1,
+      'roadmaps-readme': 1,
     });
   });
 
@@ -3060,7 +3064,7 @@ describe('upgrade: the blocks of a layer', () => {
     setLayer(deps, 2);
     const error = refusal(await upgrade(deps, currentSpec, { overwrite: ['planner'] }));
     expect(error.kind).toBe('usage');
-    expect(error.hint).toBe('The blocks are: manager, safety, context, worker, worker-context, setup, setup-worker.');
+    expect(error.hint).toBe('The blocks are: manager, safety, context, worker, worker-context, setup, setup-worker. The files are: profile-format, roadmaps-readme.');
   });
 
   it('adds the worker file of a node on layer 2 from before when the worker block is named, with the manager as the contact', async () => {
@@ -3516,6 +3520,7 @@ describe('upgrade: a node of schema 1', () => {
       doc?: Record<string, any>;
       git?: GitFixture;
       env?: Record<string, string | undefined>;
+      seed?: (deps: FakeDeps) => void;
     } = {},
   ): Node => {
     let run: RunHandler = () => exited(1);
@@ -3525,6 +3530,7 @@ describe('upgrade: a node of schema 1', () => {
       run: (call) => run(call),
     });
     seedSchema1Node(deps, HOME, options.doc);
+    options.seed?.(deps);
     const state = layoutOf(HOME).stateDir;
     const files = Object.fromEntries([...deps.files].filter(([path]) => path.startsWith(`${state}/`) && !path.startsWith(`${state}/.git/`))
       .map(([path, contents]) => [relative(state, path), contents]));
@@ -3567,7 +3573,7 @@ describe('upgrade: a node of schema 1', () => {
     const { run, steps } = traceGitLimits(deps.run, () => deps.files.has(lock));
     const error = refusal(await upgrade({ ...deps, run }));
     expect(error.message).toContain('cannot advance the state commit');
-    expect(steps).toHaveLength(51);
+    expect(steps).toHaveLength(52);
     expect(steps.filter((ms) => ms === 15_000)).toHaveLength(11);
     expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
     expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(297_000);
@@ -3661,6 +3667,7 @@ describe('upgrade: a node of schema 1', () => {
         context: versionOf('context'),
         worker: versionOf('worker'),
         'worker-context': versionOf('worker-context'),
+        'roadmaps-readme': 1,
       },
     });
 
@@ -3902,11 +3909,15 @@ describe('upgrade: a node of schema 1', () => {
       );
     });
 
-    it('is kept when its text differs in one character, also a trailing newline', async () => {
-      const { deps } = makeOldNode();
-      deps.files.set(OLD.roadmaps, OLD_ROADMAPS_README.trimEnd());
-      success(await upgrade(deps));
-      expect(text(deps, OLD.roadmaps)).toBe(OLD_ROADMAPS_README.trimEnd());
+    it.each([
+      ['one other character', `!${OLD_ROADMAPS_README.slice(1)}`, 'keep'],
+      ['only the last LF', OLD_ROADMAPS_README.slice(0, -1), 'replace'],
+    ])('plans the roadmap README that differs by %s', async (_name, original, action) => {
+      const { deps } = makeOldNode({ seed: (node) => node.seed(OLD.roadmaps, original) });
+      const output = success(await upgrade(deps));
+      expect(output.json).toMatchObject({ replaces: [{ path: '.factory/roadmaps/README.md', action }] });
+      if (action === 'keep') expect(text(deps, OLD.roadmaps)).toBe(original);
+      else expect(oldWordsIn(text(deps, OLD.roadmaps))).toEqual([]);
     });
 
     it('shows the note for an edited file in a dry run, and changes no file', async () => {
