@@ -3555,8 +3555,10 @@ describe('upgrade: template files', () => {
       const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
         ? { ...item, text: 'New rule.\nShared line.\nOld end.\nLast line.\n' } : item) } : spec;
       const error = refusal(await upgrade(deps, input, { overwrite: absent ? ['profile-format'] : [] }));
-      if (late) expect(error.message).toBe(`${label} changed during the run`);
-      else if (fault === 'blob fault') {
+      if (late) {
+        expect(error.message).toBe(`${label} changed during the run`);
+        expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory upgrade" again.');
+      } else if (fault === 'blob fault') {
         expect(error.message).toBe(`${label}: cannot get the id of the state text: git printed an invalid object id`);
         expect(error.hint).toBeUndefined();
       } else {

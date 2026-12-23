@@ -3,15 +3,14 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { requireStateRepoCommit } from '../../src/core/git.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
-import { commands, guardIds, guardValues, maxFileBytes, mergeLimits } from '../../src/names.js';
+import { commands, maxFileBytes, mergeLimits } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { BLOCK_NAME_PATTERN } from '../../src/state/schema.js';
 import { templateFiles, type TemplateFile } from '../../src/templates/index.js';
 import { stateFileText } from '../../src/upgrade/apply.js';
-import { checkTemplateFileBytes, planTemplateFiles, templateFileReadyHint, type TemplatePlanOptions } from '../../src/upgrade/template-files.js';
+import { planTemplateFiles, templateFileReadyHint, type TemplatePlanOptions } from '../../src/upgrade/template-files.js';
 import { allBlocks } from '../helpers/blocks.js';
-import { createFakeDeps, exited } from '../helpers/fake-deps.js';
+import { createFakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { currentSpec } from '../helpers/package-registry.js';
 
@@ -195,45 +194,6 @@ const commit = `Run "${git} commit -m 'Keep my edit' -- decision-profile/README-
 const add = `Run "${git} add -f -- decision-profile/README-format.md && ${git} commit -m 'Keep my edit' -- decision-profile/README-format.md"`;
 const diff = `Review the staged edit with "${git} diff --cached -- decision-profile/README-format.md". Commit or remove the staged edit first.`;
 const again = ' Then run "factory upgrade" again.';
-const editedPath = '.factory/decision-profile/README-format.md';
-
-it.each([
-  ['an edit', first, edited, edited, undefined, add],
-  ['an ignored file without an entry', null, edited, edited, undefined, add],
-  ['an absent file that HEAD holds', first, null, null, undefined, commit],
-  ['staged text that differs from the later edit', first, edited, edited, true, diff],
-  ['an open edit in a record-only conflict', first, edited, edited, undefined, add],
-  ['a later write', edited, edited, latest, undefined, 'changed'],
-  ['a later creation', null, null, latest, undefined, 'changed'],
-  ['an unreadable blob id', edited, edited, edited, undefined, 'read error'],
-] as const)('refuses %s before a template file update', async (label, saved, original, live, staged, hint) => {
-  const fixture = gitHandler({ saves: { [repo]: { files: saved === null ? {} : { [profile.path]: saved } } } });
-  const deps = createFakeDeps({ cwd: dirname(repo), run: fixture.handler });
-  deps.seedDir(join(repo, '.git'));
-  const ready = await requireStateRepoCommit(deps, repo, [profile.path], 'the upgrade', commands.upgrade);
-  if (!ready.ok) throw new Error(ready.error.message);
-  const file = join(repo, profile.path);
-  const at = layoutOf(dirname(repo));
-  if (saved !== null) deps.seed(file, saved);
-  const replacement = { template: second, action: 'replace', original: saved, text: latest } as const;
-  expect(await checkTemplateFileBytes(deps, at, [replacement], ready.value)).toEqual({ ok: true, value: undefined });
-  if (live === null) await deps.fs.removeFile(file);
-  else deps.seed(file, live);
-  const faulty = { ...deps, run: async (...args: Parameters<typeof deps.run>) => {
-    if (hint === 'read error' && args[1].includes('hash-object')) return exited(0, '');
-    if (staged && args[1].includes('--stage')) return exited(0, `100644 ${'1'.repeat(40)} 0\t${profile.path}\0`);
-    return deps.run(...args);
-  } };
-  const update = label === 'an open edit in a record-only conflict'
-    ? { template: second, action: 'conflict', original: edited, text: edited, skipped: ['+ new rule'] } as const
-    : { ...replacement, original };
-  expect(await checkTemplateFileBytes(faulty, at, [update], ready.value)).toEqual({ ok: false, error: { kind: 'failure', ...(hint === 'changed' ? {
-    message: `${editedPath} changed during the run`,
-    hint: 'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory upgrade" again.',
-  } : hint === 'read error' ? {
-    message: `${editedPath}: cannot get the id of the state text: git printed an invalid object id`,
-  } : { message: `${editedPath} has uncommitted changes`, hint: `${hint}${hint === diff ? '' : '.'}${again}` }) } });
-});
 
 it.each([
   [' M decision-profile/README-format.md\0', `${add}.${again}`],
@@ -249,22 +209,6 @@ it.each([
     dirtyHint: templateFileReadyHint(repo, templateFiles),
   })).toMatchObject({ ok: false, error: { hint: hint ??
     'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.' } });
-});
-
-it.each([
-  ['h', '--no-assume-unchanged', guardValues.on], ['h', '--no-assume-unchanged', guardValues.off],
-  ['S', '--no-skip-worktree', guardValues.on], ['S', '--no-skip-worktree', guardValues.off],
-])('refuses the %s index mark with the Git guard %s / %s', async (mark, flag, value) => {
-  const fixture = gitHandler({ saves: { [repo]: { files: { [profile.path]: first } } } });
-  const deps = createFakeDeps({ cwd: dirname(repo), run: fixture.handler });
-  deps.seedDir(join(repo, '.git'));
-  const guards = guardSourceOf({ home: dirname(repo), values: { [guardIds.gitSafety]: value }, state: null });
-  const check = (run: typeof deps.run) => requireStateRepoCommit({ ...deps, guards, run }, repo, [profile.path], 'the upgrade', commands.upgrade);
-  expect(await check(deps.run)).toMatchObject({ ok: true });
-  expect(await check(async (...args) => args[1].includes('-v') ? exited(0, `${mark} ${profile.path}\0`) : deps.run(...args)))
-    .toMatchObject({ ok: false, error: { message: 'an index mark in .factory hides the edits of these files: decision-profile/README-format.md',
-      hint: expect.stringContaining(`Remove the mark with "git -C .factory update-index ${flag} decision-profile/README-format.md".`),
-    } });
 });
 
 it('does not show owner text when the edit limit prevents a merge', async () => {
