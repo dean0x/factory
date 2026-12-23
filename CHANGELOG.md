@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-23
+
+`factory upgrade` now also brings new package text for the decision profile format and the roadmaps README. Your own edits stay. If you and the package changed the same lines, your text wins, and the list shows the new package lines that were skipped.
+
+The two files are `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md`. Their package text is the same in versions 0.2.0 to 0.7.0, so a factory that you made with one of these versions gets no new text from this update. If an older factory still has an older text that you did not edit, `upgrade` replaces it. The merge starts when a later version changes a text.
+
+After the package update, run `factory upgrade --dry-run` and then `factory upgrade` in the factory folder. If you changed a file in `setup/`, the dry run stops. Run `factory upgrade` in a terminal window to accept that text.
+
+### Added
+
+- `upgrade` replaces a file that you did not edit. If you edited it, `upgrade` adds the package changes that do not touch your lines. Read the file after a merge. The full backup in `.factory/backups/` keeps the old file. (#135)
+- **Exception: the whole file stays when a merge would drop a line that is in your file and in the new package text.** This can occur when the package only moves a line. Then no package change goes into that file, and the list shows the changes as skipped. (#135)
+- `factory upgrade --overwrite profile-format` and `factory upgrade --overwrite roadmaps-readme` write the package text. The backup keeps your old file. The commands also add an absent file. (#135)
+- `upgrade --tree` updates the files that you did not edit, in the start node and in its children. It keeps an edited file and shows the command that checks for a merge. (#135)
+- In the JSON output of `upgrade`, an entry of `replaces` can have the action `merge` or `conflict`. An entry with `conflict` has the list `skipped`. The new list `warnings` holds only messages about these two files. It is absent if it has no message. The line about an absent file is only in the text output. (#135)
+
+### Changed
+
+- If one of the two files has an edit that you did not commit, and `upgrade` must update that file or its version, the command stops and changes no file of the factory. What to do: follow the Git instructions in the message, then run `upgrade` again. (#135)
+- If `factory init` repairs a damaged or missing `.factory/node.json` of a new factory, it now makes one commit. (#135)
+
+### Known limits
+
+- A real `upgrade` shows the skipped lines once. The next run does not show them again. To take the package text later, use `--overwrite`.
+- The list does not name each skipped change. Examples are a package change that removes a line that you edited, moves a line next to your edit, or adds only a blank line there. Your text stays, and the action is `merge`.
+- A skipped line can show more times than the number of copies that your file lacks.
+- `upgrade --dry-run` does not check for an edit that you did not commit, so the real run can stop after a dry run that passed.
+- If the package removes a line that you did not change, the line goes out of your file. The backup keeps it.
+- If you moved a line and the package later removes it, the line stays, and the list does not name it.
+- A merge does not check the meaning of the text.
+- `upgrade` does not merge a file with CRLF line ends. It names the file and the `--overwrite` command.
+- `start` and `doctor` do not tell you about new text for these files.
+- After `init` repairs `.factory/node.json`, a later `upgrade` can add a package line again that you removed. The backup keeps your file.
+
 ## [0.6.0] - 2026-12-23
 
 A factory command now saves only the text that it checked. Your own edits stay, also when you edit or commit during a command (see "Known limits" for one rare case). If the first `factory init` fails, it keeps the files in the new state folder, and you can run it again.
