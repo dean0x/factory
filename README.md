@@ -1395,7 +1395,7 @@ If your lines inside the markers are not in the package list, `upgrade` drops th
 
 When the factory folder holds no `.git`, `upgrade` also makes it a git repo, the config repo, with one commit of the shared files: `.gitignore`, `factory.yaml`, and `setup/` when it exists. If git has no identity, `upgrade` makes the repo and no commit, and it prints a warning. A factory folder that holds a `.git` keeps its repo, and `upgrade` makes no commit there. If a step fails, `upgrade` removes the repo that it made. `upgrade` writes no file in `setup/`: a node of version 0.1.0 has no setup text, so it needs no acceptance. To add setup text, write `setup/coordinator.md` or `setup/roles/worker.md` yourself, then run `factory init` in a terminal window to accept it.
 
-`upgrade --dry-run` makes the new text of each file and checks it, so it reports the errors that the real run reports.
+`upgrade --dry-run` makes the new text of each file and checks it, so it reports the errors in those texts. It does not check for edits that you did not commit.
 
 `upgrade` also adds the lines `workers/`, `inbox/`, `outbox/`, `reviews/` and `merge/` to the `.gitignore` of the state repo when the file lacks a line. The dry run lists each added line. Every other line of the file stays. A child node needs the line `inbox/` before `node send` can write to it. A link at the path stops `upgrade` with exit code 4.
 
@@ -1437,9 +1437,9 @@ For an existing node, follow these steps to get the built-in context rules:
 
 `upgrade` renders intact blocks again when the package or settings change their text. The `safety` block holds the owner prefix from `factory.local.yaml`. The `context` and `worker-context` blocks use the limits from `factory.yaml`.
 
-`upgrade` also updates `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md`. It keeps your edits and applies package changes that do not conflict. If changes conflict, `upgrade` shows the skipped package lines once. If your file and the new package text both hold a line, and a merge would leave fewer copies than each of them has, `upgrade` keeps your whole file. It lists the package changes as skipped. The next run does not show the skipped lines again. Read the file after a merge. A real update keeps the old file in the full backup. If the update needs to write the file or its version record, an uncommitted edit to that file stops the run. Follow the Git instructions in the error, then run `upgrade` again. The dry run does not check for such an edit. `upgrade` does not merge a file with CRLF line ends. `start` and `doctor` give no update note for either file.
+`upgrade` also updates `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md`. It keeps your edits and applies package changes that do not conflict. If changes conflict, your text stays, and `upgrade` shows the new package lines that it skipped. If your file and the new package text both hold a line, and a merge would leave fewer copies than each of them has, `upgrade` keeps your whole file. It lists the package changes as skipped. The list does not name each skipped change, for example the removal of a line that you edited. A real run shows the skipped lines once, and the next run does not show them again. Read the file after a merge. A real update keeps the old file in the full backup. If the update needs to write the file or its version record, an uncommitted edit to that file stops the run. Follow the Git instructions in the error, then run `upgrade` again. The dry run does not check for such an edit. `upgrade` does not merge a file with CRLF line ends. `start` and `doctor` give no update note for either file.
 
-With `--json`, the entries of `replaces` give the path and the action of each file. An entry with the action `conflict` also has the list `skipped`. The list `warnings` holds the messages about these two files only. It is absent if there is no message.
+With `--json`, `replaces` has an entry for each file that `upgrade` replaces, merges or keeps. An entry with the action `conflict` also has the list `skipped`. A file that `upgrade` cannot merge, for example a file with CRLF line ends, is only in `warnings`. The list `warnings` holds only messages about these two files. It is absent if it has no message. The line about an absent file is only in the text output.
 
 To take the package text, run `factory upgrade --overwrite profile-format` or `factory upgrade --overwrite roadmaps-readme`. These commands also add an absent file.
 
@@ -1554,7 +1554,7 @@ The text shows one total result and one row per node, with details of backups an
     web/                    the clone of the project web. The repo does not track it.
     work-copies/            the folder for work copies. The repo does not track it. `init` does not make it.
     .factory/               the state. It is its own git repo.
-      node.json             the factory marker: the schema version and the versions of the blocks
+      node.json             the factory marker: the schema version and the versions of the blocks and template files
       roles/worker.md       the worker role (layer 1 and above)
       orders/               assignments
       inbox/                task files from the parent node. The state repo ignores it.

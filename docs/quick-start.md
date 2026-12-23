@@ -267,7 +267,7 @@ factory upgrade --dry-run
 factory upgrade
 ```
 
-The first command shows what would change and changes no file. The second command migrates the config and the state, and refreshes the managed blocks.
+The first command shows what would change and changes no file. The second command migrates the config and the state, and updates the managed blocks and the template files.
 
 **Step 5. Reboot.** Place: a terminal window outside the factory session, in the factory folder.
 
