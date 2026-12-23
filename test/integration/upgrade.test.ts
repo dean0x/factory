@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile, readlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -6,6 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
 import { boardKeys, defaultOwnerPrefix, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
+import { guardStoreText } from '../helpers/guarded-node.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, placesInStateRepo, PREFIX_RECORD_NOTICE, withoutHookNotice, type Sandbox } from './harness.js';
@@ -840,6 +842,101 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect((await box.git(state, ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message])).code).toBe(0);
   };
 
+  const profilePath = 'decision-profile/README-format.md';
+  it.each([
+    ['open', false], ['open', true], ['ignored', true], ['absent', true], ['staged', false], ['staged', true],
+    ['skip-worktree', true], ['assume-unchanged', true], ['core.bare', false], ['core.worktree', false],
+  ] as const)('stops a template update for %s (git-safety off: %s)', async (fault, off) => {
+    await initNode();
+    const state = join(box.node, '.factory');
+    const path = join(state, profilePath);
+    const git = (...args: string[]) => box.git(state, ['--work-tree=.', ...args]);
+    const marker = join(state, 'node.json');
+    const node = JSON.parse(await box.read(marker)) as { blocks: Record<string, number> };
+    delete node.blocks['profile-format'];
+    await writeFile(marker, JSON.stringify(node));
+    if (fault === 'ignored') {
+      expect((await git('rm', '--', profilePath)).code).toBe(0);
+      await writeFile(join(state, '.gitignore'), `${await box.read(join(state, '.gitignore'))}\n/${profilePath}\n`);
+    }
+    await commitAll(state, 'Set up the older marker');
+    if (off) {
+      const local = join(box.node, 'factory.local.yaml');
+      await writeFile(local, (await box.read(local)).replace('git-safety: on', 'git-safety: off'));
+      await writeFile(join(box.env['HOME'] ?? '', '.local/state/factory/guard-records.json'), guardStoreText('demo', await realpath(box.node), ['git-safety'], new Date()));
+    }
+    const upgrade = (...args: string[]) => box.run(['upgrade', '--home', box.node, ...args]);
+    const old = await box.read(join(FIXTURE, '.factory', profilePath));
+    const flags = fault === 'absent' ? ['--overwrite', 'profile-format'] : [];
+    if (fault === 'staged') {
+      await writeFile(path, 'Staged edit.\n');
+      expect((await git('add', '--', profilePath)).code).toBe(0);
+    }
+    if (fault === 'skip-worktree' || fault === 'assume-unchanged') expect((await git('update-index', `--${fault}`, '--', profilePath)).code).toBe(0);
+    if (fault === 'absent') await rm(path);
+    else await writeFile(path, old);
+    if (fault === 'ignored') expect((await git('check-ignore', '--', profilePath)).code).toBe(0);
+    if (fault === 'core.bare' || fault === 'core.worktree') expect((await git('config', '--local', fault, fault === 'core.bare' ? 'true' : box.root)).code).toBe(0);
+    const head = (await git('rev-parse', 'HEAD')).stdout;
+    const result = await upgrade(...flags);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain(profilePath);
+    expect((await git('rev-parse', 'HEAD')).stdout).toBe(head);
+    expect(await box.read(marker)).toBe(JSON.stringify(node));
+    expect(await readdir(state)).not.toContain('backups');
+    if (fault === 'absent') expect(existsSync(path)).toBe(false);
+    else expect(await box.read(path)).toBe(old);
+    if (fault === 'skip-worktree' || fault === 'assume-unchanged') {
+      expect(result.stderr).toContain('an index mark in .factory hides the edits');
+      return;
+    }
+    const dirtyMessage = fault === 'staged' ? 'has staged changes' : 'has changes in files';
+    expect(result.stderr).toContain(off ? 'has uncommitted changes' : dirtyMessage);
+    const command = result.stderr.match(/"(git -C [^"\n]+)"/)?.[1] ?? '';
+    expect(command).toContain(state);
+    expect(command.endsWith(`-- ${profilePath}`)).toBe(true);
+    expect(command.includes(' commit ')).toBe(fault !== 'staged');
+    expect(command.includes(' add ')).toBe(fault !== 'staged' && fault !== 'absent');
+    if (fault === 'open') {
+      await writeFile(join(state, 'note.md'), 'Unrelated staged edit.\n');
+      expect((await git('add', '--', 'note.md')).code).toBe(0);
+    }
+    const ran = spawnSync('/bin/sh', ['-c', command], { cwd: box.root, env: box.env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
+    expect(ran.status, ran.stderr).toBe(0);
+    if (fault === 'staged') {
+      expect(ran.stdout).toContain('+Staged edit.');
+      expect((await git('show', `:${profilePath}`)).stdout).toBe('Staged edit.\n');
+    } else {
+      expect((await git('log', '-1', '--format=%s')).stdout.trim()).toBe('Keep my edit');
+      if (fault === 'open') {
+        expect((await git('diff', '--cached', '--name-only')).stdout).toBe('note.md\n');
+        expect((await git('reset', 'HEAD', '--', 'note.md')).code).toBe(0);
+      }
+      const retried = await upgrade(...flags);
+      expect(retried.code, retried.stderr).toBe(0);
+    }
+  });
+
+  it.each([
+    ['link', /is a link.*Replace the link/], ['parent link', /is a link.*Replace the link/],
+    ['bad UTF-8', /not valid UTF-8/], ['too large', /larger than 1048576 bytes/i],
+  ] as const)('keeps a template with %s even with overwrite', async (fault, warning) => {
+    await initNode();
+    const path = join(box.node, '.factory', profilePath);
+    const target = fault === 'parent link' ? join(path, '..') : path;
+    const moved = join(box.root, 'original');
+    if (fault === 'link' || fault === 'parent link') {
+      await rename(target, moved);
+      await symlink(moved, target);
+    } else await writeFile(path, fault === 'bad UTF-8' ? Buffer.from([255]) : 'x'.repeat(1_048_577));
+    const before = await readFile(path);
+    const result = await box.run(['upgrade', '--home', box.node, '--overwrite', 'profile-format']);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr.split('\n').filter((line) => line.startsWith(`warning: .factory/${profilePath}:`))).toEqual([expect.stringMatching(warning)]);
+    expect(Buffer.compare(await readFile(path), before)).toBe(0);
+    if (fault === 'link' || fault === 'parent link') expect(await readlink(target)).toBe(moved);
+  });
+
   /** The project of the fixture: a path beside the node folder and no clone URL. */
   const FIXTURE_PROJECT = [
     'projects:',
@@ -917,7 +1014,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     const state = await prepareOldNode();
     const upgraded = await box.run(['upgrade', '--home', box.node, '--yes']);
     expect(upgraded.code).toBe(0);
-    expect(upgraded.stdout).toContain('Changed 11 files.');
+    expect(upgraded.stdout).toContain('Changed 12 files.');
     expect(upgraded.stdout).toContain('Made the factory folder a git repo. Its first commit holds .gitignore, factory.yaml.');
     expect(existsSync(join(box.node, 'CLAUDE.md'))).toBe(false);
     expect(await box.read(join(box.node, ...COORDINATOR_FILE))).toContain('factory:begin coordinator');
@@ -946,6 +1043,13 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect(changes.stdout).toContain('protocol.md');
     expect(changes.stdout).toContain('roles/worker.md');
     expect(changes.stdout).toContain('roadmaps/README.md');
+    expect(changes.stdout).toContain(profilePath);
+    const fresh = await freshNode();
+    for (const file of [profilePath, 'roadmaps/README.md']) {
+      expect((await box.git(state, ['show', `HEAD:${file}`])).stdout).toBe(await box.read(join(fresh, file)));
+    }
+    expect((await box.git(state, ['show', 'HEAD:node.json'])).stdout).toBe(await box.read(join(state, 'node.json')));
+    expect(node).toMatchObject({ blocks: { 'profile-format': 1, 'roadmaps-readme': 1 } });
     expect(await box.read(join(state, '.gitignore'))).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\n');
     expect(changes.stdout).toContain('.gitignore');
     expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
@@ -1049,10 +1153,13 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     const path = join(state, 'roadmaps', 'README.md');
     const edited = `${await box.read(path)}\n## Our own track rules\n`;
     await writeFile(path, edited);
+    const plan = await box.run(['upgrade', '--home', box.node, '--dry-run', '--json']);
+    expect(JSON.parse(plan.stdout)).toMatchObject({ replaces: expect.arrayContaining([{ path: '.factory/roadmaps/README.md', action: 'keep' }]) });
 
     const upgraded = await box.run(['upgrade', '--home', box.node, '--yes']);
     expect(upgraded.code).toBe(0);
-    expect(upgraded.stdout).toContain('Changed 10 files.');
+    expect(upgraded.stdout).toContain('Changed 11 files.');
+    expect(JSON.parse(await box.read(join(state, 'node.json'))).blocks).not.toHaveProperty('roadmaps-readme');
     expect(upgraded.stderr).toContain('.factory/roadmaps/README.md was edited, so factory keeps it');
     expect(upgraded.stderr).toContain('factory help words');
     expect(await box.read(path)).toBe(edited);

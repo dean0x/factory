@@ -105,6 +105,44 @@ describe('upgrade --tree', () => {
     expect(JSON.stringify(result)).not.toContain('changed during the run');
   });
 
+  it('updates an intact child file and leaves a merge for the edited child at home', async () => {
+    const deps = await setup();
+    const path = 'roadmaps/README.md';
+    const base = 'Old rule.\nShared line.\n';
+    const next = 'New rule.\nShared line.\n';
+    const edited = `${base}Owner note.\n`;
+    const marker = layoutOf(LEAF).nodeJson;
+    const node = JSON.parse(deps.files.get(marker) ?? '') as { blocks: Record<string, number> };
+    delete node.blocks['roadmaps-readme'];
+    deps.seed(marker, JSON.stringify(node));
+    for (const [home, content] of [[ROOT, next], [BRANCH, next], [SIBLING, base], [LEAF, edited]] as const) {
+      deps.seed(`${home}/.factory/${path}`, content);
+    }
+    const saves = { [`${LEAF}/.factory`]: { files: { [path]: edited } }, [`${SIBLING}/.factory`]: { files: { [path]: base } } };
+    const git = gitHandler({ saves, hooksPath: Object.fromEntries(Object.keys(saves).map((dir) => [dir, `${dir}/.git/factory-guard`])) });
+    const tracked = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<FakeDeps['run']>[2]) =>
+      Object.hasOwn(saves, args[1] ?? '') && command === 'git' ? git.handler({ command, args, cwd: options?.cwd, ...options }) : deps.run(command, args, options) };
+    const spec = (version: number, text: string, bases: string[]) => ({ ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) =>
+      file.name === 'roadmaps-readme' ? { ...file, version, text, bases } : file) });
+    const options = { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true };
+    const later = spec(2, next, [base]);
+    const tree = await runUpgrade(tracked, options, later);
+    if (!tree.ok) throw new Error(tree.error.message);
+    expect(tree.value.json).toMatchObject({ ok: true, nodes: [{ id: 'root' }, { id: 'branch' },
+      { id: 'leaf', result: { replaces: [{ path: `.factory/${path}`, action: 'keep' }] } },
+      { id: 'sibling', result: { replaces: [{ path: `.factory/${path}`, action: 'replace' }] } },
+    ] });
+    expect(tree.value.lines.filter(({ text }) => text.includes(`.factory/${path}`))).toEqual([
+      { level: 'warn', text: expect.stringContaining('Run "factory upgrade --home /nodes/leaf"') },
+    ]);
+    const leaf = `${LEAF}/.factory/${path}`;
+    expect([deps.files.get(leaf), deps.files.get(marker), deps.files.get(`${SIBLING}/.factory/${path}`)]).toEqual([edited, JSON.stringify(node), next]);
+    const home = { ...options, home: LEAF, tree: false };
+    expect(await runUpgrade(tracked, home, spec(1, base, []))).toMatchObject({ ok: true, value: { warnings: [], json: { changed: false, replaces: [] } } });
+    expect(await runUpgrade(tracked, home, later)).toMatchObject({ ok: true, value: { json: { replaces: [{ action: 'merge' }] } } });
+    expect(deps.files.get(leaf)).toBe(`${next}Owner note.\n`);
+  });
+
   it('names the state ignore file and line without its text', async () => {
     const deps = await setup();
     const file = layoutOf(ROOT).stateGitignoreFile;
