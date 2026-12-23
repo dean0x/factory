@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { chmod, link, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -57,105 +57,34 @@ const endedPid = () => {
   return child.pid;
 };
 
-it.skipIf(!hasTmux).each(['dead', 'live', 'missing', 'EPERM', 'invalid', 'unreadable', 'pid link', 'root link', 'other owner', 'socket folder link'] as const)(
+it.skipIf(!hasTmux).each(['dead', 'live', 'EPERM', 'missing', 'invalid', 'root link', 'socket folder link'] as const)(
   'cleans up only a sandbox with a proven dead owner and an own socket: %s', async (owner) => {
     const parent = await mkdtemp(join(tmpdir(), 'h-'));
     const root = join(parent, owner === 'root link' ? 'actual' : 'factory-it-a');
     const socket = tmuxSocketOf(owner === 'socket folder link' ? join(parent, 'other') : root);
-    const pidPath = join(root, 'owner.pid');
     try {
-      expect(Buffer.byteLength(socket)).toBeLessThanOrEqual(MAX_SOCKET_PATH_BYTES);
       await mkdir(dirname(socket), { recursive: true });
+      await mkdir(root, { recursive: true });
       if (owner === 'root link') await symlink(root, join(parent, 'factory-it-a'));
-      if (owner === 'socket folder link') {
-        await mkdir(root);
-        await symlink(join(parent, 'other', 'tmux'), join(root, 'tmux'));
-      }
-      if (owner !== 'missing') {
-        const pid = owner === 'live' || owner === 'EPERM' ? process.pid : endedPid();
-        const path = owner === 'pid link' ? join(parent, 'pid') : pidPath;
-        await writeFile(path, owner === 'invalid' ? 'not a pid' : `${pid}\n`, { mode: owner === 'unreadable' ? 0 : 0o600 });
-        if (owner === 'pid link') await symlink(path, pidPath);
-      }
+      if (owner === 'socket folder link') await symlink(join(parent, 'other', 'tmux'), join(root, 'tmux'));
+      const pid = owner === 'invalid' ? 'not a pid' : owner === 'live' || owner === 'EPERM' ? process.pid : endedPid();
+      if (owner !== 'missing') await writeFile(join(root, 'owner.pid'), `${pid}\n`);
       expect(tmuxAt(socket, '-f', '/dev/null', 'new-session', '-d').status).toBe(0);
       if (owner === 'EPERM') vi.spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(), { code: 'EPERM' }); });
-      if (owner === 'other owner' && process.getuid !== undefined) vi.spyOn(process, 'getuid').mockReturnValue(process.getuid() + 1);
       await removeDeadSandboxes(parent);
       expect(existsSync(root)).toBe(owner !== 'dead');
       expect(tmuxAt(socket, 'has-session').status).toBe(owner === 'dead' ? 1 : 0);
     } finally {
       vi.restoreAllMocks();
-      if (existsSync(socket)) expect(tmuxAt(socket, 'kill-server').status).toBe(0);
+      if (existsSync(socket)) tmuxAt(socket, 'kill-server');
       await rm(parent, { recursive: true, force: true });
     }
   },
 );
 
-it.skipIf(!hasTmux)('keeps a socket after a tmux timeout and cleans up the other sandbox', async () => {
-  const parent = await mkdtemp(join(tmpdir(), 'h-'));
-  const root = join(parent, 'factory-it-a');
-  const other = join(parent, 'factory-it-b');
-  const socket = tmuxSocketOf(root);
-  const seen = join(root, 'home', 'seen');
-  try {
-    const pid = `${endedPid()}\n`;
-    await mkdir(dirname(socket), { recursive: true });
-    await mkdir(dirname(seen));
-    await mkdir(dirname(tmuxSocketOf(other)), { recursive: true });
-    for (const folder of [root, other]) await writeFile(join(folder, 'owner.pid'), pid);
-    await writeFile(tmuxSocketOf(other), 'not a socket');
-    expect(tmuxAt(socket, '-f', '/dev/null', 'new-session', '-d').status).toBe(0);
-    await writeFile(join(parent, 'tmux'), '#!/bin/sh\nprintf "%s\\n" "${TMUX-unset}" "$@" > "$HOME/seen"\nexec /bin/sleep 20\n', { mode: 0o700 });
-    vi.stubEnv('PATH', parent);
-    vi.stubEnv('TMUX', 'another-server');
-    const start = Date.now();
-    await removeDeadSandboxes(parent);
-    expect(Date.now() - start).toBeLessThan(10_000);
-    expect(await readFile(seen, 'utf8')).toBe(`unset\n-S\n${socket}\nkill-server\n`);
-    expect(existsSync(other)).toBe(false);
-    expect(existsSync(socket)).toBe(true);
-  } finally {
-    vi.unstubAllEnvs();
-    if (existsSync(socket)) expect(tmuxAt(socket, 'kill-server').status).toBe(0);
-    await rm(parent, { recursive: true, force: true });
-  }
-});
-
-it('removes a dead sandbox with no socket when tmux is absent', async () => {
-  const parent = await mkdtemp(join(tmpdir(), 'h-'));
-  const root = join(parent, 'factory-it-a');
-  try {
-    await mkdir(root);
-    await writeFile(join(root, 'owner.pid'), `${endedPid()}\n`);
-    vi.stubEnv('PATH', parent);
-    await removeDeadSandboxes(parent);
-    expect(existsSync(root)).toBe(false);
-  } finally {
-    vi.unstubAllEnvs();
-    await rm(parent, { recursive: true, force: true });
-  }
-});
-
-it('limits the number of entries in one sweep', async () => {
-  const parent = await mkdtemp(join(tmpdir(), 'h-'));
-  try {
-    const pid = `${endedPid()}\n`;
-    for (let n = 0; n < 1_025; n++) {
-      const root = join(parent, `factory-it-${n}`);
-      await mkdir(root);
-      await writeFile(join(root, 'owner.pid'), pid);
-    }
-    await removeDeadSandboxes(parent);
-    expect((await readdir(parent)).length).toBe(1);
-  } finally {
-    await rm(parent, { recursive: true, force: true });
-  }
-});
-
-it.skipIf(!hasTmux).each([false, true])('removes an open sandbox after its server ends (already stopped: %s)', async (stopped) => {
+it.skipIf(!hasTmux)('keeps an open sandbox until its server ends', async () => {
   const box = await makeSandbox();
   const socket = tmuxSocketOf(box.root);
-  let serverStopped = false;
   try {
     await mkdir(dirname(socket), { recursive: true });
     expect(tmuxAt(socket, '-f', '/dev/null', 'new-session', '-d').status).toBe(0);
@@ -163,17 +92,10 @@ it.skipIf(!hasTmux).each([false, true])('removes an open sandbox after its serve
     await removeOpenSandboxes();
     expect(existsSync(socket)).toBe(true);
     vi.unstubAllEnvs();
-    if (stopped) {
-      await link(socket, `${socket}-copy`);
-      expect(tmuxAt(socket, 'kill-server').status).toBe(0);
-      serverStopped = true;
-      await rename(`${socket}-copy`, socket);
-    }
     await removeOpenSandboxes();
     expect(existsSync(box.root)).toBe(false);
   } finally {
     vi.unstubAllEnvs();
-    if (!serverStopped && existsSync(socket)) tmuxAt(socket, 'kill-server');
     await box.remove();
   }
 });

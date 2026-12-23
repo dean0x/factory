@@ -1,8 +1,8 @@
 import { execFile, spawnSync } from 'node:child_process';
-import { constants, existsSync } from 'node:fs';
-import { chmod, lstat, mkdir, mkdtemp, open, opendir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { scaled } from './load.js';
 
 export const DIST = join(__dirname, '..', '..', 'dist', 'factory.js');
@@ -125,29 +125,21 @@ export const ownDenyRules = async (box: Sandbox, folder: string): Promise<readon
 
 const SANDBOX_PREFIX = 'factory-it-';
 const OWNER_PID = 'owner.pid';
-const SCAN_LIMIT = 65_536;
 const SANDBOX_LIMIT = 1_024;
 const openRoots = new Set<string>();
 
 const hasCode = (error: unknown, code: string): boolean =>
   typeof error === 'object' && error !== null && 'code' in error && error.code === code;
 
+/** End the tmux server of the sandbox, then remove its folder. The folder stays when the server can still run, or when its socket is behind a link. */
 const removeRoot = async (root: string): Promise<void> => {
   const socket = tmuxSocketOf(root);
-  let hasSocket = false;
-  try {
-    if (!(await lstat(root)).isDirectory() || !(await lstat(tmuxDirOf(root))).isDirectory() ||
-        !(await lstat(dirname(socket))).isDirectory()) return;
-    hasSocket = (await lstat(socket)).isSocket();
-  } catch (error) {
-    if (!hasCode(error, 'ENOENT')) return;
-  }
-  if (hasSocket) {
-    const result = spawnSync('tmux', ['-S', socket, 'kill-server'], {
-      env: withoutTmux({ PATH: process.env['PATH'] ?? '', HOME: join(root, 'home'), LC_ALL: 'C', TMUX: process.env['TMUX'] ?? '' }),
-      encoding: 'utf8', timeout: 2_000, killSignal: 'SIGKILL',
+  if (existsSync(socket)) {
+    if ((await realpath(socket)) !== join(await realpath(root), relative(root, socket))) return;
+    const { status, stderr } = spawnSync('tmux', ['-S', socket, 'kill-server'], {
+      env: { PATH: process.env['PATH'] ?? '', HOME: join(root, 'home'), LC_ALL: 'C' }, encoding: 'utf8', timeout: 2_000, killSignal: 'SIGKILL',
     });
-    if (result.status !== 0 && !(result.status === 1 && result.stderr?.trim() === `no server running on ${socket}`)) return;
+    if (status !== 0 && !stderr?.startsWith('no server running')) return;
   }
   await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   openRoots.delete(root);
@@ -157,24 +149,14 @@ export const removeOpenSandboxes = async (): Promise<void> => {
   await Promise.allSettled([...openRoots].map(removeRoot));
 };
 
+/** True only when the folder is ours and no process has the recorded id. */
 const deadOwner = async (root: string): Promise<boolean> => {
   const folder = await lstat(root);
   if (!folder.isDirectory() || folder.uid !== process.getuid?.()) return false;
-  const marker = await open(join(root, OWNER_PID), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  let pid: number;
+  const pid = await readFile(join(root, OWNER_PID), 'utf8');
+  if (!/^[1-9]\d*\n$/.test(pid)) return false;
   try {
-    const stat = await marker.stat();
-    if (!stat.isFile() || stat.size < 1 || stat.size > 11) return false;
-    const { buffer, bytesRead } = await marker.read(Buffer.alloc(12), 0, 12, 0);
-    const text = buffer.toString('latin1', 0, bytesRead);
-    if (bytesRead !== stat.size || !/^[1-9]\d{0,9}\n?$/.test(text)) return false;
-    pid = Number(text);
-    if (pid > 0x7fffffff) return false;
-  } finally {
-    await marker.close();
-  }
-  try {
-    process.kill(pid, 0);
+    process.kill(Number(pid), 0);
     return false;
   } catch (error) {
     return hasCode(error, 'ESRCH');
@@ -183,23 +165,9 @@ const deadOwner = async (root: string): Promise<boolean> => {
 
 /** Remove only sandboxes whose owners have stopped. Leave uncertain entries for a later run. */
 export const removeDeadSandboxes = async (parent: string): Promise<void> => {
-  try {
-    const dir = await opendir(parent);
-    const roots: string[] = [];
-    try {
-      for (let count = 0; count < SCAN_LIMIT && roots.length < SANDBOX_LIMIT; count++) {
-        const entry = await dir.read();
-        if (entry === null) break;
-        if (entry.name.startsWith(SANDBOX_PREFIX) && entry.isDirectory()) roots.push(join(parent, entry.name));
-      }
-    } finally {
-      await dir.close();
-    }
-    for (const root of roots) {
-      if (await deadOwner(root).catch(() => false)) await removeRoot(root).catch(() => undefined);
-    }
-  } catch {
-    // The tests can run without a sweep of the temporary folder.
+  const names = (await readdir(parent)).filter((name) => name.startsWith(SANDBOX_PREFIX)).slice(0, SANDBOX_LIMIT);
+  for (const root of names.map((name) => join(parent, name))) {
+    if (await deadOwner(root).catch(() => false)) await removeRoot(root).catch(() => undefined);
   }
 };
 
