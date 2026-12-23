@@ -1622,7 +1622,8 @@ describe('upgrade: the state lock', () => {
     expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('roles/worker.md'),
       hint: expect.stringContaining('git diff --cached') } });
     expect(text(deps, WORKER)).toContain('New worker text.');
-    expect(gitSince().some((command) => command.startsWith('reset'))).toBe(false);
+    expect(gitSince().filter((command) => command.startsWith('update-index '))).toEqual(['update-index roles/worker.md']);
+    expect(gitSince().filter((command) => command.startsWith('update-ref '))).toHaveLength(1);
   });
 
   it('block render takes the state lock for a file outside the state repo', async () => {

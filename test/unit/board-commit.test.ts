@@ -346,7 +346,7 @@ describe('the board commit helper: a guard that is off', () => {
     else expect(error.hint).toBe('Run "factory upgrade".');
     expect(got).toEqual([]);
     expect(stateFiles(made.deps)).toEqual(before);
-    expect(made.gitCommands().filter((command) => /^(add|rm|reset)\b/.test(command) || command.includes(' commit '))).toEqual([]);
+    expect(made.gitCommands().filter((command) => /^update-(index|ref) /.test(command))).toEqual([]);
     expect(made.deps.files.has(LOCK_FILE)).toBe(false);
   });
 });

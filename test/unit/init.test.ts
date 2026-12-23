@@ -1541,7 +1541,7 @@ describe('init: the state repository', () => {
       const { deps, log } = copied(key);
       const result = await runInit(deps, options());
       expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(key) } });
-      expect(log.commands().some((line) => line.startsWith('add') || line.includes('commit -q'))).toBe(false);
+      expect(log.commands().filter((line) => /^(add|update-index|update-ref) /.test(line) || line.includes('commit -q'))).toEqual([]);
       expect(deps.files.has(`${HOME}/.factory/node.json`)).toBe(false);
     });
 
@@ -1614,7 +1614,7 @@ describe('init: the state repository', () => {
     const lines = log.commands();
     const setting = lines.findIndex((line) => line.startsWith('config -- core.hooksPath'));
     expect(setting).toBeGreaterThanOrEqual(0);
-    expect(setting).toBeLessThan(lines.findIndex((line) => line.includes('commit -q')));
+    expect(setting).toBeLessThan(lines.findIndex((line) => line.startsWith('update-ref ')));
   });
 
   it('goes on with a warning that names the program, and writes no hook, when the program path is not known', async () => {
