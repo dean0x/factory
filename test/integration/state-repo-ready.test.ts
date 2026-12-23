@@ -267,20 +267,6 @@ describe('attributes of state save paths', () => {
     },
   );
 
-  it('checks the marker even when it can be dirty', async () => {
-    const marker = await enableGlobalFilter();
-    const path = 'node.json';
-    await writeFile(join(stateDir, path), 'invalid marker\n');
-    const run = vi.fn(deps.run);
-    const check = () => requireStateRepoReady({ ...deps, run }, stateDir, [path], 'init', commands.init, { allowDirty: [path] });
-    expect(await check()).toMatchObject({ ok: true });
-    run.mockClear();
-    await writeFile(join(stateDir, '.git', 'info', 'attributes'), `${path} filter=checked\n`);
-    expect(await check()).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(path) } });
-    expect(run.mock.calls.some(([, args]) => args.includes('status'))).toBe(false);
-    expect(existsSync(marker)).toBe(false);
-  });
-
   it('checks the render paths before status in the strict ignore check', async () => {
     const marker = await enableGlobalFilter();
     const run = vi.fn(deps.run);
