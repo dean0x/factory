@@ -31,6 +31,7 @@ import {
   type FakeOptions,
 } from '../helpers/fake-deps.js';
 import { loadConfig, readNodeIdentity, runInit } from '../helpers/package-registry.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -175,6 +176,7 @@ const existing = (made: Existing = {}, extra: FakeOptions = {}) => {
     repos: { [ROOT]: {}, ...(made.stateRepo === false ? {} : { [STATE]: {} }) },
     tracked: { [ROOT]: tracked },
     status: MARKER_CHANGED,
+    saves: { [STATE]: { files: { 'node.json': NODE_MARKER } } },
     ...made.fixture,
   });
   const deps = createFakeDeps({ cwd: ROOT, run: handler, env: ENV, ...extra });
@@ -845,7 +847,7 @@ describe('init: the text of the coordinator follows a changed mode of a register
     expect(result.ok && result.value.json['files']).toContain('coordinator/CLAUDE.md');
   });
 
-  it('saves each changed role base and writes the coordinator file under the state lock during a mode change', async () => {
+  it.each([false, true])('saves bases under the lock and stops after a partial render: %s', async (partial) => {
     const old = textFor(OWNER);
     const parsed = parseBlocks(old);
     const settled = parseBlocks(textFor(DELEGATED));
@@ -867,7 +869,28 @@ describe('init: the text of the coordinator follows a changed mode of a register
       if (path.startsWith(baseDir)) expect(deps.files.has(lock), path).toBe(true);
       if (path === COORDINATOR_FILE) coordinatorLocks.push(deps.files.has(lock));
     });
-    expect((await runInit(watched, options())).ok).toBe(true);
+    let firstBase: string | null = null;
+    const source = partial ? withFailingWrites(watched, (path) => {
+      if (path === RECORDS) return true;
+      if (!path.startsWith(baseDir)) return false;
+      if (firstBase === null) {
+        firstBase = path;
+        return false;
+      }
+      deps.seed(firstBase, 'Owner text.');
+      return true;
+    }) : watched;
+    const result = await runInit(source, options());
+    expect(result.ok).toBe(true);
+    if (partial) {
+      const warnings = warningsOf(result).join(' ');
+      expect(warnings).toContain('Do not commit yet.');
+      expect(warnings).not.toMatch(/Run "|again|then commit/);
+      expect(deps.files.get(COORDINATOR_FILE)).toBe(stale);
+      expect(deps.files.get(firstBase ?? '')).toBe('Owner text.');
+      expect(coordinatorLocks).toEqual([]);
+      return;
+    }
     const changedAgain = settled.value.filter(({ name, sha }) => mergeBlockNames.includes(name) &&
       !parsed.value.some((before) => before.name === name && before.sha === sha));
     const expected = new Map([...roles, ...changedAgain].map(({ sha, body }) => [`${baseDir}${sha}`, body]));
@@ -1281,7 +1304,7 @@ describe('init: a root with no state folder', () => {
     // The files of the root apart from the state folder stay as they were.
     expect(outsideState(deps)).toBe(before);
     expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'own' });
-    expect(log.commands()).toContain('add -A');
+    expect(log.saves(`${ROOT}/.factory.tmp-4242`)?.landedPaths).toHaveLength(1);
     expect(result.ok && result.value.json['committed']).toBe(true);
     expect(linesOf(result)).toContain('.factory/');
   });
@@ -1316,12 +1339,18 @@ describe('init: a root with no state folder', () => {
     expect([...made.deps.files.keys()].some((path) => path.startsWith(`${STATE}/`))).toBe(false);
   });
 
-  it('removes the state folder it made and changes nothing else when the factory list can not be written', async () => {
+  it.each([1, 2])('keeps the state after %i failed writes to the factory list', async (attempts) => {
     const { deps } = existing({ state: 'absent' });
-    const before = snapshot(deps);
-    const result = await runInit(failingWrite(deps, '/homes.json'), options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(snapshot(deps)).toBe(before);
+    const local = deps.files.get(LOCAL);
+    for (let i = 1; i <= attempts; i += 1) {
+      const result = await runInit(failingWrite(deps, '/homes.json'), options({ yes: true }));
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+      expect(messageOf(result)).toContain(`${ROOT}/.factory.kept-${i}/state`);
+      expect(deps.files.has(`${ROOT}/.factory.kept-${i}/state/node.json`)).toBe(true);
+      expect(deps.files.has(MARKER)).toBe(false);
+      expect(deps.files.get(LOCAL)).toBe(local);
+    }
+    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
   });
 
   it('warns and makes no commit when git has no identity', async () => {
@@ -1351,12 +1380,28 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(linesOf(result)).toContain('.factory/node.json');
   });
 
+  it('A save stops in a state folder that Git itself refuses: the marker repair', async () => {
+    const calls: string[] = [];
+    const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP } });
+    const { deps } = existing({ state: 'broken-marker' }, { run: (call) => {
+      if (call.args[1] !== STATE) return handler(call);
+      calls.push(call.args.slice(2).join(' '));
+      return exited(128, '', 'fatal: refused\n');
+    } });
+    const before = snapshot(deps);
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('fatal: refused') } });
+    expect(messageOf(result)).toContain('Check the folder with "git -C .factory status", then run "factory init" again.');
+    expect(calls).toEqual(['rev-parse --git-dir']);
+    expect(snapshot(deps)).toBe(before);
+  });
+
   it('commits only the marker, after the entry in the factory list', async () => {
     const seen: string[] = [];
-    const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED });
+    const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED, saves: { [STATE]: {} } });
     const made = existing({ state: 'broken-marker' }, {
       run: (call) => {
-        if (call.args[1] === STATE && call.args.includes('commit')) seen.push(made.deps.files.get(INDEX) ?? '');
+        if (call.args[1] === STATE && call.args.includes('update-ref')) seen.push(made.deps.files.get(INDEX) ?? '');
         return handler(call);
       },
     });
@@ -1369,10 +1414,9 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
   it('stages only node.json for the commit', async () => {
     const { deps, log } = existing({ state: 'no-marker' });
     expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    const git = stateGit(log);
-    expect(git).toContain('add -A -- node.json');
-    expect(git.some((command) => command.includes('commit') && command.includes('-m'))).toBe(true);
-    expect(git).not.toContain('add -A');
+    const save = log.saves(STATE);
+    expect(save?.landedPaths).toEqual([['node.json']]);
+    expect(save?.commits.get(save.head ?? '')?.get('node.json')).toBe(deps.files.get(MARKER));
   });
 
   it.each([
@@ -1385,7 +1429,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(deps.files.get(MARKER)).toBe(bytes);
     expect(snapshot(deps)).toBe(before);
-    expect(stateGit(log).some((command) => command.includes('commit'))).toBe(false);
+    expect(stateGit(log).some((command) => command.startsWith('update-ref'))).toBe(false);
   });
 
   it.each([
@@ -1399,11 +1443,39 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     const result = await runInit(withFsWatch(deps, (method, file) => {
       if (method === 'writeTextExclusive' && file === lock) deps.seed(path, late);
     }), options());
-    expect(result).toEqual({ ok: false, error: { kind: 'failure',
-      message: `${name} changed during the run. Run "factory init" again (nothing was changed)`,
-    } });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`${name} changed during the run`) } });
+    if (path === MARKER) {
+      expect(messageOf(result)).toContain('Back: factory.local.yaml.');
+      expect(messageOf(result)).toContain('.factory/node.json (your edit stays)');
+      expect(messageOf(result)).toContain('No change of this save is left.');
+      expect(messageOf(result)).toMatch(/run "factory init" again\./i);
+    }
     expect(deps.files).toEqual(expected);
-    expect(stateGit(log).filter((command) => command.startsWith('add ') || command.includes('commit'))).toEqual([]);
+    expect(stateGit(log).filter((command) => command.startsWith('add ') || command.startsWith('update-ref'))).toEqual([]);
+  });
+
+  it.each(['owner correction', 'unreadable file'])('refuses a marker after a later %s', async (fault) => {
+    const { deps } = existing({ state: 'broken-marker' });
+    const before = deps.files.get(MARKER);
+    let checked = false;
+    const result = await runInit({ ...deps,
+      run: (command, args, opts) => {
+        if (!checked && command === 'git' && args[1] === STATE && args.includes('status')) {
+          checked = true;
+          if (fault === 'owner correction') deps.seed(MARKER, NODE_MARKER);
+        }
+        return deps.run(command, args, opts);
+      },
+      fs: { ...deps.fs, readTextLimited: (path, max, decode) =>
+        checked && path === MARKER && fault === 'unreadable file'
+          ? Promise.resolve(failure(`cannot read ${path}: EACCES`)) : deps.fs.readTextLimited(path, max, decode),
+      },
+    }, options({ yes: true }));
+    expect(checked).toBe(true);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    expect(messageOf(result)).toContain(fault === 'owner correction' ? '.factory/node.json changed during the run' : 'EACCES');
+    expect(deps.files.get(MARKER)).toBe(fault === 'owner correction' ? NODE_MARKER : before);
+    expect(deps.atomicWrites).not.toContain(MARKER);
   });
 
   it('keeps a later marker edit when the factory list write fails', async () => {
@@ -1416,40 +1488,95 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     });
     const result = await runInit(failing, options({ yes: true }));
     expect(result.ok).toBe(false);
-    expect(messageOf(result)).toContain('node.json changed after the write');
-    expect(messageOf(result)).toContain('Check the file');
+    expect(messageOf(result)).toContain('.factory/node.json (changed; your edit stays)');
+    expect(messageOf(result)).toContain('Do not commit yet.');
+    expect(messageOf(result)).not.toMatch(/run .*again/i);
     expect(deps.files.get(MARKER)).toBe('Later edit.');
   });
 
-  it('registers, writes the marker, makes no commit and warns when git has no identity', async () => {
-    const { deps, log } = existing({ state: 'no-marker', fixture: { identity: false } });
+  it.each(['no-marker', 'broken-marker'] as const)('registers, writes the marker, makes no commit and warns when git has no identity: %s', async (state) => {
+    const { deps, log } = existing({ state, fixture: { identity: false } });
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');
-    expect(stateGit(log).some((command) => command.includes('commit'))).toBe(false);
+    expect(deps.files.get(MARKER)).not.toBe(NODE_MARKER);
+    expect(stateGit(log).some((command) => command.startsWith('update-ref'))).toBe(false);
     expect(warningsOf(result).join('\n')).toContain('No git identity');
     expect(result.ok && result.value.json['committed']).toBe(false);
   });
 
-  it('makes no commit and gives no warning when the marker has the text that git holds', async () => {
-    const { deps, log } = existing({ state: 'broken-marker', fixture: { status: {} } });
+  it.each([true, false])('makes no commit or warning when the new marker matches HEAD (git identity: %s)', async (identity) => {
+    const sample = existing({ state: 'no-marker' });
+    expect((await runInit(sample.deps, options({ yes: true }))).ok).toBe(true);
+    const marker = sample.deps.files.get(MARKER) ?? '';
+    const { deps, log } = existing({ state: 'broken-marker', fixture: {
+      identity, saves: { [STATE]: { files: { 'node.json': marker } } },
+    } });
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
     expect((await inspectState(deps, ROOT)).kind).toBe('valid');
-    expect(stateGit(log).some((command) => command.includes('commit') || command.startsWith('add'))).toBe(false);
+    expect(deps.files.get(MARKER)).toBe(marker);
+    expect(stateGit(log).some((command) => command.startsWith('update-ref') || command.startsWith('add'))).toBe(false);
     expect(warningsOf(result).join('\n')).not.toContain('commit');
     expect(result.ok && result.value.json['committed']).toBe(false);
+    if (!identity) expect(stateGit(log)).not.toContain('hash-object -w --stdin');
   });
 
-  it('is a warning, not a failure, when the commit of the marker fails', async () => {
-    const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED });
-    const { deps } = existing({ state: 'no-marker' }, {
-      run: (call) => (call.args[1] === STATE && call.args.includes('commit') ? exited(1, '', 'fatal') : handler(call)),
-    });
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok).toBe(true);
+  it.each(['unchanged HEAD', 'unchanged HEAD with local and guard writes', 'moved HEAD', 'unreadable HEAD', 'owner edit', 'locked index'])('reports a failed marker save with %s', async (fault) => {
+    const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP },
+      saves: { [STATE]: { files: { 'node.json': '{not json' } } } });
+    const withOtherWrites = fault === 'unchanged HEAD with local and guard writes';
+    let failed = false;
+    const { deps } = existing({ state: 'broken-marker' }, { ...terminal, prompt: person({ points: ['delegated', 'owner'] }), run: (call) => {
+      if (fault === 'locked index' && call.args[1] === STATE && call.args.includes('update-index') && call.stateRepo?.indexFile === undefined) {
+        deps.seed(MARKER, 'Owner edit.');
+        return exited(128, '', `fatal: Unable to create '${STATE}/.git/index.lock': File exists.`);
+      }
+      if (call.args[1] === STATE && call.args.includes('update-ref')) {
+        failed = true;
+        if (fault === 'owner edit') deps.seed(MARKER, 'Owner edit.');
+        return exited(1, '', 'cannot move HEAD');
+      }
+      if (failed && fault === 'moved HEAD' && call.args.at(-1) === 'HEAD') return exited(0, `${'f'.repeat(40)}\n`);
+      if (failed && fault === 'unreadable HEAD' && call.args.at(-1) === 'HEAD') return exited(128);
+      return handler(call);
+    } });
+    if (withOtherWrites) deps.seedDir(`${STATE}/.git`);
+    const local = deps.files.get(LOCAL);
+    const result = await runInit(deps, options({ yes: !withOtherWrites }));
     expect(entryOf(deps)).toMatchObject({ id: 'demo' });
-    expect(warningsOf(result).join('\n')).toContain('not committed');
+    expect(result.ok).toBe(fault === 'moved HEAD');
+    if (fault.startsWith('unchanged HEAD')) {
+      const message = messageOf(result);
+      expect(result.ok ? 0 : exitCodeOf[result.error.kind]).toBe(1);
+      expect(message).toContain('.factory/node.json is back as it was.');
+      expect(message).toContain(`The entry in the factory list ${INDEX} stays.`);
+      expect(message).not.toContain('The files are as they were.');
+      expect(message).not.toContain('Do not commit yet.');
+      expect(message).toMatch(/run "factory init" again\./i);
+      expect(message.includes('factory.local.yaml stays.')).toBe(withOtherWrites);
+      expect(message.includes('.factory/.git/factory-guard stays.')).toBe(withOtherWrites);
+      expect(deps.files.get(MARKER)).toBe('{not json');
+      expect(deps.files.get(LOCAL) !== local).toBe(withOtherWrites);
+      expect(deps.dirs.has(`${STATE}/.git/${stateGuard.folder}`)).toBe(withOtherWrites);
+      expect(deps.atomicWrites).toContain(INDEX);
+    } else if (fault === 'moved HEAD') {
+      expect(warningsOf(result).join(' ')).toMatch(
+        /node\.json.*git status.*git diff --cached.*Commit the files to complete this change\. Run "factory init" again only if you do not keep the change\./,
+      );
+      expect((await inspectState(deps, ROOT)).kind).toBe('valid');
+    } else if (fault === 'unreadable HEAD') {
+      expect(messageOf(result)).toContain('Commit the files. Then run "factory init" again.');
+    } else {
+      const output = messageOf(result);
+      expect(output).toMatch(/Back: .*Files and entries that stay: .*node\.json.*Do not commit yet/);
+      expectPartSaveOutput(output);
+      if (fault === 'locked index') {
+        expect(output).toContain('Check the .factory/.git/index.lock file.');
+        expect(output).not.toMatch(/\b(?:remove|delete|unlink)\b[^\n]*\b(?:index\.lock|lock file)\b/i);
+      }
+      expect(deps.files.get(MARKER)).toBe('Owner edit.');
+    }
   });
 
   describe('and the state lock', () => {
@@ -1468,9 +1595,24 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       expect(snapshot(deps)).toBe(before);
       expect(deps.files.get(MARKER)).toBe(state === 'no-marker' ? undefined : '{not json');
       expect(deps.files.has(INDEX)).toBe(false);
-      expect(stateGit(log).some((command) => command.includes('commit') || command.startsWith('add'))).toBe(false);
+      expect(stateGit(log).some((command) => command.startsWith('update-ref') || command.startsWith('add'))).toBe(false);
       expect(deps.sleeps).toEqual(Array.from({ length: stateLock.lock.attempts - 1 }, () => stateLock.lock.waitMs));
       expect(deps.files.get(LOCK_FILE)).toBe('1\n');
+    });
+
+    it('names the saved list entry if the marker save loses its lock after registration', async () => {
+      const { deps } = existing({ state: 'broken-marker', entry: null });
+      const result = await runInit({ ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args) => {
+        const saved = await deps.fs.writeTextAtomic(...args);
+        if (saved.ok && args[0] === INDEX) deps.seed(LOCK_FILE, 'Other run');
+        return saved;
+      } } }, options({ yes: true }));
+      expect(result.ok).toBe(false);
+      expect(entryOf(deps)).toMatchObject({ id: 'demo' });
+      expect(messageOf(result)).toContain(`The entry in the factory list ${INDEX} stays.`);
+      expect(messageOf(result)).toContain('Wait for the other command');
+      expect(messageOf(result)).toContain('.factory/node.json');
+      expect((await inspectState(deps, ROOT)).kind).toBe('valid');
     });
 
     it('stops before the guard of the state repo is written, and leaves the git folder as it was', async () => {
@@ -1495,12 +1637,33 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       expect(deps.files.has(LOCK_FILE)).toBe(false);
     });
 
+    it('names the local file and guard when the guard undo loses the lock', async () => {
+      const { deps } = existing({ state: 'no-marker' }, { ...terminal, prompt: person({ points: ['delegated', 'owner'] }) });
+      deps.seedDir(`${STATE}/.git`);
+      const guard = `${STATE}/.git/${stateGuard.folder}`;
+      const local = deps.files.get(LOCAL);
+      const source = failingWrite(deps, '/homes.json');
+      const result = await runInit({ ...source, fs: { ...source.fs, removeFile: async (path) => {
+        if (path.startsWith(`${guard}/`)) deps.seed(LOCK_FILE, 'Other run');
+        return source.fs.removeFile(path);
+      } } }, options());
+      expect(result.ok).toBe(false);
+      expect(messageOf(result)).toContain('Do not commit yet.');
+      expect(messageOf(result)).toContain('factory.local.yaml (keeps the new state)');
+      expect(messageOf(result)).toContain('.factory/.git/factory-guard (local change stays or cannot be checked)');
+      expect(messageOf(result)).toContain('.factory/node.json (keeps the new state)');
+      expect(messageOf(result)).not.toMatch(/run .*again/i);
+      expect(deps.files.get(LOCAL)).not.toBe(local);
+      expect(deps.files.has(MARKER)).toBe(true);
+      expect(deps.dirs.has(guard)).toBe(true);
+    });
+
     it('holds the lock while it commits the marker, and lets the lock go after', async () => {
       const held: boolean[] = [];
-      const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED });
+      const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED, saves: { [STATE]: {} } });
       const made = existing({ state: 'no-marker' }, {
         run: (call) => {
-          if (call.args[1] === STATE && call.args.includes('commit')) held.push(made.deps.files.has(LOCK_FILE));
+          if (call.args[1] === STATE && call.args.includes('update-ref')) held.push(made.deps.files.has(LOCK_FILE));
           return handler(call);
         },
       });
@@ -1517,7 +1680,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
     expect(messageOf(result)).toContain(STATE);
     expect(snapshot(deps)).toBe(before);
-    expect(stateGit(log).some((command) => command.includes('commit') || command.startsWith('add'))).toBe(false);
+    expect(stateGit(log).some((command) => command.startsWith('update-ref') || command.startsWith('add'))).toBe(false);
   });
 
   it('exits 1 and writes nothing when the state repo holds a staged change that the commit would take', async () => {
@@ -1569,7 +1732,7 @@ describe('init: the delete guard of a state repo that exists', () => {
     ['a state folder with a broken marker', 'broken-marker' as const],
   ])('writes the guard into the git folder of %s, before the entry in the factory list', async (_name, state) => {
     const seen: boolean[] = [];
-    const { handler, log } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED });
+    const { handler, log } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED, saves: { [STATE]: {} } });
     const made = existing({ state, entry: null }, {
       run: (call) => {
         if (call.args.includes('core.hooksPath') && call.args.includes('--')) seen.push(made.deps.files.has(INDEX));
@@ -1785,7 +1948,7 @@ describe('init: the delete guard of a state repo that exists', () => {
   });
 
   it('puts an old guard folder back when the setting can not be written', async () => {
-    const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED });
+    const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED, saves: { [STATE]: {} } });
     const run: NonNullable<FakeOptions['run']> = (call) =>
       call.args.includes('core.hooksPath') && call.args.includes('--') ? exited(1, '', 'fatal: cannot write') : handler(call);
     const { deps } = existing({ state: 'valid', entry: null }, { run });

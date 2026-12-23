@@ -1,7 +1,7 @@
 import { basename, dirname, isAbsolute, join, normalize, resolve, sep } from 'node:path';
 import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { workTreeTop } from '../core/git.js';
+import { currentWorkTreeTop } from '../core/git.js';
 import { comparable, isSameOrInside } from '../core/paths.js';
 import { dotRuleReason, localConfigReason } from '../core/place-rule.js';
 import { ok } from '../core/result.js';
@@ -57,7 +57,7 @@ const topOf = async (deps: Deps, path: string, isFactory: boolean): Promise<CliR
 const topsOf = async (deps: Deps, home: string): Promise<CliResult<readonly Top[]>> => {
   const factory = await topOf(deps, home, true);
   if (!factory.ok) return factory;
-  const treeTop = await workTreeTop(deps, deps.cwd);
+  const treeTop = await currentWorkTreeTop(deps);
   if (treeTop === null) return ok([factory.value]);
   const tree = await topOf(deps, treeTop, false);
   return tree.ok ? ok([factory.value, tree.value]) : tree;

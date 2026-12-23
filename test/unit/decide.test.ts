@@ -840,7 +840,7 @@ describe('decide: a failure after the store write says what is saved', () => {
     return {
       ...terminal.deps,
       run: async (command, args, options) => {
-        if (args.includes('commit')) {
+        if (args.includes('update-ref')) {
           attempted = true;
           if (how === 'lands') {
             await repo.deps.run(command, args, options);
@@ -868,26 +868,34 @@ describe('decide: a failure after the store write says what is saved', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('says that the answer is recorded and the commit is made, with no retry line, and the next decide says answered on the date', async () => {
+  it('succeeds when the commit lands despite an error, and the next decide says answered on the date', async () => {
     const repo = await nodeOf();
-    const error = errorOf(await decide(committing(atTerminal(repo), repo, 'lands')));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.hint).toContain('commit is made');
-    expect(error.hint).not.toContain('again');
+    expect(await decide(committing(atTerminal(repo), repo, 'lands'))).toMatchObject({ ok: true });
     const next = errorOf(await decide(atTerminal(repo).deps));
     expect(exitCodeOf[next.kind]).toBe(1);
     expect(next.message).toContain('answered by the owner on "2030-01-02"');
   });
 
-  it('says that the answer is saved, prints the git check line and no retry line when the state of the commit is not known', async () => {
+  it('says that the answer is saved, advises a commit and only a conditional retry when all files stay', async () => {
     const repo = await nodeOf();
     const error = errorOf(await decide(committing(atTerminal(repo), repo, 'lost-head')));
     expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('git log -1 --stat');
+    expect(error.message).toContain('The last commit cannot be read');
+    expect(error.hint).toContain('Commit the files to complete this change. Run "factory decide D-1 a" again only if you do not keep the change.');
     expect(error.hint).toContain('saved in the owner store');
-    expect(error.hint).toContain('git log -1 --stat');
-    expect(error.hint).not.toContain('again');
     expect(storedRecords(repo)).toEqual([storedRecord()]);
+  });
+
+  it('writes no owner record when Git cannot build the commit', async () => {
+    const repo = await nodeOf();
+    const terminal = atTerminal(repo, undefined, {
+      run: (command, args, options) => args.includes('commit-tree')
+        ? Promise.resolve(exited(1, '', 'cannot build commit')) : repo.deps.run(command, args, options),
+    });
+    const result = await decide(terminal.deps);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot build commit') } });
+    expect(repo.deps.files.has(STORE_PATH)).toBe(false);
+    expect(waitingIds(repo)).toEqual(['D-1']);
   });
 
   it('counts a saved store change with a left lock file as saved: the board copy is written, and a warning names the lock file', async () => {

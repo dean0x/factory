@@ -47,7 +47,7 @@ const approvalQuestions = (deps: FakeDeps): string[] => deps.prompts.filter((que
 
 /** A person at a terminal window who types the answers in the list, one for each question, and says no to the hook settings. */
 const make = (answers: readonly string[] = ['', ''], fixture: GitFixture = {}): FakeDeps => {
-  const git = gitHandler({ gh: 'some-login', ...fixture });
+  const git = gitHandler({ gh: 'some-login', saves: { [`${HOME}/.factory`]: { files: {} } }, ...fixture });
   const tmux = tmuxHandler();
   const queue = [...answers];
   const deps = createFakeDeps({

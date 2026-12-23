@@ -77,6 +77,7 @@ import { APPROVAL_ID, APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequ
 import { boardRepo, type BoardRepo } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, withFailingWrites, withFsWatch } from '../helpers/fake-deps.js';
 import { HOOK, linkAt } from '../helpers/guard-fixture.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { publishBoard } from '../helpers/publish-recipe.js';
 import { sampleBoard } from '../helpers/sample-config.js';
 
@@ -2168,7 +2169,8 @@ describe('the local connector: item rank', () => {
       if (method.startsWith('read') && path === BOARD_PATH) reads.push({ path, locked: repo.deps.files.has(LOCK_FILE) });
     });
     expect(valueOf(await connectorOf({ ...repo, deps }).rankItem('B-4', { after: 'B-1' })).changed).toBe(true);
-    expect(reads).toEqual([{ path: BOARD_PATH, locked: true }]);
+    expect(reads).not.toHaveLength(0);
+    expect(reads.every(({ locked }) => locked)).toBe(true);
   });
 
   it('waits for the lock of another writer, then stops with exit 1 and the lock path, and writes nothing', async () => {
@@ -2803,7 +2805,7 @@ describe('the local connector: record the answer of the owner', () => {
       return {
         ...repo.deps,
         run: async (command, args, options) => {
-          if (args.includes('commit')) {
+          if (args.includes('update-ref')) {
             attempted = true;
             if (how === 'lands') {
               await repo.deps.run(command, args, options);
@@ -2821,8 +2823,8 @@ describe('the local connector: record the answer of the owner', () => {
       const repo = await decideRepo();
       const error = errorOf(await localOf(committing(repo, 'fails')).recordDecision(callOf(), proofSpy().writer));
       expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.hint).toContain(SAVED);
-      expect(error.hint).toContain(`"${commandText(commands.decide)} D-1 a"`);
+      expect(error.message).toContain('The board files are as they were.');
+      expect(error.hint).toBe('Run "factory decide D-1 a" again. The answer is saved in the owner store. The next run finishes the board copy.');
       expect(repo.textOf(fileNames.waiting)).toBe(waitingOf(ENTRY));
       expect(repo.deps.files.has(RECORD_FILE)).toBe(false);
     });
@@ -2845,28 +2847,16 @@ describe('the local connector: record the answer of the owner', () => {
       expect(repo.commits).toHaveLength(1);
     });
 
-    it('says that the answer is recorded and the commit is made, with no retry line, when the commit landed', async () => {
-      const repo = await decideRepo();
-      const error = errorOf(await localOf(committing(repo, 'lands')).recordDecision(callOf(), proofSpy().writer));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.hint).toContain('recorded');
-      expect(error.hint).toContain('commit is made');
-      expect(error.hint).not.toContain(SAVED);
-      expect(error.hint).not.toContain('again');
-      expect(repo.commits).toHaveLength(1);
-    });
-
-    it('says that the answer is saved, gives the git check line and adds no retry line when the head cannot be read', async () => {
+    it('says that the answer is saved, advises a commit and only a conditional retry when all files stay', async () => {
       const repo = await decideRepo();
       const error = errorOf(await localOf(committing(repo, 'lost-head')).recordDecision(callOf(), proofSpy().writer));
       expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain('git log -1 --stat');
-      expect(error.hint).toContain(SAVED);
-      expect(error.hint).toContain('git log -1 --stat');
-      expect(error.hint).not.toContain('again');
+      expect(error.message).toContain('The last commit cannot be read');
+      expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files to complete this change. ' +
+        'Run "factory decide D-1 a" again only if you do not keep the change. The answer is saved in the owner store.');
     });
 
-    it('says that the answer is saved, gives the git check line and adds no retry line when a file cannot be put back', async () => {
+    it('says that the answer is saved, names what is back and what stays when a file cannot be put back', async () => {
       const repo = await decideRepo();
       // The first write of the waiting file is the new text, the second is the put back after the failed commit.
       const waitingFile = join(LAYOUT.stateDir, fileNames.waiting);
@@ -2875,8 +2865,58 @@ describe('the local connector: record the answer of the owner', () => {
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain('disk full');
       expect(error.hint).toContain(SAVED);
-      expect(error.hint).toContain('git log -1 --stat');
-      expect(error.hint).not.toContain('again');
+      expect(error.hint).toContain('Do not commit yet');
+      expect(error.message).toContain('Back:');
+      expect(error.message).toContain(`${fileNames.waiting} (keeps the new state)`);
+      expectPartSaveOutput(`${error.message}\n${error.hint}`);
+    });
+
+    it('succeeds and names the waiting file if its text changes after the write', async () => {
+      const repo = await decideRepo();
+      const waiting = waitingOf(CHANGED_ENTRY);
+      const racing: Deps = {
+        ...repo.deps,
+        run: (command, args, options) => {
+          if (args.includes('update-ref') || args.includes('commit')) repo.deps.seed(join(LAYOUT.stateDir, fileNames.waiting), waiting);
+          return repo.deps.run(command, args, options);
+        },
+      };
+      expect(await localOf(racing).recordDecision(callOf(), proofSpy().writer)).toMatchObject({ ok: true });
+      expect(repo.textOf(fileNames.waiting)).toBe(waiting);
+      expect(repo.deps.warned.join(' ')).toContain(`${fileNames.waiting} changed after the write`);
+    });
+
+    it('keeps the owner edit of the waiting file made during the store write', async () => {
+      const repo = await decideRepo();
+      const waiting = waitingOf(CHANGED_ENTRY);
+      const result = await localOf(repo.deps).recordDecision(callOf(), async (proof) => {
+        repo.deps.seed(join(LAYOUT.stateDir, fileNames.waiting), waiting);
+        return proofSpy().writer(proof);
+      });
+      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('changed during') } });
+      expect(repo.textOf(fileNames.waiting)).toBe(waiting);
+      expect(repo.commits).toHaveLength(0);
+    });
+
+    it('does not advise a commit or retry when HEAD moves and the second write fails', async () => {
+      const repo = await decideRepo();
+      let moved = false;
+      const racing: Deps = {
+        ...repo.deps,
+        run: (command, args, options) => moved && args.includes('rev-parse') && args.includes('HEAD')
+          ? Promise.resolve(exited(0, `${'f'.repeat(40)}\n`)) : repo.deps.run(command, args, options),
+      };
+      const failing = withFailingWrites(racing, (path) => {
+        if (path !== join(LAYOUT.stateDir, fileNames.decisionLog)) return false;
+        moved = true;
+        return true;
+      });
+      const error = errorOf(await localOf(failing).recordDecision(callOf(), proofSpy().writer));
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toContain(`${fileNames.decisionLog} (not written)`);
+      expect(error.message).toContain(`${fileNames.waiting} (keeps the new state)`);
+      expect(error.hint).toContain(SAVED);
+      expectPartSaveOutput(`${error.message}\n${error.hint}`);
     });
 
     it('adds no saved line to a failure that comes before the store write', async () => {
@@ -3158,7 +3198,7 @@ describe('the local connector: close a linked request', () => {
 });
 
 describe('the local connector: record a passed check', () => {
-  it('reads each decision file and the owner store once under the state lock', async () => {
+  it('reads each decision file and the owner store under the state lock and checks the board at the write', async () => {
     const repo = await boardRepo({ board: boardWith([workItem()]), decisionLog: logOf(RECORD_RELAY), env: PERSON_ENV });
     repo.deps.seed(DECISIONS_PATH, jsonOf({ schema: 1, records: [] }));
     const paths = [BOARD_PATH, WAITING_PATH, LOG_PATH, DECISIONS_PATH];
@@ -3169,8 +3209,9 @@ describe('the local connector: record a passed check', () => {
     const connector = connectorOf({ ...repo, deps }, { requestLinkRules: RECORD_RULES });
 
     expect(await connector.recordChecked('B-1', checkedRecord(), 'w1', OWNER_CHECK)).toMatchObject({ ok: true });
-    expect(reads).toHaveLength(paths.length);
     expect(reads).toEqual(expect.arrayContaining(paths.map((path) => ({ path, locked: true }))));
+    expect(reads.every(({ locked }) => locked)).toBe(true);
+    for (const path of paths.slice(1)) expect(reads.filter((read) => read.path === path)).toHaveLength(1);
   });
 
   it('refuses a relay when the owner store has no path', async () => {

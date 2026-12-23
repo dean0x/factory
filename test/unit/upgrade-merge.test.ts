@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock, sha256Hex, verifyBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
@@ -18,9 +18,10 @@ import { isChange, planBlock } from '../../src/upgrade/plan.js';
 import { writeBlockPlans } from '../../src/upgrade/render.js';
 import type { UpgradeSpec } from '../../src/upgrade/spec.js';
 import { createFakeDeps, exited, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
-import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
+import { gitHandler, noGitFilters, traceGitLimits, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
@@ -68,11 +69,14 @@ const specWith = (body: string, at: Layout = layout, name: string = target, vers
 
 const makeNode = async (terminal = false) => {
   const git = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` } });
-  const deps = createFakeDeps({ cwd: HOME, env: { [env.stateHome]: '/state' }, run: git.handler, stdinIsTTY: terminal, stdoutIsTTY: terminal });
+  let run = git.handler;
+  const deps = createFakeDeps({ cwd: HOME, env: { [env.stateHome]: '/state' }, run: (call) => run(call), stdinIsTTY: terminal, stdoutIsTTY: terminal });
   const init = await runInit(deps, {
     home: HOME, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
   });
   expect(init.ok).toBe(true);
+  run = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
+    saves: { [layout.stateDir]: { files: { 'node.json': read(deps, layout.nodeJson) } } } }).handler;
   return deps;
 };
 
@@ -108,7 +112,7 @@ const errorOf = (result: Awaited<ReturnType<typeof upgrade>>) => {
 const atLock = (deps: FakeDeps, act: () => void) => withFsWatch(deps, (method, path) => {
   if (method === 'writeTextExclusive' && path === lock) act();
 });
-const commitsOf = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutStateWords(args).includes('commit'));
+const commitsOf = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutStateWords(args).includes('update-ref'));
 const baseFiles = (deps: FakeDeps) => [...deps.files].filter(([file]) => file.startsWith(`${layout.mergeBasesDir}/`)).sort();
 const packetsDir = join(layout.mergeDir, 'packets');
 const packetPath = join(packetsDir, `${target}.json`);
@@ -187,7 +191,7 @@ describe('upgrade merge', () => {
     })));
     expect(output.json).toMatchObject({ committed: false, blockBackups: [expect.stringContaining('-block-coordinator.md')] });
     expect(deps.files.has(lock)).toBe(false);
-    expect(deps.calls.slice(start).some(({ args }) => args.includes('commit'))).toBe(false);
+    expect(deps.calls.slice(start).some(({ args }) => args.includes('update-ref'))).toBe(false);
   });
 
   it('writes the merged block intact when the owner already made the package change', async () => {
@@ -319,7 +323,7 @@ describe('upgrade merge', () => {
     expect(output.json).toMatchObject({ changed: false, committed: false, backup: null,
       packets: [expect.objectContaining({ action: 'open' })] });
     expect(deps.files).toEqual(before);
-    expect(deps.calls.slice(call).some(({ args }) => args.includes('commit'))).toBe(false);
+    expect(deps.calls.slice(call).some(({ args }) => args.includes('update-ref'))).toBe(false);
   });
 
   it.each(['incoming', 'add guard record', 'remove guard record', 'config', 'owner prefix'] as const)('replaces a stale packet after a change to %s', async (change) => {
@@ -422,7 +426,7 @@ describe('upgrade merge', () => {
       return true;
     }) : { ...deps, run: (tool, args, options) => {
       const words = withoutStateWords(args);
-      if (words.includes('commit')) {
+      if (words.includes('update-ref')) {
         stopHere();
         expect(read(deps, layout.claudeMd)).not.toBe(before);
         if (step !== 'commit') {
@@ -431,10 +435,10 @@ describe('upgrade merge', () => {
         }
         return Promise.resolve(exited(1, '', 'commit error'));
       }
-      return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(0, 'a'.repeat(40))) : deps.run(tool, args, options);
+      return deps.run(tool, args, options);
     } };
     const error = errorOf(await upgrade(broken, changesBoth));
-    expect(error.message).toMatch(step === 'write' ? /disk full.*backup/ : /cannot commit the state files.*backup/s);
+    expect(error.message).toMatch(step === 'write' ? /disk full.*backup/i : /cannot advance the state commit.*backup/is);
     expect(deps.files.has(packetPath)).toBe(false);
     expect(read(deps, layout.claudeMd)).toBe(kept);
     valueOf(await upgrade(laterRun(deps), changesBoth));
@@ -453,7 +457,7 @@ describe('upgrade merge', () => {
       expect(deps.files.has(lock)).toBe(true);
       return true;
     }), specWith(conflicted)));
-    expect(error.message).toMatch(/disk full.*backup/);
+    expect(error.message).toMatch(/disk full.*backup/i);
     expect(paths.filter((path) => deps.files.has(path))).toEqual([]);
     expect([layout.claudeMd, layout.nodeJson].map((path) => read(deps, path))).toEqual(before);
     valueOf(await upgrade(laterRun(deps), specWith(conflicted)));
@@ -502,23 +506,36 @@ describe('upgrade merge', () => {
     expect(read(deps, closedAt('.md'))).toBe(draftText);
   });
 
-  it('puts back a closed packet and its draft if a later write fails', async () => {
+  it.each(['write fault', 'lost lock'])('handles a stop during or after packet close: %s', async (fault) => {
     const deps = await editedNode();
     const spec = specWith(conflicted);
     valueOf(await upgrade(deps, spec));
-    const draft = join(packetsDir, `${target}-${packetId(deps)}.md`);
+    const id = packetId(deps);
+    const draft = join(packetsDir, `${target}-${id}.md`);
     deps.seed(draft, 'My draft.');
     const saved = read(deps, packetPath);
     const before = read(deps, layout.claudeMd);
     const opts = { home: HOME, dryRun: false, overwrite: [target], yes: false };
-    const broken = withFailingWrites(laterRun(deps), (file) => {
+    const broken = fault === 'lost lock' ? withFsWatch(laterRun(deps), (method, file) => {
+      if (method === 'rename' && file === packetPath) deps.seed(lock, 'Other command\n');
+    }) : withFailingWrites(laterRun(deps), (file) => {
       if (file !== layout.claudeMd) return false;
       expect(deps.files.has(packetPath)).toBe(false);
       expect(deps.files.has(draft)).toBe(false);
       return true;
     });
     const error = errorOf(await runUpgrade(broken, opts, spec));
-    expect(error.message).toMatch(/disk full.*backup/);
+    if (fault === 'lost lock') {
+      const closed = join(layout.mergeClosingDir, `${id}.json`);
+      expect(error.message).toContain(relative(HOME, closed));
+      expect(error.message).toContain('This run did not change the factory list.');
+      expect(error.hint).toContain('Do not commit yet.');
+      expect(read(deps, closed)).toBe(saved);
+      expect(read(deps, draft)).toBe('My draft.');
+      expect(read(deps, layout.claudeMd)).toBe(before);
+      return;
+    }
+    expect(error.message).toMatch(/disk full.*backup/i);
     expect(read(deps, packetPath)).toBe(saved);
     expect(read(deps, draft)).toBe('My draft.');
     expect(read(deps, layout.claudeMd)).toBe(before);
@@ -545,7 +562,8 @@ describe('upgrade merge', () => {
     const result = await upgrade(watched, specWith(`${conflicted}\nMore package text.`));
     expect(deps.files.get(draft)).toBe('Later draft text.');
     expect(result).toMatchObject({ ok: false, error: {
-      message: expect.stringMatching(/draft file changed.*backup/), hint: expect.stringContaining('factory upgrade'),
+      message: expect.stringMatching(/draft file changed.*No change of this save is left.*backup/i),
+      hint: 'Move this item away, then run "factory upgrade" again.',
     } });
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect(deps.files.has(packetPath)).toBe(true);
@@ -655,7 +673,7 @@ describe('upgrade merge', () => {
     const deps = await editedNode();
     const changed = read(deps, layout.claudeMd).replace(owner, `${owner}\nAnother owner line.`);
     const result = await upgrade(atLock(deps, () => deps.seed(layout.claudeMd, changed)));
-    expect(errorOf(result).message).toMatch(/changed during the run.*Run "factory upgrade" again/);
+    expect(errorOf(result)).toMatchObject({ message: 'coordinator/CLAUDE.md changed during the run', hint: 'Run "factory upgrade" again.' });
     expect(read(deps, layout.claudeMd)).toBe(changed);
     expect([...deps.files.keys()].some((file) => file.startsWith(`${layout.backupsDir}/`))).toBe(false);
     expect(deps.files.has(basePath(incoming))).toBe(false);
@@ -665,7 +683,7 @@ describe('upgrade merge', () => {
     const deps = await editedNode();
     const before = read(deps, layout.claudeMd);
     const result = await upgrade(atLock(deps, () => deps.seed(basePath(base), 'Different base text.')));
-    expect(errorOf(result).message).toMatch(/changed during the run.*Run "factory upgrade" again/);
+    expect(errorOf(result)).toMatchObject({ message: 'coordinator/CLAUDE.md changed during the run', hint: 'Run "factory upgrade" again.' });
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect([...deps.files.keys()].some((file) => file.startsWith(`${layout.backupsDir}/`))).toBe(false);
     expect(deps.files.has(basePath(incoming))).toBe(false);
@@ -678,7 +696,8 @@ describe('upgrade merge', () => {
       if (method === 'writeTextAtomic' && file === basePath(incoming)) deps.seed(layout.claudeMd, changed);
     });
     const result = await upgrade(watched);
-    expect(errorOf(result).message).toMatch(/changed during the run.*Run "factory upgrade" again/);
+    expect(errorOf(result).message).toContain('coordinator/CLAUDE.md (your edit stays)');
+    expect(errorOf(result).hint).toMatch(/run "factory upgrade" again\./i);
     expect(read(deps, layout.claudeMd)).toBe(changed);
     expect(deps.files.has(basePath(incoming))).toBe(false);
   });
@@ -737,7 +756,7 @@ describe('upgrade merge', () => {
     expect(repeated.json).toMatchObject({ changed: false, committed: false });
     expect(repeated.warnings).toEqual([]);
     expect(deps.files).toEqual(before);
-    expect(deps.calls.slice(start).some(({ args }) => args.includes('commit'))).toBe(false);
+    expect(deps.calls.slice(start).some(({ args }) => args.includes('update-ref'))).toBe(false);
     const third = incoming.replace('after update', 'after the next update');
     const nextDay = { ...deps, now: () => new Date(deps.now().getTime() + 60_000) };
     valueOf(await upgrade(nextDay, specWith(third)));
@@ -920,7 +939,7 @@ describe('upgrade merge', () => {
     const spec = specWith(incoming, layout, target, blockOf(saved).version + 1);
     const failing = targetFile === null ? {
       ...deps, run: (command: string, args: readonly string[], options: Parameters<Deps['run']>[2]) =>
-        args.includes('commit') ? Promise.resolve(exited(1, '', 'commit refused')) : deps.run(command, args, options),
+        args.includes('update-ref') ? Promise.resolve(exited(1, '', 'commit refused')) : deps.run(command, args, options),
     } : withFailingWrites(deps, (file) => {
       if (file !== targetFile) return false;
       if (file === layout.nodeJson) expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
@@ -928,16 +947,15 @@ describe('upgrade merge', () => {
       return true;
     });
     const error = errorOf(await upgrade(failing, spec));
-    expect(error.message).toContain(targetFile === null ? 'cannot commit the state files' : 'disk full');
+    expect(error.message).toContain(targetFile === null ? 'cannot advance the state commit' : 'disk full');
     expect(JSON.stringify(error)).not.toMatch(/Local note|after update/);
     expect(read(deps, layout.claudeMd)).toBe(saved);
     expect(read(deps, layout.nodeJson)).toBe(marker);
     expect(read(deps, layout.stateGitignoreFile)).toBe(originalIgnore);
     expect(baseFiles(deps)).toEqual(before);
     expect(read(deps, join(layout.backupsDir, '2030-01-02T03-04-05-678Z-block-coordinator.md'))).toBe(`${owner}\n`);
-    const git = deps.calls.filter(({ command }) => command === 'git').map(({ args }) => withoutStateWords(args));
-    expect(git.filter((args) => args[2] === 'reset').map((args) => args.slice(2)))
-      .toEqual(targetFile === null ? [['reset', '-q', '--', '.gitignore', 'node.json']] : []);
+    const index = deps.calls.filter(({ args, stateRepo }) => args[1] === layout.stateDir && args.includes('update-index') && stateRepo?.indexFile === undefined);
+    expect(index).toHaveLength(targetFile === null ? 2 : 0);
 
     const retry = { ...deps, now: () => new Date(deps.now().getTime() + 1_000) };
     valueOf(await upgrade(retry, spec));
@@ -953,8 +971,8 @@ describe('upgrade merge', () => {
       if (method === 'writeTextAtomic' && file === basePath(incoming)) deps.seed(layout.nodeJson, later);
     });
     const error = errorOf(await upgrade(watched, spec));
-    expect(error.message).toContain('node.json changed during the run');
-    expect(error.message).toContain('factory upgrade');
+    expect(error.message).toContain('.factory/node.json (your edit stays)');
+    expect(error.hint).toMatch(/run "factory upgrade" again\./i);
     expect(read(deps, layout.nodeJson)).toBe(later);
     expect(read(deps, layout.claudeMd)).toBe(saved);
     expect(deps.files.has(basePath(incoming))).toBe(false);
@@ -966,7 +984,7 @@ describe('upgrade merge', () => {
     const version = blockOf(saved).version + 1;
     const later = merged.replace('Local note for this node.', 'Later owner note.');
     const broken = { ...deps, run: (command: string, args: readonly string[], options: Parameters<Deps['run']>[2]) => {
-      if (!args.includes('commit')) return deps.run(command, args, options);
+      if (!args.includes('update-ref')) return deps.run(command, args, options);
       expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
       seedBlock(deps, layout.claudeMd, target, incoming, later, version);
       return Promise.resolve(exited(1, '', 'commit refused'));
@@ -974,7 +992,10 @@ describe('upgrade merge', () => {
     const error = errorOf(await upgrade(broken, specWith(incoming, layout, target, version)));
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(later);
     expect(deps.files.get(basePath(incoming))).toBe(incoming);
-    expect(error.message).toContain('. Compare the kept file with .factory/backups/2030-01-02T03-04-05-678Z.');
+    expect(error.message).toContain('coordinator/CLAUDE.md (changed; your edit stays)');
+    expect(error.message).toContain(`Block coordinator has version ${version}, but .factory/node.json records version ${version - 1}.`);
+    expect(error.message).toContain('Backup .factory/backups/2030-01-02T03-04-05-678Z holds');
+    expect(error.hint).toContain('Do not commit yet.');
     expect(error.message).not.toContain('Restore it from');
 
     const next = incoming.replace('after update', 'after the next update');
@@ -998,8 +1019,9 @@ describe('upgrade merge', () => {
       return true;
     });
     const error = errorOf(await upgrade(failing, spec));
-    expect(error.message).toContain('1 file could not be restored: coordinator/CLAUDE.md changed after the write. Your edit stays.');
-    expect(error.message).toContain('Compare the kept file with .factory/backups/2030-01-02T03-04-05-678Z.');
+    expect(error.message).toContain('coordinator/CLAUDE.md (changed; your edit stays)');
+    expect(error.hint).toContain('Do not commit yet.');
+    expect(error.message).toContain('Backup .factory/backups/2030-01-02T03-04-05-678Z holds');
     expect(error.message).not.toContain(later);
     expect(read(deps, layout.claudeMd)).toBe(later);
     expect(read(deps, basePath(incoming))).toBe(later);
@@ -1100,7 +1122,7 @@ describe('upgrade merge', () => {
     valueOf(await upgrade(deps));
     const before = new Map(deps.files);
     const stale = await writeBlockPlans(deps, HOME, changes, commands.start);
-    expect(stale.ok ? null : stale.error.message).toMatch(/changed during the run.*Run "factory start" again/);
+    expect(stale).toMatchObject({ ok: false, error: { message: 'coordinator/CLAUDE.md changed during the run', hint: 'Run "factory start" again.' } });
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
     expect(deps.files).toEqual(before);
   });
@@ -1136,6 +1158,75 @@ describe('upgrade merge', () => {
     expectRole(`${local}${second.body}`, second.body);
   });
 
+  it.each(['saved', 'owner commit', 'filter', 'block ref refused', 'files stay', 'part'] as const)('renders after a new ignore rule: %s', async (outcome) => {
+    const deps = await makeNode();
+    const worker = read(deps, layout.workerMd);
+    const ignore = read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, '');
+    deps.seed(layout.stateGitignoreFile, ignore);
+    const git = gitHandler({ repos: { [layout.stateDir]: {} }, saves: { [layout.stateDir]: { files: {
+      '.gitignore': ignore, 'roles/worker.md': worker,
+    } } } });
+    const config = valueOf(await loadConfig(deps, HOME));
+    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval, {}))
+      .filter(({ name }) => name === blockNames.context || name === blockNames.worker)
+      .map((template) => ({ ...template, body: `${template.body}\nStart render line.` }));
+    const plans = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);
+    let builds = 0;
+    let moved = false;
+    const { run, steps } = traceGitLimits(async (command, args, options) => {
+      if (args.includes('check-attr') && outcome === 'filter' && options?.input?.includes('roles/worker.md\0')) {
+        const answer = noGitFilters(options.input);
+        if (answer.ok) return exited(0, answer.value.stdout.replace('roles/worker.md\0filter\0unspecified', 'roles/worker.md\0filter\0driver'));
+      }
+      if (args.includes('commit-tree') && ++builds === 2 && outcome === 'owner commit') moved = true;
+      if (moved && args.includes('rev-parse') && args.at(-1) === 'HEAD') return exited(0, `${'f'.repeat(40)}\n`);
+      if ((outcome === 'part' || outcome === 'block ref refused') && builds === 2 && args.includes('update-ref')) {
+        if (outcome === 'part') deps.seed(layout.workerMd, 'Owner edit\n');
+        return exited(1, '', 'ref refused');
+      }
+      if (outcome === 'files stay' && builds === 2 && args.includes('update-ref')) {
+        moved = true;
+        return exited(1, '', 'ref refused');
+      }
+      return git.handler({ command, args, ...options, cwd: options?.cwd });
+    });
+    const result = await writeBlockPlans({ ...deps, run }, HOME, plans, commands.start);
+    const saved = git.log.saves(layout.stateDir);
+    if (outcome === 'filter') {
+      expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('roles/worker.md') } });
+      expect(git.log.commands().some((command) => command.startsWith('status '))).toBe(false);
+      expect(read(deps, layout.stateGitignoreFile)).toBe(ignore);
+      expect(read(deps, layout.workerMd)).toBe(worker);
+      return;
+    }
+    expect(saved?.landedPaths).toEqual(outcome === 'saved' ? [['.gitignore'], ['roles/worker.md']] : [['.gitignore']]);
+    if (outcome === 'owner commit') {
+      expect(result).toMatchObject({ ok: false, error: { message: 'The last commit of .factory changed before the write.' } });
+      expect(read(deps, layout.workerMd)).toBe(worker);
+    } else if (outcome === 'block ref refused') {
+      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('.factory/.gitignore stays.') } });
+      if (!result.ok) expect(result.error.message).not.toContain('The files are as they were.');
+      expect(read(deps, layout.workerMd)).toBe(worker);
+      expect(read(deps, layout.stateGitignoreFile)).not.toBe(ignore);
+    } else if (outcome === 'files stay') {
+      expect(result).toMatchObject({ ok: false, error: {
+        hint: 'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files. Then run "factory start" again.',
+      } });
+      expect(read(deps, layout.workerMd)).not.toBe(worker);
+    } else if (outcome === 'part') {
+      expect(steps).toHaveLength(44);
+      expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);
+      expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
+      expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(225_000);
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('roles/worker.md') } });
+      expectPartSaveOutput(result.ok ? '' : `${result.error.message}\n${result.error.hint ?? ''}`);
+      expect(read(deps, layout.workerMd)).toBe('Owner edit\n');
+    } else {
+      expect(result).toEqual({ ok: true, value: true });
+      expect(saved?.commits.get(saved.head ?? '')?.get('roles/worker.md')).toBe(read(deps, layout.workerMd));
+    }
+  });
+
   it('never stages a base during init, merge upgrade or a start render', async () => {
     const deps = await editedNode();
     deps.seed(layout.stateGitignoreFile, read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, ''));
@@ -1145,11 +1236,15 @@ describe('upgrade merge', () => {
       .filter(({ name }) => name === blockNames.context || name === blockNames.worker)
       .map((template) => ({ ...template, body: `${template.body}\nStart render line.` }));
     const plans = (await inspectBlocks(deps, HOME, templates)).map((status) => planBlock(status, false)).filter(isChange);
-    expect(valueOf(await writeBlockPlans(deps, HOME, plans, commands.start))).toBe(true);
+    const git = gitHandler({ saves: { [layout.stateDir]: {} } });
+    const target = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<Deps['run']>[2]) =>
+      git.handler({ command, args, ...options, cwd: options?.cwd }) };
+    expect(valueOf(await writeBlockPlans(target, HOME, plans, commands.start))).toBe(true);
+    expect(git.log.saves(layout.stateDir)?.landedPaths).toEqual([['roles/worker.md']]);
     const context = blockOf(read(deps, layout.claudeMd), blockNames.context);
     expect(read(deps, basePath(context.body))).toBe(context.body);
     const gitAdds = deps.calls.filter(({ command, args }) => command === 'git' && withoutStateWords(args)[2] === 'add');
-    expect(gitAdds.length).toBeGreaterThan(2);
+    expect(gitAdds).toHaveLength(1);
     expect(gitAdds.flatMap(({ args }) => args).some((arg) => arg.includes('merge/'))).toBe(false);
   });
 });

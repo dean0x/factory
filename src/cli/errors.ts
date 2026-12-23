@@ -20,7 +20,8 @@ export type CliError = { readonly [localErrorDetails]?: readonly string[] } & (
       readonly exitCode?: number;
     });
 
-const asSentence = (text: string): string => (/[.?!]$/.test(text) ? text : `${text}.`);
+/** Put a full stop at the end of a text that has no end mark. */
+export const asSentence = (text: string): string => (/[.?!]$/.test(text) ? text : `${text}.`);
 
 /** Add public facts and optional local details without changing the error kind or remedy. Each fact is a sentence. */
 export const withErrorFacts = (error: CliError, facts: readonly string[], details: readonly string[] = []): CliError => ({

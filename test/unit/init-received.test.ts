@@ -968,13 +968,18 @@ describe('init: the setup acceptance of a received root', () => {
   });
 
   describe('the acceptance comes after the entry in the factory list', () => {
-    it('writes no acceptance, and undoes the work, when the entry in the factory list fails', async () => {
+    it.each([1, 2])('keeps the state and writes no acceptance after %i failed list writes', async (attempts) => {
       const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y') });
-      const before = snapshot(deps);
-      const result = await runInit(withFailingWrites(deps, (path) => path === INDEX), options());
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+      const kept = `${ROOT}/.factory.kept-`;
+      const before = [...deps.files];
+      for (let i = 1; i <= attempts; i += 1) {
+        const result = await runInit(withFailingWrites(deps, (path) => path === INDEX), options());
+        expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`${kept}${i}/state`) } });
+        expect(deps.files.has(`${kept}${i}/state/node.json`)).toBe(true);
+      }
       expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(snapshot(deps)).toBe(before);
+      expect([...deps.files].filter(([path]) => !path.startsWith(kept))).toEqual(before);
+      expect((await runInit(deps, options())).ok).toBe(true);
     });
 
     it('keeps the run when the acceptance cannot be written, and warns', async () => {

@@ -918,6 +918,7 @@ describe('the old words and the jargon words in the text of the source', () => {
       .filter(
         (literal) =>
           literal !== 'display-message' &&
+          literal !== '--no-sparse-checkout' &&
           !(path === NAMES_FILE && (literal === 'request' || literal === requestHash.tag || literal === messageHeader.notice)),
       )
       .map((literal) => literal.replace(/pull requests?/gi, ' ').replace(/messages between sessions/gi, ' '))
@@ -936,6 +937,8 @@ describe('the old words and the jargon words in the text of the source', () => {
     expect(wordRuleHits("const a = 'in its own checkout';", path)).toHaveLength(1);
     expect(wordRuleHits("const a = 'open a pull request';", path)).toEqual([]);
     expect(wordRuleHits("const a = 'display-message';", path)).toEqual([]);
+    expect(wordRuleHits("const a = '--no-sparse-checkout';", path)).toEqual([]);
+    expect(wordRuleHits("const a = 'Use --no-sparse-checkout here.';", path)).toHaveLength(1);
     expect(wordRuleHits("const a = 'the messages between sessions need 2.1.224';", path)).toEqual([]);
     expect(wordRuleHits("const a = 'a message between sessions waits';", path)).toHaveLength(1);
     expect(wordRuleHits("const a = 'request';", NAMES_FILE)).toEqual([]);

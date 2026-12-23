@@ -6,13 +6,15 @@ import { runCli } from '../../src/cli/run.js';
 import { prepareApplyRecord } from '../../src/core/apply-record.js';
 import { ownDenyRulesOf } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
+import { requireStateRepoCommit } from '../../src/core/git.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, env, guardIds, guardRecords, maxDisplayWidth, maxFileBytes, mergeLimits, privateFile, stateLock } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, guardRecords, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
+import { saveState } from '../../src/state/save.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { applyPacketSchema, maxPacketBytes, mergePacketOf, mergePacketSchema, type PacketBinding } from '../../src/upgrade/packet-data.js';
@@ -21,6 +23,7 @@ import { createFakeDeps, exited, registerRoot, runUntilStop, withFailingRemoves,
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { schema1Doc, schema1Paths, seedSchema1Node } from '../helpers/schema1.js';
 import { captureSink } from '../helpers/sink.js';
@@ -40,7 +43,10 @@ const otherRecord = {
   id: 'f'.repeat(32), at: '2026-01-01T00:00:00.000Z', root: '/nodes/other', target: 'coordinator/CLAUDE.md',
   block: name, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
 };
-const git = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` } });
+const gitFixture = () => gitHandler({
+  hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
+  repos: { [home]: {} }, saves: { [layout.stateDir]: {} },
+});
 
 const valueOf = <T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T => {
   if (!result.ok) throw new Error(result.error.message);
@@ -91,6 +97,7 @@ const beforeGuardChange = async (deps: FakeDeps) => {
 };
 
 const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', guardConflict, noStateChange, links }: PacketFixture = {}) => {
+  const git = gitFixture();
   const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler, links: links ?? {},
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
   valueOf(await runInit(deps, { home, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner',
@@ -120,19 +127,24 @@ const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra
   deps.seed(draftPath, draft);
   if (!noStateChange && !rename) {
     const state = JSON.parse(read(deps, layout.nodeJson));
-    deps.seed(layout.nodeJson, JSON.stringify({ ...state, blocks: { ...state.blocks, [target]: packet.binding.to + 1 } }));
+    const ready = valueOf(await requireStateRepoCommit(deps, layout.stateDir, ['node.json'], 'the fixture', commands.upgrade));
+    const previous = read(deps, layout.nodeJson);
+    const saved = await saveState(deps, { stateDir: layout.stateDir, ready, command: commands.upgrade, message: 'test marker',
+      files: [{ path: 'node.json', expected: previous, text: JSON.stringify({ ...state, blocks: { ...state.blocks, [target]: packet.binding.to + 1 } }) }],
+    });
+    expect(saved.kind).toBe('saved');
   }
   deps.calls.length = 0;
   deps.atomicWrites.length = 0;
   deps.prompts.length = 0;
-  return { deps, packet, packetPath, draftPath, draft, target, guardLine: packageBefore?.line };
+  return { deps, git, packet, packetPath, draftPath, draft, target, guardLine: packageBefore?.line };
 };
 
 type Fixture = Awaited<ReturnType<typeof packetNode>>;
 const afterQuestion = (deps: FakeDeps, action: () => void, answer = 'yes'): Deps => ({
   ...deps, prompt: async (question) => { deps.prompts.push(question); action(); return ok(answer); },
 });
-const commits = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutStateWords(args).includes('commit'));
+const commits = (deps: FakeDeps) => deps.calls.filter(({ args }) => withoutStateWords(args).includes('update-ref'));
 /** Run an apply that must stop, and prove that each file, with the text of the owner, stays as it was. */
 const stopped = async (deps: FakeDeps, source: Deps = deps, words: readonly string[] = command) => {
   const files = new Map(deps.files);
@@ -189,7 +201,7 @@ describe('packet apply', () => {
     ['an off guard, from the command line', [guardIds.taskFiles], 'cli'],
     ['an off guard, from a direct call', [guardIds.taskFiles], 'direct'],
   ] as const)('applies a new packet with no second upgrade when the upgrade also migrates the config (%s)', async (_label, off, route) => {
-    const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
+    const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: gitFixture().handler,
       stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
     seedSchema1Node(deps, home, { ...schema1Doc(), guards: Object.fromEntries(off.map((id) => [id, 'off'])) });
     deps.seed(GUARD_STORE, guardStoreText('demo', home, off, deps.now()));
@@ -649,7 +661,7 @@ describe('packet apply', () => {
   it('saves only apply metadata after the packet closes and before the state commit', async () => {
     const { deps, packet, packetPath, draftPath, draft } = await packetNode({ guardConflict: true, record: true });
     const source = { ...deps, run: (...args: Parameters<Deps['run']>) => {
-      if (withoutStateWords(args[1]).includes('commit')) {
+      if (withoutStateWords(args[1]).includes('update-ref')) {
         expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
         expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
         expect(deps.files.get(recordStore)).toContain(home);
@@ -699,7 +711,7 @@ describe('packet apply', () => {
     expect(recordRows(deps)).toEqual([...storedRecords(199), expect.objectContaining({ root: home })]);
   });
 
-  it('restores files and makes no commit when the apply record cannot be saved', async () => {
+  it.each([false, true])('reports a failed record save with no commit (lock lost: %s)', async (lost) => {
     const { deps, packet, packetPath, draftPath, draft } = await packetNode();
     const basePath = join(layout.mergeBasesDir, packet.binding.newHash);
     deps.files.delete(basePath);
@@ -709,12 +721,22 @@ describe('packet apply', () => {
       expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
       expect(read(deps, basePath)).toBe(packet.incoming);
       expect(deps.files.has(packetPath)).toBe(false);
+      if (lost) deps.seed(lock, 'Other run');
       return true;
     }));
     expect(result.err).toContain(`${recordStore} cannot be used`);
     expect(result.err).toContain('disk full');
-    expect(result.err).toContain('The backup is in');
+    expect(result.err).toContain('holds the old text of block coordinator.');
     expect(commits(deps)).toEqual([]);
+    expect(result.err).toContain('The apply record is not certain.');
+    expect(result.err.match(/Wait for the other command to finish\./g) ?? []).toHaveLength(lost ? 1 : 0);
+    if (lost) {
+      expect(result).toMatchObject({ exit: 1, err: expect.stringContaining('A commit of node.json alone does not complete the apply.') });
+      expect(result.err).not.toContain('commit only');
+      expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+      expect(deps.files.has(recordStore)).toBe(false);
+      return;
+    }
     for (const path of [layout.nodeJson, layout.claudeMd, packetPath, draftPath, basePath, recordStore]) {
       expect(deps.files.get(path)).toBe(before.get(path));
     }
@@ -757,12 +779,12 @@ describe('packet apply', () => {
     let attempted = false;
     const source = withFailingRemoves({ ...deps, run: (tool, args, options) => {
       const words = withoutStateWords(args);
-      if (words.includes('commit')) {
+      if (words.includes('update-ref')) {
         attempted = true;
-        deps.advance(privateFile.lockStaleMs + 1);
+        deps.files.delete(recordLock);
         return Promise.resolve(exited(1, '', 'commit error'));
       }
-      return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(0, 'a'.repeat(40))) : deps.run(tool, args, options);
+      return deps.run(tool, args, options);
     } }, (path) => path === recordLock && (!attempted || (stays && recordRows(deps).length === 1)));
     const result = await apply(source);
     expect(result.exit).not.toBe(0);
@@ -798,14 +820,14 @@ describe('packet apply', () => {
     const source: Deps = outcome === 'write' ? withFailingWrites(deps, (path) => path === layout.claudeMd) : {
       ...deps, run: (tool, args, options) => {
         const words = withoutStateWords(args);
-        if (words.includes('commit')) {
+        if (words.includes('update-ref')) {
           expect(deps.files.get(recordStore)).toContain(home);
           attempted = true;
+          if (outcome === 'made') return deps.run(tool, args, options).then(() => exited(1, '', 'commit error'));
           return Promise.resolve(exited(1, '', 'commit error'));
         }
-        if (words.includes('HEAD') && words.includes('rev-parse')) {
-          return Promise.resolve(attempted && outcome === 'unknown' ? exited(128, '', 'bad HEAD') :
-            exited(0, attempted && outcome === 'made' ? 'b'.repeat(40) : 'a'.repeat(40)));
+        if (attempted && outcome === 'unknown' && words.includes('HEAD') && words.includes('rev-parse')) {
+          return Promise.resolve(exited(128, '', 'bad HEAD'));
         }
         return deps.run(tool, args, options);
       },
@@ -817,15 +839,14 @@ describe('packet apply', () => {
     expect(result.err + result.out).toContain(basename(backup ?? ''));
     if (outcome === 'write' || outcome === 'none' || outcome === 'remove-fails') {
       expect(result.exit).not.toBe(0);
+      expect(result.err).toContain('The files covered by the undo are as they were.');
       expect(deps.files.get(layout.claudeMd)).toBe(before.get(layout.claudeMd));
       expect(deps.files.get(layout.nodeJson)).toBe(before.get(layout.nodeJson));
       expect(deps.files.get(packetPath)).toBe(before.get(packetPath));
       expect(deps.files.get(draftPath)).toBe(draft);
       expect(deps.files.has(join(layout.mergeBasesDir, packet.binding.newHash))).toBe(false);
       expect(recordRows(deps)).toEqual(outcome === 'remove-fails' ? [otherRecord, expect.objectContaining({ root: home })] : [otherRecord]);
-      if (outcome !== 'write') {
-        expect(deps.calls.map(({ args }) => withoutStateWords(args).slice(2).join(' '))).toContain('reset -q -- node.json');
-      }
+      expect(result.err).toContain(outcome === 'remove-fails' ? 'The apply record is not certain.' : 'The apply record is not saved.');
       if (outcome === 'remove-fails') expect(result.err).toContain(`Cannot remove this apply record: ${recordStore}`);
     } else {
       expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
@@ -833,7 +854,7 @@ describe('packet apply', () => {
       expect(read(deps, join(layout.mergeBasesDir, packet.binding.newHash))).toBe(packet.incoming);
       expect(JSON.parse(read(deps, layout.nodeJson)).blocks[name]).toBe(packet.binding.to);
       expect(recordRows(deps)).toEqual([otherRecord, expect.objectContaining({ root: home })]);
-      expect(result.err + result.out).toContain('git log -1 --stat');
+      if (outcome === 'unknown') expect(result.err).toContain('git log -1 --stat');
       expect(result.exit === 0).toBe(outcome === 'made');
     }
   });
@@ -843,50 +864,46 @@ describe('packet apply', () => {
     const closedAt = (suffix: string) => join(layout.mergeClosingDir, `${packet.id}${suffix}`);
     const savedPacket = read(deps, packetPath);
     const laterDraft = `${draft}\nA later draft edit.`;
-    let committed = read(deps, layout.nodeJson);
+    const earlier = read(deps, layout.nodeJson);
     let refusedCommit = false;
     const source: Deps = { ...afterQuestion(deps, () => { if (changed) deps.seed(draftPath, laterDraft); }),
       run: async (tool, args, options) => {
         const [, dir, ...words] = withoutStateWords(args);
         if (tool === 'git' && dir === layout.stateDir) {
-          if (args.includes('--only')) {
+          if (words[0] === 'update-ref') {
             refusedCommit = true;
             return exited(1, '', 'commit error');
           }
           if (words[0] === 'rev-parse' && words.includes('HEAD') && refusedCommit) return exited(128, '', 'bad HEAD');
-          if (words.join(' ') === 'log -1 --stat') return exited(0, 'Earlier commit');
-          if (words.join(' ') === 'commit -m Apply -- node.json') {
-            committed = read(deps, layout.nodeJson);
-            return exited(0);
-          }
         }
         return deps.run(tool, args, options);
       },
     };
     const result = await apply(source);
     expect(result).toMatchObject({ exit: 1, err: expect.stringContaining('The reviewed draft is in the block.') });
-    expect(result.err).toContain('Run "git log -1 --stat" in .factory to check the commit.');
-    expect(result.err).toContain('If it is not there, commit node.json in .factory.');
-    expect(result.err).not.toContain('packet apply');
+    expect(result.err).toContain('to check the files. Use "git log -1 --stat" to check the last commit.');
+    expect(result.err).toContain('If node.json still needs its commit, commit only that file in .factory.');
+    expect(result.err).toContain('The apply record is saved.');
+    expect(result.err).not.toContain('again');
+    expect(result.err).not.toContain('records version');
     expect(result.err).not.toContain('  ');
-    expect(result.err).toContain('The backup is in .factory/backups/');
+    expect(result.err).toContain('holds the old text of block coordinator.');
     expect(read(deps, closedAt('.json'))).toBe(savedPacket);
-    expect(result.err).toContain(changed ? 'The closed packet is in .factory/merge/closing/.' :
-      'The closed packet and draft are in .factory/merge/closing/.');
+    expect(result.err).toContain(relative(home, closedAt('.json')));
     if (changed) {
-      expect(result.err).not.toContain('closed packet and draft');
+      expect(result.err).not.toContain(relative(home, closedAt('.md')));
       expect(result.err).toContain(`${draftPath.slice(home.length + 1)} changed during the review. That file stays.`);
       expect(read(deps, draftPath)).toBe(laterDraft);
       expect(deps.files.has(closedAt('.md'))).toBe(false);
-    } else expect(read(deps, closedAt('.md'))).toBe(draft);
+    } else {
+      expect(result.err).toContain(relative(home, closedAt('.md')));
+      expect(read(deps, closedAt('.md'))).toBe(draft);
+    }
 
     const file = read(deps, layout.claudeMd);
     const state = read(deps, layout.nodeJson);
     expect(findBlock(file).body).toBe(draft);
-    expect(state).not.toBe(committed);
-    expect(valueOf(await source.run('git', ['-C', layout.stateDir, 'log', '-1', '--stat'])).stdout).toBe('Earlier commit');
-    expect(valueOf(await source.run('git', ['-C', layout.stateDir, 'commit', '-m', 'Apply', '--', 'node.json'])).exitCode).toBe(0);
-    expect(committed).toBe(state);
+    expect(state).not.toBe(earlier);
     expect(await apply(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('no packet exists for block coordinator') });
     expect(valueOf(await upgrade(deps)).lines).toContainEqual({ level: 'text', text: 'Nothing to upgrade.' });
     expect(read(deps, layout.claudeMd)).toBe(file);
@@ -994,8 +1011,23 @@ describe('packet apply', () => {
     expect(commits(deps)).toEqual([]);
   });
 
+  it('does not save an apply record for a block that changed before the record write', async () => {
+    const { deps, draft, draftPath, packetPath } = await packetNode();
+    const changed = draft.replace(ownerLine, 'A later note.');
+    const result = await apply(withFsWatch(deps, (verb, path) => {
+      if (verb === 'rename' && path === draftPath) deps.rewrite(layout.claudeMd, read(deps, layout.claudeMd).replace(draft, changed));
+    }));
+    expect(result.exit).toBe(1);
+    expect(result.err).toContain('The apply record is not saved.');
+    expect(result.err).toContain('Do not commit yet.');
+    expect(result.err).not.toContain('again');
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(changed);
+    expect(deps.files.has(recordStore)).toBe(false);
+    expect(deps.files.has(packetPath)).toBe(true);
+  });
+
   it('backs up the owner body, stores the package base and commits only node state', async () => {
-    const { deps, packet, packetPath, draftPath, draft } = await packetNode();
+    const { deps, git, packet, packetPath, draftPath, draft } = await packetNode();
     deps.files.delete(join(layout.mergeBasesDir, packet.binding.newHash));
     const moves: string[] = [];
     const result = await apply(withFsWatch(deps, (verb, path) => { if (verb === 'rename') moves.push(path); }));
@@ -1005,7 +1037,9 @@ describe('packet apply', () => {
     expect(moves).toEqual(expect.arrayContaining([packetPath, draftPath]));
     expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
     expect(commits(deps)).toHaveLength(1);
-    expect(withoutStateWords(commits(deps)[0]?.args ?? []).slice(-2)).toEqual(['--', 'node.json']);
+    const saved = git.log.saves(layout.stateDir);
+    expect(saved?.landedPaths.at(-1)).toEqual(['node.json']);
+    expect(saved?.commits.get(saved.head ?? '')?.get('node.json')).toBe(read(deps, layout.nodeJson));
   });
 
   it('makes no commit when the node state stays the same', async () => {
@@ -1214,9 +1248,48 @@ describe('packet apply', () => {
     expect(result.exit).not.toBe(0);
     expect(result.err).toContain(`${packetPath.slice(home.length + 1)} changed during the run and is now`);
     expect(result.err).toContain(join(layout.mergeClosingDir, `${packet.id}.json`).slice(home.length + 1));
-    expect(result.err).toContain('Check both paths, then run "factory packet apply coordinator" again.');
+    expect(result.err).toContain('Do not commit yet.');
+    expect(result.err).not.toContain('again');
     expect(deps.files.get(packetPath)).toBe('A later packet.');
     expect(deps.files.get(layout.claudeMd)).toBe(before);
+    expect(commits(deps)).toEqual([]);
+  });
+
+  it('keeps all files after the packet close loses the lock during its own undo', async () => {
+    const f = await packetNode();
+    const { deps, packetPath, draftPath, packet, draft } = f;
+    const records = recordText([otherRecord]);
+    deps.seed(recordStore, records);
+    const listPath = '/state/factory/homes.json';
+    const list = read(deps, listPath);
+    const packetText = read(deps, packetPath);
+    const closedPacket = join(layout.mergeClosingDir, `${packet.id}.json`);
+    let filesAtLoss: Map<string, string> | undefined;
+    let dirsAtLoss: Set<string> | undefined;
+    const replaced = replaceOnRename(f, packetPath);
+    const result = await apply({ ...replaced, fs: { ...replaced.fs, rename: async (from, to) => {
+      const moved = await replaced.fs.rename(from, to);
+      if (from === packetPath) {
+        deps.seed(lock, 'another run');
+        filesAtLoss = new Map(deps.files);
+        dirsAtLoss = new Set(deps.dirs);
+      }
+      return moved;
+    } } });
+    expect(result.exit).toBe(1);
+    expect(result.err).toContain('The apply record is not saved.');
+    expect(result.err).toContain(relative(home, closedPacket));
+    expect(read(deps, closedPacket)).toBe(packetText);
+    expect(result.err).toContain('Do not commit yet.');
+    expect(result.err).not.toContain('again');
+    expect(deps.files.has(packetPath)).toBe(false);
+    expect(read(deps, draftPath)).toBe(draft);
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
+    expect(JSON.parse(read(deps, layout.nodeJson)).blocks[name]).toBe(packet.binding.to);
+    expect(deps.files).toEqual(filesAtLoss);
+    expect(deps.dirs).toEqual(dirsAtLoss);
+    expect(read(deps, recordStore)).toBe(records);
+    expect(read(deps, listPath)).toBe(list);
     expect(commits(deps)).toEqual([]);
   });
 
@@ -1225,7 +1298,7 @@ describe('packet apply', () => {
     const closedDraft = join(layout.mergeClosingDir, `${packet.id}.md`);
     const later = `${draft}\nA later draft note.`;
     const source: Deps = { ...deps, run: (...args) => {
-      if (withoutStateWords(args[1]).includes('commit')) deps.rewrite(closedDraft, later);
+      if (withoutStateWords(args[1]).includes('update-ref')) deps.rewrite(closedDraft, later);
       return deps.run(...args);
     } };
     const result = await apply(source);
@@ -1352,21 +1425,24 @@ describe('packet apply', () => {
     let later = '';
     const result = await apply({ ...deps, run: (tool, args, options) => {
       const words = withoutStateWords(args);
-      if (words.includes('commit')) {
+      if (words.includes('update-ref')) {
         later = `${read(deps, layout.claudeMd)}\nLater owner text.\n`;
         deps.seed(layout.claudeMd, later);
         return Promise.resolve(exited(1, '', 'commit error'));
       }
-      return words.includes('HEAD') && words.includes('rev-parse') ? Promise.resolve(exited(0, 'a'.repeat(40))) : deps.run(tool, args, options);
+      return deps.run(tool, args, options);
     } });
     expect(result.exit).not.toBe(0);
     expect(result.err).toContain('coordinator/CLAUDE.md changed after the write. Your edit stays');
-    expect(result.err).toContain('The backup is in');
+    expect(result.err).toContain(`Block ${name} has version ${packet.binding.to}, but .factory/node.json records version ${packet.binding.to + 1}.`);
+    expect(result.err).toContain('The apply record is saved.');
+    expectPartSaveOutput(`${result.err}\n${result.out}`);
+    expect(result.err).toContain('holds the old text of block coordinator');
     expect(later).toContain(draft);
     expect(read(deps, layout.claudeMd)).toBe(later);
     expect(read(deps, base)).toBe(packet.incoming);
     expect([layout.nodeJson, packetPath].map((path) => read(deps, path))).toEqual(saved);
     expect(read(deps, draftPath)).toBe(draft);
-    expect(recordRows(deps)).toEqual([]);
+    expect(recordRows(deps)).toEqual([expect.objectContaining({ root: home })]);
   });
 });

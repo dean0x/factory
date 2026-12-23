@@ -147,6 +147,38 @@ describe('the board commands with the delete guard off', () => {
   );
 });
 
+describe('an owner commit during a save', () => {
+  it('makes one item if the reader follows the advice', async () => {
+    const bin = join(box.root, 'git-bin');
+    await mkdir(bin);
+    await writeFile(join(bin, 'git'), [
+      '#!/bin/sh',
+      'PATH="$REAL_PATH"; export PATH',
+      'case " $* " in *" update-ref "*)',
+      '  git -C "$OWNER_REPO" -c core.hooksPath=/dev/null commit --allow-empty --only -qm "owner commit" || exit 99 ;;',
+      'esac',
+      'exec git "$@"', '',
+    ].join('\n'));
+    await chmod(join(bin, 'git'), 0o755);
+    const path = box.env['PATH'] ?? '/bin';
+    const failed = await box.run(['item', 'add', '--title', 'First', '--home', box.node], {
+      env: { PATH: `${bin}:${path}`, REAL_PATH: path, OWNER_REPO: stateDir() },
+    });
+    expect(failed.code, failed.stderr).toBe(1);
+    expect(failed.stderr).toMatch(/\(fatal: [^\n]*\)\. The last state commit changed\. Back: none\. /);
+    expect(failed.stderr.trim().split('\n').at(-1)).toBe(
+      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files to complete this change. ' +
+      'Run "factory item" again only if you do not keep the change.',
+    );
+    expect((await stateGit(['log', '-1', '--format=%s'])).stdout).toBe('owner commit\n');
+    expect((await stateGit(['diff', '--cached', '--name-only'])).stdout).toBe('board.json\n');
+    expect((await stateGit(['commit', '-qam', 'keep the change'])).code).toBe(0);
+    expect((await stateGit(['status', '--porcelain'])).stdout).toBe('');
+    expect(JSON.parse(await textOf(files.board)).items).toMatchObject([{ id: 'B-1', title: 'First' }]);
+    expect((await mustRun(['item', 'list'])).stdout).toContain('First');
+  }, CASE_MS);
+});
+
 describe('item notes in the state repo', () => {
   it('refuses leading line breaks and commits a valid note in one line', async () => {
     await mustRun(['item', 'add', '--title', 'First']);

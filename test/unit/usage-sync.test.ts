@@ -73,6 +73,7 @@ const fixture = (version: string | null = '0.11.0', run?: () => CliResult<RunOut
         ? exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(committed)}\t${files.board}\0`)
         : exited(0);
     }
+    if (call.args.includes('--git-dir')) return exited(0, '.git\n');
     if (call.args.includes('cat-file')) return exited(0, committed);
     return missingProgram(call.command);
   } });

@@ -40,7 +40,7 @@ import {
   type RunCall,
 } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
-import { DEFAULT_GIT_VERSION, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
+import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import {
   FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withGuardsOff, withStoreReadFault,
 } from '../helpers/guarded-node.js';
@@ -139,7 +139,7 @@ interface Setup {
    * The state folder is a git repo of its own. It answers the status, the identity, the staging and the commit.
    * `status` is the porcelain text of `git status` (default: no change). `commitExit` is the exit code of the commit.
    */
-  readonly stateRepo?: { readonly status?: string; readonly commitExit?: number; readonly configListExit?: number };
+  readonly stateRepo?: { readonly status?: string; readonly commitExit?: number; readonly configListExit?: number; readonly mark?: string };
   /**
    * The delete guard of the state repo. Default 'on': `init` wrote the hook and set `core.hooksPath`. 'off': the setting is not set.
    * 'unreadable': git can not tell the git folder.
@@ -153,10 +153,13 @@ interface Setup {
  * A fake of git. It knows the top folder of the work tree, and for the home it answers the questions of the root checks:
  * the top of the work tree, the tracked paths and the ignore rules. The tmux log does not record its calls.
  */
-const gitAnswer = (setup: Setup) => (call: RunCall) => {
+const gitAnswer = (setup: Setup, mark = setup.stateRepo?.mark, { handler } = gitHandler({
+  saves: { [STATE_DIR]: mark === undefined ? {} : { files: { [files.activeMachine]: mark } } },
+})) => (call: RunCall) => {
   if (call.args.length === 1 && call.args[0] === '--version') return exited(0, setup.gitVersion ?? DEFAULT_GIT_VERSION);
   const command = withoutStateWords(call.args).slice(2).join(' ');
   if (setup.stateRepo !== undefined && call.args[1] === STATE_DIR) {
+    if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
     if (command === 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.stateRepo.status ?? '');
     if (command === 'config user.name' || command === 'config user.email') return exited(0, 'Git User\n');
     if (command === 'rev-parse --absolute-git-dir') {
@@ -166,7 +169,10 @@ const gitAnswer = (setup: Setup) => (call: RunCall) => {
     if (command.startsWith('config --list --show-scope') && setup.stateRepo.configListExit !== undefined) {
       return exited(setup.stateRepo.configListExit, '', "error: unknown option `show-scope'\n");
     }
-    return exited(command.includes(' commit ') ? (setup.stateRepo.commitExit ?? 0) : 0);
+    const exit = setup.stateRepo.commitExit ?? 0;
+    if (command.includes(' commit ') || (exit !== 0 && command.startsWith('update-ref '))) return exited(exit);
+    if (/^(add|rm|reset)\b/.test(command)) return exited(0);
+    return handler(call);
   }
   if (call.args.includes('--show-toplevel') && setup.workTree !== undefined) return exited(0, `${setup.workTree}\n`);
   if (setup.noRepo !== true) {
@@ -1749,9 +1755,9 @@ describe('start:the recovery after a kill of the server and the mark of the acti
   /** The writes in the state repo: the add, the reset, the remove and the commit calls, each one as the words after `-C <folder>`. */
   const stateWrites = (deps: FakeDeps): string[] =>
     deps.calls
-      .filter((call) => call.command === 'git' && call.args[1] === STATE_DIR)
+      .filter((call) => call.command === 'git' && call.args[1] === STATE_DIR && call.stateRepo?.indexFile === undefined)
       .map((call) => withoutStateWords(call.args).slice(2).join(' '))
-      .filter((call) => /^(add|rm|reset)\b/.test(call) || call.includes(' commit '));
+      .filter((call) => /^(add|rm|reset|update-index|update-ref)\b/.test(call) || call.includes(' commit '));
 
   const markText = (machine: string): string =>
     `${JSON.stringify({
@@ -1765,7 +1771,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
 
   /** A home whose state folder holds the records, the pointers and the lines of the seed. No pane of a worker exists. */
   const seeded = async (seed: Seed = {}): Promise<Made> => {
-    const { deps, tmux } = make(seed);
+    const { deps, tmux } = make({ ...seed, stateRepo: { ...seed.stateRepo, ...(seed.mark === undefined ? {} : { mark: seed.mark }) } });
     const lines = new Set<string>();
     for (const id of seed.workers ?? IDS) {
       must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
@@ -1960,7 +1966,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: true, value: { failed: false } });
       expect(made.deps.warned).toHaveLength(2);
-      expect(made.deps.warned[0]).toContain('cannot commit the state files');
+      expect(made.deps.warned[0]).toContain('cannot advance the state commit');
       expect(made.deps.warned[1]).toContain('"factory worker resume alpha"');
     });
 
@@ -2121,8 +2127,8 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(JSON.parse(made.deps.files.get(MARK_FILE) ?? 'null')).toMatchObject({ [activeMachine.keys.schema]: schemaIds.activeMachine });
       const writes = stateWrites(made.deps);
       expect(writes).toHaveLength(2);
-      expect(writes[0]).toBe(`add -A -- ${files.activeMachine}`);
-      expect(writes[1]).toContain(` commit -q -m ${activeMachine.commitMessages.set}`);
+      expect(writes[0]).toBe('update-index -z --index-info');
+      expect(writes[1]).toContain(`update-ref -m ${activeMachine.commitMessages.set}`);
       expect(made.deps.warned).toEqual([]);
     });
 
@@ -2155,8 +2161,23 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: true, value: { failed: false } });
       expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain('cannot commit the state files');
+      expect(made.deps.warned[0]).toContain('cannot advance the state commit');
       expect(resumesOf(made.tmux)).toEqual(SESSION);
+    });
+
+    it.each(['D ', ' D'])('handles a removed mark with status %s after earlier checks pass', async (removed) => {
+      for (const off of [[], [guardIds.gitSafety]]) {
+        const config = withGuardsOff(sampleConfig(), off);
+        const stateRepo = { status: `${removed} ${files.activeMachine}\0`, mark: markText(OTHER_MACHINE) };
+        const made = await seeded({ config, stateRepo });
+        made.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, made.deps.now()));
+        const sink = captureSink();
+        expect(await runCli([commands.start, '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
+        expect(made.deps.warned.join(' ')).not.toContain('another machine');
+        if (off.length === 0) expect(made.deps.warned.join(' ')).toContain(`${files.activeMachine}`);
+        expect(made.deps.files.has(MARK_FILE)).toBe(off.length !== 0);
+        expect(stateWrites(made.deps).some((call) => call.startsWith('update-ref'))).toBe(off.length !== 0);
+      }
     });
 
     describe('git that can not list the config scopes', () => {
@@ -3043,11 +3064,8 @@ describe('start:the setup text needs the owner', () => {
         .filter((call) => call.command === 'git' && call.args[1] === STATE_DIR)
         .map((call) => withoutStateWords(call.args).slice(2).join(' '));
 
-    /** The writes of the render: the add, the reset and the commit calls, without those of the mark of the active machine. */
     const writesOf = (calls: readonly string[]): string[] =>
-      calls
-        .filter((call) => call.startsWith('add') || call.startsWith('reset') || call.includes(' commit '))
-        .filter((call) => !call.includes(files.activeMachine) && !call.includes(activeMachine.commitMessages.set));
+      calls.filter((call) => call.startsWith('update-ref ') && call.includes('chore: render the state text'));
 
     it('commits the worker file that it renders, and no other file', async () => {
       const made = await changedWorker();
@@ -3055,9 +3073,9 @@ describe('start:the setup text needs the owner', () => {
       expect(made.deps.files.get(WORKER_FILE)).toContain('Second worker rules.');
       expect(made.deps.files.get(CLAUDE_FILE)).toContain('<!-- factory:begin setup v');
       const writes = writesOf(stateGit(made.deps));
-      expect(writes).toHaveLength(2);
-      expect(writes[0]).toBe('add -A -- roles/worker.md');
-      expect(writes[1]).toContain(' commit -q -m ');
+      expect(writes).toHaveLength(1);
+      expect(made.deps.calls.filter(({ args, input, stateRepo }) => args.includes('update-index') &&
+        stateRepo?.indexFile === undefined && input?.includes('roles/worker.md\0'))).toHaveLength(1);
     });
 
     it('makes no commit when only a file outside the state repo changes', async () => {
@@ -3092,9 +3110,9 @@ describe('start:the setup text needs the owner', () => {
       const made = await changedWorker({ stateRepo: { commitExit: 1 } });
       const before = [made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)];
       const result = await startFactory(made.deps);
-      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot commit the state files') } });
+      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('The files are as they were.') } });
       expect([made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)]).toEqual(before);
-      expect(stateGit(made.deps)).toContain('reset -q -- roles/worker.md');
+      expect(stateGit(made.deps).filter((call) => call.startsWith('update-index '))).toHaveLength(3);
     });
   });
 

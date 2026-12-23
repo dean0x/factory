@@ -29,10 +29,11 @@ import {
   roles,
   values,
   type CommandName,
+  type CommandText,
 } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
 import { checkFileTokens } from '../safety/secrets.js';
-import { commitBoardChange, GIT_CHECK_LINE, readBoardFiles, type BoardCommitError, type BoardTexts, type CommitOutcome } from '../state/board-commit.js';
+import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts } from '../state/board-commit.js';
 import { requireGuardOn } from '../state/guard.js';
 import { stateRel, type Layout } from '../state/layout.js';
 import type {
@@ -272,11 +273,12 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     message: string,
     apply: (texts: BoardTexts) => CliResult<Applied<T>> | Promise<CliResult<Applied<T>>>,
     beforeWrite?: (updates: BoardTexts) => Promise<CliResult<void>>,
+    command: CommandText = options.command,
   ): Promise<Result<T, BoardCommitError>> => {
     const outcome: { current: Applied<T> | undefined } = { current: undefined };
     const done = await commitBoardChange(deps, layout, {
       touched,
-      command: options.command,
+      command,
       message,
       change: async (texts) => {
         const applied = await apply(texts);
@@ -529,34 +531,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     });
   };
 
-  /**
-   * The line for a failure that follows the write of the owner record, by the typed outcome of the commit helper. An unknown state
-   * gets the git check line and no retry line, because a rerun could find board files in a state that it does not expect.
-   */
-  const savedLineOf = (outcome: CommitOutcome | undefined, id: string, option: string): string | null => {
-    switch (outcome) {
-      case 'restored':
-        return `The answer is saved in the ${roles.owner} store. Run "${commandText(commands.decide)} ${id} ${option}" again to finish the board copy.`;
-      case 'committed':
-        return 'The answer is recorded and the commit is made.';
-      case 'unknown':
-        return `The answer is saved in the ${roles.owner} store. Check the board files with git. ${GIT_CHECK_LINE}`;
-      case undefined:
-        return null;
-      default: {
-        const unreachable: never = outcome;
-        return unreachable;
-      }
-    }
-  };
-
-  /**
-   * The error of a commit that failed after the owner record was saved: the same error, a remedy line by the outcome,
-   * and then the warning of the store write, so a left lock file is named.
-   */
-  const afterStoreWrite = (error: BoardCommitError, id: string, option: string, warning: string | null): CliError => {
-    const lines = [error.hint, savedLineOf(error.commitOutcome, id, option), warning].filter((line): line is string => line !== undefined && line !== null);
-    return lines.length === 0 ? error : { ...error, hint: lines.join(' ') };
+  /** The owner record stays after a failed save. Only a full undo asks for the same command. */
+  const afterStoreWrite = (error: BoardCommitError, warning: string | null): CliError => {
+    const saved = `The answer is saved in the ${roles.owner} store.`;
+    const again = error.commitOutcome === 'restored' ? 'The next run finishes the board copy.' : null;
+    return { ...error, hint: [error.hint, saved, again, warning].filter(Boolean).join(' ') };
   };
 
   const itemIn = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
@@ -994,10 +973,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
           written.current = proof.value;
           return ok(undefined);
         },
+        `${commands.decide} ${request.id} ${input.option}`,
       );
-      if (!done.ok) {
-        return written.current === undefined ? done : err(afterStoreWrite(done.error, request.id, input.option, written.current.warning));
-      }
+      if (!done.ok) return written.current === undefined ? done : err(afterStoreWrite(done.error, written.current.warning));
       if (written.current === undefined) return failure(`the board change did not write the ${roles.owner} record`);
       return ok({ id: request.id, option: input.option, path: done.value, outcome: written.current.outcome, warning: written.current.warning });
     },

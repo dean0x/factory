@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { failure } from '../../src/cli/errors.js';
+import type { Deps } from '../../src/core/deps.js';
 import { exited, missingProgram, type RunCall, type RunHandler } from './fake-deps.js';
 
 export interface FakeRepo {
@@ -26,6 +27,8 @@ export interface FakeRemote {
 }
 
 export interface GitFixture {
+  /** Enable the state save for these repos. A missing files map starts with no commit. */
+  readonly saves?: Readonly<Record<string, { readonly files?: Readonly<Record<string, string>> }>>;
   /** The value of git config user.name and user.email. False means no identity. */
   readonly identity?: boolean;
   /** The login that `gh api user` prints. Null means gh fails. Undefined means gh is absent. */
@@ -106,6 +109,7 @@ export interface GitLog {
   rawCommands(): string[];
   /** The argument lists of the clones. */
   clones(): (readonly string[])[];
+  saves(dir: string): SaveTranscript | undefined;
 }
 
 /** The words that a read of a work copy puts after `-C <folder>`: the file monitor off, the git folder and the work tree. */
@@ -114,14 +118,14 @@ const PIN_WORDS = 6;
 /** The setting that turns the file monitor off: an empty value, which git before 2.36 reads as "no program" and git 2.36 and later reads as "off". */
 export const FILE_MONITOR_OFF_WORD = 'core.fsmonitor=';
 
-/** The words that every git step in a state folder puts after `-C <folder>`: the hooks off and the file monitor off. */
-export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.hooksPath=/dev/null', '-c', FILE_MONITOR_OFF_WORD];
+/** The repo and work tree of a state config read. The hook path stays as set. */
+export const STATE_READ_WORDS: readonly string[] = ['-c', FILE_MONITOR_OFF_WORD, '-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
+
+/** The words that pin a state Git step and turn off hooks. */
+export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.hooksPath=/dev/null', ...STATE_READ_WORDS];
 
 /** The same words as one text, for the pin of a command line. */
 export const STATE_GIT = STATE_GIT_WORDS.join(' ');
-
-/** The words that a read of one setting of a state folder puts after `-C <folder>`: the file monitor off. The read must see the setting as git sees it, so the hooks stay as set. */
-export const STATE_READ_WORDS: readonly string[] = ['-c', FILE_MONITOR_OFF_WORD];
 
 /** The same words as one text, for the pin of a command line. */
 export const STATE_READ = STATE_READ_WORDS.join(' ');
@@ -148,11 +152,34 @@ const unpinned = (args: readonly string[]): readonly string[] =>
     ? [...args.slice(0, 2), ...args.slice(2 + PIN_WORDS)]
     : withoutStateWords(args);
 
+/** Count overlapping Git calls as one step with the largest limit. */
+export const traceGitLimits = (run: Deps['run'], underLock: () => boolean = () => true) => {
+  const steps: number[] = [];
+  let pending = 0;
+  const traced: Deps['run'] = async (tool, args, options) => {
+    if (tool !== 'git' || !underLock()) return run(tool, args, options);
+    if (pending === 0) steps.push(0);
+    pending++;
+    steps[steps.length - 1] = Math.max(steps.at(-1) ?? 0, options?.timeoutMs ?? Number.POSITIVE_INFINITY);
+    try {
+      return await run(tool, args, options);
+    } finally {
+      pending--;
+    }
+  };
+  return { run: traced, steps };
+};
+
 /** What `git --version` prints for a git that is new enough. */
 export const DEFAULT_GIT_VERSION = 'git version 2.45.1\n';
 
 /** What `git config --list --show-scope --includes -z` prints for a folder with one plain local setting. */
 const PLAIN_CONFIG_LIST = 'local\0core.bare\nfalse\0';
+
+/** The answer to `check-attr` for paths without filter attributes. */
+export const noGitFilters = (input = '') => exited(0, input.split('\0').filter(Boolean).map((path) => `${path}\0filter\0unspecified\0`).join(''));
+
+const COMMIT_ID = 'a'.repeat(40);
 
 /**
  * The top folder of the work tree that holds `dir`: the nearest folder above `dir`, or `dir` itself, that is a work tree.
@@ -169,6 +196,7 @@ const workTreeTopOf = (repoAt: (dir: string) => FakeRepo | undefined, dir: strin
 export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log: GitLog } => {
   const calls: RunCall[] = [];
   const identity = fixture.identity ?? true;
+  const saves = new Map(Object.entries(fixture.saves ?? {}).map(([dir, { files }]) => [dir, saveTranscript(files)]));
   /** The work trees that a clone made. A fixture repo at the same folder wins. */
   const cloned = new Map<string, FakeRepo>();
   const repoAt = (dir: string): FakeRepo | undefined => fixture.repos?.[dir] ?? cloned.get(dir);
@@ -210,10 +238,16 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
     const args = unpinned(call.args);
     const dir = args[1] ?? '';
     const rest = args.slice(2).join(' ');
+    const save = saves.get(dir);
+    const saved = save?.run(call, args.slice(2));
+    if (saved !== undefined) return saved;
     const repo = repoAt(dir);
     // As real git does: `git init` makes the folder the top of a work tree.
     if (args[2] === 'init') {
-      if (fixture.noWorkTree?.includes(dir) !== true) cloned.set(dir, {});
+      if (fixture.noWorkTree?.includes(dir) !== true) {
+        cloned.set(dir, {});
+        if (/\/\.factory\.tmp-\d+$/.test(dir)) saves.set(dir, saveTranscript(fixture.saves?.[dir]?.files));
+      }
       return exited(0);
     }
     if (rest === 'config --list --show-scope --includes -z') {
@@ -238,6 +272,7 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       const value = local ?? (rest === 'config core.hooksPath' ? fixture.otherLevelHooksPath?.[dir] : undefined);
       return value === undefined || value === null ? exited(1) : exited(0, `${value}\n`);
     }
+    if (rest === 'rev-parse --git-dir') return exited(0, '.git\n');
     if (rest === 'rev-parse --absolute-git-dir') return exited(0, `${fixture.gitDirs?.[dir] ?? `${dir}/.git`}\n`);
     if (rest === 'ls-files -z') {
       if (repo === undefined) return exited(128, '', 'fatal: not a git repository');
@@ -289,8 +324,13 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       return failed === undefined ? exited(0) : exited(128, '', `${failed}\n`);
     }
     switch (rest) {
+      case 'check-attr -z --stdin filter':
+        return noGitFilters(call.input);
+      case 'rev-parse -q --verify MERGE_HEAD':
+        return exited(1);
       case 'status --porcelain -z --untracked-files=all':
       case 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty':
+      case 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty --no-renames':
         return exited(0, fixture.status?.[dir] ?? '');
       case 'rev-parse --git-common-dir':
         return repo === undefined ? exited(128) : exited(0, `${repo.commonDir ?? '.git'}\n`);
@@ -318,10 +358,10 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       case 'rev-parse -q --verify HEAD':
       case 'rev-parse --verify HEAD':
         if (fixture.heads?.[dir] !== undefined) return exited(0, `${fixture.heads[dir]}\n`);
-        if (fixture.committed?.includes(dir) === true) return exited(0, 'abc123\n');
+        if (fixture.committed?.includes(dir) === true) return exited(0, `${COMMIT_ID}\n`);
         return exited(rest === 'rev-parse -q --verify HEAD' ? 1 : 128);
       default:
-        return exited(0);
+        return save === undefined ? exited(0) : failure(`unexpected Git save call: ${rest}`);
     }
   };
   return {
@@ -337,6 +377,125 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
           .filter((call) => call.command === 'git')
           .map((call) => (call.args[0] === '-C' ? call.args.slice(2) : call.args).join(' ')),
       clones: () => calls.filter((call) => call.command === 'git' && call.args[0] === 'clone').map((call) => call.args),
+      saves: (dir) => saves.get(dir)?.snapshot(),
     },
   };
+};
+
+type SavedEntry = { readonly mode: string; readonly id: string };
+type SavedTree = ReadonlyMap<string, SavedEntry>;
+type SavedIndex = Map<string, SavedEntry>;
+
+export interface SaveTranscript {
+  readonly head: string | null;
+  readonly commits: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  readonly landedPaths: readonly (readonly string[])[];
+}
+
+const emptyTree: SavedTree = new Map();
+const zeroId = '0'.repeat(40);
+const savedChanges = (before: SavedTree, after: SavedTree): string[] => [...new Set([...before.keys(), ...after.keys()])]
+  .filter((path) => before.get(path)?.mode !== after.get(path)?.mode || before.get(path)?.id !== after.get(path)?.id);
+
+const saveTranscript = (files: Readonly<Record<string, string>> | undefined) => {
+  let ordinal = 0;
+  const id = () => (++ordinal).toString(16).padStart(40, '0');
+  const blobIds = new Map<string, string>();
+  const blobs = new Map<string, string>();
+  const blobOf = (text: string, store = true) => {
+    const found = blobIds.get(text) ?? id();
+    blobIds.set(text, found);
+    if (store) blobs.set(found, text);
+    return found;
+  };
+  const trees = new Map<string, SavedTree>();
+  const commits = new Map<string, SavedTree>();
+  const landedPaths: string[][] = [];
+  const index: SavedIndex = new Map(Object.entries(files ?? {}).map(([path, text]) => [path, { mode: '100644', id: blobOf(text) }]));
+  let head = files === undefined ? null : id();
+  if (head !== null) commits.set(head, new Map(index));
+  const privateIndex = new Map<string, SavedIndex>();
+  const snapshot = (): SaveTranscript => ({ head, landedPaths: [...landedPaths], commits: new Map([...commits].map(([rev, tree]) =>
+    [rev, new Map([...tree].map(([path, entry]) => [path, blobs.get(entry.id) ?? '']))])) });
+
+  const run = (call: RunCall, args: readonly string[]): ReturnType<RunHandler> | undefined => {
+    const literal = args[0] === '--literal-pathspecs' || args[0] === '--no-literal-pathspecs';
+    const words = literal ? args.slice(1) : args[0] === '-c' && args[1] === 'commit.gpgsign=false' ? args.slice(2) : args;
+    const [command, first, second] = words;
+    const picked = call.stateRepo?.indexFile;
+    const target = picked === undefined ? index : privateIndex.get(picked);
+    const afterDash = words.includes('--') ? words.slice(words.indexOf('--') + 1) : [];
+    const contains = (path: string) => afterDash.length === 0 || afterDash.some((root) => path === root || path.startsWith(`${root}/`));
+    const bad = () => failure(`unexpected Git save call: ${words.join(' ')}`);
+    if (command === 'rev-parse' && words.at(-1) === 'HEAD') return head === null ? exited(first === '-q' ? 1 : 128) : exited(0, `${head}\n`);
+    if (command === 'hash-object' && call.input !== undefined) {
+      if (first === '-w' && second === '--stdin') return exited(0, `${blobOf(call.input)}\n`);
+      if (first === '--stdin' && second === undefined) return exited(0, `${blobOf(call.input, false)}\n`);
+    }
+    if (command === 'cat-file' && first === 'blob' && second !== undefined) return blobs.has(second) ? exited(0, blobs.get(second)) : bad();
+    if (command === 'read-tree' && first === '--no-sparse-checkout' && picked !== undefined && second !== undefined) {
+      const tree = second === '--empty' ? emptyTree : commits.get(second);
+      if (tree === undefined) return bad();
+      privateIndex.set(picked, new Map(tree));
+      return exited(0);
+    }
+    if (command === 'ls-files' && first === '--stage' && second === '-z' && target !== undefined) {
+      return exited(0, [...target].filter(([path]) => contains(path)).map(([path, { mode, id }]) => `${mode} ${id} 0\t${path}\0`).join(''));
+    }
+    if (command === 'ls-files' && first === '-v' && second === '-z' && target !== undefined) {
+      const roots = afterDash.map((spec) => spec.replace(':(icase,literal)', '').toLowerCase());
+      const below = (path: string) => roots.some((root) => path.toLowerCase() === root || path.toLowerCase().startsWith(`${root}/`));
+      const last = words.some((word) => word.startsWith('--with-tree=')) ? commits.get(head ?? '') ?? emptyTree : emptyTree;
+      return exited(0, [...new Set([...target.keys(), ...last.keys()])].filter(below)
+        .map((path) => `${target.has(path) ? 'H' : 'M'} ${path}\0`).join(''));
+    }
+    if (command === 'ls-tree' && words.includes('-z') && words.includes('-l')) {
+      const rev = words.find((word, i) => i > 0 && !word.startsWith('-'));
+      const tree = commits.get(rev === 'HEAD' ? head ?? '' : rev ?? '');
+      if (tree === undefined) return bad();
+      return exited(0, [...tree].filter(([path]) => contains(path)).map(([path, { mode, id }]) =>
+        `${mode} blob ${id} ${Buffer.byteLength(blobs.get(id) ?? '')}\t${path}\0`).join(''));
+    }
+    if (command === 'update-index' && first === '-z' && second === '--index-info' && target !== undefined && call.input?.endsWith('\0')) {
+      const rows = call.input.slice(0, -1).split('\0').map((row) => /^(0|\d{6}) ([0-9a-f]{40})\t([\s\S]+)$/.exec(row));
+      for (const row of rows) {
+        const [, mode, id, path] = row ?? [];
+        if (mode === undefined || id === undefined || path === undefined) return bad();
+        if (mode === '0') target.delete(path);
+        else if (blobs.has(id)) target.set(path, { mode, id });
+        else return bad();
+      }
+      return exited(0);
+    }
+    if (command === 'write-tree' && picked !== undefined && target !== undefined) {
+      const tree = id();
+      trees.set(tree, new Map(target));
+      return exited(0, `${tree}\n`);
+    }
+    if (command === 'commit-tree' && first !== undefined && trees.has(first)) {
+      const tree = trees.get(first) ?? emptyTree;
+      const commit = id();
+      commits.set(commit, tree);
+      return exited(0, `${commit}\n`);
+    }
+    if (command === 'diff-tree') {
+      const before = words.includes('--root') ? new Map<string, never>() : commits.get(words.at(-2) ?? '');
+      const after = commits.get(words.at(-1) ?? '');
+      if (before === undefined || after === undefined) return bad();
+      return exited(0, savedChanges(before, after).map((path) => {
+        const old = before.get(path), next = after.get(path);
+        return `:${old?.mode ?? '000000'} ${next?.mode ?? '000000'} ${old?.id ?? zeroId} ${next?.id ?? zeroId} ${old === undefined ? 'A' : next === undefined ? 'D' : 'M'}\0${path}\0`;
+      }).join(''));
+    }
+    if (command === 'update-ref' && first === '-m' && words[3] === 'HEAD') {
+      const next = words[4];
+      const tree = commits.get(next ?? '');
+      if (next === undefined || tree === undefined || words[5] !== (head ?? '')) return bad();
+      landedPaths.push(savedChanges(commits.get(head ?? '') ?? emptyTree, tree));
+      head = next;
+      return exited(0);
+    }
+    return undefined;
+  };
+  return { run, snapshot };
 };

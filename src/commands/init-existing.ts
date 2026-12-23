@@ -6,21 +6,15 @@ import { inspectSharedConfig, loadConfig, parseConfigTexts, readNodeIdentity, se
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
-import {
-  commitPaths,
-  hasIdentity,
-  requireStateConfigSafe,
-  requireStateRepoReady,
-  requireWorkTreeTop,
-  stateStatusOf,
-  unstagePaths,
-} from '../core/git.js';
-import { entryProblemOf, markerProblemOf, reasonOf, rootRefusalOf } from '../core/home.js';
+import { hasStateIdentity, requireGitAccepts, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
+import { entryProblemOf, markerReadOf, reasonOf, rootRefusalOf } from '../core/home.js';
 import { originOfHome, recordNode } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { guardReadOf } from '../core/guard-source.js';
 import type { GuardValues } from '../guards/types.js';
 import { err, ok } from '../core/result.js';
+import { shownPath } from '../core/root-paths.js';
+import { noLock, type CheckLock } from '../core/safe-write.js';
 import { runHomeTrust } from '../launch/home-trust.js';
 import {
   commands,
@@ -44,16 +38,18 @@ import {
   guardFolderLabel,
   guardPlanOf,
   guardPlanWarnings,
+  guardRecoveryOf,
   installGuardWithUndo,
   type GuardChange,
   type GuardPlan,
 } from '../state/guard.js';
 import { stagingDirOf, stateRel, type Layout } from '../state/layout.js';
 import { STATE_LABEL } from '../state/load.js';
+import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type LocalUndo, type SaveJournal } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
-import { restoreFile, writeAll, type NewFile, type Written as FileWrite } from '../upgrade/apply.js';
+import { restoreFile, writeAll, type Written as FileWrite } from '../upgrade/apply.js';
 import { renderCoordinatorText, type CoordinatorRender } from '../upgrade/render.js';
 import { recordAcceptance, stateFilesOf, workerTextOf, type InitOptions, type PlannedAcceptance, type StateFile } from './init.js';
 import {
@@ -81,7 +77,7 @@ import {
   type CollectedSetup,
   type ReceivedRoot,
 } from './init-received.js';
-import { discardNewState, makeStateFolder } from './init-state.js';
+import { keepNewState, makeStateFolder } from './init-state.js';
 
 /**
  * `init` in a folder that holds both config files: a factory that `init` made or registered before, or a factory whose
@@ -141,6 +137,10 @@ const standingOf = async (deps: Deps, home: string, registry: RecipeRegistry): P
   }
 };
 
+const markerRepoReady = (deps: Deps, layout: Layout) =>
+  requireStateRepoReady(deps, layout.stateDir, [stateRel.nodeJson], commandText(commands.init), commands.init,
+    { allowDirty: [stateRel.nodeJson] });
+
 /** The marker path is a file or it is absent, and the marker is not from a newer version. */
 const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> => {
   const state = await deps.fs.lstat(layout.stateDir);
@@ -154,19 +154,20 @@ const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> 
       `Move ${layout.nodeJson} away, then run "${commandText(commands.init)}" again.`,
     );
   }
-  const problem = await markerProblemOf(deps, layout.home);
-  if (!problem.ok) return problem;
-  if (problem.value === null) return ok({ kind: 'none' });
-  if (problem.value.kind !== 'marker') return rootRefusalOf(layout.home, problem.value);
-
-  // The marker is written in the state repo, so the repo must be a work tree of its own, and its index must be clean.
+  const read = await markerReadOf(deps, layout.home);
+  if (!read.ok) return read;
+  const { problem, text } = read.value;
+  if (problem === null) return ok({ kind: 'none' });
+  if (problem.kind !== 'marker') return rootRefusalOf(layout.home, problem);
+  if ((marker.value === null) !== (text === null) || (text === null && problem.reason !== 'is missing')) {
+    return failure(`Cannot read the checked text of ${STATE_LABEL}.`);
+  }
+  const accepted = await requireGitAccepts(deps, layout.stateDir, commands.init);
+  if (!accepted.ok) return accepted;
   const top = await requireWorkTreeTop(deps, layout.stateDir, dirs.state);
   if (!top.ok) return top;
-  const ready = await requireStateRepoReady(deps, layout.stateDir, [], commandText(commands.init), commands.init);
-  if (!ready.ok) return ready;
-  if (marker.value === null) return ok({ kind: 'marker', previous: null });
-  const previous = await deps.fs.readTextLimited(layout.nodeJson, maxFileBytes, 'fatal');
-  return previous.ok ? ok({ kind: 'marker', previous: previous.value }) : previous;
+  const ready = await markerRepoReady(deps, layout);
+  return ready.ok ? ok({ kind: 'marker', previous: text }) : ready;
 };
 
 /** Every check that needs no answer and writes nothing. */
@@ -445,48 +446,23 @@ interface Applied {
 const COORDINATOR_PATH = join(dirs.coordinator, files.claudeMd);
 
 /** The warnings of the renders of the coordinator text. A block that stays as it was is named once, from the last render. */
-const renderWarnings = (home: string, tightened: CliResult<CoordinatorRender>, settled: CliResult<CoordinatorRender>): readonly string[] => {
+const renderWarnings = (home: string, tightened: CliResult<CoordinatorRender>, settled: CliResult<CoordinatorRender> | null): readonly string[] => {
+  const runs = settled === null ? [tightened] : [tightened, settled];
+  const partial = runs.find((run) => !run.ok && isPartialSave(run.error));
+  if (partial?.ok === false) return [`${partial.error.message} ${partial.error.hint ?? ''}`.trim()];
   const upgrade = `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}"`;
-  const failed = [tightened, settled].flatMap((run) =>
+  const failed = runs.flatMap((run) =>
     run.ok ? [] : [`The text in ${COORDINATOR_PATH} was not rendered again (${run.error.message}). ${upgrade} to render it again.`],
   );
   const kept =
-    settled.ok && settled.value.kept.length > 0
+    settled?.ok === true && settled.value.kept.length > 0
       ? [`${COORDINATOR_PATH} holds blocks that ${program} does not change here: ${settled.value.kept.join(', ')}. ${upgrade} to see why.`]
       : [];
   return [...new Set([...failed, ...kept])];
 };
 
-interface MarkerCommit {
-  readonly committed: boolean;
-  readonly warnings: readonly string[];
-}
-
-const markerNotCommitted = (reason: string): MarkerCommit => ({
-  committed: false,
-  warnings: [`${STATE_LABEL} was written and not committed (${reason}). Commit it in ${dirs.state}.`],
-});
-
-/**
- * Commit the marker that was written again. A marker with the text that git holds has no change, so nothing is committed.
- * The caller holds the state lock. A commit that fails is a warning: the marker is in place.
- */
-const commitMarker = async (deps: Deps, layout: Layout): Promise<MarkerCommit> => {
-  const status = await stateStatusOf(deps, layout.stateDir);
-  if (!status.ok) return markerNotCommitted(status.error.message);
-  if (!status.value.some((entry) => entry.path === stateRel.nodeJson)) return { committed: false, warnings: [] };
-  if (!(await hasIdentity(deps, layout.stateDir))) {
-    return {
-      committed: false,
-      warnings: [`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`],
-    };
-  }
-  const paths = { present: [stateRel.nodeJson], gone: [] };
-  const committed = await commitPaths(deps, layout.stateDir, paths, MARKER_COMMIT_MESSAGE);
-  if (committed.ok) return { committed: true, warnings: [] };
-  await unstagePaths(deps, layout.stateDir, paths);
-  return markerNotCommitted(committed.error.message);
-};
+/** After a part of a render, no other warning gives a next step that writes or commits. */
+const withoutNextStep = (text: string): string => text.replace(/ (?:Run "|Set user\.name )[^\n]*$/, '');
 
 /** What the writes of `init` up to the marker commit made: whether the state repo holds a commit of it, and the warnings. */
 interface Written {
@@ -500,43 +476,84 @@ interface Written {
  * Write the plan: the local file, the state folder or the marker, the delete guard of a state repo that was there, then the
  * entry in the factory list, then the marker commit. A step that fails undoes the steps before it, the guard included: the old
  * setting and the old guard folder (or none) come back. The marker commit comes after the entry in the factory list, so a run
- * that fails leaves none of it. A commit that fails is a warning.
+ * that fails keeps the list entry if its write worked.
  */
-const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: string): Promise<CliResult<Written>> => {
+const applyWrites = async (
+  deps: Deps, checked: Checked, plan: Plan, indexPath: string, checkLock: CheckLock = noLock,
+): Promise<CliResult<Written>> => {
   const { config, repair, root, standing } = checked;
   const { layout } = root;
   const id = config.core.node.id;
   const undo: (() => Promise<CliResult<void>>)[] = [];
+  let newState = false;
   const rollback = async (cause: CliError): Promise<CliResult<never>> => {
     const problems: string[] = [];
     for (const step of [...undo].reverse()) {
       const result = await step();
       if (!result.ok) problems.push(result.error.message);
     }
+    const kept = newState ? await keepNewState(deps, layout) : null;
+    const notes = kept === null ? [] : [kept.ok ? `The state folder is at ${kept.value}. Nothing in it was deleted.` : kept.error.message];
+    if (problems.length > 0) notes.push(`These steps of the undo failed, so some changes stay: ${problems.join('; ')}.`);
     return err({
-      ...cause,
-      message:
-        problems.length === 0
-          ? `${cause.message} (nothing was changed)`
-          : `${cause.message}. These steps of the undo failed, so some changes stay: ${problems.join('; ')}.`,
+      ...(notes.length === 0 ? { ...cause, message: `${cause.message} (nothing was changed)` } : withErrorFacts(cause, notes)),
+      ...(kept?.ok === false ? { hint: kept.error.hint ?? kept.error.message } : {}),
     });
   };
+
+  const marker = await (async () => {
+    if (repair.kind !== 'marker' || plan.marker === null) return ok(null);
+    const ready = await markerRepoReady(deps, layout);
+    if (!ready.ok) return ready;
+    const identity = await hasStateIdentity(deps, layout.stateDir);
+    return prepareSave(deps, {
+      stateDir: layout.stateDir, ready: ready.value, message: MARKER_COMMIT_MESSAGE, command: commands.init,
+      files: [{ path: stateRel.nodeJson, text: plan.marker, expected: repair.previous }],
+      ...(identity ? {} : { buildCommit: false }),
+    }, checkLock);
+  })();
+  if (!marker.ok) return marker;
+  const journal: SaveJournal = { written: [], moved: [] };
+  const check = saveUndoCheck(deps, marker.value, journal, checkLock);
+  const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
+  if (marker.value !== null) {
+    const ready = await beforeSaveWrite(deps, marker.value, checkLock);
+    if (!ready.ok) return ready;
+  }
 
   const modeNotes = await settleLocalMode(deps, layout.home, true);
   if (!modeNotes.ok) return modeNotes;
 
-  const updates: NewFile[] = [];
-  if (plan.local !== null) {
-    const { text, previous } = plan.local;
-    updates.push({ path: layout.localConfigFile, text, expected: previous, mode: localFileModes.private });
-  }
-  if (repair.kind === 'marker' && plan.marker !== null) {
-    updates.push({ path: layout.nodeJson, text: plan.marker, expected: repair.previous });
-  }
+  const updates = plan.local === null ? [] : [{ path: layout.localConfigFile, text: plan.local.text,
+    expected: plan.local.previous, mode: localFileModes.private }];
   const written: FileWrite[] = [];
+  let guard: GuardChange | null = null;
+  let guardFault = false;
+  const undoMarker = async (cause: CliError): Promise<CliResult<never>> => {
+    journal.written.unshift(...written);
+    let restored = false;
+    const local: LocalUndo[] = guard === null && !guardFault ? [] : [{
+      restore: async (allowed) => {
+        const undone = await guard?.undo(allowed) ?? ok(undefined);
+        restored = undone.ok && !guardFault;
+        return undone;
+      },
+      inspect: async () => {
+        const path = join(layout.home, guardFolderLabel);
+        return [{ path, state: restored ? 'old' : 'other', ...(restored ? { restored: true } : {}) }];
+      },
+    }];
+    const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, checkLock, local, extraFiles: updates });
+    return err(back.error);
+  };
+  const abort = (cause: CliError): Promise<CliResult<never>> => marker.value === null ? rollback(cause) : undoMarker(cause);
   const saved = await writeAll(deps, layout.home, updates, written, commands.init);
   for (const file of written) undo.push(() => restoreFile(deps, layout.home, file));
   if (!saved.ok) return rollback(saved.error);
+  if (marker.value !== null) {
+    const wrote = await writeSave(deps, marker.value, journal, checkLock);
+    if (!wrote.ok) return abort(wrote.error);
+  }
 
   let committed = false;
   const warnings: string[] = [...modeNotes.value];
@@ -546,7 +563,7 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     undo.push(() => deps.fs.remove(staging));
     const made = await makeStateFolder(deps, layout, staging, plan.stateFiles);
     if (!made.ok) return rollback(made.error);
-    undo.push(() => discardNewState(deps, layout, plan.stateFiles));
+    newState = true;
     committed = made.value.committed;
     warnings.push(...made.value.warnings);
     guardDetails.push(...made.value.guardDetails);
@@ -555,10 +572,14 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     }
   }
 
-  let guard: GuardChange | null = null;
   if (checked.guard.action === 'install') {
-    const installed = await installGuardWithUndo(deps, layout.stateDir, checked.guard.expected);
-    if (!installed.ok) return rollback(installed.error);
+    const held = await check();
+    if (!held.ok) return abort(held.error);
+    const installed = await installGuardWithUndo(deps, layout.stateDir, checked.guard.expected, commands.init, check);
+    if (!installed.ok) {
+      guardFault = guardRecoveryOf(installed.error) !== null;
+      return abort(installed.error);
+    }
     if ('action' in installed.value) {
       warnings.push(...guardPlanWarnings(installed.value));
     } else {
@@ -570,6 +591,8 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     }
   }
 
+  const held = await checkHeld();
+  if (!held.ok) return abort(held.error);
   const recorded = await recordNode(deps, indexPath, {
     home: layout.home,
     id,
@@ -578,21 +601,42 @@ const applyWrites = async (deps: Deps, checked: Checked, plan: Plan, indexPath: 
     origin: standing.registration === 'registered' ? 'own' : 'received',
   });
   if (!recorded.ok) {
-    return rollback(
-      failure(recorded.error, `Fix the cause, then run "${commandText(commands.init)}" again. A second run works in the same folder.`).error,
-    );
+    return abort(failure(recorded.error,
+      `Fix the cause, then run "${commandText(commands.init)}" again. A second run works in the same folder.`).error);
   }
   // An entry that is saved with only its lock file left counts as written: the run keeps its work and warns.
   if (recorded.value.warning !== null) warnings.push(recorded.value.warning);
   const kept = await guard?.keep();
-  if (kept?.ok === false) {
-    warnings.push('The copy of the old guard folder stays. Remove it by hand.');
-  }
+  if (kept?.ok === false) warnings.push(kept.error.message);
 
-  if (repair.kind === 'marker') {
-    const marker = await commitMarker(deps, layout);
-    committed = marker.committed;
-    warnings.push(...marker.warnings);
+  if (marker.value !== null) {
+    const stopped = journal.stop;
+    const land = stopped === undefined ? await landSave(deps, marker.value, journal, checkLock) : {
+      kind: 'keep' as const, cause: stopped.error, lockFile: null, submitted: new Map(), keptIndex: [],
+      headMoved: stopped.headMoved, lockLost: stopped.lockLost,
+    };
+    if (land.kind === 'saved') {
+      committed = land.committed;
+      warnings.push(...land.warnings);
+      if (marker.value.buildCommit === false && marker.value.entries.size !== 0) {
+        warnings.push(`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`);
+      }
+    } else {
+      const back = await undoSave(deps, { home: layout.home, journal, cause: land.cause, checkLock, land,
+        plan: { ...marker.value, stopsCommand: !land.headMoved || land.lockLost },
+        restoredText: `${STATE_LABEL} is back as it was.`,
+      });
+      if (back.kind !== 'stays' || !back.headMoved || back.lockLost) {
+        return err(withErrorFacts(back.error, [
+          `The entry in the ${places.list} ${shownPath(indexPath)} stays.`,
+          ...(written.length > 0 || modeNotes.value.length > 0 ? [`${files.localConfig} stays.`] : []),
+          ...(guard === null ? [] : [`${guardFolderLabel} stays.`]),
+          ...(guard?.saved == null ? [] : [guardBackupText(guard.saved)]),
+          ...(kept?.ok === false ? [kept.error.message.replace(stopped?.error.message ?? '', '').trim()] : []),
+        ]));
+      }
+      warnings.push(`${back.error.message} ${back.error.hint ?? ''}`.trim());
+    }
   }
   return ok({ committed, guarded: guard !== null, warnings, guardDetails });
 };
@@ -615,7 +659,7 @@ const applyExisting = async (
   const id = config.core.node.id;
   const wrote =
     checked.repair.kind === 'marker'
-      ? await withStateLock(deps, layout, () => applyWrites(deps, checked, plan, indexPath))
+      ? await withStateLock(deps, layout, (checkLock) => applyWrites(deps, checked, plan, indexPath, checkLock))
       : await applyWrites(deps, checked, plan, indexPath);
   if (!wrote.ok) return wrote;
   const { committed, guarded, warnings, guardDetails } = wrote.value;
@@ -634,9 +678,11 @@ const applyExisting = async (
     ...config,
     core: { ...config.core, approval: plan.approvals.modes },
   });
-  const settled = change === null ? null : await renderCoordinatorText(deps, layout.home, config, approval, commands.init, checked.guards);
+  const settled = change === null || (tightened?.ok === false && isPartialSave(tightened.error))
+    ? null : await renderCoordinatorText(deps, layout.home, config, approval, commands.init, checked.guards);
   const accepted = await recordAcceptance(deps, plan.acceptance);
-  const renders = tightened !== null && settled !== null ? { tightened, settled } : null;
+  const others = [...warnings, ...records.warnings, ...accepted.warnings];
+  const part = [tightened, settled].some((run) => run?.ok === false && isPartialSave(run.error));
   return ok({
     committed,
     guarded,
@@ -644,17 +690,15 @@ const applyExisting = async (
     accepted: accepted.accepted,
     approval,
     text:
-      renders === null
+      tightened === null
         ? null
         : {
-            wrote: [renders.tightened, renders.settled].some((run) => run.ok && run.value.wrote),
-            current: renders.tightened.ok && renders.settled.ok && renders.settled.value.kept.length === 0,
+            wrote: [tightened, settled].some((run) => run?.ok === true && run.value.wrote),
+            current: tightened.ok && settled?.ok === true && settled.value.kept.length === 0,
           },
     warnings: [
-      ...warnings,
-      ...records.warnings,
-      ...(renders === null ? [] : renderWarnings(layout.home, renders.tightened, renders.settled)),
-      ...accepted.warnings,
+      ...(part ? others.map(withoutNextStep) : others),
+      ...(tightened === null ? [] : renderWarnings(layout.home, tightened, settled)),
     ],
   });
 };

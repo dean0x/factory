@@ -346,28 +346,57 @@ describe('the plan to write the guard', () => {
     expect(deps.files.get(HOOK)).toBe('new bytes');
   });
 
-  it('keeps the new guard and the original copy if a hook changes before undo', async () => {
+  it.each(['changed hook', 'lost lock'])('names and keeps the original guard copy after %s', async (fault) => {
     const { deps } = await installed();
     deps.seed(HOOK, 'Original hook.');
     const change = await installGuardWithUndo(deps, STATE);
     expect(change.ok).toBe(true);
     if (!change.ok) return;
-    deps.seed(HOOK, 'Later hook.');
-    const error = failureOf(await change.value.undo());
-    expect(error.message).toContain('guard folder changed');
-    expect(error.message).toContain('Check');
+    if (fault === 'changed hook') deps.seed(HOOK, 'Later hook.');
+    const error = failureOf(await change.value.undo(fault === 'lost lock' ? async () => failure('The lock was lost.') : undefined));
+    expect(error.message).toContain(fault === 'changed hook' ? 'guard folder changed' : 'The lock was lost.');
     expect(error.message).toContain(`The old guard folder stays in ${HOME}/${change.value.saved}`);
-    expect(deps.files.get(HOOK)).toBe('Later hook.');
+    expect(deps.files.get(HOOK)).toBe(fault === 'changed hook' ? 'Later hook.' : HOOK_TEXT);
     expect([...deps.files.values()]).toContain('Original hook.');
   });
 
-  it('does not replace a later hooks path on undo', async () => {
+  it('keeps a hook edited during the check before removal', async () => {
+    const { deps } = make();
+    const change = await installGuardWithUndo(deps, STATE);
+    expect(change.ok).toBe(true);
+    if (!change.ok) return;
+    let first = true;
+    const error = failureOf(await change.value.undo(async () => {
+      if (first) deps.seed(HOOK, 'Owner hook.');
+      first = false;
+      return { ok: true, value: undefined };
+    }));
+    expect(error.message).toContain('guard folder changed');
+    expect(deps.files.get(HOOK)).toBe('Owner hook.');
+  });
+
+  it('keeps a new owner file in the copy of the guard folder', async () => {
+    const { deps } = await installed();
+    const change = await installGuardWithUndo(deps, STATE);
+    expect(change.ok).toBe(true);
+    if (!change.ok) return;
+    const copy = `${GUARD}${stateGuard.copyWord}${deps.pid}`;
+    deps.seed(`${copy}/notes`, 'Owner text.');
+    expect(failureOf(await change.value.keep()).message).toContain(copy);
+    expect(deps.files.get(`${copy}/notes`)).toBe('Owner text.');
+  });
+
+  it.each(['before', 'during'])('keeps a hooks path set %s the undo', async (when) => {
     const { deps, gitCommands } = make();
     const change = await installGuardWithUndo(deps, STATE);
     expect(change.ok).toBe(true);
     if (!change.ok) return;
-    expect((await setStateConfig(deps, STATE, stateGuard.hooksPathKey, '/team/hooks')).ok).toBe(true);
-    const error = failureOf(await change.value.undo());
+    const changePath = () => setStateConfig(deps, STATE, stateGuard.hooksPathKey, '/team/hooks');
+    if (when === 'before') expect((await changePath()).ok).toBe(true);
+    const error = failureOf(await change.value.undo(async () => {
+      if (when === 'during' && !deps.dirs.has(GUARD)) return changePath();
+      return { ok: true, value: undefined };
+    }));
     expect(error.message).toContain('core.hooksPath changed after the write');
     expect(error.message).toContain('Check the setting');
     expect(gitCommands()).not.toContain('config --unset core.hooksPath');

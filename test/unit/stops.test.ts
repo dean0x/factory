@@ -62,14 +62,7 @@ const makeNode = async (): Promise<FakeDeps> => {
   const { handler } = gitHandler();
   const deps = createFakeDeps({ cwd: '/w', env: { PATH: '/bin', XDG_STATE_HOME: '/state', HOME: '/users/me' }, run: handler });
   const init = await runInit(
-    {
-      ...deps,
-      run: async (command, args, options) => {
-        // As real git does: `git init` makes the folder `.git`. The deps of the node are not the deps of the init, so the test seeds it.
-        if (command === 'git' && args[0] === '-C' && args[2] === 'init') deps.seedDir(`${args[1]}/.git`);
-        return handler({ command, args, cwd: options?.cwd });
-      },
-    },
+    deps,
     {
       home: HOME,
       name: 'demo',

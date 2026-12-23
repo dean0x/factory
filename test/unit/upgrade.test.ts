@@ -15,7 +15,7 @@ import { isRecord } from '../../src/migrate/inspect.js';
 import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { setStateConfig, stateConfigValue, unsetStateConfig } from '../../src/core/git.js';
 import {
-  boardKeys, commands, commandText, env, files, guardConfigWords, guardIds, guardRecordWords, hookNames, roleText, setupBlockNames, stateGuard,
+  applyRecords, blockNames, boardKeys, commands, commandText, env, files, guardConfigWords, guardIds, guardRecordWords, hookNames, roleText, setupBlockNames, stateGuard,
   maxFileBytes, stateLock,
 } from '../../src/names.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -26,7 +26,7 @@ import { jsonText, SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../
 import { guardHookText } from '../../src/state/guard.js';
 import { parseJsonText } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
-import { backup, restore, writeAll, type Written } from '../../src/upgrade/apply.js';
+import { backup, restoreWithOutcome, writeAll, type Written } from '../../src/upgrade/apply.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { isChange, planBlock, planBoardQueueKey } from '../../src/upgrade/plan.js';
@@ -64,8 +64,9 @@ import { blockInputOf, blockTemplatesFor, workerFileTemplatesFor } from '../../s
 import { loadConfig } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { ACCEPTANCES, acceptFiles } from '../helpers/setup-acceptance.js';
-import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler, traceGitLimits, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import {
   OLD_ROADMAPS_README,
   schema1Doc,
@@ -91,6 +92,17 @@ const COORDINATOR_LINE = 'Coordinate. Do not produce.';
 /** The variables that name the folder of the home index. */
 const INDEX_ENV: Record<string, string | undefined> = { XDG_STATE_HOME: '/state', HOME: '/users/me' };
 const INDEX = '/state/factory/homes.json';
+const APPLY_RECORDS = `/state/factory/${files.applyRecords}`;
+
+const seedPriorStores = (deps: FakeDeps) => {
+  if (!deps.files.has(INDEX)) registerRoot(deps, '/w/other', 'other');
+  const records = `${JSON.stringify({ schema: applyRecords.schema, records: [{
+    id: 'f'.repeat(32), at: '2026-01-01T00:00:00.000Z', root: '/w/other', target: 'coordinator/CLAUDE.md',
+    block: blockNames.coordinator, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
+  }] })}\n`;
+  deps.seed(APPLY_RECORDS, records);
+  return { records, list: text(deps, INDEX) };
+};
 
 interface Node {
   readonly deps: FakeDeps;
@@ -117,17 +129,20 @@ const makingGitFolders =
 const NODE_GUARD_FOLDER = `${HOME}/.factory/.git/factory-guard`;
 
 const makeNode = async (
-  options: { repo?: boolean; run?: (inner: RunHandler) => RunHandler; links?: Record<string, string>; newLocalGuards?: true } = {},
+  options: { repo?: boolean; run?: (inner: RunHandler) => RunHandler; links?: Record<string, string>; newLocalGuards?: true; stateFiles?: Readonly<Record<string, string>> | null } = {},
 ): Promise<Node> => {
-  const { handler } = gitHandler({ hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER } });
+  const git = (files?: Readonly<Record<string, string>>) => gitHandler({ repos: { [HOME]: {} }, hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER },
+    saves: { [`${HOME}/.factory`]: files === undefined ? {} : { files } } }).handler;
+  const handler = git();
+  let run = handler;
   const deps = createFakeDeps({
     cwd: '/w',
     env: { PATH: '/bin', ...INDEX_ENV },
-    run: options.run?.(handler) ?? handler,
+    run: (call) => run(call),
     ...(options.links === undefined ? {} : { links: options.links }),
   });
   const init = await runInit(
-    { ...deps, run: async (command, args, runOptions) => makingGitFolders(deps)(handler)({ command, args, cwd: runOptions?.cwd }) },
+    { ...deps, run: async (command, args, runOptions) => makingGitFolders(deps)(handler)({ ...runOptions, command, args, cwd: runOptions?.cwd }) },
     {
       home: HOME,
       name: 'demo',
@@ -141,13 +156,15 @@ const makeNode = async (
     },
   );
   expect(init.ok).toBe(true);
+  const saved = git(options.stateFiles === null ? undefined : options.stateFiles ?? { 'node.json': text(deps, NODE_JSON) });
+  run = options.run?.(saved) ?? saved;
   if (!options.newLocalGuards) {
     // Most cases start with the local file of an older node, with no guard keys.
     deps.seed(LOCAL, text(deps, LOCAL).split('\nguards:\n')[0] ?? '');
   }
   if (options.repo === false) expect((await deps.fs.remove(`${HOME}/.factory/.git`)).ok).toBe(true);
   const first = deps.calls.length;
-  return { deps, gitSince: () => deps.calls.slice(first).map((call) => withoutStateWords(call.args).slice(2).join(' ')) };
+  return { deps, gitSince: () => deps.calls.slice(first).map((call) => gitLine(call)) };
 };
 
 type UpgradeResult = Awaited<ReturnType<typeof runUpgrade>>;
@@ -168,11 +185,17 @@ const refusal = (result: UpgradeResult): CliError => {
   return result.error;
 };
 
-/** The git commands that write: reads of the config and of the work tree do not count. */
+const gitLine = (call: RunCall): string => {
+  const words = withoutStateWords(call.args).slice(2);
+  if (words[0] === '-c' && words[2] === 'commit-tree') return 'commit-tree';
+  if (words[0] === 'update-ref') return `update-ref ${words[2]}`;
+  if (words[0] === 'update-index') return call.stateRepo?.indexFile === undefined
+    ? `update-index ${call.input?.split('\0').filter(Boolean).map((row) => row.split('\t')[1]).join(' ')}` : 'private-index';
+  return words.join(' ');
+};
+
 const gitWrites = (commands: readonly string[]): string[] =>
-  commands.filter(
-    (command) => !command.startsWith('config') && !command.startsWith('rev-parse') && !command.startsWith('status'),
-  );
+  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|--literal-pathspecs (?:ls-tree|ls-files)|--no-literal-pathspecs ls-files)\b/.test(command));
 
 /** The git commands that set or unset a setting. `gitWrites` leaves them out, and a read of the whole config (`config --list`) is no write. */
 const settingWrites = (commands: readonly string[]): string[] =>
@@ -183,6 +206,7 @@ const notAGuardRead = (command: string): boolean => !command.startsWith('config'
 
 const text = (deps: FakeDeps, path: string): string => deps.files.get(path) ?? '';
 const snapshot = (deps: FakeDeps): Map<string, string> => new Map(deps.files);
+const filesAndFolders = (deps: FakeDeps) => ({ files: snapshot(deps), dirs: new Set(deps.dirs) });
 const editAfterBackup = (deps: FakeDeps, path: string, late: string): FakeDeps => ({
   ...deps, fs: { ...deps.fs, copyTree: async (...args) => {
     const copied = await deps.fs.copyTree(...args);
@@ -525,7 +549,7 @@ describe('upgrade: effective guard values', () => {
   });
 
   it('keeps guard values and their effective state through a split config rewrite', async () => {
-    const { handler } = gitHandler();
+    const { handler } = gitHandler({ saves: { [`${HOME}/.factory`]: {} } });
     const deps = createFakeDeps({ cwd: '/w', env: { PATH: '/bin', ...INDEX_ENV }, run: handler });
     seedSchema1Node(deps, HOME);
     const guards: GuardValues = { 'install-rules': 'off', 'resume-routines': 'on', 'approval-merge': 'off' };
@@ -623,7 +647,8 @@ describe('upgrade: effective guard values', () => {
       deps.seed(path, `${text(deps, path)}\n${line}\n`);
       const late = `${text(deps, path)}# Later owner note.\n`;
       const error = refusal(await upgrade(editAfterBackup(deps, path, late)));
-      expect(error.message).toBe(`${path.slice(HOME.length + 1)} changed during the run. Run "factory upgrade" again. The files are as they were. The backup is in ${BACKUP.slice(HOME.length + 1)}.`);
+      expect(error.message).toContain(`${relative(HOME, path)} (your edit stays)`);
+      expect(error.hint).toMatch(/run "factory upgrade" again\./i);
       expect(text(deps, path)).toBe(late);
       expect(gitWrites(gitSince())).toEqual([]);
       expect(settingWrites(gitSince())).toEqual([]);
@@ -857,7 +882,7 @@ describe('upgrade: the root .gitignore', () => {
     } };
 
     expect(await upgrade({ ...deps, fs })).toMatchObject({
-      ok: false, error: { message: expect.stringContaining('.gitignore changed during the run. Run "factory upgrade" again') },
+      ok: false, error: { message: expect.stringContaining('.gitignore (your edit stays)') },
     });
     expect(text(deps, GITIGNORE)).toBe(MINE);
   });
@@ -951,7 +976,7 @@ describe('upgrade: the root .gitignore', () => {
     deps.files.set(GITIGNORE, `${OLD_PART}${MINE}`);
     const before = snapshot(deps);
     const failing = withFailingWrites(deps, (path, attempt) => path === NODE_JSON && attempt === 1);
-    expect(refusal(await upgrade(failing, newer)).message).toContain('The files are as they were.');
+    expect(refusal(await upgrade(failing, newer)).message).toContain('The files covered by the undo are as they were.');
     expect(text(deps, GITIGNORE)).toBe(before.get(GITIGNORE));
   });
 
@@ -969,7 +994,7 @@ describe('upgrade: the delete guard of the state repo', () => {
   const HOOK = `${GUARD}/${stateGuard.hookFiles[0]}`;
   const HOOKS = stateGuard.hookFiles.map((name) => `${GUARD}/${name}`);
   const SETTING = `config -- core.hooksPath ${GUARD}`;
-  const COMMIT = '-c commit.gpgsign=false commit -q -m chore: upgrade the state';
+  const COMMIT = 'update-ref chore: upgrade the state';
   const GUARD_BACKUP = `${HOME}/.factory/backups/2030-01-02T03-04-05-678Z-delete-guard`;
   const KEPT_LINE = `Kept the old text of the delete guard in ${relative(HOME, GUARD_BACKUP)}.`;
   const GUARD_LINE = '.factory/.git/factory-guard: write the delete guard hook and point core.hooksPath at it';
@@ -1018,6 +1043,22 @@ describe('upgrade: the delete guard of the state repo', () => {
       const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
       expect(output.json).toMatchObject({ stateGuard: 'install' });
     }
+  });
+
+  it('stops before the guard changes if the run loses its lock in the backup', async () => {
+    const { deps, gitSince } = await unguarded();
+    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+    const list = text(deps, INDEX);
+    const error = refusal(await upgrade(editAfterBackup(deps, lock, 'Other command\n'), newer));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain('this run no longer holds it');
+    expect(error.message).toContain(relative(HOME, BACKUP));
+    expect(error.message).toContain('This run did not change the factory list.');
+    expect(deps.files.has(HOOK)).toBe(false);
+    expect(text(deps, INDEX)).toBe(list);
+    expect(text(deps, lock)).toBe('Other command\n');
+    expect(settingWrites(gitSince())).toEqual([]);
+    expect(gitWrites(gitSince())).toEqual([]);
   });
 
   it('writes the guard and makes no backup and no commit when the guard is the only change', async () => {
@@ -1154,7 +1195,7 @@ describe('upgrade: the delete guard of the state repo', () => {
     expect(ready).toBeGreaterThanOrEqual(0);
     expect(setting).toBeGreaterThan(ready);
     expect(setting).toBeLessThan(commit);
-    expect(git.filter((command) => command.startsWith('add')).join('\n')).not.toContain(stateGuard.folder);
+    expect(git.filter((command) => command.startsWith('update-index')).join('\n')).not.toContain(stateGuard.folder);
     expect(text(deps, HOOK)).toBe(hookText());
   });
 
@@ -1230,6 +1271,32 @@ describe('upgrade: the delete guard of the state repo', () => {
     expect(text(deps, extra)).toBe('extra hook');
   });
 
+  it('keeps the new guard and backup after a refused inner undo', async () => {
+    const { deps, gitSince } = await makeNode();
+    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+    const before = text(deps, NODE_JSON);
+    const { list, records } = seedPriorStores(deps);
+    let atLoss: ReturnType<typeof filesAndFolders> | undefined;
+    deps.seed(HOOK, 'old hook');
+    const failing = withFailingWrites(deps, (path) => {
+      if (path !== HOOKS[1]) return false;
+      deps.seed(lock, 'Other command\n');
+      atLoss = filesAndFolders(deps);
+      return true;
+    });
+    const error = refusal(await upgrade(failing, newer));
+    expect(error.message).toContain('A guard folder stays in place.');
+    expect(error.message).toContain('This run did not change the factory list.');
+    expect(text(deps, HOOK)).toBe(hookText());
+    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('old hook');
+    expect(text(deps, NODE_JSON)).toBe(before);
+    expect(deps.files).toEqual(atLoss?.files);
+    expect(deps.dirs).toEqual(atLoss?.dirs);
+    expect(deps.files.get(APPLY_RECORDS)).toBe(records);
+    expect(deps.files.get(INDEX)).toBe(list);
+    expect(gitSince().some((command) => command.startsWith('update-ref'))).toBe(false);
+  });
+
   it('names both folders when an undo cannot move the old guard back', async () => {
     const { deps } = await makeNode();
     deps.seed(HOOK, 'old hook');
@@ -1249,7 +1316,7 @@ describe('upgrade: the delete guard of the state repo', () => {
     deps.seed(extra, 'old hook');
     const failing = withFailingWrites(deps, (path, attempt) => path === CLAUDE && attempt === 1);
     const error = refusal(await upgrade(failing, newer));
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
     expect(error.message).toContain(KEPT_LINE);
     expect(error.message).toContain('The delete guard replaces or stops 1 path.');
@@ -1460,7 +1527,7 @@ describe('upgrade: the state lock', () => {
     const { deps } = await makeNode({
       run: (inner) => (call) => {
         const command = withoutStateWords(call.args).slice(2).join(' ');
-        if (command.startsWith('status') || command.includes('commit')) {
+        if (command.startsWith('status') || command.startsWith('update-ref')) {
           held.push([command.startsWith('status') ? 'status' : 'commit', current?.files.has(LOCK_FILE) ?? false]);
         }
         return inner(call);
@@ -1473,9 +1540,36 @@ describe('upgrade: the state lock', () => {
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
+  it.each(['late edit', 'prepare refusal'] as const)('saves only checked state text: %s', async (fault) => {
+    let deps: FakeDeps | undefined;
+    let checkedWorker: string | undefined;
+    const node = await makeNode({ run: (inner) => (call) => {
+      if (fault === 'prepare refusal' && call.args.includes('commit-tree')) return exited(1, '', 'build refused');
+      if (call.args.includes('update-ref')) {
+        checkedWorker = deps?.files.get(WORKER);
+        deps?.seed(WORKER, 'Later owner text\n');
+      }
+      return inner(call);
+    } });
+    deps = node.deps;
+    const before = snapshot(deps);
+    const output = await upgrade(deps, blocksSpec(withBlock('worker', 'New worker text.')));
+    if (fault === 'prepare refusal') {
+      expect(refusal(output).message).toContain('build refused');
+      expect(snapshot(deps)).toEqual(before);
+      expect(deps.dirs.has(BACKUP)).toBe(false);
+    } else {
+      expect(success(output).json).toMatchObject({ committed: true });
+      expect(checkedWorker).toContain('New worker text.');
+      expect(deps.calls.some(({ args, input }) => args.includes('hash-object') && input === checkedWorker)).toBe(true);
+      expect(text(deps, WORKER)).toBe('Later owner text\n');
+      expect(success(output).warnings.join('\n')).toContain('roles/worker.md changed after the write');
+    }
+  });
+
   it('upgrade commit: lets the lock go when the run stops after the backup', async () => {
-    const { deps } = await makeNode({ run: (inner) => (call) => (call.args.includes('commit') ? exited(1, '', 'fatal') : inner(call)) });
-    expect(refusal(await upgrade(deps, newer)).message).toContain('cannot commit');
+    const { deps } = await makeNode({ run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1, '', 'fatal') : inner(call)) });
+    expect(refusal(await upgrade(deps, newer)).message).toContain('cannot advance the state commit');
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
@@ -1505,11 +1599,11 @@ describe('upgrade: the state lock', () => {
   });
 
   it('block render commit: writes and commits the file of the state repo with the lock held, and lets it go after', async () => {
-    const { deps, gitSince } = await makeNode();
+    const { deps, gitSince } = await makeNode({});
     const changes = await workerChanges(deps);
     expect(await writeBlockPlans(deps, HOME, changes, commands.start)).toEqual({ ok: true, value: true });
     expect(text(deps, WORKER)).toContain('New worker text.');
-    expect(stagesOrCommits(gitSince())).toHaveLength(2);
+    expect(gitSince().filter((command) => command.startsWith('update-ref '))).toHaveLength(1);
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
@@ -1517,19 +1611,20 @@ describe('upgrade: the state lock', () => {
     const { deps, gitSince } = await makeNode({ run: (inner) => {
       let failed = false;
       return (call) => {
-        if (call.args.includes('commit')) {
+        if (call.args.includes('update-ref')) {
           failed = true;
           return exited(1);
         }
-        if (!call.args.includes('HEAD')) return inner(call);
-        if (!failed) return exited(0, 'abc123\n');
-        return outcome === 'unknown' ? exited(128) : exited(0, 'def456\n');
+        if (!failed || !call.args.includes('rev-parse') || call.args.at(-1) !== 'HEAD') return inner(call);
+        return outcome === 'unknown' ? exited(128) : exited(0, `${'b'.repeat(40)}\n`);
       };
     } });
     const result = await writeBlockPlans(deps, HOME, await workerChanges(deps), commands.start);
-    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('git log -1 --stat') } });
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('roles/worker.md'),
+      hint: expect.stringContaining('git diff --cached') } });
     expect(text(deps, WORKER)).toContain('New worker text.');
-    expect(gitSince().some((command) => command.startsWith('reset'))).toBe(false);
+    expect(gitSince().filter((command) => command.startsWith('update-index '))).toEqual(['update-index roles/worker.md']);
+    expect(gitSince().filter((command) => command.startsWith('update-ref '))).toHaveLength(1);
   });
 
   it('block render takes the state lock for a file outside the state repo', async () => {
@@ -1553,7 +1648,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
   const BEFORE_WORKERS = 'state/\nlocks/\nbackups/\n';
   /** The lines that upgrade adds to a state repo that holds none of them. */
   const LINE = 'workers/\ninbox/\noutbox/\nreviews/\nmerge/\n';
-  const COMMIT = '-c commit.gpgsign=false commit -q -m chore: upgrade the state';
+  const COMMIT = 'update-ref chore: upgrade the state';
 
   it('writes the ignore rule before saving bases on an old node', async () => {
     const { deps, gitSince } = await makeNode();
@@ -1717,7 +1812,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(text(deps, STATE_IGNORE)).toBe(`${BEFORE_WORKERS}${LINE}`);
     expect(output.json).toMatchObject({ changed: true, stateGitignore: 'add', gitignore: 'current', committed: true });
     expect(output.lines.at(-1)?.text).toMatch(/^Changed 1 file\./);
-    expect(gitWrites(gitSince())).toEqual(['add -A -- .gitignore', COMMIT]);
+    expect(gitWrites(gitSince())).toEqual(['update-index .gitignore', COMMIT]);
   });
 
   it('keeps every other line byte for byte: the order, the comments, the blank lines and the lines of the person', async () => {
@@ -1870,7 +1965,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     deps.files.set(STATE_IGNORE, BEFORE_WORKERS);
     const failing = withFailingWrites(deps, (path, attempt) => path === NODE_JSON && attempt === 1);
     expect(refusal(await upgrade(failing, blocksSpec(withBlock('coordinator', 'New coordinator text.')))).message).toContain(
-      'The files are as they were.',
+      'The files covered by the undo are as they were.',
     );
     expect(text(deps, STATE_IGNORE)).toBe(BEFORE_WORKERS);
   });
@@ -1881,7 +1976,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     success(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.'))));
     const commits = gitWrites(gitSince());
     expect(commits).toHaveLength(2);
-    expect(commits[0]).toMatch(/^add -A -- /);
+    expect(commits[0]).toMatch(/^update-index /);
     expect(commits[0]).toContain('.gitignore');
     expect(commits[0]).toContain('node.json');
     expect(commits[1]).toBe(COMMIT);
@@ -1892,7 +1987,7 @@ describe('upgrade: the queue key of the board', () => {
   const BOARD = `${HOME}/.factory/board.json`;
   const BOARD_BACKUP = `${BACKUP}/.factory/board.json`;
   const LOCK_FILE = `${HOME}/.factory/locks/${stateLock.name}${stateLock.lock.suffix}`;
-  const COMMIT = '-c commit.gpgsign=false commit -q -m chore: upgrade the state';
+  const COMMIT = 'update-ref chore: upgrade the state';
   const NEW_WORKER_TEXT = blocksSpec(withBlock('worker', 'New worker text.'));
   /** The text of one unicode escape, built so that no source line holds the escape itself. */
   const ESCAPE = `${'\\'}u00e9`;
@@ -1913,24 +2008,8 @@ describe('upgrade: the queue key of the board', () => {
       '',
     ].join('\n');
 
-  const HEAD_BLOB = 'feedface'.repeat(5);
-
-  /** A fake git whose last commit holds `headText` as board.json. */
-  const withHeadBoard =
-    (headText: string) =>
-    (inner: RunHandler): RunHandler =>
-    (call) => {
-      const command = withoutStateWords(call.args).slice(2).join(' ');
-      if (command === 'rev-parse -q --verify HEAD') return exited(0, 'c0ffee\n');
-      if (command === 'ls-tree -z -l HEAD -- board.json') {
-        const size = String(Buffer.byteLength(headText, 'utf8')).padStart(7, ' ');
-        return exited(0, `100644 blob ${HEAD_BLOB} ${size}\tboard.json\0`);
-      }
-      if (command === `cat-file blob ${HEAD_BLOB}`) return exited(0, headText);
-      return inner(call);
-    };
-
-  const stagesAndCommits = (git: readonly string[]): string[] => git.filter((command) => command.startsWith('add') || command.includes('commit'));
+  const withHeadBoard = (board: string) => ({ stateFiles: { 'board.json': board } });
+  const stagesAndCommits = gitWrites;
 
   it('renames the old queue key and keeps the key order and every other byte', async () => {
     const { deps } = await makeNode();
@@ -1952,6 +2031,21 @@ describe('upgrade: the queue key of the board', () => {
     expect(error.hint).toContain('factory upgrade');
     expect(wholeState(deps)).toEqual(before);
     expect(gitWrites(gitSince())).toEqual([]);
+  });
+
+  it('refuses the expanded board text before the backup', async () => {
+    const { deps } = await makeNode();
+    const empty = '{"queue":[],"items":[],"pad":""}';
+    const old = empty.replace('""', `"${'x'.repeat(maxFileBytes - empty.length)}"`);
+    deps.seed(BOARD, old);
+    const spec: UpgradeSpec = { ...currentSpec, blocksOf: async (_config, _setup, _modesOf, guardsOf) => {
+      await guardsOf(sampleConfig());
+      return ok({ templates: layer1Blocks, renames: [], queueKey: 'review_queue', idleCompaction: false });
+    } };
+    const error = refusal(await upgrade(deps, spec));
+    expect(error.message).toContain(`cannot commit board.json: the new text is larger than ${maxFileBytes} bytes`);
+    expect(deps.dirs.has(BACKUP)).toBe(false);
+    expect(text(deps, BOARD) === old).toBe(true);
   });
 
   it('names the rename in a dry run and writes nothing', async () => {
@@ -2000,7 +2094,7 @@ describe('upgrade: the queue key of the board', () => {
   });
 
   it('renames the key in the one commit of the other upgrade files, and does not wait for its own lock', async () => {
-    const { deps, gitSince } = await makeNode({ run: withHeadBoard(boardWith('queue', ['B-1', 'B-2'])) });
+    const { deps, gitSince } = await makeNode(withHeadBoard(boardWith('queue', ['B-1', 'B-2'])));
     deps.files.set(BOARD, boardWith('queue', ['B-1', 'B-2']));
     const slept = deps.sleeps.length;
     const output = success(await upgrade(deps, NEW_WORKER_TEXT));
@@ -2045,24 +2139,25 @@ describe('upgrade: the queue key of the board', () => {
     deps.seed(BOARD, boardWith('queue', ['B-1']));
     const late = boardWith('queue', ['B-1', 'B-2']);
     const error = refusal(await upgrade(editAfterBackup(deps, BOARD, late)));
-    expect(error.message).toBe('.factory/board.json changed during the run. Run "factory upgrade" again. The files are as they were. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
+    expect(error.message).toContain('.factory/board.json (your edit stays)');
+    expect(error.hint).toMatch(/run "factory upgrade" again\./i);
     expect(text(deps, BOARD)).toBe(late);
     expect(stagesAndCommits(gitSince())).toEqual([]);
     expect(settingWrites(gitSince())).toEqual([]);
   });
 
   it('puts the old board back when the commit fails, and keeps it in the backup', async () => {
-    const { deps } = await makeNode({ run: (inner) => (call) => (call.args.includes('commit') ? exited(1) : inner(call)) });
+    const { deps } = await makeNode({ run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)) });
     deps.files.set(BOARD, handmade('queue'));
     const error = refusal(await upgrade(deps));
-    expect(error.message).toContain('cannot commit the state files');
+    expect(error.message).toContain('cannot advance the state commit');
     expect(text(deps, BOARD)).toBe(handmade('queue'));
     expect(text(deps, BOARD_BACKUP)).toBe(handmade('queue'));
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
   it('stops with exit 4 and changes no file when the new board text drops an item id that the last commit holds', async () => {
-    const { deps, gitSince } = await makeNode({ run: withHeadBoard(boardWith('queue', ['B-1', 'B-2'])) });
+    const { deps, gitSince } = await makeNode(withHeadBoard(boardWith('queue', ['B-1', 'B-2'])));
     deps.files.set(BOARD, boardWith('queue', ['B-1']));
     const before = wholeState(deps);
     const error = refusal(await upgrade(deps, NEW_WORKER_TEXT));
@@ -2075,7 +2170,7 @@ describe('upgrade: the queue key of the board', () => {
   });
 
   it('stops with exit 1 when the board of the last commit cannot be read, and changes no file', async () => {
-    const { deps, gitSince } = await makeNode({ run: withHeadBoard('not json{') });
+    const { deps, gitSince } = await makeNode(withHeadBoard('not json{'));
     deps.files.set(BOARD, boardWith('queue', ['B-1']));
     const before = wholeState(deps);
     const error = refusal(await upgrade(deps));
@@ -2142,7 +2237,7 @@ describe('upgrade: the root repo', () => {
     const before = snapshot(deps);
     const error = refusal(await upgrade(deps));
     expect(error.message).toContain('cannot commit the config files');
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     expect(deps.dirs.has(ROOT_GIT)).toBe(false);
     for (const [path, body] of before) expect(text(deps, path)).toBe(body);
     expect(deps.files.has(GITIGNORE)).toBe(false);
@@ -2151,12 +2246,12 @@ describe('upgrade: the root repo', () => {
   it('removes the repo that it made when the state commit fails after it', async () => {
     const { deps, gitSince } = await makeNode({
       // The first commit of the root repo works, and the commit of the state repo fails.
-      run: (inner) => (call) => (call.args.includes('commit') && call.args[1] === `${HOME}/.factory` ? exited(1) : inner(call)),
+      run: (inner) => (call) => (call.args.includes('update-ref') && call.args[1] === `${HOME}/.factory` ? exited(1) : inner(call)),
     });
     deps.dirs.delete(ROOT_GIT);
     const newer = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
     const error = refusal(await upgrade(deps, newer));
-    expect(error.message).toContain('cannot commit the state files');
+    expect(error.message).toContain('cannot advance the state commit');
     expect(gitSince()).toContain('init -q -b main');
     expect(deps.dirs.has(ROOT_GIT)).toBe(false);
   });
@@ -2244,8 +2339,8 @@ describe('upgrade: managed blocks', () => {
     expect(output.lines.at(-1)?.text).toBe('Changed 2 files. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
     expect(output.json).toMatchObject({ changed: true, committed: true, backup: '.factory/backups/2030-01-02T03-04-05-678Z' });
     expect(gitWrites(gitSince())).toEqual([
-      'add -A -- node.json',
-      '-c commit.gpgsign=false commit -q -m chore: upgrade the state',
+      'update-index node.json',
+      'update-ref chore: upgrade the state',
     ]);
 
     const statuses = await inspectBlocks(deps, HOME, withBlock('coordinator', 'New coordinator text.'));
@@ -3016,26 +3111,26 @@ describe('upgrade: when a step fails after the backup', () => {
     const failing = withFailingWrites(deps, (path, attempt) => path === NODE_JSON && attempt === 1);
     const error = refusal(await upgrade(failing, newer));
     expect(error.message).toContain('disk full');
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     for (const [path, body] of before) expect(text(deps, path)).toBe(body);
     expect(text(deps, `${BACKUP}/coordinator/CLAUDE.md`)).toBe(before.get(CLAUDE));
   });
 
   it('puts back every file and clears the index when the commit fails', async () => {
     const { deps, gitSince } = await makeNode({
-      run: (inner) => (call) => (call.args.includes('commit') ? exited(1) : inner(call)),
+      run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)),
     });
     const before = snapshot(deps);
     const error = refusal(await upgrade(deps, newer));
-    expect(error.message).toContain('cannot commit the state files');
+    expect(error.message).toContain('cannot advance the state commit');
     expect(text(deps, CLAUDE)).toBe(before.get(CLAUDE));
     expect(text(deps, NODE_JSON)).toBe(before.get(NODE_JSON));
-    expect(gitSince()).toEqual(expect.arrayContaining(['add -A -- node.json', 'reset -q -- node.json']));
+    expect(gitSince().filter((line) => line === 'update-index node.json')).toHaveLength(2);
   });
 
   it('writes each changed file and puts it back with the atomic write', async () => {
     const { deps } = await makeNode({
-      run: (inner) => (call) => (call.args.includes('commit') ? exited(1) : inner(call)),
+      run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)),
     });
     const first = deps.atomicWrites.length;
     refusal(await upgrade(deps, newer));
@@ -3054,39 +3149,63 @@ describe('upgrade: when a step fails after the backup', () => {
     const error = refusal(await upgrade(failing, newer));
     expect(error.message).toContain('disk full');
     expect(error.message).not.toContain('The files are as they were');
-    expect(error.message).toContain('1 file could not be restored');
+    expect(error.hint).toContain('Do not commit yet.');
     expect(error.message).toContain(`cannot write ${CLAUDE}`);
-    expect(error.message).toContain('Restore it from .factory/backups/2030-01-02T03-04-05-678Z');
+    expect(error.message).toContain('Backup .factory/backups/2030-01-02T03-04-05-678Z holds');
     expect(text(deps, NODE_JSON)).toBe(before.get(NODE_JSON));
     expect(text(deps, CLAUDE)).not.toBe(before.get(CLAUDE));
     expect(text(deps, `${BACKUP}/coordinator/CLAUDE.md`)).toBe(before.get(CLAUDE));
   });
 
-  it('says that the files could not be put back when two files fail', async () => {
-    const { deps } = await makeNode({ run: (inner) => (call) => call.args.includes('commit') ? exited(1) : inner(call) });
-    const failing = withFailingWrites(deps, (path, attempt) => (path === NODE_JSON || path === CLAUDE) && attempt === 2);
-    const error = refusal(await upgrade(failing, newer));
-    expect(error.message).toContain('2 files could not be restored');
-    expect(error.message).toContain('Restore them from .factory/backups/');
+  it('gives no next command after a part went back and the guard folder changed', async () => {
+    const folder = `${HOME}/.factory/.git/${stateGuard.folder}`;
+    let current: FakeDeps | undefined;
+    const { deps } = await makeNode({ run: (inner) => (call) => {
+      if (call.args.includes('--show-scope')) current?.seed(`${folder}/late`, 'new entry');
+      return inner(call);
+    } });
+    current = deps;
+    deps.seed(`${folder}/old`, 'old entry');
+    deps.files.set(CLAUDE, text(deps, CLAUDE).replace(COORDINATOR_LINE, `${COORDINATOR_LINE} Owner words.`));
+    const failing = withFailingWrites(deps, (path, attempt) => (path === NODE_JSON && attempt === 1) || (path === CLAUDE && attempt === 2));
+    const error = refusal(await upgrade(failing, newer, { overwrite: ['coordinator'] }));
+    expect(error.message).toContain('The delete guard was not written: the guard folder changed after the plan.');
+    expect(error.message).toMatch(/Backup \.factory\/backups\/\S+block-coordinator\.md holds the old text of block coordinator\./);
+    expect(error.hint).toBe(
+      'Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ' +
+      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Compare each listed file outside .factory with the named backup.',
+    );
+    expectPartSaveOutput(`${error.message}\n${error.hint}`);
   });
 
-  it('does not say that the files are as they were when the index cannot be cleared', async () => {
+  it('says that the files could not be put back when two files fail', async () => {
+    const { deps } = await makeNode({ run: (inner) => (call) => call.args.includes('update-ref') ? exited(1) : inner(call) });
+    const failing = withFailingWrites(deps, (path, attempt) => (path === NODE_JSON || path === CLAUDE) && attempt === 2);
+    const error = refusal(await upgrade(failing, newer));
+    expect(error.message).toContain('coordinator/CLAUDE.md (keeps the new state)');
+    expect(error.message).toContain('.factory/node.json (keeps the new state)');
+    expect(error.message).toContain('Backup .factory/backups/');
+  });
+
+  it('does not say that the files are as they were when the index cannot be restored', async () => {
+    let failed = false;
     const { deps, gitSince } = await makeNode({
-      run: (inner) => (call) => (call.args.includes('commit') || call.args.includes('reset') ? exited(1) : inner(call)),
+      run: (inner) => (call) => (call.args.includes('update-ref') ? (failed = true, exited(1)) :
+        failed && call.args.includes('update-index') ? exited(1) : inner(call)),
     });
     const before = snapshot(deps);
     const error = refusal(await upgrade(deps, newer));
-    expect(gitSince()).toEqual(expect.arrayContaining(['add -A -- node.json', 'reset -q -- node.json']));
-    expect(error.message).toContain('cannot commit the state files');
+    expect(gitSince().filter((line) => line === 'update-index node.json')).toHaveLength(2);
+    expect(error.message).toContain('cannot advance the state commit');
     expect(error.message).not.toContain('The files are as they were');
-    expect(error.message).toContain('cannot clear the staged files');
-    expect(error.message).toContain('git reset');
+    expect(error.message).toContain('The index entries could not be put back.');
+    expect(error.hint).toContain('git diff --cached');
     expect(text(deps, CLAUDE)).toBe(before.get(CLAUDE));
   });
 
   it('removes a file that it created when it restores', async () => {
     const { deps } = await makeNode({
-      run: (inner) => (call) => (call.args.includes('commit') ? exited(1) : inner(call)),
+      run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)),
     });
     deps.files.delete(WORKER);
     refusal(await upgrade(deps, currentSpec, { overwrite: ['worker', 'worker-context'] }));
@@ -3100,86 +3219,48 @@ describe('upgrade: when a step fails after the backup', () => {
     expect(gitWrites(gitSince())).toEqual([]);
   });
 
-  it('clears the index when the staging fails, only for the paths that it stages', async () => {
+  it('puts the files back when the index change fails', async () => {
     const { deps, gitSince } = await makeNode({
-      run: (inner) => (call) => (call.args.includes('add') ? exited(128) : inner(call)),
+      run: (inner) => (call) => (call.args.includes('update-index') && call.stateRepo?.indexFile === undefined ? exited(128) : inner(call)),
     });
     const before = snapshot(deps);
     const error = refusal(await upgrade(deps, newer));
-    expect(error.message).toContain('cannot stage the state files');
+    expect(error.message).toContain('cannot change the state index');
     expect(text(deps, NODE_JSON)).toBe(before.get(NODE_JSON));
-    expect(gitWrites(gitSince())).toEqual(['add -A -- node.json', 'reset -q -- node.json']);
+    expect(gitWrites(gitSince())).toEqual(['update-index node.json']);
   });
 
-  describe('when git is cut off after it wrote the commit', () => {
-    /** A git that writes the commit and then fails, as git does when the time limit stops it: HEAD moves on. */
-    const cutOff =
-      (afterwards: (call: RunCall) => ReturnType<RunHandler>) =>
-      (inner: RunHandler): RunHandler => {
-        let committed = false;
-        return (call) => {
-          if (call.args.includes('commit')) {
-            committed = true;
-            return failure('cannot run git: SIGTERM');
-          }
-          if (committed && call.args.includes('HEAD')) return afterwards(call);
-          return call.args.includes('HEAD') ? exited(0, 'abc123\n') : inner(call);
-        };
-      };
-
-    it('keeps the new files, because the commit holds them, and says what to do', async () => {
-      const { deps, gitSince } = await makeNode({ run: cutOff(() => exited(0, 'def456\n')) });
-      const before = snapshot(deps);
-      const error = refusal(await upgrade(deps, newer));
-      expect(error.message).toContain('cannot commit the state files: cannot run git: SIGTERM');
-      expect(error.message).toContain('The upgrade commit was made in .factory, so the files stay upgraded.');
-      expect(error.message).toContain('"git log -1 --stat" in .factory');
-      expect(error.message).toContain('"factory upgrade" again');
+  it.each(['saved', 'root commit', 'unreadable', 'not saved'] as const)('checks HEAD after a branch time limit: %s', async (fault) => {
+    let attempted = false;
+    const { deps, gitSince } = await makeNode({ ...(fault === 'root commit' ? { stateFiles: null } : {}), run: (inner) => (call) => {
+      if (call.args.includes('update-ref')) {
+        attempted = true;
+        if (fault === 'saved' || fault === 'root commit') expect(inner(call).ok).toBe(true);
+        return failure('cannot run git: SIGTERM');
+      }
+      if (attempted && fault === 'unreadable' && call.args.includes('rev-parse') && call.args.at(-1) === 'HEAD') {
+        return failure('cannot run git: SIGTERM');
+      }
+      return inner(call);
+    } });
+    const before = snapshot(deps);
+    const result = await upgrade(deps, newer);
+    if (fault === 'saved' || fault === 'root commit') {
+      expect(success(result).json).toMatchObject({ committed: true });
+    } else if (fault === 'unreadable') {
+      const error = refusal(result);
+      expect(error.message).toContain('The last commit cannot be read. The commit can be there.');
       expect(error.message).toContain('.factory/backups/2030-01-02T03-04-05-678Z');
-      expect(error.message).not.toContain('The files are as they were');
+      expect(error.hint).toContain('git diff --cached');
+    } else {
+      expect(refusal(result).message).toContain('The files covered by the undo are as they were.');
+      for (const [path, body] of before) expect(text(deps, path)).toBe(body);
+    }
+    if (fault !== 'not saved') {
       expect(text(deps, NODE_JSON)).not.toBe(before.get(NODE_JSON));
       expect(text(deps, CLAUDE)).not.toBe(before.get(CLAUDE));
-      expect(gitSince().some((command) => command.startsWith('reset'))).toBe(false);
-    });
-
-    it('keeps the new files when the commit is the first commit of the repo', async () => {
-      const { deps } = await makeNode({
-        run: (inner) => {
-          let committed = false;
-          return (call) => {
-            if (call.args.includes('commit')) {
-              committed = true;
-              return failure('cannot run git: SIGTERM');
-            }
-            // Git exits with 1 for a repo with no commit, when it is asked in the quiet form.
-            if (call.args.includes('HEAD')) return committed ? exited(0, 'def456\n') : exited(1);
-            return inner(call);
-          };
-        },
-      });
-      const before = snapshot(deps);
-      expect(refusal(await upgrade(deps, newer)).message).toContain('The upgrade commit was made in .factory');
-      expect(text(deps, NODE_JSON)).not.toBe(before.get(NODE_JSON));
-    });
-
-    it('keeps the new files and names the backup when it cannot read the last commit', async () => {
-      const { deps, gitSince } = await makeNode({ run: cutOff(() => failure('cannot run git: SIGTERM')) });
-      const before = snapshot(deps);
-      const error = refusal(await upgrade(deps, newer));
-      expect(error.message).toContain('cannot read the last commit');
-      expect(error.message).toContain('"git log -1 --stat" in .factory');
-      expect(error.message).toContain('restore the files from .factory/backups/2030-01-02T03-04-05-678Z');
-      expect(text(deps, NODE_JSON)).not.toBe(before.get(NODE_JSON));
-      expect(gitSince().some((command) => command.startsWith('reset'))).toBe(false);
-    });
-
-    it('puts the files back when the commit did not move HEAD', async () => {
-      const { deps } = await makeNode({ run: cutOff(() => exited(0, 'abc123\n')) });
-      const before = snapshot(deps);
-      const error = refusal(await upgrade(deps, newer));
-      expect(error.message).toContain('The files are as they were.');
-      for (const [path, body] of before) expect(text(deps, path)).toBe(body);
-    });
+      expect(gitSince().filter((line) => line.startsWith('update-index '))).toHaveLength(1);
+    }
   });
 });
 
@@ -3215,7 +3296,7 @@ describe('upgrade: the number of backups', () => {
 
   it('keeps every older backup when the upgrade fails', async () => {
     const { deps } = await makeNode({
-      run: (inner) => (call) => (call.args.includes('commit') ? exited(1) : inner(call)),
+      run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)),
     });
     seedBackups(deps, 7);
     refusal(await upgrade(deps, newer));
@@ -3293,7 +3374,7 @@ describe('upgrade: before it changes anything', () => {
     const inside = createFakeDeps({
       cwd: `${HOME}/deep`,
       env: INDEX_ENV,
-      run: gitHandler({ hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER } }).handler,
+      run: gitHandler({ hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER }, saves: { [`${HOME}/.factory`]: {} } }).handler,
     });
     for (const [path, body] of deps.files) inside.seed(path, body);
     for (const dir of deps.dirs) inside.seedDir(dir);
@@ -3328,7 +3409,7 @@ describe('upgrade: when the state repo holds changes of the owner', () => {
     const error = await refusedWith(['M  board.md']);
     expect(error.kind).toBe('failure');
     expect(error.message).toBe('.factory has staged changes: board.md');
-    expect(error.hint).toContain('Commit them');
+    expect(error.hint).toContain('"git diff --cached"');
     expect(error.hint).toContain('factory upgrade');
   });
 
@@ -3358,8 +3439,8 @@ describe('upgrade: when the state repo holds changes of the owner', () => {
     const output = success(await upgrade(deps, newer));
     expect(output.json).toMatchObject({ committed: true });
     expect(gitWrites(gitSince())).toEqual([
-      'add -A -- node.json',
-      '-c commit.gpgsign=false commit -q -m chore: upgrade the state',
+      'update-index node.json',
+      'update-ref chore: upgrade the state',
     ]);
   });
 
@@ -3437,15 +3518,20 @@ describe('upgrade: a node of schema 1', () => {
       env?: Record<string, string | undefined>;
     } = {},
   ): Node => {
-    const { handler } = gitHandler(options.git);
+    let run: RunHandler = () => exited(1);
     const deps = createFakeDeps({
       cwd: '/w',
       env: { PATH: '/bin', ...(options.env ?? INDEX_ENV) },
-      run: options.run?.(handler) ?? handler,
+      run: (call) => run(call),
     });
     seedSchema1Node(deps, HOME, options.doc);
+    const state = layoutOf(HOME).stateDir;
+    const files = Object.fromEntries([...deps.files].filter(([path]) => path.startsWith(`${state}/`) && !path.startsWith(`${state}/.git/`))
+      .map(([path, contents]) => [relative(state, path), contents]));
+    const { handler } = gitHandler({ saves: { [state]: { files } }, ...options.git });
+    run = options.run?.(handler) ?? handler;
     const first = deps.calls.length;
-    return { deps, gitSince: () => deps.calls.slice(first).map((call) => withoutStateWords(call.args).slice(2).join(' ')) };
+    return { deps, gitSince: () => deps.calls.slice(first).map((call) => gitLine(call)) };
   };
 
   /**
@@ -3459,6 +3545,34 @@ describe('upgrade: a node of schema 1', () => {
   /** The files of the git folder of the state repo, which `live` leaves out. The guard folder is among them. */
   const gitFolderOf = (deps: FakeDeps): Map<string, string> =>
     new Map([...deps.files].filter(([path]) => path.startsWith(`${HOME}/.factory/.git/`)));
+  it.each(['briefs', 'orders'])('refuses a filter on a moved file at %s before status', async (folder) => {
+    const path = `${folder}/.gitkeep`;
+    const { deps, gitSince } = makeOldNode({ run: (inner) => (call) => {
+      const response = inner(call);
+      if (!response.ok || !call.args.includes('check-attr')) return response;
+      return exited(0, response.value.stdout.replace(`${path}\0filter\0unspecified`, `${path}\0filter\0driver`));
+    } });
+    const before = snapshot(deps);
+    const error = refusal(await upgrade(deps));
+    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(error.message).toContain(`${path} (filter: "driver")`);
+    expect(gitSince().some((line) => line.startsWith('status'))).toBe(false);
+    expect(snapshot(deps)).toEqual(before);
+    expect(deps.dirs.has(BACKUP)).toBe(false);
+  });
+
+  it('bounds the locked Git steps of a schema 1 upgrade with a refused branch step', async () => {
+    const { deps } = makeOldNode({ run: (inner) => (call) => call.args.includes('update-ref') ? exited(1) : inner(call) });
+    const lock = join(layoutOf(HOME).locksDir, stateLock.name + stateLock.lock.suffix);
+    const { run, steps } = traceGitLimits(deps.run, () => deps.files.has(lock));
+    const error = refusal(await upgrade({ ...deps, run }));
+    expect(error.message).toContain('cannot advance the state commit');
+    expect(steps).toHaveLength(51);
+    expect(steps.filter((ms) => ms === 15_000)).toHaveLength(11);
+    expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
+    expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(297_000);
+  });
+
   it('has a worker line to edit', () => {
     expect(workerLine).not.toBe('');
   });
@@ -3557,9 +3671,8 @@ describe('upgrade: a node of schema 1', () => {
       'init -q -b main',
       'add -- .gitignore factory.yaml',
       '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
-      'rm -r -q --cached --ignore-unmatch -- protocol.md briefs',
-      'add -A -- .gitignore roles/worker.md roadmaps/README.md node.json orders',
-      '-c commit.gpgsign=false commit -q -m chore: upgrade the state',
+      'update-index protocol.md briefs/.gitkeep roles/worker.md orders/.gitkeep .gitignore roadmaps/README.md node.json',
+      'update-ref chore: upgrade the state',
     ]);
     expect(text(deps, `${BACKUP}/.factory/protocol.md`)).toContain('factory:begin protocol');
     expect(deps.files.has(`${BACKUP}/.factory/briefs/.gitkeep`)).toBe(true);
@@ -3728,7 +3841,7 @@ describe('upgrade: a node of schema 1', () => {
       });
       const error = refusal(await upgrade(failing));
       expect(error.message).toContain('CLAUDE.md changed during the run');
-      expect(error.message).toContain('factory upgrade');
+      expect(error.hint).toContain('Do not commit yet.');
       expect(text(deps, OLD.claude)).toBe('Later owner file.');
       expect(text(deps, CLAUDE)).toBe(old);
     });
@@ -3738,7 +3851,7 @@ describe('upgrade: a node of schema 1', () => {
       const before = live(deps);
       const failing = withFailingWrites(deps, (path, attempt) => path === CONFIG && attempt === 1);
       const error = refusal(await upgrade(failing));
-      expect(error.message).toContain('The files are as they were.');
+      expect(error.message).toContain('The files covered by the undo are as they were.');
       expect(live(deps)).toEqual(before);
       expect(deps.dirs.has(`${HOME}/coordinator`)).toBe(false);
     });
@@ -3759,7 +3872,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(oldWordsIn(text(deps, OLD.roadmaps))).toEqual([]);
       expect(output.json).toMatchObject({ replaces: [{ path: '.factory/roadmaps/README.md', action: 'replace' }] });
       expect(output.warnings).toEqual([savedMigrationWarning]);
-      expect(gitWrites(gitSince()).find((command) => command.startsWith('add -A'))).toContain('roadmaps/README.md');
+      expect(gitWrites(gitSince()).find((command) => command.startsWith('update-index '))).toContain('roadmaps/README.md');
       expect(text(deps, `${BACKUP}/.factory/roadmaps/README.md`)).toBe(OLD_ROADMAPS_README);
     });
 
@@ -3767,10 +3880,8 @@ describe('upgrade: a node of schema 1', () => {
       const { deps, gitSince } = makeOldNode();
       const late = `${text(deps, OLD.roadmaps)}\nLater owner note.\n`;
       const error = refusal(await upgrade(editAfterBackup(deps, OLD.roadmaps, late)));
-      expect(error.message).toBe(
-        '.factory/roadmaps/README.md changed during the run. Run "factory upgrade" again. The files are as they were. ' +
-        'The backup is in .factory/backups/2030-01-02T03-04-05-678Z. Wrote the delete guard in .factory/.git/factory-guard. It stays.',
-      );
+      expect(error.message).toContain('.factory/roadmaps/README.md (your edit stays)');
+      expect(error.hint).toMatch(/run "factory upgrade" again\./i);
       expect(text(deps, OLD.roadmaps)).toBe(late);
       expect(gitWrites(gitSince())).toEqual([]);
     });
@@ -3786,8 +3897,8 @@ describe('upgrade: a node of schema 1', () => {
       expect(note?.text).toContain('factory help words');
       expect(output.warnings).toEqual([note?.text, savedMigrationWarning]);
       expect(output.lines.at(-1)?.text).toBe('Changed 10 files. The backup is in .factory/backups/2030-01-02T03-04-05-678Z.');
-      expect(gitWrites(gitSince()).find((command) => command.startsWith('add -A'))).toBe(
-        'add -A -- .gitignore roles/worker.md node.json orders',
+      expect(gitWrites(gitSince()).find((command) => command.startsWith('update-index '))).toBe(
+        'update-index protocol.md briefs/.gitkeep roles/worker.md orders/.gitkeep .gitignore node.json',
       );
     });
 
@@ -3919,11 +4030,97 @@ describe('upgrade: a node of schema 1', () => {
       expect(deps.files.has(INDEX)).toBe(false);
     });
 
-    it('writes no index when the upgrade fails', async () => {
-      const { deps } = makeOldNode();
-      const failing = withFailingWrites(deps, (path, attempt) => path === CONFIG && attempt === 1);
-      refusal(await upgrade(failing));
+    it.each(['HEAD moved', 'list write failed', 'config restored', 'local stays', 'root undo refused', 'lock lost after land'] as const)(
+      'reports what stays and updates the factory list only when allowed: %s', async (fault) => {
+        let deps: FakeDeps | undefined;
+        let failed = false;
+        let atLoss: ReturnType<typeof filesAndFolders> | undefined;
+        const { deps: node, gitSince } = makeOldNode({ run: (inner) => (call) => {
+          if (fault === 'root undo refused' && deps !== undefined && call.args[1] === HOME && call.args.includes('commit')) {
+            deps.seed(join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`), 'Other command\n');
+            atLoss = filesAndFolders(deps);
+            return exited(1);
+          }
+          if (call.args.includes('update-ref')) {
+            if (fault === 'lock lost after land') {
+              deps?.seed(join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`), 'Other command\n');
+              return inner(call);
+            }
+            failed = true;
+            if (fault === 'local stays') deps?.seed(LOCAL, `${text(deps, LOCAL)}# Owner note\n`);
+            return exited(1);
+          }
+          if (failed && (fault === 'HEAD moved' || fault === 'list write failed') && call.args.includes('rev-parse') && call.args.at(-1) === 'HEAD') {
+            return exited(0, `${'e'.repeat(40)}\n`);
+          }
+          return inner(call);
+        } });
+        deps = node;
+        const stores = fault === 'root undo refused' ? seedPriorStores(node) : null;
+        const config = text(node, CONFIG);
+        const target = withFailingWrites(node, (path) => fault === 'list write failed' && path === INDEX);
+        const error = refusal(await upgrade(target));
+        expect(exitCodeOf[error.kind]).toBe(1);
+        if (fault === 'HEAD moved') {
+          expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
+          expect(success(await upgrade(node)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+          expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
+        } else if (fault !== 'root undo refused') expect(node.files.has(INDEX)).toBe(false);
+        if (fault === 'list write failed') expect(error.message).toContain('was not updated');
+        if (fault === 'lock lost after land') {
+          expect(error.message).toContain('The state commit is saved.');
+          expect(error.message.match(/Wait for the other command to finish\./g)).toHaveLength(1);
+          expect(error.hint).toBeUndefined();
+          expect(error.message).toContain('This run did not change the factory list.');
+          expect(error.message).toContain('Use "factory init" to add this folder to the factory list.');
+          expect(text(node, CONFIG)).not.toBe(config);
+          expect(node.files.has(LOCAL)).toBe(true);
+        }
+        if (fault === 'root undo refused') {
+          expect(error.message).toContain('.git in /w/node stays.');
+          expect(error.message).toContain('This run did not change the factory list.');
+          expect(node.dirs.has(ROOT_GIT)).toBe(true);
+          expect(text(node, CONFIG)).not.toBe(config);
+          expect(node.files).toEqual(atLoss?.files);
+          expect(node.dirs).toEqual(atLoss?.dirs);
+          expect(node.files.get(APPLY_RECORDS)).toBe(stores?.records);
+          expect(node.files.get(INDEX)).toBe(stores?.list);
+          expect(gitSince().some((command) => command.startsWith('update-ref'))).toBe(false);
+        }
+        if (fault === 'local stays' || fault === 'config restored') expect(text(node, CONFIG)).toBe(config);
+        if (fault === 'local stays') {
+          expect(error.message).toContain('factory.local.yaml stays. Keep your edits in it. Move it away to complete the old config pair.');
+          expect(error.hint).toContain('Do not commit yet.');
+          expect(text(node, LOCAL)).toContain('# Owner note');
+          expect(refusal(await upgrade(node)).hint).toMatch(/Move.*factory.local.yaml.*away/);
+        }
+      },
+    );
+
+    it('names init for a folder that is not in the factory list if all new files stay after a lost lock', async () => {
+      const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+      let current: FakeDeps | undefined;
+      const { deps } = makeOldNode({ run: (inner) => (call) => {
+        if (call.args.includes('update-index') && call.stateRepo?.indexFile === undefined) current?.seed(lock, 'Other command\n');
+        return inner(call);
+      } });
+      current = deps;
+      const error = refusal(await upgrade(deps));
+      expect(error.message).toContain('Use "factory init" to add this folder to the factory list.');
+      expect(error.hint).toBe(
+        'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files to complete this change. ' +
+        'Run "factory upgrade" again only if you do not keep the change.',
+      );
       expect(deps.files.has(INDEX)).toBe(false);
+    });
+
+    it('gives no command for the factory list after a part went back', async () => {
+      const { deps } = makeOldNode({ run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)) });
+      const stuck = withFailingRemoves(deps, (path) => path === LOCAL);
+      const error = refusal(await upgrade(withFailingWrites(stuck, (path, attempt) => path === INDEX || (path === CONFIG && attempt === 2))));
+      expect(error.message).toContain(`The factory list ${INDEX} was not updated`);
+      expect(error.hint).toContain('Do not commit yet.');
+      expect(`${error.message} ${error.hint}`).not.toMatch(/\bagain\b|Run "/);
     });
 
     it('writes no index when there is nothing to upgrade', async () => {
@@ -4399,12 +4596,17 @@ describe('upgrade: a node of schema 1', () => {
     expect(live(deps)).toEqual(before);
   });
 
-  it('restores the moved files and the written files when a write fails in the middle', async () => {
+  it.each([false, true])('restores moved folders and keeps an owner file (new file: %s)', async (ownerFile) => {
     const { deps, gitSince } = makeOldNode();
     const before = live(deps);
-    const failing = withFailingWrites(deps, (path, attempt) => path === CONFIG && attempt === 1);
+    const failing = withFailingWrites(deps, (path, attempt) => {
+      if (path !== CONFIG || attempt !== 1) return false;
+      if (ownerFile) deps.seed(`${HOME}/.factory/orders/later.md`, 'My notes.');
+      return true;
+    });
     const error = refusal(await upgrade(failing));
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
+    if (ownerFile) before.set(`${HOME}/.factory/briefs/later.md`, 'My notes.');
     expect(live(deps)).toEqual(before);
     expect(deps.dirs.has(ROLES)).toBe(false);
     expect(gitWrites(gitSince())).toEqual([]);
@@ -4423,9 +4625,39 @@ describe('upgrade: a node of schema 1', () => {
     };
     const error = refusal(await upgrade(stuck));
     expect(error.message).toContain('EXDEV');
-    expect(error.message).toContain('The files are as they were.');
+    expect(error.message).toContain('The files covered by the undo are as they were.');
     expect(live(deps)).toEqual(before);
     expect(deps.dirs.has(ROLES)).toBe(false);
+  });
+
+  it('keeps the completed move and stops writes when the lock is lost in a move', async () => {
+    const { deps, gitSince } = makeOldNode();
+    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
+    const coordinator = text(deps, OLD.claude);
+    const { list, records } = seedPriorStores(deps);
+    let atLoss: ReturnType<typeof filesAndFolders> | undefined;
+    let writesAtFailure = 0;
+    const stuck: FakeDeps = {
+      ...deps,
+      fs: { ...deps.fs, rename: async (from, to) => {
+        if (from !== OLD.protocol) return deps.fs.rename(from, to);
+        deps.seed(lock, 'Other command\n');
+        atLoss = filesAndFolders(deps);
+        writesAtFailure = deps.atomicWrites.length;
+        return failure(`cannot rename ${from}: EXDEV`);
+      } },
+    };
+    const error = refusal(await upgrade(stuck));
+    expect(error.message).toContain('CLAUDE.md -> coordinator/CLAUDE.md (move stays)');
+    expect(deps.files.get(CLAUDE)).toBe(coordinator);
+    expect(deps.dirs.has(ROLES)).toBe(true);
+    expect(deps.files).toEqual(atLoss?.files);
+    expect(deps.dirs).toEqual(atLoss?.dirs);
+    expect(deps.atomicWrites).toHaveLength(writesAtFailure);
+    expect(deps.atomicWrites.filter((path) => path === INDEX || path === APPLY_RECORDS)).toEqual([]);
+    expect(deps.files.get(APPLY_RECORDS)).toBe(records);
+    expect(deps.files.get(INDEX)).toBe(list);
+    expect(gitWrites(gitSince())).toEqual([]);
   });
 
   it('leaves no empty roles folder when the first move fails', async () => {
@@ -4455,9 +4687,9 @@ describe('upgrade: a node of schema 1', () => {
       },
     };
     const error = refusal(await upgrade(stuck));
-    expect(error.message).toContain('1 file could not be restored');
+    expect(error.hint).toContain('Do not commit yet.');
     expect(error.message).toContain('EBUSY');
-    expect(error.message).toContain('Restore it from .factory/backups/2030-01-02T03-04-05-678Z.');
+    expect(error.message).toContain('Backup .factory/backups/2030-01-02T03-04-05-678Z holds');
     expect(text(deps, `${BACKUP}/.factory/protocol.md`)).toContain('factory:begin protocol');
   });
 });
@@ -4658,7 +4890,7 @@ describe('upgrade: a write path that is not a plain file, on a real disk', () =>
       expect(result.error.message).toContain('factory upgrade');
     }
     expect(written.map((entry) => entry.path)).toEqual([made]);
-    expect(await restore(real, home, written)).toEqual([]);
+    expect(await restoreWithOutcome(real, home, written)).toEqual({ problems: [], restored: [made] });
     await expect(lstat(made)).rejects.toThrow();
     await check(path, base);
   });
@@ -4680,11 +4912,11 @@ describe('upgrade: the two config files', () => {
 
   /** A node from before the split: one config file of schema 1. */
   const makeOldNodeForTwoFiles = (): Node => {
-    const { handler } = gitHandler();
+    const { handler } = gitHandler({ saves: { [`${HOME}/.factory`]: {} } });
     const deps = createFakeDeps({ cwd: '/w', env: { PATH: '/bin', ...INDEX_ENV }, run: handler });
     seedSchema1Node(deps, HOME);
     const first = deps.calls.length;
-    return { deps, gitSince: () => deps.calls.slice(first).map((call) => withoutStateWords(call.args).slice(2).join(' ')) };
+    return { deps, gitSince: () => deps.calls.slice(first).map((call) => gitLine(call)) };
   };
 
   it('exits 2, names init and writes nothing for a root of the current schema with no local file, also in a dry run', async () => {
@@ -4918,7 +5150,7 @@ describe('upgrade: the link rule', () => {
 
   it('does not move a CLAUDE.md that is a link from the top of a root of schema 1', async () => {
     const links: Record<string, string> = {};
-    const { handler } = gitHandler();
+    const { handler } = gitHandler({ saves: { [`${HOME}/.factory`]: {} } });
     const deps = createFakeDeps({ cwd: '/w', env: { PATH: '/bin', ...INDEX_ENV }, run: handler, links });
     seedSchema1Node(deps, HOME);
     links[schema1Paths(HOME).claude] = '/outside/CLAUDE.md';

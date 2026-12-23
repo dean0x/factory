@@ -19,7 +19,7 @@ import { writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { noSetupTexts } from '../helpers/blocks.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
-import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
+import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
 import { guardStoreText } from '../helpers/guarded-node.js';
 import { runReboot, runRestart, runStart, runUpgrade, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
@@ -60,19 +60,21 @@ const seedBlocks = (deps: FakeDeps, config: FactoryConfig, guards: GuardValues =
 };
 const make = async (origin: (typeof origins)[number], config = sampleConfig(), running = true) => {
   const { handler, log } = tmuxHandler({ sessions: running ? { demo: HOME } : {} });
+  const git = gitHandler({ saves: { [layout.stateDir]: {} } });
   const base = createFakeDeps({
     cwd: '/w', env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, stdinIsTTY: true, stdoutIsTTY: true,
     run: (call) => {
       if (call.command !== 'git') return handler(call);
       if (call.args[0] === '--version') return exited(0, DEFAULT_GIT_VERSION);
       const command = withoutStateWords(call.args).slice(2).join(' ');
+      if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
       if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
       if (command === 'config user.name' || command === 'config user.email') return exited(0, 'Git User\n');
       if (command.startsWith('worktree add ')) base.seedDir(`${HOME}/work-copies/web/beta`);
       if (command.startsWith('rev-parse --verify --quiet refs/heads/')) return exited(1);
       if (command === 'rev-parse --git-common-dir') return exited(0, '.git\n');
       if (command === 'ls-files -z') return exited(0, '');
-      return exited(0);
+      return call.args[1] === layout.stateDir ? git.handler(call) : exited(0);
     },
   });
   const deps = withProgram(base, log, startsSessions(HOME, { [SESSION]: 'alpha' }));
@@ -154,7 +156,7 @@ const makeOldNode = async (origin: (typeof origins)[number]) => {
   return { deps, role, tmux };
 };
 const isIgnoreCommit = (args: readonly string[]): boolean =>
-  args[1] === layout.stateDir && args.includes('commit') && args.at(-1) === files.gitignore;
+  args[1] === layout.stateDir && args.includes('update-ref') && args.includes('chore: update the state ignore file');
 const ignoreCommits = (deps: FakeDeps) => deps.calls.filter(({ command, args }) => command === 'git' && isIgnoreCommit(args));
 
 describe('start coordinator render limits', () => {
@@ -400,7 +402,7 @@ for (const origin of origins) {
       const { deps, role, tmux } = await makeOldNode(origin);
       const before = fileSnapshot(deps);
       const failed = await launch(withFailingWrites(deps, (path) => path === layout.claudeMd), 'start');
-      expect(failed).toEqual({ ok: false, error: { kind: 'failure', message: `cannot write ${layout.claudeMd}: disk full` } });
+      expect(failed).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`cannot write ${layout.claudeMd}: disk full`) } });
       expect(fileSnapshot(deps)).toEqual(before);
       expect(deps.files.get(layout.stateGitignoreFile)).toBe(STATE_GITIGNORE);
       expect(ignoreCommits(deps)).toHaveLength(1);
@@ -500,7 +502,8 @@ for (const origin of origins) {
       expect(counted.count()).toBe(0);
       expect(paneStarts(tmux)).toEqual([]);
       const { stateDir } = layoutOf(HOME);
-      const git = gitHandler({ repos: { [HOME]: {}, [stateDir]: {} }, hooksPath: { [stateDir]: `${stateDir}/.git/factory-guard` } });
+      const git = gitHandler({ repos: { [HOME]: {}, [stateDir]: {} }, hooksPath: { [stateDir]: `${stateDir}/.git/factory-guard` },
+        saves: { [stateDir]: {} } });
       const repair = { ...deps, run: async (command: string, args: readonly string[], options: Parameters<typeof deps.run>[2]) =>
         command === 'git' ? git.handler({ command, args, ...options, cwd: options?.cwd }) : deps.run(command, args, options) };
       must(await runUpgrade(repair, { home: HOME, dryRun: false, overwrite: [], yes: true }));

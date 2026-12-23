@@ -15,7 +15,7 @@ import {
 import { checkLocalSource, type OriginClass } from '../core/clone-url.js';
 import type { Deps } from '../core/deps.js';
 import {
-  configValue,
+  currentConfigValue,
   defaultBranchOf,
   GIT_ENTRY,
   initRootRepo,
@@ -27,7 +27,7 @@ import { checkInitGuardRecord, clearInitGuardRecord, recordGuards, requireGuardC
 import { warnInstructionFiles } from '../core/instruction-files.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { missingFolders } from '../core/paths.js';
-import { err, ok } from '../core/result.js';
+import { err, ok, type Result } from '../core/result.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
 import { entryOfText, recordSetupAcceptance, type AcceptanceInput, type ManifestEntry } from '../core/setup-acceptance.js';
 import { describeIssues } from '../core/zod.js';
@@ -115,7 +115,7 @@ import {
 import { runExisting } from './init-existing.js';
 import { checkHookConsent, writeHookSettings } from './init-hook.js';
 import { acceptanceLines, CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
-import { backupRootGitignore, discardNewState, makeStateFolder, type ShareBackup } from './init-state.js';
+import { backupRootGitignore, keepNewState, makeStateFolder, type ShareBackup } from './init-state.js';
 import { oldFolderWarning, originCredentialsWarning, unsharedWarning } from './project-url.js';
 
 export interface InitOptions {
@@ -649,7 +649,7 @@ const checkOptions = async (
   if (!approvals.ok) return approvals;
   const outside = await checkHomeOutsideRoots(deps, indexPath, home);
   if (!outside.ok) return outside;
-  const ownerName = (options.ownerName ?? (await configValue(deps, deps.cwd, 'user.name')) ?? '').trim();
+  const ownerName = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
   if (ownerName === '') return usageError(`no ${roles.owner} name`, OWNER_NAME_REMEDY);
   const id = options.name ?? slugify(basename(home));
   if (id === null) {
@@ -789,6 +789,9 @@ const SHARED_FILE_MODE = 0o644;
 
 const withShareDrop = (error: CliError, drop: string | null): CliError => withErrorFacts(error, drop === null ? [] : [drop]);
 
+const keptInitState = Symbol('keptInitState');
+type InitApplyResult = Result<InitResult, CliError & { readonly [keptInitState]?: true }>;
+
 /**
  * Write the node: first into a staging folder, then the state folder, the coordinator folder with its CLAUDE.md, the
  * setup text and the root `.gitignore`, the local file, the shared config file, the root repo, and last the entry in the
@@ -800,7 +803,7 @@ const withShareDrop = (error: CliError, drop: string | null): CliError => withEr
  * it, so the undo never removes a path that was there before. A text that init changed in place (`CLAUDE.md` and
  * `.gitignore`) is written back as it was.
  */
-export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<InitResult>> => {
+export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyResult> => {
   const layout = layoutOf(plan.home);
   const size = checkBlockFileSize(layout.claudeMd, plan.claudeText);
   if (!size.ok) return size;
@@ -855,7 +858,7 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
   };
 
   /** Undo only what this run made. A step that fails is named in the message. */
-  const rollback = async (cause: CliError): Promise<CliResult<InitResult>> => {
+  const rollback = async (cause: CliError): Promise<InitApplyResult> => {
     const problems: string[] = [];
     const undo = async (step: Promise<CliResult<void>>): Promise<void> => {
       const result = await step;
@@ -868,12 +871,8 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
       restoreFile(deps, layout.home, { path, text, previous });
     if (touched.config) await undo(restore(layout.configFile, plan.configText));
     if (touched.local) await undo(restore(layout.localConfigFile, plan.localConfigText));
-    let restoredIgnore = false;
-    if (touched.gitignore) {
-      const restored = await restore(layout.gitignoreFile, plan.gitignoreText, plan.gitignoreOriginal);
-      restoredIgnore = restored.ok;
-      if (!restored.ok) problems.push(restored.error.message);
-    }
+    const restoredIgnore = touched.gitignore ? await restore(layout.gitignoreFile, plan.gitignoreText, plan.gitignoreOriginal) : null;
+    if (restoredIgnore?.ok === false) problems.push(restoredIgnore.error.message);
     if (touched.setupWorkerFile && plan.setupWorkerText !== null) await undo(restore(layout.setupWorkerFile, plan.setupWorkerText));
     if (touched.setupRolesDir) await undo(deps.fs.removeEmptyDir(layout.setupRolesDir));
     if (touched.setupFile && plan.setupCoordinatorText !== null) await undo(restore(layout.setupCoordinatorFile, plan.setupCoordinatorText));
@@ -882,21 +881,24 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<CliResult<I
       await undo(withStateLock(deps, layout, () => restore(layout.claudeMd, plan.claudeText, plan.claudeOriginal)));
     }
     if (touched.coordinatorDir) await undo(deps.fs.removeEmptyDir(layout.coordinatorDir));
-    const keepBackup = shareBackup !== null && touched.gitignore && !restoredIgnore;
-    if (touched.state && !keepBackup) await undo(discardNewState(deps, layout, plan.stateFiles, shareBackup));
-    for (const folder of createdFolders(plan.home, plan.createdRoot)) await undo(deps.fs.removeEmptyDir(folder));
-    const error = {
-      ...cause,
-      message: problems.length === 0
-        ? `${cause.message} (nothing was changed)`
-        : `${cause.message}. These steps of the undo failed, so some changes stay: ${problems.join('; ')}.`,
+    const kept = touched.state ? await keepNewState(deps, layout) : null;
+    if (kept === null) {
+      for (const folder of createdFolders(plan.home, plan.createdRoot)) await undo(deps.fs.removeEmptyDir(folder));
+    }
+    const notes = kept === null ? [] : [kept.ok ? `The state folder is at ${kept.value}. Nothing in it was deleted.` : kept.error.message];
+    if (problems.length > 0) notes.push(`These steps of the undo failed, so some changes stay: ${problems.join('; ')}.`);
+    const error: CliError = {
+      ...(notes.length === 0 ? { ...cause, message: `${cause.message} (nothing was changed)` } : withErrorFacts(cause, notes)),
+      ...(kept?.ok === false ? { hint: kept.error.hint ?? kept.error.message } : {}),
     };
-    if (!touched.gitignore || shareBackup === null) return err(error);
-    const saved = await deps.fs.lstat(shareBackup.path);
-    const path = saved.ok && saved.value === 'file' ? relative(layout.home, shareBackup.path) : undefined;
+    if (kept === null) return err(error);
+    if (shareBackup === null) return err({ ...error, [keptInitState]: true });
+    const backup = kept.ok ? join(kept.value, relative(layout.stateDir, shareBackup.path)) : shareBackup.path;
+    const saved = await deps.fs.lstat(backup);
+    const path = saved.ok && saved.value === 'file' ? relative(layout.home, backup) : undefined;
     const warning = shareDropWarning(dropped, false, path);
-    const drop = restoredIgnore && warning !== null ? `${warning} The undo restored ${files.gitignore}.` : warning;
-    return err(withShareDrop(error, drop));
+    const drop = restoredIgnore?.ok === true && warning !== null ? `${warning} The undo restored ${files.gitignore}.` : warning;
+    return err({ ...withShareDrop(error, drop), [keptInitState]: true });
   };
 
   // The link rule is checked once more before the first write, because the clones before this step take time.
@@ -1173,7 +1175,7 @@ export const runInit = async (
   const plan = await planChecked(deps, { ...options, home }, answered, indexPath.value, projects.value, registry);
   if (!plan.ok) return undoClones(deps, made, parents.value, plan.error);
   const applied = await applyInit(deps, plan.value);
-  if (!applied.ok) return undoClones(deps, made, parents.value, applied.error);
+  if (!applied.ok) return undoClones(deps, made, applied.error[keptInitState] ? [] : parents.value, applied.error);
   const backupPath = async (): Promise<string | undefined> => {
     const path = applied.value.gitignoreBackup;
     if (path === null) return undefined;

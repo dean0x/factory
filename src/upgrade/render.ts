@@ -1,23 +1,22 @@
-import { join } from 'node:path';
+import { relative } from 'node:path';
 import { inspectBlocks } from '../blocks/status.js';
-import { failure, localErrorDetails, type CliResult } from '../cli/errors.js';
+import { withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import {
-  commitOnlyStatePath, commitPaths, GIT_ENTRY, markStatePathForCommit, requireCleanStatePath, requireStateRepoCommit,
-  stateHeadOf, stateIndexEntryAt, unstagePaths, type RepoPaths,
-} from '../core/git.js';
+import { requireCleanStatePath, requireStateRepoCommit } from '../core/git.js';
 import { err, ok } from '../core/result.js';
+import type { CheckLock } from '../core/safe-write.js';
 import { allOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
-import { commandText, dirs, files, mergeBlockNames, setupBlockNames, type CommandName } from '../names.js';
+import { dirs, files, mergeBlockNames, setupBlockNames, type CommandName } from '../names.js';
 import type { ApprovalModes } from '../recipes/index.js';
 import { MERGE_GITIGNORE_LINE } from '../state/files.js';
 import { layoutOf, type Layout } from '../state/layout.js';
+import { beforeSaveWrite, landSave, prepareSave, saveState, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
-import { blockFileTexts, inStateRepo, restore, writeAll, type Written } from './apply.js';
+import { blockFileTexts, inStateRepo, writeAll } from './apply.js';
 import { baseFilesFor, mergeStoreRemedy } from './merge-store.js';
 import { planBlock, planStateGitignore, type BlockPlan } from './plan.js';
 
@@ -35,55 +34,27 @@ const SETUP_WRITES: readonly BlockPlan['action'][] = ['render', 'add'];
 
 const COMMIT_MESSAGE = 'chore: render the state text';
 const IGNORE_COMMIT_MESSAGE = 'chore: update the state ignore file';
-const IGNORE_PATHS: RepoPaths = { present: [files.gitignore], gone: [] };
 const IGNORE_LABEL = `${dirs.state}/${files.gitignore}`;
 
-const undoIgnoreIndex = async (deps: Deps, stateDir: string): Promise<CliResult<void>> => {
-  const entry = await stateIndexEntryAt(deps, stateDir, files.gitignore);
-  if (!entry.ok) return entry;
-  return entry.value === null ? ok(undefined) : unstagePaths(deps, stateDir, IGNORE_PATHS);
-};
-
 /** Commit the ignore change on its own, under the render lock, before any base or block write. */
-const writeMergeIgnore = async (deps: Deps, layout: Layout, command: CommandName): Promise<CliResult<void>> => {
+const writeMergeIgnore = async (
+  deps: Deps, layout: Layout, command: CommandName, paths: readonly string[], checkLock: CheckLock,
+): Promise<CliResult<boolean>> => {
   const plan = await planStateGitignore(deps, layout, command);
   if (!plan.ok) return plan;
-  const { added, original, filePath, text } = plan.value;
-  if (text === null || (original !== null && !added.includes(MERGE_GITIGNORE_LINE))) return ok(undefined);
-  const ready = await requireCleanStatePath(deps, layout.stateDir, files.gitignore, command);
+  const { added, original, text } = plan.value;
+  if (text === null || (original !== null && !added.includes(MERGE_GITIGNORE_LINE))) return ok(false);
+  const ready = await requireCleanStatePath(deps, layout.stateDir, files.gitignore, command, paths);
   if (!ready.ok) return ready;
-  const gitRemedy = `Fix the Git error in ${dirs.state}, then run "${commandText(command)}" again.`;
-  const before = await stateHeadOf(deps, layout.stateDir);
-  if (!before.ok) return failure(before.error.message, gitRemedy);
-  const written: Written[] = [];
-  const wrote = await writeAll(deps, layout.home, [{ path: filePath, text, expected: original }], written, command);
-  if (!wrote.ok) return wrote;
-
-  const marked = original === null ? await markStatePathForCommit(deps, layout.stateDir, files.gitignore) : ok(undefined);
-  const committed = marked.ok
-    ? await commitOnlyStatePath(deps, layout.stateDir, files.gitignore, IGNORE_COMMIT_MESSAGE) : marked;
-  if (!committed.ok) {
-    const after = await stateHeadOf(deps, layout.stateDir);
-    const message = `cannot commit the state files: ${IGNORE_LABEL}`;
-    const details = [committed.error.message];
-    if (!after.ok || after.value !== before.value) {
-      const cause = after.ok ? 'HEAD changed' : 'Git could not read HEAD';
-      return err({ kind: 'failure', message: `${message}. ${cause}. The file stays.`, [localErrorDetails]: details,
-        hint: `Run "git -C ${dirs.state} log -1 --stat" to check the commit.` });
-    }
-    const problems = await restore(deps, layout.home, written);
-    const index = original === null ? await undoIgnoreIndex(deps, layout.stateDir) : ok(undefined);
-    const indexLock = join(GIT_ENTRY, 'index.lock');
-    const lock = await deps.fs.lstat(join(layout.stateDir, indexLock));
-    const locked = lock.ok && lock.value !== null;
-    return err({ kind: 'failure', message: locked ? `${message}. The Git index is locked.` : message,
-      hint: locked ? `Wait for Git to finish. If no Git process runs, remove ${dirs.state}/${indexLock}. Run "${commandText(command)}" again.` : gitRemedy,
-      [localErrorDetails]: [...details, ...problems, ...(index.ok ? [] : [index.error.message])] });
-  }
+  const saved = await saveState(deps, {
+    stateDir: layout.stateDir, ready: ready.value, command, message: IGNORE_COMMIT_MESSAGE, stopsCommand: true,
+    files: [{ path: files.gitignore, text, expected: original }],
+  }, checkLock);
+  if (saved.kind !== 'saved') return err(saved.error);
   if (original === null) deps.warn(`Created ${IGNORE_LABEL} with ${MERGE_GITIGNORE_LINE}, so Git ignores the stored package texts.`);
   else if (added.length === 1) deps.warn(`Added ${MERGE_GITIGNORE_LINE} to ${IGNORE_LABEL}, so Git ignores the stored package texts.`);
   else deps.warn(`Added ${MERGE_GITIGNORE_LINE} and ${added.length - 1} other ${added.length === 2 ? 'rule' : 'rules'} to ${IGNORE_LABEL}. Git ignores the stored package texts.`);
-  return ok(undefined);
+  return ok(true);
 };
 
 /**
@@ -95,44 +66,57 @@ const writeAndCommit = async (
   layout: Layout,
   changes: readonly BlockPlan[],
   command: CommandName,
+  checkLock: CheckLock,
 ): Promise<CliResult<boolean>> => {
   const texts = await blockFileTexts(deps, home, changes, [], command);
   if (!texts.ok) return texts;
   const touched = inStateRepo(layout, texts.value.map((file) => file.path));
-  if (touched.length > 0) {
-    const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, 'the render', command);
-    if (!ready.ok) return ready;
-  }
-
   const templates = changes.map(({ template }) => template);
+  const keptPaths: string[] = [];
   if (templates.some(({ name }) => mergeBlockNames.includes(name))) {
-    const ignored = await writeMergeIgnore(deps, layout, command);
+    const ignored = await writeMergeIgnore(deps, layout, command, touched, checkLock);
     if (!ignored.ok) return ignored;
+    if (ignored.value) keptPaths.push(IGNORE_LABEL);
   }
-  const before = touched.length > 0 ? await stateHeadOf(deps, layout.stateDir) : ok(null);
-  if (!before.ok) return before;
-  const bases = await baseFilesFor(deps, layout, templates, command);
+  const prepared = await (async () => {
+    if (touched.length === 0) return ok(null);
+    const { stateDir } = layout;
+    const ready = await requireStateRepoCommit(deps, stateDir, touched, 'the render', command);
+    if (!ready.ok) return ready;
+    const files = texts.value.flatMap((file) => {
+      const path = relative(stateDir, file.path);
+      return touched.includes(path) ? [{ ...file, path, expected: file.expected ?? null }] : [];
+    });
+    return prepareSave(deps, { stateDir, ready: ready.value, files, command, message: COMMIT_MESSAGE, stopsCommand: true }, checkLock);
+  })();
+  if (!prepared.ok) return prepared;
+  const plan = prepared.value;
+  const ready = await beforeSaveWrite(deps, plan, checkLock);
+  if (!ready.ok) return ready;
+  const bases = await baseFilesFor(deps, layout, templates, command, keptPaths);
   if (!bases.ok) return bases;
-  const written: Written[] = [];
-  const stored = await writeAll(deps, home, bases.value, written, command);
+  const journal: SaveJournal = { written: [], moved: [] };
+  const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
+  const stored = await writeAll(deps, home, bases.value, journal.written, command, checkHeld);
   const wrote = stored.ok
-    ? await writeAll(deps, home, texts.value, written, command)
+    ? await writeAll(deps, home, texts.value, journal.written, command, checkHeld)
     : err({ ...stored.error, hint: mergeStoreRemedy });
-  const paths: RepoPaths = { present: inStateRepo(layout, written.map((entry) => entry.path)), gone: [] };
-  const committed = wrote.ok && paths.present.length > 0 ? await commitPaths(deps, layout.stateDir, paths, COMMIT_MESSAGE) : wrote;
-  if (committed.ok) return ok(written.length > 0);
-
-  if (wrote.ok) {
-    // Git can report an error after the commit. Undo only a confirmed failure.
-    const after = await stateHeadOf(deps, layout.stateDir);
-    if (!after.ok || after.value !== before.value) {
-      return failure(`${committed.error.message}. The files stay. Run "git log -1 --stat" in ${layout.stateDir} to check the commit.`);
-    }
+  const extraFiles = [...bases.value, ...texts.value].flatMap((file) =>
+    file.expected === undefined ? [] : [{ ...file, expected: file.expected }]);
+  const abort = async (cause: CliError, land?: UndoInput['land']) => {
+    const back = await undoSave(deps, { home, plan, journal, checkLock, extraFiles, cause,
+      ...(land === undefined ? {} : { land }),
+      ...(keptPaths.length === 0 ? {} : { restoredText: 'The files covered by the undo are as they were.' }),
+    });
+    return err(withErrorFacts(back.error, keptPaths.map((path) => `${path} stays.`)));
+  };
+  if (!wrote.ok) return journal.written.length === 0 ? wrote : abort(wrote.error);
+  if (plan !== null) {
+    const land = await landSave(deps, plan, journal, checkLock);
+    if (land.kind !== 'saved') return abort(land.cause, land);
+    for (const warning of land.warnings) deps.warn(warning);
   }
-  const problems = await restore(deps, home, written);
-  const unstaged = wrote.ok ? await unstagePaths(deps, layout.stateDir, paths) : ok(undefined);
-  const notes = [...problems, ...(unstaged.ok ? [] : [unstaged.error.message])];
-  return notes.length === 0 ? committed : err({ ...committed.error, message: `${committed.error.message}. ${notes.join('; ')}` });
+  return ok(journal.written.length > 0);
 };
 
 /**
@@ -150,7 +134,7 @@ export const writeBlockPlans = (
 ): Promise<CliResult<boolean>> => {
   if (changes.length === 0) return Promise.resolve(ok(false));
   const layout = layoutOf(home);
-  return withStateLock(deps, layout, () => writeAndCommit(deps, home, layout, changes, command), command);
+  return withStateLock(deps, layout, (checkLock) => writeAndCommit(deps, home, layout, changes, command, checkLock), command);
 };
 
 export interface CoordinatorRender {

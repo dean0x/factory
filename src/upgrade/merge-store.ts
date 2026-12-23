@@ -7,6 +7,7 @@ import type { Deps, PathInfo } from '../core/deps.js';
 import { preparePrivateFolder } from '../core/private-file.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
+import type { CheckLock } from '../core/safe-write.js';
 import { commandLines, commands, commandText, dirs, files, maxFileBytes, mergeBlockNames, mergeLimits, packetFile, privateFile, type CommandText } from '../names.js';
 import { ignoresLine, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
 import type { Layout } from '../state/layout.js';
@@ -227,6 +228,7 @@ const applyBaseWrites = async (
   layout: Layout,
   plans: readonly BaseWrite[] | null,
   command: CommandText,
+  repairedPaths?: string[],
 ): Promise<CliResult<readonly NewFile[]>> => {
   if (plans === null) return ok([]);
   const allowed = await prepareStoreFolders(deps, layout, storeFolders(layout), command);
@@ -238,6 +240,7 @@ const applyBaseWrites = async (
     else {
       const repaired = await repairBase(deps, layout, file, repair, command);
       if (!repaired.ok) return repaired;
+      repairedPaths?.push(relative(layout.home, file.path));
     }
   }
   return ok(newFiles);
@@ -248,9 +251,10 @@ export const baseFilesFor = async (
   layout: Layout,
   templates: readonly BlockSpec[],
   command: CommandText,
+  repairedPaths?: string[],
 ): Promise<CliResult<readonly NewFile[]>> => {
   const plans = await planBaseWrites(deps, layout, templates, command);
-  return plans.ok ? applyBaseWrites(deps, layout, plans.value, command) : plans;
+  return plans.ok ? applyBaseWrites(deps, layout, plans.value, command, repairedPaths) : plans;
 };
 
 const prepareStoreFolders = async (
@@ -422,10 +426,24 @@ const freeClosingPath = async (deps: Deps, path: string, command: CommandText): 
   return failure(`could not reserve a private name for ${path}`, `Move old closed files away, ${runAgain(command)}`);
 };
 
+/** Resolve the recovery paths before an apply can change any of its files. */
+export const reservePacketClose = async (
+  deps: Deps, layout: Layout, stored: StoredPacket, draft: PacketDraft | null, command: CommandText,
+): Promise<CliResult<Map<string, string>>> => {
+  const paths = new Map<string, string>();
+  for (const [from, suffix] of [[stored.path, packetFile.suffix], ...(draft === null ? [] : [[draft.path, '.md'] as const])] as const) {
+    const to = await freeClosingPath(deps, join(layout.mergeClosingDir, `${stored.packet.id}${suffix}`), command);
+    if (!to.ok) return to;
+    paths.set(from, to.value);
+  }
+  return ok(paths);
+};
+
 /** Move only this packet and its optional draft. Journal each move before the next check. */
 export const closePacket = async (
   deps: Deps, layout: Layout, { stored, draftInfo }: PacketClose, moved: Moved[],
-  command: CommandText = commands.upgrade, review?: { readonly skipDraft: boolean; readonly notes: string[] },
+  command: CommandText = commands.upgrade,
+  review?: { readonly skipDraft: boolean; readonly notes: string[]; readonly paths: Map<string, string> }, check?: CheckLock,
 ): Promise<CliResult<readonly ClosedPacketFile[]>> => {
   const { packet } = stored;
   const checked = await packetFolders(deps, layout, command);
@@ -449,24 +467,29 @@ export const closePacket = async (
     if (!await matchesPacketFile(deps, fromPath, info)) {
       if (!isDraft || review === undefined) return refusal();
       review.notes.push(note);
+      review.paths.delete(fromPath);
       continue;
     }
     if (info === null) continue;
-    const free = await freeClosingPath(deps, toPath, command);
+    const reserved = review?.paths.get(fromPath);
+    const free = reserved === undefined ? await freeClosingPath(deps, toPath, command) : ok(reserved);
     if (!free.ok) return free;
     const path = free.value;
-    const saved = await applyMoves(deps, [{ fromPath, toPath: path, from: relative(layout.home, fromPath), to: relative(layout.home, path) }], moved, command);
+    const saved = await applyMoves(deps, [{ fromPath, toPath: path, from: relative(layout.home, fromPath), to: relative(layout.home, path) }], moved, command, check);
     if (!saved.ok) return saved;
     if (!await matchesPacketFile(deps, path, info)) {
       if (review === undefined) return refusal();
       const plain = await requireNoLinks(deps, layout.home, [dirname(path), dirname(fromPath)]);
       if (!plain.ok) return plain;
+      const held = await check?.();
+      if (held?.ok === false) return held;
       const back = await moveToFreePath(deps, path, fromPath, command);
       if (!back.ok) return failure(
         `${relative(layout.home, fromPath)} changed during the run and is now ${relative(layout.home, path)}. It cannot go back: ${back.error.message}`,
         `Check both paths, ${runAgain(command)}`);
       moved.pop();
       if (!isDraft) return refusal();
+      review.paths.delete(fromPath);
       review.notes.push(note);
       continue;
     }
@@ -477,13 +500,15 @@ export const closePacket = async (
 
 /** Remove only this transaction's closed files that still match. */
 export const clearClosedPackets = async (
-  deps: Deps, layout: Layout, closed: readonly ClosedPacketFile[], command: CommandText = commands.upgrade,
+  deps: Deps, layout: Layout, closed: readonly ClosedPacketFile[], command: CommandText = commands.upgrade, check?: CheckLock,
 ): Promise<CliResult<void>> => {
   const safe = await checkPacketFolders(deps, layout, command);
   if (!safe.ok) return safe;
   for (const { path, info } of closed) {
     const current = await deps.fs.lstatInfo(path);
     if (!current.ok || !isDeepStrictEqual(current.value, info)) return packetFault(layout, path, 'a closed file changed during the run', command);
+    const held = await check?.();
+    if (held?.ok === false) return held;
     const removed = await deps.fs.removeFile(path);
     if (!removed.ok) return removed;
   }

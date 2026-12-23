@@ -1,12 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { failure, gitConfigUnreadable } from '../../src/cli/errors.js';
+import { failure, gitConfigUnreadable, type CliResult } from '../../src/cli/errors.js';
+import { runStateGuard } from '../../src/commands/state.js';
 import {
   absoluteGitDirOf,
   addWorkTree,
   blobTextOf,
   branchExists,
-  commitAll,
-  commitPaths,
+  commonDirOf,
   defaultBranchOf,
   fetchBranches,
   gitClone,
@@ -19,14 +21,17 @@ import {
   isAncestor,
   isFileMode,
   isGitNewEnough,
+  isWorkTreeRoot,
   LINK_MODE,
   listRepoChildren,
   MAX_IGNORE_PATHS,
   MAX_SCAN_ENTRIES,
+  originUrlOf,
   parseGitVersion,
   remoteBranchHeadOf,
   remoteDefaultBranchOf,
   removeWorkTree,
+  requireCleanStatePath,
   requireStateConfigListable,
   requireStateConfigSafe,
   requireStateRepoCommit,
@@ -41,11 +46,12 @@ import {
   stateStatusOf,
   statusOf,
   trackedFilesOf,
-  unstagePaths,
   withoutUserinfo,
   workTreeRootOf,
 } from '../../src/core/git.js';
+import { guardSourceOf } from '../../src/guards/effective.js';
 import { commands, commandText, trackedFiles } from '../../src/names.js';
+import { boardAtHead } from '../../src/state/head-board.js';
 import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import {
   FILE_MONITOR_OFF_WORD,
@@ -57,6 +63,7 @@ import {
   type FakeRepo,
   type GitFixture,
 } from '../helpers/git-fake.js';
+import { allSourceFiles, callsOf, literalsOf } from '../helpers/source-scan.js';
 
 const WS = '/ws';
 
@@ -382,18 +389,6 @@ describe('git: the default branch of a clone', () => {
   });
 });
 
-describe('git: the commit of a new state repo', () => {
-  it('stages everything and commits with the hooks of the repo off', async () => {
-    const { handler, log } = gitHandler();
-    const result = await commitAll(createFakeDeps({ cwd: WS, run: handler }), '/w/node/.factory', 'chore: first');
-    expect(result.ok).toBe(true);
-    expect(log.rawCommands()).toEqual([
-      `${STATE_GIT} add -A`,
-      `${STATE_GIT} -c commit.gpgsign=false commit -q -m chore: first`,
-    ]);
-  });
-});
-
 describe('git: the repo of the root', () => {
   const ROOT = '/w/node';
   const input = { paths: ['.gitignore', 'factory.yaml', 'setup'], message: 'chore: first', branch: 'main' };
@@ -456,58 +451,12 @@ describe('git: the repo of the root', () => {
   });
 });
 
-describe('git: the commit of chosen paths', () => {
-  const DIR = '/w/node/.factory';
-  const paths = { present: ['node.json', 'roles/worker.md'], gone: ['protocol.md'] };
-
-  it('stages the removal of the moved paths and the named paths only, then commits with the hooks off', async () => {
-    const { handler, log } = gitHandler();
-    const result = await commitPaths(createFakeDeps({ cwd: WS, run: handler }), DIR, paths, 'chore: upgrade the state');
-    expect(result.ok).toBe(true);
-    expect(log.rawCommands()).toEqual([
-      `${STATE_GIT} rm -r -q --cached --ignore-unmatch -- protocol.md`,
-      `${STATE_GIT} add -A -- node.json roles/worker.md`,
-      `${STATE_GIT} -c commit.gpgsign=false commit -q -m chore: upgrade the state`,
-    ]);
-  });
-
-  it('runs no removal when no path moved', async () => {
-    const { handler, log } = gitHandler();
-    await commitPaths(createFakeDeps({ cwd: WS, run: handler }), DIR, { present: ['node.json'], gone: [] }, 'm');
-    expect(log.commands().map((command) => command.split(' ')[0])).toEqual(['add', '-c']);
-  });
-
-  it('refuses an empty path list, stages nothing and commits nothing: git add with no path would stage the whole tree', async () => {
-    const { handler, log } = gitHandler();
-    const result = await commitPaths(createFakeDeps({ cwd: WS, run: handler }), DIR, { present: [], gone: [] }, 'm');
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: 'cannot commit the state files: no path was named' } });
-    expect(log.commands()).toEqual([]);
-  });
-
-  it('records only the removal when the list names no present path, and never runs git add with no path', async () => {
-    const { handler, log } = gitHandler();
-    const result = await commitPaths(createFakeDeps({ cwd: WS, run: handler }), DIR, { present: [], gone: ['protocol.md'] }, 'm');
-    expect(result.ok).toBe(true);
-    expect(log.rawCommands()).toEqual([
-      `${STATE_GIT} rm -r -q --cached --ignore-unmatch -- protocol.md`,
-      `${STATE_GIT} -c commit.gpgsign=false commit -q -m m`,
-    ]);
-  });
-
-  it('does not commit when the staging fails', async () => {
-    const { handler, log } = gitHandler();
-    const deps = createFakeDeps({ cwd: WS, run: (call) => (call.args.includes('add') ? exited(128) : handler(call)) });
-    const result = await commitPaths(deps, DIR, paths, 'm');
-    expect(result).toMatchObject({ ok: false, error: { message: 'cannot stage the state files: git exited with 128' } });
-    expect(log.commands().some((command) => command.includes('commit'))).toBe(false);
-  });
-
-  it('clears only the named paths from the index', async () => {
-    const { handler, log } = gitHandler();
-    const result = await unstagePaths(createFakeDeps({ cwd: WS, run: handler }), DIR, paths);
-    expect(result.ok).toBe(true);
-    expect(log.rawCommands()).toEqual([`${STATE_GIT} reset -q -- node.json roles/worker.md protocol.md`]);
-  });
+it('allows only the shared save to advance the state commit', () => {
+  const source = new URL('../../src/', import.meta.url);
+  const entry = (path: string) => fileURLToPath(new URL(path, source));
+  const files = allSourceFiles(fileURLToPath(source)).map((path) => ({ path, text: readFileSync(path, 'utf8') }));
+  expect(files.filter(({ text }) => callsOf(text, 'advanceStateHead').length > 0).map(({ path }) => path)).toEqual([entry('state/save.ts')]);
+  expect(files.filter(({ text }) => literalsOf(text).includes('update-ref')).map(({ path }) => path)).toEqual([entry('core/git.ts')]);
 });
 
 describe('git: the commit that HEAD names', () => {
@@ -534,10 +483,14 @@ describe('git: the commit that HEAD names in a state repo', () => {
     const calls: (readonly string[])[] = [];
     const result = await head((call) => {
       calls.push(call.args);
-      return exited(0, 'abc123\n');
+      return exited(0, `${'a'.repeat(40)}\n`);
     });
-    expect(result).toEqual({ ok: true, value: 'abc123' });
+    expect(result).toEqual({ ok: true, value: 'a'.repeat(40) });
     expect(calls).toEqual([['-C', STATE_DIR, ...STATE_GIT_WORDS, 'rev-parse', '-q', '--verify', 'HEAD']]);
+  });
+
+  it('is an error when Git exits successfully without a full id', async () => {
+    expect(await head(() => exited(0, 'abc123\n'))).toMatchObject({ ok: false });
   });
 
   it('is null only for exit 1: the repo has no commit', async () => {
@@ -602,17 +555,52 @@ describe('git: the status of a state repo', () => {
   });
 });
 
+describe('git: the repository of a named folder', () => {
+  const dir = '/w/node';
+  const copy = '/w/copy';
+  const gitDir = '/w/git';
+  const sha = 'a'.repeat(40);
+  const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<unknown>])[] = [
+    ['initRootRepo', (deps) => initRootRepo(deps, dir, { paths: ['setup'], message: 'first', branch: 'main' })],
+    ['gitClone', (deps) => gitClone(deps, copy, dir)],
+    ['branchExists', (deps) => branchExists(deps, dir, 'main')],
+    ['addWorkTree', (deps) => addWorkTree(deps, dir, 'work', copy)],
+    ['removeWorkTree', (deps) => removeWorkTree(deps, dir, copy)],
+    ['fetchBranches', (deps) => fetchBranches(deps, dir, 'origin', 'work')],
+    ['remoteBranchHeadOf', (deps) => remoteBranchHeadOf(deps, dir, 'origin', 'main')],
+    ['isAncestor', (deps) => isAncestor(deps, dir, sha, 'b'.repeat(40))],
+    ['stashCountOf', (deps) => stashCountOf(deps, dir)],
+    ['commonDirOf', (deps) => commonDirOf(deps, dir)],
+    ['originUrlOf', (deps) => originUrlOf(deps, dir)],
+    ['absoluteGitDirOf', (deps) => absoluteGitDirOf(deps, dir)],
+    ['remoteDefaultBranchOf', (deps) => remoteDefaultBranchOf(deps, dir)],
+    ['defaultBranchOf', (deps) => defaultBranchOf(deps, dir)],
+    ['workTreeRootOf', (deps) => workTreeRootOf(deps, dir)],
+    ['isWorkTreeRoot', (deps) => isWorkTreeRoot(deps, dir)],
+    ['trackedFilesOf', (deps) => trackedFilesOf(deps, dir)],
+    ['ignoredPathsOf', (deps) => ignoredPathsOf(deps, dir, ['note'])],
+    ['headEntriesAt', (deps) => headEntriesAt(deps, dir, 'note')],
+    ['blobTextOf', (deps) => blobTextOf(deps, dir, sha)],
+    ['headOf', (deps) => headOf(deps, dir, gitDir)],
+    ['statusOf', (deps) => statusOf(deps, dir, gitDir)],
+    ['ignoredFilesOf', (deps) => ignoredFilesOf(deps, dir, 1, gitDir)],
+  ];
+
+  it.each(steps)('%s uses the repository of the folder', async (_name, step) => {
+    const deps = createFakeDeps({ cwd: WS, run: () => exited(0, 'value\n') });
+    await step(deps);
+    const calls = deps.calls.filter(({ command }) => command === 'git');
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call.stateRepo).toEqual({});
+  });
+});
+
 describe('git: every git step in a state folder runs with hooks off', () => {
   const STATE_DIR = '/w/node/.factory';
-  const PATHS = { present: ['node.json'], gone: ['protocol.md'] };
   const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<unknown>])[] = [
-    ['commitAll', (deps) => commitAll(deps, STATE_DIR, 'm')],
-    ['commitPaths', (deps) => commitPaths(deps, STATE_DIR, PATHS, 'm')],
-    ['unstagePaths', (deps) => unstagePaths(deps, STATE_DIR, PATHS)],
     ['stateStatusOf', (deps) => stateStatusOf(deps, STATE_DIR)],
     ['setStateConfig', (deps) => setStateConfig(deps, STATE_DIR, 'core.hooksPath', '/g/factory-guard')],
     ['unsetStateConfig', (deps) => unsetStateConfig(deps, STATE_DIR, 'core.hooksPath')],
-    ['absoluteGitDirOf', (deps) => absoluteGitDirOf(deps, STATE_DIR)],
     ['stateHeadOf', (deps) => stateHeadOf(deps, STATE_DIR)],
     ['requireStateConfigSafe', (deps) => requireStateConfigSafe(deps, STATE_DIR, commands.upgrade)],
     ['requireStateRepoReady', (deps) => requireStateRepoReady(deps, STATE_DIR, [], 'the upgrade', commands.upgrade)],
@@ -624,13 +612,8 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     expect(log.calls.length).toBeGreaterThan(0);
     for (const call of log.calls) {
       expect(call.args.slice(0, 2 + STATE_GIT_WORDS.length)).toEqual(['-C', STATE_DIR, ...STATE_GIT_WORDS]);
+      expect(call.stateRepo).toEqual({});
     }
-  });
-
-  it('keeps the signing of a commit off', async () => {
-    const { handler, log } = gitHandler();
-    await commitAll(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, 'm');
-    expect(log.calls.at(-1)?.args).toEqual(['-C', STATE_DIR, ...STATE_GIT_WORDS, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'm']);
   });
 
   it('does not put the file monitor words on the calls that make the root repo, as they were', async () => {
@@ -638,6 +621,46 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     await initRootRepo(createFakeDeps({ cwd: WS, run: handler }), '/w/node', { paths: ['setup'], message: 'm', branch: 'main' });
     expect(log.calls.some((call) => call.args.includes(FILE_MONITOR_OFF_WORD))).toBe(false);
   });
+});
+
+describe('A save stops in a state folder that Git itself refuses', () => {
+  const dir = '/w/node/.factory';
+  const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<CliResult<unknown>>, string?])[] = [
+    ['a save', (deps) => requireStateRepoCommit(deps, dir, ['node.json'], 'the upgrade', commands.upgrade),
+      'Check the folder with "git -C .factory status", then run "factory upgrade" again.'],
+    ['a save of the ignore file', (deps) => requireCleanStatePath(deps, dir, '.gitignore', commands.start),
+      'Check the folder with "git -C .factory status", then run "factory start" again.'],
+    ['the check of a commit', (deps) => runStateGuard(deps, [])],
+    ['a read of the committed board', (deps) => boardAtHead(deps, dir, true)],
+  ];
+  const answers = [
+    ['a refusal', () => exited(128, '', 'warning: first line\nfatal: refused\n\nhint: last line\n'), 'fatal: refused'],
+    ['no answer', () => failure('cannot run git: SIGTERM'), 'cannot run git: SIGTERM'],
+  ] as const;
+
+  it.each(steps.flatMap(([name, step, hint]) => answers.map(([kind, answer, text]) => [name, kind, step, answer, text, hint] as const)))(
+    '%s, with %s', async (_name, _kind, step, answer, text, hint) => {
+      const { handler, log } = gitHandler({ repos: { [dir]: {} }, saves: { [dir]: { files: { 'node.json': 'old\n' } } } });
+      let refuses = false;
+      const calls: (readonly string[])[] = [];
+      const deps = createFakeDeps({ cwd: dir, run: (call) => {
+        calls.push(call.args);
+        return refuses && call.args.join(' ') === `-C ${dir} rev-parse --git-dir` ? answer() : handler(call);
+      } });
+      deps.seedDir(`${dir}/.git`);
+      deps.seed(`${dir}/node.json`, 'old\n');
+      expect(await step(deps)).toMatchObject({ ok: true });
+      expect(log.commands().length).toBeGreaterThan(1);
+
+      refuses = true;
+      calls.splice(0);
+      const files = new Map(deps.files);
+      expect(await step(deps)).toMatchObject({ ok: false, error: { kind: 'failure', message: `cannot read the git folder of ${dir}: ${text}`,
+        ...(hint === undefined ? {} : { hint }) } });
+      expect(calls).toEqual([['-C', dir, 'rev-parse', '--git-dir']]);
+      expect(deps.files).toEqual(files);
+    },
+  );
 });
 
 describe('git: one setting of a state folder', () => {
@@ -788,6 +811,35 @@ describe('git: a state repo whose local config names a program', () => {
     });
   });
 
+  it.each(['filter.x.clean', 'hook.x.command'])('names both config variables and the command key %s', async (key) => {
+    const result = await checked(listOf(['command', key, 'example'])).result;
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(key) } });
+    if (result.ok) return;
+    const text = `${result.error.message} ${result.error.hint}`;
+    expect(text).toContain('GIT_CONFIG_COUNT');
+    expect(text).toContain('GIT_CONFIG_PARAMETERS');
+    expect(text).not.toMatch(/local git config|config --unset/);
+  });
+
+  it('names a local key first when the parent command also sets a program key', async () => {
+    const result = await checked(listOf(['command', 'filter.a.clean', 'example'], ['local', 'hook.b.command', 'example'])).result;
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringMatching(/hook\.b\.command.*filter\.a\.clean/) } });
+  });
+
+  it('permits a command key with the Git guard off, except for the strict check', async () => {
+    const { handler } = gitHandler({
+      repos: { [STATE_DIR]: {} }, configList: { [STATE_DIR]: listOf(['command', 'hook.x.command', 'example']) },
+    });
+    const guards = guardSourceOf({ home: '/w/node', values: { 'git-safety': 'off' }, state: null });
+    const base = createFakeDeps({ cwd: WS, run: handler });
+    base.seedDir(`${STATE_DIR}/.git`);
+    const deps = { ...base, guards };
+    expect(await requireStateRepoReady(deps, STATE_DIR, [], 'the upgrade', commands.upgrade)).toMatchObject({ ok: true });
+    expect(await requireCleanStatePath(deps, STATE_DIR, '.gitignore', commands.upgrade)).toMatchObject({
+      ok: false, error: { kind: 'safety', message: expect.stringContaining('hook.x.command') },
+    });
+  });
+
   it('names the command that the person runs again in the remedy of each case', async () => {
     const one = await checked(listOf(['local', 'filter.a.clean', 'x'])).result;
     const many = await checked(listOf(['local', 'filter.a.clean', 'x'], ['local', 'hook.b.command', 'y'])).result;
@@ -849,13 +901,104 @@ describe('git: a state repo whose local config names a program', () => {
     expect(log.commands().some((command) => /\b(add|rm|reset|commit)\b/.test(command))).toBe(false);
   });
 
-  it('is the first call of the ready check', async () => {
+  it('checks HEAD, config, filters and merge state before status', async () => {
     const { handler, log } = gitHandler();
-    await requireStateRepoReady(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, [], 'the upgrade', commands.upgrade);
+    await requireStateRepoReady(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, ['board.json'], 'the upgrade', commands.upgrade);
     expect(log.rawCommands()).toEqual([
+      `${STATE_GIT} rev-parse -q --verify HEAD`,
       `${STATE_GIT} config --list --show-scope --includes -z`,
+      `${STATE_GIT} --no-literal-pathspecs ls-files -v -z -- :(icase,literal)board.json`,
+      `${STATE_GIT} check-attr -z --stdin filter`,
+      `${STATE_GIT} rev-parse -q --verify MERGE_HEAD`,
       `${STATE_GIT} status --porcelain -z --untracked-files=all --ignore-submodules=dirty`,
     ]);
+  });
+});
+
+describe('git: the state paths of a save', () => {
+  const dir = '/w/node/.factory';
+  const path = 'node.json';
+  const attr = `${path}\0filter\0unspecified\0`;
+  const testDeps = (status = '', answer = attr, mergeExit = 1) => {
+    const { handler } = gitHandler({ repos: { [dir]: {} } });
+    const deps = createFakeDeps({ cwd: WS, run: (call) => {
+      const { args } = call;
+      if (args.includes('check-attr')) return exited(0, answer);
+      if (args.includes('MERGE_HEAD')) return exited(mergeExit);
+      if (args.includes('status')) return exited(0, status);
+      return handler(call);
+    } });
+    deps.seedDir(`${dir}/.git`);
+    return deps;
+  };
+  const ready = (deps: FakeDeps, allowDirty: readonly string[] = []) =>
+    requireStateRepoReady(deps, dir, [path], 'the init', commands.init, { allowDirty });
+  const inspect = (result: Awaited<ReturnType<typeof ready>>, namedPath: string) => {
+    expect(result).toMatchObject({ ok: false });
+    if (result.ok) return;
+    const text = `${result.error.message} ${result.error.hint}`;
+    for (const word of [namedPath, '.factory', '"git status"', '"git diff"', '"git diff --cached"', '"factory init"']) {
+      expect(text).toContain(word);
+    }
+    expect(text).toContain('to check the files before you commit.');
+    expect(text).not.toMatch(/git reset|put the files back/);
+  };
+
+  it.each([
+    ['a missing reply', ''],
+    ['a repeated reply', attr + attr],
+    ['an extra path', `${attr}other.json\0filter\0unspecified\0`],
+    ['another attribute', `${path}\0diff\0unspecified\0`],
+    ['an incomplete triple', attr.slice(0, -1)],
+  ])('refuses %s from Git before status', async (_name, answer) => {
+    expect(await ready(testDeps())).toMatchObject({ ok: true });
+    const deps = testDeps('', answer);
+    const result = await ready(deps);
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('filter attributes') } });
+    inspect(result, path);
+    expect(deps.calls.some(({ args }) => args.includes('status'))).toBe(false);
+  });
+
+  it.each(['AA', 'DD', 'AU', 'UA', 'UD', 'DU', 'UU'])('refuses a %s conflict even on a path that can be dirty', async (code) => {
+    const allowed = await ready(testDeps(` M ${path}\0`), [path]);
+    expect(allowed).toMatchObject({ ok: true });
+    const result = await ready(testDeps(`${code} ${path}\0`), [path]);
+    expect(result).toMatchObject({ ok: false, error: { hint: expect.stringContaining('Finish the merge') } });
+    inspect(result, path);
+  });
+
+  it('stops before status when Git cannot read the index of a moved folder', async () => {
+    const check = (deps: FakeDeps) => requireStateRepoReady(deps, dir, [path], 'the upgrade', commands.upgrade, {
+      folderMoves: [{ from: 'briefs', to: 'notes' }],
+    });
+    const { handler, log } = gitHandler();
+    let indexExit = 0;
+    const deps = createFakeDeps({ cwd: WS, run: (call) => call.args.includes('ls-files') ? exited(indexExit) : handler(call) });
+    expect(await check(deps)).toMatchObject({ ok: true });
+    log.calls.splice(0);
+    indexExit = 128;
+    expect(await check(deps)).toMatchObject({ ok: false, error: {
+      message: expect.stringContaining('cannot read the index'), hint: expect.stringContaining('briefs'),
+    } });
+    expect(log.commands().some((command) => command.startsWith('status'))).toBe(false);
+  });
+
+  it('stops when Git cannot read the merge state', async () => {
+    expect(await ready(testDeps())).toMatchObject({ ok: true });
+    const result = await ready(testDeps('', attr, 128));
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('merge') } });
+    inspect(result, path);
+  });
+
+  it.each(['M  notes.md\0', ` M ${path}\0`])('gives a remedy that keeps the text for status %j', async (status) => {
+    expect(await ready(testDeps())).toMatchObject({ ok: true });
+    inspect(await ready(testDeps(status)), status.slice(3, -1));
+  });
+
+  it.each(['M  notes.md\0', ` M ${path}\0`])('gives a remedy that keeps the text for strict status %j', async (status) => {
+    const strict = (deps: FakeDeps) => requireCleanStatePath(deps, dir, path, commands.init);
+    expect(await strict(testDeps())).toMatchObject({ ok: true });
+    inspect(await strict(testDeps(status)), status.slice(3, -1));
   });
 });
 

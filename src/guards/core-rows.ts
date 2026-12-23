@@ -160,7 +160,7 @@ const boardEditRows: readonly GuardRow[] = [
     name: 'A board commit takes plain relative paths with no link, valid text and at most one MiB',
     applies: 'Every board commit',
     harm: true,
-    sites: at('src/state/board-commit.ts', 'isPlainPath', 'currentTextOf', 'requireWithinCap'),
+    sites: [...at('src/core/git.ts', 'isPlainPath'), ...at('src/state/save.ts', 'requireWithinCap'), ...at('src/state/board-commit.ts', 'currentTextOf')],
   }),
   codeRow({
     id: 'active-machine-mark',
@@ -407,7 +407,7 @@ const deleteGuardRows: readonly GuardRow[] = [
     applies: 'Every board commit and upgrade',
     harm: true,
     sites: [
-      ...at('src/state/board-commit.ts', 'requireNoLostIds'),
+      ...at('src/state/save.ts', 'prepareSave'),
       ...at('src/state/item-ids.ts', 'lostItemIds'),
       ...at('src/commands/upgrade.ts', 'runUpgrade'),
     ],
@@ -701,10 +701,10 @@ const fileLinkSafetyRows: readonly GuardRow[] = [
   alwaysOnRow({
     id: 'upgrade-backups',
     guard: guardIds.fileLinkSafety,
-    name: 'An upgrade keeps a backup of the config, the local config and the state before it changes them, and an abort restores them',
+    name: 'An upgrade backs up the config, the local config and the state before a change. An undo keeps later edits.',
     applies: 'Upgrade',
     harm: true,
-    sites: [...at('src/upgrade/apply.ts', 'copyIntoBackup', 'backup', 'restore'), ...at('src/commands/upgrade.ts', 'runUpgrade')],
+    sites: [...at('src/upgrade/apply.ts', 'copyIntoBackup', 'backup', 'restoreWithOutcome'), ...at('src/commands/upgrade.ts', 'runUpgrade')],
   }),
   alwaysOnRow({
     id: 'upgrade-paths',
@@ -902,8 +902,8 @@ const gitSafetyRows: readonly GuardRow[] = [
     applies: 'Every commit of the program',
     harm: true,
     sites: [
-      ...at('src/core/git.ts', 'commitPaths', 'commitOnlyStatePath', 'requireCleanStatePath'),
-      ...at('src/upgrade/render.ts', 'writeMergeIgnore'),
+      ...at('src/core/git.ts', 'initRootRepo'),
+      ...at('src/state/save.ts', 'prepareSave', 'landSave'),
     ],
   }),
   alwaysOnRow({

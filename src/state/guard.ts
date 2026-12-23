@@ -2,9 +2,10 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { failure, localErrorDetails, safetyRefusal, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { visibleLine } from '../cli/output.js';
 import type { Deps, LinkInfo } from '../core/deps.js';
+import type { CheckLock } from '../core/safe-write.js';
 import { absoluteGitDirOf, GIT_ENTRY, setStateConfig, stateConfigValue, unsetStateConfig } from '../core/git.js';
 import { comparable } from '../core/paths.js';
-import { err, ok } from '../core/result.js';
+import { err, ok, type Result } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
 import { commands, commandText, dirs, guardIds, maxFileBytes, program, stateCommands, stateGuard, type CommandName } from '../names.js';
@@ -330,7 +331,7 @@ export const installGuard = async (
 };
 
 /** Undo a complete or partial install only if the folder still holds just our hooks. */
-const removeGuardFolder = async (deps: Deps, folder: string, command: CommandName): Promise<CliResult<void>> => {
+const removeGuardFolder = async (deps: Deps, folder: string, command: CommandName, check?: CheckLock): Promise<CliResult<void>> => {
   const read = await readGuardFolder(deps, folder);
   if (!read.ok) return read;
   if (read.value.kind === 'missing') return ok(undefined);
@@ -344,20 +345,28 @@ const removeGuardFolder = async (deps: Deps, folder: string, command: CommandNam
       info.mode !== stateGuard.hookMode || text !== hook.value)) {
     return failure(`${stateGuard.changed}. Check ${guardFolderLabel} before you restore it`);
   }
-  for (const { name } of entries) {
+  for (const [index, { name }] of entries.entries()) {
+    const held = await check?.();
+    if (held?.ok === false) return held;
+    // The HEAD check can take time. Compare the remaining hooks after it, not before it.
+    const now = await readGuardFolder(deps, folder);
+    if (!now.ok) return now;
+    const matches = await checkGuardSnapshot(deps, folder, now.value, entries.slice(index), command);
+    if (!matches.ok) return matches;
+    if (!matches.value) return failure(`${stateGuard.changed}. Check ${guardFolderLabel} before you restore it`);
     const removed = await deps.fs.removeFile(join(folder, name));
     if (!removed.ok) return removed;
   }
-  return deps.fs.removeEmptyDir(folder);
+  const held = await check?.();
+  return held?.ok === false ? held : deps.fs.removeEmptyDir(folder);
 };
 
 /** The two parts of an install that a failed run puts back. */
 export interface GuardChange {
   /**
-   * Put the guard back as it was before the install: the old setting (or none), and the old guard folder (or none). Every step runs;
-   * the first failure is the result.
+   * Put the old setting and folder back. Stop at the first failed step.
    */
-  readonly undo: () => Promise<CliResult<void>>;
+  readonly undo: (check?: CheckLock) => Promise<CliResult<void>>;
   /** The install stays: remove the copy of the old guard folder. A copy in the backups folder stays. */
   readonly keep: () => Promise<CliResult<void>>;
   /** The old guard folder in the backups folder, relative to the factory folder, or null when it held only text of the package. */
@@ -381,34 +390,44 @@ const guardRecovery = Symbol();
 export const guardRecoveryOf = (error: CliError): string | null =>
   guardRecovery in error && typeof error[guardRecovery] === 'string' ? error[guardRecovery] : null;
 
-const putGuardBack = async (deps: Deps, stateDir: string, before: GuardBefore, command: CommandName): Promise<CliResult<void>> => {
-  const problems: string[] = [];
-  const note = (result: CliResult<unknown>): void => {
-    if (!result.ok) problems.push(result.error.message);
-  };
+const restoreGuard = async (deps: Deps, stateDir: string, before: GuardBefore, command: CommandName, check?: CheckLock): Promise<CliResult<void>> => {
   if (before.changesFolder) {
-    const removed = await removeGuardFolder(deps, before.folder, command);
-    note(removed);
+    const removed = await removeGuardFolder(deps, before.folder, command, check);
+    if (!removed.ok) return removed;
     if (before.copy !== null) {
-      const back = removed.ok ? await deps.fs.rename(before.copy, before.folder) : removed;
-      if (removed.ok) note(back);
-      if (!back.ok) problems.push(`The old guard folder stays in ${before.copy}`);
-      // The folder that the run made is empty now. Removing it is only tidiness.
-      if (back.ok && before.madeDir !== null) await deps.fs.removeEmptyDir(before.madeDir);
+      const held = await check?.();
+      if (held?.ok === false) return held;
+      const back = await deps.fs.rename(before.copy, before.folder);
+      if (!back.ok) return back;
+      if (before.madeDir !== null) {
+        const held = await check?.();
+        if (held?.ok === false) return held;
+        await deps.fs.removeEmptyDir(before.madeDir);
+      }
     }
   }
+  const held = await check?.();
+  if (held?.ok === false) return held;
   const now = await stateConfigValue(deps, stateDir, stateGuard.hooksPathKey, 'local');
-  if (!now.ok) note(now);
-  else if (now.value !== before.hooksPath && now.value !== before.folder) {
-    problems.push(`${stateGuard.hooksPathKey} changed after the write. Check the setting before you restore it`);
-  } else if (now.value !== before.hooksPath) {
-    note(
-      before.hooksPath === null
-        ? await unsetStateConfig(deps, stateDir, stateGuard.hooksPathKey)
-        : await setStateConfig(deps, stateDir, stateGuard.hooksPathKey, before.hooksPath),
-    );
-  }
-  return problems.length === 0 ? ok(undefined) : failure(problems.join('; '));
+  if (!now.ok) return now;
+  if (now.value === before.hooksPath) return ok(undefined);
+  if (now.value !== before.folder) return failure(`${stateGuard.hooksPathKey} changed after the write. Check the setting before you restore it`);
+  return before.hooksPath === null ? unsetStateConfig(deps, stateDir, stateGuard.hooksPathKey)
+    : setStateConfig(deps, stateDir, stateGuard.hooksPathKey, before.hooksPath);
+};
+
+const putGuardBack = async (
+  deps: Deps, stateDir: string, before: GuardBefore, command: CommandName, check?: CheckLock,
+): Promise<Result<void, { readonly cause: CliError; readonly state: string }>> => {
+  const restored = await restoreGuard(deps, stateDir, before, command, check);
+  if (restored.ok) return restored;
+  const left = before.copy === null ? ok(null) : await deps.fs.lstat(before.copy);
+  const now = await deps.fs.lstat(before.folder);
+  const copyFact = left.ok && left.value === 'dir' ? ` The old guard folder stays in ${before.copy}.` : '';
+  const folderFact = !now.ok ? 'Check the guard folder.'
+    : now.value === null ? 'The new guard folder is absent.' : 'A guard folder stays in place.';
+  const state = `Putting the guard back failed. ${folderFact}${copyFact}`;
+  return err({ cause: restored.error, state });
 };
 
 /** The line for an old guard folder that stays in the backups folder. */
@@ -416,6 +435,7 @@ export const guardBackupText = (saved: string): string => `Kept the old text of 
 
 interface FolderAside {
   readonly copy: string;
+  readonly snapshot: GuardSnapshot;
   /** True when the copy is a backup that stays. */
   readonly backup: boolean;
   readonly madeDir: string | null;
@@ -443,7 +463,7 @@ const setFolderAside = async (
     if (!stale.ok) return stale;
   }
   const moved = await deps.fs.rename(folder, target.value.path);
-  return moved.ok ? ok({ copy: target.value.path, backup, madeDir: target.value.madeDir }) : moved;
+  return moved.ok ? ok({ copy: target.value.path, snapshot: found.value, backup, madeDir: target.value.madeDir }) : moved;
 };
 
 /**
@@ -453,9 +473,9 @@ const setFolderAside = async (
  * a link is never followed, and a folder is removed only at its real path.
  */
 export function installGuardWithUndo(deps: Deps, stateDir: string): Promise<CliResult<GuardChange>>;
-export function installGuardWithUndo(deps: Deps, stateDir: string, expected: GuardSnapshot, command?: CommandName): Promise<CliResult<GuardChange | GuardDeferral>>;
+export function installGuardWithUndo(deps: Deps, stateDir: string, expected: GuardSnapshot, command?: CommandName, check?: CheckLock): Promise<CliResult<GuardChange | GuardDeferral>>;
 export async function installGuardWithUndo(
-  deps: Deps, stateDir: string, expected?: GuardSnapshot, command: CommandName = commands.init,
+  deps: Deps, stateDir: string, expected?: GuardSnapshot, command: CommandName = commands.init, check?: CheckLock,
 ): Promise<CliResult<GuardChange | GuardDeferral>> {
   // The program path is checked before the old guard folder moves aside, so this refusal changes nothing.
   const text = guardHookText(deps.programArgv);
@@ -486,7 +506,7 @@ export async function installGuardWithUndo(
     changesFolder: kind.value === null || copied,
     hooksPath: hooksPath.value,
   };
-  const undo = (): Promise<CliResult<void>> => putGuardBack(deps, stateDir, before, command);
+  const undo = (allowed = check) => putGuardBack(deps, stateDir, before, command, allowed);
   const installed = await installGuard(deps, stateDir, stateDir,
     expected === undefined ? undefined : { expected: null, command });
   if (!installed.ok) {
@@ -496,14 +516,8 @@ export async function installGuardWithUndo(
       const restored = copied ? 'The old guard folder is back.' : 'The new guard folder was removed.';
       return err({ ...withErrorFacts(installed.error, [restored]), [guardRecovery]: restored });
     }
-    const left = before.copy === null ? ok(null) : await deps.fs.lstat(before.copy);
-    const now = await deps.fs.lstat(folder);
-    const copyFact = left.ok && left.value === 'dir' && before.copy !== null
-      ? ` The old guard folder stays in ${before.copy}.` : '';
-    const folderFact = !now.ok ? 'Check the guard folder.'
-      : now.value === null ? 'The new guard folder is absent.' : 'A guard folder stays in place.';
-    const state = `Putting the guard back failed. ${folderFact}${copyFact}`;
-    return err({ ...withErrorFacts(installed.error, [state], [visibleLine(undone.error.message)]), [guardRecovery]: state });
+    const { state, cause } = undone.error;
+    return err({ ...withErrorFacts(installed.error, [state], [visibleLine(cause.message)]), [guardRecovery]: state });
   }
   if (installed.value !== null) {
     // Leave the new folder alone. If we moved the old folder, keep its copy too.
@@ -511,7 +525,22 @@ export async function installGuardWithUndo(
       : `The previous folder stays in ${visibleLine(saved ?? basename(copy))}. ${installed.value.remedy}`;
     return ok({ ...installed.value, remedy, ...(saved === null ? {} : { saved }) });
   }
-  return ok({ undo, saved, keep: async () => (copy === null || saved !== null ? ok(undefined) : deps.fs.remove(copy)) });
+  return ok({
+    undo: async (allowed) => {
+      const undone = await undo(allowed);
+      return undone.ok ? undone : err(withErrorFacts(undone.error.cause, [undone.error.state]));
+    },
+    saved,
+    keep: async () => {
+      if (aside === null || aside.backup) return ok(undefined);
+      const held = await check?.();
+      if (held?.ok === false) return failure(`${held.error.message} The old guard folder stays in ${aside.copy}.`);
+      const read = await readGuardFolder(deps, aside.copy);
+      const same = read.ok ? await checkGuardSnapshot(deps, aside.copy, read.value, aside.snapshot, command) : read;
+      if (!same.ok || !same.value) return failure(`Check the copy of the old guard folder at ${aside.copy}.`);
+      return deps.fs.remove(aside.copy);
+    },
+  });
 }
 
 /** Whether one hook file is as the package writes it: a plain file with mode 755 and the text `expected`. */

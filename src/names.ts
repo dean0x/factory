@@ -222,8 +222,10 @@ export const commandLines = {
 } as const;
 
 /** What a remedy line names as the command to run again: a command, or a command with its subcommand. */
-export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines] | PacketApplyCommand;
+export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines] | PacketApplyCommand | DecideAnswerCommand;
 
+/** `decide` with the id of a request and the key of an option. */
+export type DecideAnswerCommand = `${typeof commands.decide} ${string}`;
 export type PacketApplyCommand = `${typeof commandLines.packetApply} ${string}`;
 export const packetApplyOf = (block: string): PacketApplyCommand => `${commandLines.packetApply} ${block}`;
 
@@ -399,6 +401,9 @@ export const dirs = {
   /** The folder of the setup text that a person shares. The root repo tracks it. */
   setup: 'setup',
 } as const;
+
+/** The name of the state copy in the folder that keeps an incomplete first save. */
+export const keptStateFolder = 'state';
 
 /** The path of the refresh run record relative to the node home. */
 export const refreshRunPath = `${dirs.state}/${dirs.runtime}/${files.refreshRun}`;
@@ -700,6 +705,16 @@ export const trackedFiles = { maxCount: 2_000, maxFileBytes } as const;
 
 /** The lowest version of git that factory runs with: the read of the git config of the state folder (`--show-scope`) needs it. */
 export const minGitVersion = '2.26';
+
+/** Shared words for the checks and results of a state save. */
+export const stateSaveWords = {
+  checkFiles: `In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to check the files`,
+  waitForLock: 'Wait for the other command to finish.',
+  checkedOwnerCommit: 'An owner commit holds the checked entries.',
+  unfinishedMerge: 'has an unfinished merge',
+  unreadableMerge: 'cannot read the merge state',
+  finishMerge: 'Finish the merge. ',
+} as const;
 
 /**
  * The keys of `board.json`. The top keys are the queue (its key comes from the recipe), the list of items and the list of
@@ -2080,6 +2095,7 @@ export const treeReasons = {
   registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
   upgradeFailed: upgradeTreeFailureReason(),
+  upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',
   setupConsent: `Accept the setup files with "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal.`,
   setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
   settingsConsent: `Add --${flags.yes} to agree to the Claude settings changes.`,
@@ -2261,8 +2277,9 @@ export const activeMachine = {
  * folder. A writer tries `attempts` times and waits `waitMs` between two tries, so it waits 4.75 seconds at most, then it stops with
  * exit 1 and names the lock file. A lock that is older than `staleMs` was left by a process that ended, and the next writer takes it.
  * The lock file holds the token of its writer, so a writer that ran past `staleMs` does not remove the lock file of the writer that
- * took its lock over. `staleMs` is larger than the longest locked run: about 13 git calls on the upgrade path with a limit of
- * 15 seconds each (195 seconds at most), and a backup.
+ * took its lock over. The sums of the Git call limits are at most 297 seconds for the longest upgrade trace and 225 seconds
+ * for a render with a new ignore rule. Count calls that run together once. These sums are not bounds of real time.
+ * The backup and file steps have no time limit. Check the lock to prove that the run still holds it.
  */
 export const stateLock = {
   name: 'state',

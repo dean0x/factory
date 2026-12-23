@@ -2374,10 +2374,14 @@ describe('the guards of dismiss', () => {
   describe.each(FOLDER_ORIGINS)('the dismiss guard in %s', (_folder, origin) => {
     it('dismiss ID --closed keeps a former worker if its item is still open', async () => {
       const { stateDir } = layoutOf(HOME);
-      const made = await guardedMake({ off: [guardIds.boardEdits] }, origin, { config: sampleConfigWithBoard(), ...AS_COORDINATOR });
+      const board = boardText([itemRecord('B-1', { lane: 'alpha' }), itemRecord('B-2', { status: 'done', lane: 'alpha' })]);
+      const made = await guardedMake({ off: [guardIds.boardEdits] }, origin, {
+        config: sampleConfigWithBoard(), ...AS_COORDINATOR,
+        git: { saves: { [stateDir]: { files: { [files.board]: board } } } },
+      });
       made.deps.seedDir(join(stateDir, '.git'));
       expect(await installGuard(made.deps, stateDir, stateDir)).toMatchObject({ ok: true });
-      made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { lane: 'alpha' }), itemRecord('B-2', { status: 'done', lane: 'alpha' })]));
+      made.deps.seed(BOARD_FILE, board);
       made.deps.seed(join(stateDir, files.waiting), EMPTY_WAITING);
       made.deps.seed(DECISION_LOG, EMPTY_LOG);
       const update = captureSink();

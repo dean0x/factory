@@ -1,7 +1,7 @@
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
-import { isFileMode, stateBlobTextOf, stateHeadOf, stateIndexEntryAt, type IndexEntry } from '../core/git.js';
+import { isFileMode, requireGitAccepts, stateBlobTextOf, stateHeadOf, stateIndexEntryAt, type IndexEntry } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { namedItems, shownPath } from '../core/root-paths.js';
 import { guardOnAtState } from '../guards/effective.js';
@@ -124,7 +124,9 @@ const OLDER_NOTE = 'The last commit holds a board that can not be read, so the c
  * The check reads and writes nothing.
  */
 const checkBoardChange = async (deps: Deps, dir: string): Promise<CliResult<void>> => {
-  const index = await stateIndexEntryAt(deps, dir, BOARD);
+  const accepted = await requireGitAccepts(deps, dir);
+  if (!accepted.ok) return gitFault(accepted.error.message);
+  const index = await stateIndexEntryAt(deps, dir, BOARD, deps.env['GIT_INDEX_FILE']);
   if (!index.ok) return gitFault(index.error.message);
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return gitFault(head.error.message);

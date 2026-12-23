@@ -1,12 +1,13 @@
 import { dirname, join, relative } from 'node:path';
-import { fileOfTarget, renamedFromOf } from '../blocks/status.js';
+import { fileOfTarget, inspectBlocks, renamedFromOf } from '../blocks/status.js';
 import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { GIT_ENTRY, initRootRepo, stateHeadOf, type RepoPaths } from '../core/git.js';
+import { GIT_ENTRY, initRootRepo } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
+import type { CheckLock } from '../core/safe-write.js';
 import { inspectParsed, isRecord, requireValid } from '../migrate/inspect.js';
 import { isTextMigration, runMigrations, runTextMigrations, type TextMigration } from '../migrate/runner.js';
 import {
@@ -21,29 +22,46 @@ import {
   rootRepo,
   setupBlockNames,
   stateKeys,
+  stateSaveWords,
   type CommandText,
 } from '../names.js';
 import { sharedRootPaths } from '../state/files.js';
 import { keepText, STAMP_PATTERN, timestampOf } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
-import type { BlockPlan, FilePlan, LocalPlan, MovePlan } from './plan.js';
+import { planFile, type BlockPlan, type FilePlan, type LocalPlan, type MovePlan } from './plan.js';
 import type { UpgradeFile, UpgradeSpec } from './spec.js';
 
-export interface CommitAttempt {
-  readonly head: string | null;
-  readonly paths: RepoPaths;
-}
-
-export const commitOutcomeOf = async (deps: Deps, dir: string, attempt: CommitAttempt | null) => {
-  if (attempt === null) return { kind: 'none' } as const;
-  const after = await stateHeadOf(deps, dir);
-  if (!after.ok) return { kind: 'unknown', reason: after.error.message } as const;
-  return { kind: after.value === attempt.head ? 'none' : 'made' } as const;
+/** Report only mismatches proved by the current marker and block reads. */
+export const blockVersionMismatches = async (
+  deps: Deps, layout: Layout, spec: UpgradeSpec, changes: readonly BlockPlan[],
+): Promise<readonly string[]> => {
+  const marker = await planFile(deps, layout.nodeJson, spec.state);
+  const raw = marker.ok ? marker.value.raw : null;
+  const versions = isRecord(raw) ? raw[stateKeys.blocks] : null;
+  if (!isRecord(versions)) return [];
+  const notes: string[] = [];
+  const renames = changes.flatMap(({ template, status }) => {
+    const from = renamedFromOf(status);
+    return from === undefined ? [] : [{ from, to: template.name }];
+  });
+  for (const status of await inspectBlocks(deps, layout.home, changes.map(({ template }) => template), { moves: [], renames })) {
+    if (status.kind !== 'intact' && status.kind !== 'edited') continue;
+    const { block, template } = status;
+    const prior = changes.find(({ template: planned }) => planned.name === template.name);
+    const name = typeof versions[template.name] === 'number' ? template.name : prior && renamedFromOf(prior.status);
+    const version = name === undefined ? undefined : versions[name];
+    if (typeof version === 'number' && (version !== block.version || name !== block.name)) {
+      const recorded = name === block.name ? `version ${version}` : `${name} at version ${version}`;
+      notes.push(`Block ${block.name} has version ${block.version}, but ${relative(layout.home, layout.nodeJson)} records ${recorded}.`);
+    }
+  }
+  return notes;
 };
 
 export interface Written {
   readonly path: string;
-  readonly text: string;
+  readonly text: string | null;
+  readonly mode?: number;
   /** The text before the change, or null when the file did not exist. */
   readonly previous: string | null;
 }
@@ -53,6 +71,11 @@ const restoreEntry = async (deps: Deps, home: string, entry: Written): Promise<C
   const { path, text, previous } = entry;
   const plain = await requireNoLinks(deps, home, [path]);
   if (!plain.ok) return plain;
+  if (text === null) {
+    if (previous === null) return ok('restored');
+    const created = await deps.fs.writeTextExclusive(path, previous, entry.mode ?? 0o644);
+    return created.ok ? ok(created.value ? 'restored' : 'changed') : created;
+  }
   const current = await readIfFile(deps, path, Math.max(maxFileBytes, Buffer.byteLength(text)));
   if (!current.ok) return current;
   if (current.value !== text) return ok('changed');
@@ -95,7 +118,8 @@ const matchesPlan = (blocks: readonly ParsedBlock[], plan: BlockPlan): boolean =
 };
 
 const changedDuringRun = (path: string, command: CommandText): CliResult<never> =>
-  failure(`${path} changed during the run. Run "${commandText(command)}" again`);
+  failure(`${path} changed during the run`,
+    `${path.startsWith(`${dirs.state}/`) ? `${stateSaveWords.checkFiles}. ` : ''}Run "${commandText(command)}" again.`);
 
 /** The new text of a file that holds managed blocks. A block that the run adds goes before the setup block of the file. */
 const editBlockFile = async (
@@ -264,6 +288,8 @@ export interface Moved {
   readonly to: string;
   /** The folder that the move made for its target, or null when the folder was there. */
   readonly madeDir: string | null;
+  /** The move failed after it made the parent folder. */
+  readonly parentOnly?: true;
 }
 
 /** Both a move and its undo require a free destination. Rename alone can replace a later owner file. */
@@ -276,8 +302,11 @@ export const moveToFreePath = async (deps: Deps, from: string, to: string, comma
 
 /** Move the files and the folders. Each move goes to `moved` as soon as it is done. */
 export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: Moved[], command: CommandText = commands.upgrade,
+  check?: CheckLock,
 ): Promise<CliResult<void>> => {
   for (const move of moves) {
+    const held = await check?.();
+    if (held?.ok === false) return held;
     const parent = dirname(move.toPath);
     const parentKind = await deps.fs.stat(parent);
     if (!parentKind.ok) return parentKind;
@@ -286,8 +315,12 @@ export const applyMoves = async (deps: Deps, moves: readonly MovePlan[], moved: 
     const madeDir = parentKind.value === null ? parent : null;
     const result = await moveToFreePath(deps, move.fromPath, move.toPath, command);
     if (!result.ok) {
-      // The move did not happen, so the folder that it made is empty. Removing it is only tidiness.
-      if (madeDir !== null) await deps.fs.removeEmptyDir(madeDir);
+      if (madeDir !== null) {
+        const allowed = await check?.();
+        if (allowed?.ok === false || !(await deps.fs.removeEmptyDir(madeDir)).ok) {
+          moved.push({ from: move.fromPath, to: move.toPath, madeDir, parentOnly: true });
+        }
+      }
       return result;
     }
     moved.push({ from: move.fromPath, to: move.toPath, madeDir });
@@ -305,42 +338,56 @@ export const restoreWithOutcome = async (
   written: readonly Written[],
   moved: readonly Moved[] = [],
   command: CommandText = commands.upgrade,
-): Promise<{ readonly problems: readonly string[]; readonly editKept: boolean }> => {
+  check?: CheckLock,
+): Promise<{ readonly problems: readonly string[]; readonly restored: readonly string[] }> => {
   const layout = layoutOf(home);
   const problems: string[] = [];
   const kept = new Set<string>();
-  let editKept = false;
+  const restored: string[] = [];
   for (const entry of [...written].reverse()) {
     // The coordinator file that stays can name the new bases.
     if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeBasesDir, entry.path)) continue;
+    const allowed = await check?.();
+    if (allowed?.ok === false) return { problems, restored };
     const result = await restoreEntry(deps, home, entry);
     if (!result.ok) {
       kept.add(entry.path);
       problems.push(result.error.message);
     } else if (result.value === 'changed') {
       kept.add(entry.path);
-      editKept = true;
       problems.push(keptEdit(home, entry.path));
+    } else {
+      restored.push(entry.path);
     }
   }
+  const madeDirs = new Set<string>();
   for (const move of [...moved].reverse()) {
+    if (move.parentOnly) {
+      if (move.madeDir !== null) madeDirs.add(move.madeDir);
+      continue;
+    }
     if (kept.has(move.to)) continue;
+    const allowed = await check?.();
+    if (allowed?.ok === false) return { problems, restored };
     const plain = await requireNoLinks(deps, home, [move.from, move.to]);
     const back = plain.ok ? await moveToFreePath(deps, move.to, move.from, command) : plain;
     if (!back.ok) {
       problems.push(`Cannot move ${relative(home, move.to)} back to ${relative(home, move.from)}: ${back.error.message}`);
       continue;
     }
-    if (move.madeDir !== null) {
-      const removed = await deps.fs.removeEmptyDir(move.madeDir);
-      if (!removed.ok) problems.push(removed.error.message);
-    }
+    restored.push(move.from, move.to);
+    if (move.madeDir !== null) madeDirs.add(move.madeDir);
   }
-  return { problems, editKept };
+  for (const folder of madeDirs) {
+    const allowed = await check?.();
+    if (allowed?.ok === false) return { problems, restored };
+    const plain = await requireNoLinks(deps, home, [folder]);
+    const removed = plain.ok ? await deps.fs.removeEmptyDir(folder) : plain;
+    if (removed.ok) restored.push(folder);
+    else problems.push(removed.error.message);
+  }
+  return { problems, restored };
 };
-
-export const restore = async (deps: Deps, home: string, written: readonly Written[]): Promise<readonly string[]> =>
-  (await restoreWithOutcome(deps, home, written)).problems;
 
 export interface NewFile {
   readonly path: string;
@@ -353,8 +400,7 @@ export interface NewFile {
 
 /**
  * Write the files whose text changes. Each file is inside the node home `home`. Record only successful atomic writes.
- * A path that is not a plain file is a stop before the write, a link to a file also, because `restore` removes a path that
- * the run made.
+ * Refuse a link or any other non-file before a write. The undo can remove a file this run made.
  * `command` is the command that the person runs again after the stop.
  */
 export const writeAll = async (
@@ -363,8 +409,11 @@ export const writeAll = async (
   newFiles: readonly NewFile[],
   written: Written[],
   command: CommandText,
+  checkLock?: CheckLock,
 ): Promise<CliResult<void>> => {
   for (const file of newFiles) {
+    const held = await checkLock?.();
+    if (held?.ok === false) return held;
     const entry = await deps.fs.lstat(file.path);
     if (!entry.ok) return entry;
     if (entry.value !== null && entry.value !== 'file') {
@@ -373,6 +422,8 @@ export const writeAll = async (
           `Move it away, then run "${commandText(command)}" again`,
       );
     }
+    const plain = await requireNoLinks(deps, home, [file.path]);
+    if (!plain.ok) return plain;
     if (file.expected === null && entry.value !== null) return changedDuringRun(relative(home, file.path), command);
     const previous = await readIfFile(deps, file.path);
     if (!previous.ok) return previous;
@@ -381,12 +432,43 @@ export const writeAll = async (
     if (previous.value === null) {
       const folder = await deps.fs.mkdir(dirname(file.path));
       if (!folder.ok) return folder;
+      const held = await checkLock?.();
+      if (held?.ok === false) return held;
+      const current = await readSaveText(deps, home, file.path);
+      if (!current.ok) return current;
+      if (current.value !== null) return changedDuringRun(relative(home, file.path), command);
     }
     const result = await deps.fs.writeTextAtomic(file.path, file.text, home, file.mode);
     if (!result.ok) return result;
     written.push({ path: file.path, text: file.text, previous: previous.value });
   }
   return ok(undefined);
+};
+
+/** Read a plain file without accepting a link, a directory, or invalid UTF-8 as an absent file. */
+export const readSaveText = async (deps: Deps, home: string, path: string): Promise<CliResult<string | null>> => {
+  const plain = await requireNoLinks(deps, home, [path]);
+  if (!plain.ok) return plain;
+  const kind = await deps.fs.lstat(path);
+  if (!kind.ok) return kind;
+  if (kind.value === null) return ok(null);
+  if (kind.value !== 'file') return failure(`${relative(home, path)} is not a plain file`);
+  return deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
+};
+
+export const removeComparedFile = async (
+  deps: Deps, home: string, path: string, expected: string, written: Written[], command: CommandText, checkLock: CheckLock,
+): Promise<CliResult<void>> => {
+  const held = await checkLock();
+  if (!held.ok) return held;
+  const info = await deps.fs.lstatInfo(path);
+  if (!info.ok) return info;
+  const current = await readSaveText(deps, home, path);
+  if (!current.ok) return current;
+  if (current.value !== expected || info.value?.kind !== 'file') return changedDuringRun(relative(home, path), command);
+  const removed = await deps.fs.removeFile(path);
+  if (removed.ok) written.push({ path, text: null, previous: expected, mode: info.value.mode });
+  return removed;
 };
 
 /** The root repo that the run made: the paths of its first commit, and whether git made the commit. */
@@ -401,7 +483,7 @@ export interface MadeRootRepo {
  * `initRootRepo` refuses a root that holds a git entry. When a step fails after `git init` made the repo, the part-made
  * repo is removed, so a failure leaves no repo behind. A git entry that was there before the call is never removed.
  */
-export const makeRootRepo = async (deps: Deps, home: string): Promise<CliResult<MadeRootRepo>> => {
+export const makeRootRepo = async (deps: Deps, home: string, check?: CheckLock): Promise<CliResult<MadeRootRepo>> => {
   const gitPath = join(home, GIT_ENTRY);
   const before = await deps.fs.lstat(gitPath);
   if (!before.ok) return before;
@@ -414,6 +496,8 @@ export const makeRootRepo = async (deps: Deps, home: string): Promise<CliResult<
   const made = await initRootRepo(deps, home, { paths: present, message: rootRepo.commitMessage, branch: rootRepo.branch });
   if (made.ok) return ok({ paths: present, committed: made.value.committed });
   if (before.value !== null) return made;
+  const held = await check?.();
+  if (held?.ok === false) return failure(`${made.error.message}. ${GIT_ENTRY} in ${home} stays.`);
   const removed = await deps.fs.remove(gitPath);
   return removed.ok
     ? made

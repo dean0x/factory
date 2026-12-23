@@ -11,7 +11,7 @@ import {
   type ClaimOutcome,
 } from '../../src/state/active-machine.js';
 import { createFakeDeps, exited, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
-import { withoutStateWords } from '../helpers/git-fake.js';
+import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 
 const HOME = '/h/node';
 const LAYOUT = layoutOf(HOME);
@@ -33,38 +33,36 @@ interface Setup {
   /** False: the run-time folder is not there yet. */
   readonly runtime?: boolean;
   readonly links?: Record<string, string>;
+  readonly mark?: string;
   /** The exit code of `git config --list --show-scope`. Default: 0. A code other than 0 is what git below 2.26 gives. */
   readonly configListExit?: number;
 }
 
-/** A fake of git for the state repo: the status, the identity, and the exit code of every other call. */
-const gitAnswer = (setup: Setup) => (call: RunCall) => {
-  const command = withoutStateWords(call.args).slice(2).join(' ');
-  if (command === 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.status ?? '');
-  if (command.startsWith('config --list --show-scope')) return exited(setup.configListExit ?? 0);
-  if (command === 'config user.name' || command === 'config user.email') {
-    return setup.identity === false ? exited(1) : exited(0, 'Git User\n');
-  }
-  return exited(command.includes(' commit ') ? (setup.commitExit ?? 0) : 0);
-};
-
-const make = (setup: Setup = {}): FakeDeps => {
+const make = (setup: Setup = {}) => {
+  const { handler, log } = gitHandler({
+    saves: { [STATE]: setup.mark === undefined ? {} : { files: { [files.activeMachine]: setup.mark } } },
+    status: { [STATE]: setup.status ?? '' },
+    identity: setup.identity ?? true,
+    configListExit: setup.configListExit ?? 0,
+  });
   const deps = createFakeDeps({
-    run: gitAnswer(setup),
+    run: (call: RunCall) => call.args.includes('update-ref') && setup.commitExit !== undefined
+      ? exited(setup.commitExit) : handler(call),
     ...(setup.links === undefined ? {} : { links: setup.links }),
   });
   deps.seedDir(STATE);
   if (setup.runtime !== false) deps.seedDir(LAYOUT.runtimeDir);
   if (setup.repo !== false) deps.seedDir(`${STATE}/.git`);
-  return deps;
+  if (setup.mark !== undefined) deps.seed(LAYOUT.activeMachineFile, setup.mark);
+  return Object.assign(deps, { saved: () => log.saves(STATE) });
 };
 
 /** The git calls in the state repo, each one as the words after `-C <folder>`, without the reads. */
 const writesOf = (deps: FakeDeps): string[] =>
   deps.calls
-    .filter((call) => call.command === 'git' && call.args[1] === STATE)
+    .filter((call) => call.command === 'git' && call.args[1] === STATE && call.stateRepo?.indexFile === undefined)
     .map((call) => withoutStateWords(call.args).slice(2).join(' '))
-    .filter((call) => /^(add|rm|reset)\b/.test(call) || call.includes(' commit '));
+    .filter((call) => /^(update-index|update-ref)\b/.test(call));
 
 const markText = (machine: string, at: string): string =>
   `${JSON.stringify({
@@ -197,8 +195,9 @@ describe('the mark of the active machine: the claim', () => {
     expect(deps.warned).toEqual([]);
     const writes = writesOf(deps);
     expect(writes).toHaveLength(2);
-    expect(writes[0]).toBe(`add -A -- ${files.activeMachine}`);
-    expect(writes[1]).toContain(` commit -q -m ${activeMachine.commitMessages.set}`);
+    const saved = deps.saved();
+    expect(saved?.landedPaths).toEqual([[files.activeMachine]]);
+    expect(saved?.commits.get(saved.head ?? '')?.get(files.activeMachine)).toBe(markText(FIRST_ID, NOW));
   });
 
   it('writes the file with the schema id of the mark', async () => {
@@ -238,6 +237,16 @@ describe('the mark of the active machine: the claim', () => {
     expect(deps.warned).toHaveLength(1);
     expect(deps.warned[0]).toContain(files.activeMachine);
     expect(markOf(deps)?.machine).toBe(FIRST_ID);
+  });
+
+  it('warns and keeps the mark when its bytes are not UTF-8', async () => {
+    const deps = make();
+    deps.invalidUtf8.add(LAYOUT.activeMachineFile);
+    deps.seed(LAYOUT.activeMachineFile, '\uFFFD');
+    expect((await claim(deps)).claimed).toBe(false);
+    expect(deps.warned.join(' ')).toContain('not valid UTF-8');
+    expect(deps.files.get(LAYOUT.activeMachineFile)).toBe('\uFFFD');
+    expect(writesOf(deps)).toEqual([]);
   });
 
   it('warns, and writes and commits nothing, when the file of the mark is a link', async () => {
@@ -290,9 +299,9 @@ describe('the mark of the active machine: the claim', () => {
     const outcome = await claim(deps);
     expect(outcome.claimed).toBe(false);
     expect(deps.warned).toHaveLength(1);
-    expect(deps.warned[0]).toContain('cannot commit the state files');
+    expect(deps.warned[0]).toContain('cannot advance the state commit');
     expect(deps.files.has(LAYOUT.activeMachineFile)).toBe(false);
-    expect(writesOf(deps)).toContain(`reset -q -- ${files.activeMachine}`);
+    expect(writesOf(deps).at(-1)).toBe('update-index -z --index-info');
   });
 
   it('puts the old mark back when the commit fails', async () => {
@@ -384,9 +393,8 @@ describe('the mark of the active machine in a state repo whose delete guard is o
   });
 
   it('clears the mark and commits the removal, and reads no state of the guard', async () => {
-    const deps = make();
+    const deps = make({ mark: markText(FIRST_ID, OTHER_AT) });
     deps.seed(LAYOUT.machineIdFile, `${FIRST_ID}\n`);
-    deps.seed(LAYOUT.activeMachineFile, markText(FIRST_ID, OTHER_AT));
     expect(await clearActiveMark(deps, HOME, commands.start)).toEqual({ ok: true, value: 'cleared' });
     expect(writesOf(deps)).toHaveLength(2);
     expect(guardReadsOf(deps)).toEqual([]);
@@ -396,10 +404,9 @@ describe('the mark of the active machine in a state repo whose delete guard is o
 describe('the mark of the active machine and the state lock', () => {
   const LOCK_FILE = `${LAYOUT.locksDir}/${stateLock.name}${stateLock.lock.suffix}`;
   const WAITS = Array.from({ length: stateLock.lock.attempts - 1 }, () => stateLock.lock.waitMs);
-  const marked = (machine: string): FakeDeps => {
-    const deps = make();
+  const marked = (machine: string, commitExit?: number) => {
+    const deps = make({ mark: markText(machine, OTHER_AT), ...(commitExit === undefined ? {} : { commitExit }) });
     deps.seed(LAYOUT.machineIdFile, `${FIRST_ID}\n`);
-    deps.seed(LAYOUT.activeMachineFile, markText(machine, OTHER_AT));
     return deps;
   };
 
@@ -437,7 +444,7 @@ describe('the mark of the active machine and the state lock', () => {
     const watching: FakeDeps = {
       ...deps,
       run: async (command, args, options) => {
-        if (args.includes('commit')) held.push(deps.files.has(LOCK_FILE));
+        if (args.includes('update-ref')) held.push(deps.files.has(LOCK_FILE));
         return deps.run(command, args, options);
       },
     };
@@ -454,10 +461,9 @@ describe('the mark of the active machine and the state lock', () => {
 });
 
 describe('the mark of the active machine: the clear', () => {
-  const marked = (machine: string): FakeDeps => {
-    const deps = make();
+  const marked = (machine: string, commitExit?: number) => {
+    const deps = make({ mark: markText(machine, OTHER_AT), ...(commitExit === undefined ? {} : { commitExit }) });
     deps.seed(LAYOUT.machineIdFile, `${FIRST_ID}\n`);
-    deps.seed(LAYOUT.activeMachineFile, markText(machine, OTHER_AT));
     return deps;
   };
 
@@ -465,9 +471,29 @@ describe('the mark of the active machine: the clear', () => {
     const deps = marked(FIRST_ID);
     expect(await clearActiveMark(deps, HOME, commands.start)).toEqual({ ok: true, value: 'cleared' });
     expect(deps.files.has(LAYOUT.activeMachineFile)).toBe(false);
-    const writes = writesOf(deps);
-    expect(writes[0]).toBe(`add -A -- ${files.activeMachine}`);
-    expect(writes[1]).toContain(` commit -q -m ${activeMachine.commitMessages.clear}`);
+    const saved = deps.saved();
+    expect(saved?.landedPaths).toEqual([[files.activeMachine]]);
+    expect(saved?.commits.get(saved.head ?? '')?.has(files.activeMachine)).toBe(false);
+  });
+
+  it('keeps an owner edit of the mark made during the ready check', async () => {
+    const deps = marked(FIRST_ID);
+    const changed = markText(OTHER_ID, NOW);
+    const racing: FakeDeps = {
+      ...deps,
+      run: (command, args, options) => {
+        if (args.includes('check-attr')) deps.seed(LAYOUT.activeMachineFile, changed);
+        return deps.run(command, args, options);
+      },
+    };
+    expect(await clearActiveMark(racing, HOME, commands.shutdown)).toMatchObject({
+      ok: false, error: {
+        message: '.factory/active-machine.json changed during the run',
+        hint: 'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory shutdown" again.',
+      },
+    });
+    expect(deps.files.get(LAYOUT.activeMachineFile)).toBe(changed);
+    expect(writesOf(deps)).toEqual([]);
   });
 
   it('keeps the mark of another machine, and runs no git write', async () => {
@@ -485,15 +511,12 @@ describe('the mark of the active machine: the clear', () => {
   });
 
   it('puts the mark back and clears the index when the commit fails', async () => {
-    const deps = marked(FIRST_ID);
+    const deps = marked(FIRST_ID, 1);
     const before = deps.files.get(LAYOUT.activeMachineFile);
-    const failing = createFakeDeps({ run: gitAnswer({ commitExit: 1 }) });
-    for (const [path, text] of deps.files) failing.seed(path, text);
-    failing.seedDir(`${STATE}/.git`);
-    const cleared = await clearActiveMark(failing, HOME, commands.start);
-    expect(cleared).toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot commit the state files') } });
-    expect(failing.files.get(LAYOUT.activeMachineFile)).toBe(before);
-    expect(writesOf(failing)).toContain(`reset -q -- ${files.activeMachine}`);
+    const cleared = await clearActiveMark(deps, HOME, commands.start);
+    expect(cleared).toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot advance the state commit') } });
+    expect(deps.files.get(LAYOUT.activeMachineFile)).toBe(before);
+    expect(writesOf(deps).at(-1)).toBe('update-index -z --index-info');
   });
 
   it('fails with the reason, and removes nothing, when the state repo is not ready', async () => {

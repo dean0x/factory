@@ -1,6 +1,6 @@
 import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { HEAD_REV, isFileMode, stateBlobTextOf, stateCommitsOf, stateEntriesAt, type TreeEntry } from '../core/git.js';
+import { HEAD_REV, isFileMode, requireGitAccepts, stateBlobTextOf, stateCommitsOf, stateEntriesAt, type TreeEntry } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { dirs, files, maxFileBytes, stateGuard } from '../names.js';
 import { itemIdsOf } from './item-ids.js';
@@ -54,6 +54,8 @@ export const boardOfEntry = async (deps: Deps, dir: string, entry: TreeEntry | n
 
 /** The board file at the last commit of the state repo at `dir`. This is the one reader of that file; see `headBoardEntry`. */
 export const boardAtHead = async (deps: Deps, dir: string, hasCommit: boolean): Promise<CliResult<BoardAtCommit>> => {
+  const accepted = await requireGitAccepts(deps, dir);
+  if (!accepted.ok) return accepted;
   const entry = await headBoardEntry(deps, dir, hasCommit);
   return entry.ok ? boardOfEntry(deps, dir, entry.value) : entry;
 };

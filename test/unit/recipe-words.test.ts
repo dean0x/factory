@@ -51,7 +51,7 @@ const TEXT_MERGE_LITERALS: ReadonlyMap<string, readonly string[]> = new Map([
       'src/upgrade/merge-plan.ts',
     ],
   ],
-  ['names.ts', ['merge', 'skip-merge']],
+  ['names.ts', ['merge', 'skip-merge', 'has an unfinished merge', 'cannot read the merge state', 'Finish the merge. ']],
 ]);
 
 const BRANCH_MERGE = /\b(?:branch\s+merge|merge\s+(?:the|a)\s+branch)\b/i;
