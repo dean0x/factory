@@ -47,7 +47,7 @@ const writeMergeIgnore = async (
   const ready = await requireCleanStatePath(deps, layout.stateDir, files.gitignore, command, paths);
   if (!ready.ok) return ready;
   const saved = await saveState(deps, {
-    stateDir: layout.stateDir, ready: ready.value, command, message: IGNORE_COMMIT_MESSAGE,
+    stateDir: layout.stateDir, ready: ready.value, command, message: IGNORE_COMMIT_MESSAGE, stopsCommand: true,
     files: [{ path: files.gitignore, text, expected: original }],
   }, checkLock);
   if (saved.kind !== 'saved') return err(saved.error);
@@ -87,7 +87,7 @@ const writeAndCommit = async (
       const path = relative(stateDir, file.path);
       return touched.includes(path) ? [{ ...file, path, expected: file.expected ?? null }] : [];
     });
-    return prepareSave(deps, { stateDir, ready: ready.value, files, command, message: COMMIT_MESSAGE }, checkLock);
+    return prepareSave(deps, { stateDir, ready: ready.value, files, command, message: COMMIT_MESSAGE, stopsCommand: true }, checkLock);
   })();
   if (!prepared.ok) return prepared;
   const plan = prepared.value;

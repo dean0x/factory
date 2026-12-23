@@ -1158,7 +1158,7 @@ describe('upgrade merge', () => {
     expectRole(`${local}${second.body}`, second.body);
   });
 
-  it.each(['saved', 'owner commit', 'filter', 'block ref refused', 'part'] as const)('renders after a new ignore rule: %s', async (outcome) => {
+  it.each(['saved', 'owner commit', 'filter', 'block ref refused', 'files stay', 'part'] as const)('renders after a new ignore rule: %s', async (outcome) => {
     const deps = await makeNode();
     const worker = read(deps, layout.workerMd);
     const ignore = read(deps, layout.stateGitignoreFile).replace(`${MERGE_GITIGNORE_LINE}\n`, '');
@@ -1184,6 +1184,10 @@ describe('upgrade merge', () => {
         if (outcome === 'part') deps.seed(layout.workerMd, 'Owner edit\n');
         return exited(1, '', 'ref refused');
       }
+      if (outcome === 'files stay' && builds === 2 && args.includes('update-ref')) {
+        moved = true;
+        return exited(1, '', 'ref refused');
+      }
       return git.handler({ command, args, ...options, cwd: options?.cwd });
     });
     const result = await writeBlockPlans({ ...deps, run }, HOME, plans, commands.start);
@@ -1204,6 +1208,11 @@ describe('upgrade merge', () => {
       if (!result.ok) expect(result.error.message).not.toContain('The files are as they were.');
       expect(read(deps, layout.workerMd)).toBe(worker);
       expect(read(deps, layout.stateGitignoreFile)).not.toBe(ignore);
+    } else if (outcome === 'files stay') {
+      expect(result).toMatchObject({ ok: false, error: {
+        hint: 'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files. Then run "factory start" again.',
+      } });
+      expect(read(deps, layout.workerMd)).not.toBe(worker);
     } else if (outcome === 'part') {
       expect(steps).toHaveLength(44);
       expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);

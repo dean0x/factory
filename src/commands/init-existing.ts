@@ -622,7 +622,8 @@ const applyWrites = async (
         warnings.push(`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`);
       }
     } else {
-      const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause: land.cause, checkLock, land,
+      const back = await undoSave(deps, { home: layout.home, journal, cause: land.cause, checkLock, land,
+        plan: { ...marker.value, stopsCommand: !land.headMoved || land.lockLost },
         restoredText: `${STATE_LABEL} is back as it was.`,
       });
       if (back.kind !== 'stays' || !back.headMoved || back.lockLost) {

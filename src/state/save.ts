@@ -79,6 +79,8 @@ export interface SaveInput {
   readonly command: CommandText;
   /** The marker can be repaired on disk without a Git identity. */
   readonly buildCommit?: false;
+  /** The command has more work after the save and stops if it fails. So it must run again after a commit of the files. */
+  readonly stopsCommand?: boolean;
 }
 
 export interface PreparedSave extends SaveInput {
@@ -477,7 +479,9 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   const compare = outside && (input.backups ?? []).length > 0 ? ` Compare each listed file outside ${dirs.state} with the named backup.` : '';
   const hint = kind === 'part'
     ? `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.${compare}`
-    : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit the files to complete this change.${plan === null ? '' : ` ${again} only if you do not keep the change.`}` : retry;
+    : kind === 'restored' ? retry
+    : plan?.stopsCommand === true ? `${stateSaveWords.checkFiles}. Commit the files. Then run "${commandText(plan.command)}" again.`
+    : `${stateSaveWords.checkFiles}. Commit the files to complete this change.${plan === null ? '' : ` ${again} only if you do not keep the change.`}`;
   const error = failure(message, hint.trim() || undefined).error;
   const reported = kind === 'part' ? { ...error, [partialSave]: true } : error;
   return { kind, error: reported, back, kept: stay, lockLost, headMoved };

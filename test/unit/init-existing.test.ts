@@ -1522,7 +1522,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     if (!identity) expect(stateGit(log)).not.toContain('hash-object -w --stdin');
   });
 
-  it.each(['unchanged HEAD', 'unchanged HEAD with local and guard writes', 'moved HEAD', 'owner edit', 'locked index'])('reports a failed marker save with %s', async (fault) => {
+  it.each(['unchanged HEAD', 'unchanged HEAD with local and guard writes', 'moved HEAD', 'unreadable HEAD', 'owner edit', 'locked index'])('reports a failed marker save with %s', async (fault) => {
     const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP },
       saves: { [STATE]: { files: { 'node.json': '{not json' } } } });
     const withOtherWrites = fault === 'unchanged HEAD with local and guard writes';
@@ -1538,6 +1538,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
         return exited(1, '', 'cannot move HEAD');
       }
       if (failed && fault === 'moved HEAD' && call.args.at(-1) === 'HEAD') return exited(0, `${'f'.repeat(40)}\n`);
+      if (failed && fault === 'unreadable HEAD' && call.args.at(-1) === 'HEAD') return exited(128);
       return handler(call);
     } });
     if (withOtherWrites) deps.seedDir(`${STATE}/.git`);
@@ -1560,8 +1561,12 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       expect(deps.dirs.has(`${STATE}/.git/${stateGuard.folder}`)).toBe(withOtherWrites);
       expect(deps.atomicWrites).toContain(INDEX);
     } else if (fault === 'moved HEAD') {
-      expect(warningsOf(result).join(' ')).toMatch(/node\.json.*git status.*git diff --cached/);
+      expect(warningsOf(result).join(' ')).toMatch(
+        /node\.json.*git status.*git diff --cached.*Commit the files to complete this change\. Run "factory init" again only if you do not keep the change\./,
+      );
       expect((await inspectState(deps, ROOT)).kind).toBe('valid');
+    } else if (fault === 'unreadable HEAD') {
+      expect(messageOf(result)).toContain('Commit the files. Then run "factory init" again.');
     } else {
       const output = messageOf(result);
       expect(output).toMatch(/Back: .*Files and entries that stay: .*node\.json.*Do not commit yet/);
