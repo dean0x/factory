@@ -2553,6 +2553,12 @@ export const blockNames = {
   workRules: 'work-rules',
 } as const;
 
+/** Record and overwrite names for the plain files that `upgrade` can update. */
+export const templateFileNames = {
+  profileFormat: 'profile-format',
+  roadmapsReadme: 'roadmaps-readme',
+} as const;
+
 /** The blocks whose text a person writes in the setup folder. A missing one is added by `upgrade`. */
 export const setupBlockNames: readonly string[] = [blockNames.setup, blockNames.setupWorker];
 
