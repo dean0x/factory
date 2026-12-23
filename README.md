@@ -1437,7 +1437,7 @@ For an existing node, follow these steps to get the built-in context rules:
 
 `upgrade` renders intact blocks again when the package or settings change their text. The `safety` block holds the owner prefix from `factory.local.yaml`. The `context` and `worker-context` blocks use the limits from `factory.yaml`.
 
-`upgrade` also updates `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md`. It keeps your edits and applies package changes that do not conflict. If changes conflict, `upgrade` shows the skipped package lines once. Read the file after a merge. A real update keeps the old file in the full backup. If the update needs to write the file or its version record, an uncommitted edit to that file stops the run. Follow the Git instructions in the error, then run `upgrade` again. `start` gives no update note for either file.
+`upgrade` also updates `.factory/decision-profile/README-format.md` and `.factory/roadmaps/README.md`. It keeps your edits and applies package changes that do not conflict. If changes conflict, `upgrade` shows the skipped package lines once. If a merge would lose a copy of a line that your file and the new package text both hold, `upgrade` keeps your whole file. It lists the package changes as skipped. Read the file after a merge. A real update keeps the old file in the full backup. If the update needs to write the file or its version record, an uncommitted edit to that file stops the run. Follow the Git instructions in the error, then run `upgrade` again. `start` gives no update note for either file.
 
 To take the package text, run `factory upgrade --overwrite profile-format` or `factory upgrade --overwrite roadmaps-readme`. These commands also add an absent file.
 

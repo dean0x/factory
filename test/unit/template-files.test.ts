@@ -50,10 +50,10 @@ const local: TemplatePlanOptions = { records: {}, overwrite: new Set(), sourceSc
 const overwrite = { overwrite: new Set([profile.name]) };
 const record = (version: number) => ({ records: { [profile.name]: version } });
 const crlf = (text: string) => text.replaceAll('\n', '\r\n');
-const plan = async (original: string | null, file: TemplateFile = second, options: Partial<TemplatePlanOptions> = {}) => {
+const plan = async (original: string | null, file: TemplateFile = second, options: Partial<TemplatePlanOptions> = {}, node = layout) => {
   const deps = createFakeDeps();
-  if (original !== null) deps.seed(join(layout.stateDir, file.path), original);
-  const { plans, templateLines } = await planTemplateFiles(deps, layout, [file], { ...local, ...options });
+  if (original !== null) deps.seed(join(node.stateDir, file.path), original);
+  const { plans, templateLines } = await planTemplateFiles(deps, node, [file], { ...local, ...options });
   return { file: plans[0], templateLines };
 };
 
@@ -86,6 +86,7 @@ it.each([
   ['current record before CR', crlf(edited), record(2), 'owner-text', undefined],
   ['base text before tree', first, { tree: true }, 'replace', undefined],
   ['tree before merge', edited, { tree: true }, 'keep', { level: 'warn', text: /was edited.*factory upgrade --home \/node/ }],
+  ['tree before CR', crlf(edited), { tree: true }, 'keep', { level: 'warn', text: /was edited.*factory upgrade --home \/node/ }],
 ] as const)('uses the correct action for %s', async (_label, original, options, action, line) => {
   const result = await plan(original, second, options);
   if (action === 'replace') {
@@ -185,6 +186,48 @@ it('keeps the owner location of a shared addition with no skipped line', async (
   expect(result.templateLines()).toEqual([{ level: 'warn', text: 'Read .factory/decision-profile/README-format.md after the merge.' }]);
 });
 
+it.each([
+  ['lists a rule skipped in one of two sections', 'old rule\nmiddle\nold rule\nend\n', 'my rule\nmiddle\nold rule\nend\n',
+    'new rule\nmiddle\nnew rule\nend\n', 'my rule\nmiddle\nnew rule\nend\n', ['+ new rule']],
+  ['lists repeated lines skipped at the end', 'Frontmatter:\n```\n---\n```\nend\n', 'Frontmatter:\n```\n---\n```\nend\nmy note\n',
+    'Frontmatter:\n```\n---\n```\nend\n## Review record\nFrontmatter:\n```\n---\nreviewer: name\n```\n',
+    'Frontmatter:\n```\n---\n```\nend\nmy note\n', ['+ ## Review record', '+ Frontmatter:', '+ ```', '+ ---', '+ reviewer: name', '+ ```']],
+  ['keeps the whole file if a move would drop a rule', 'rule\nmiddle\nold detail\nend\n', 'rule\nmiddle\nold detail\nend\nmy note\n',
+    'middle\nnew detail\nend\nrule\n', 'rule\nmiddle\nold detail\nend\nmy note\n', ['- old detail', '+ new detail', '+ rule']],
+  ['keeps a shared copy after a clean merge drops both', 'start\nrule\nmiddle\nrule\nend\n', 'start\nrule\nmiddle\nend\n',
+    'start\nmiddle\nrule\nend\n', 'start\nrule\nmiddle\nend\n', []],
+  ['does not list a removal when two rules change places', 'a\nb\nc\n', 'a\nB\nc\n', 'b\na\nc\n', 'a\nB\nc\n', []],
+  ['does not list a removal for an extra owner copy of a moved rule', 'a\nb\nc\n', 'a\nB\nc\na\n', 'b\na\nc\n', 'a\nB\nc\na\n', []],
+  ['lists a removal when the merge makes an extra copy', 'a\nb\nc\nd\n', 'note\na\nb\nc\nd\n',
+    'b\nc\na\nd\n', 'note\na\nb\nc\na\nd\n', ['- a']],
+  ['does not list a removal outside the conflict part', 'old rule\nmid\nend\nshared\n', 'my rule\nshared\nmid\nend\nshared\n',
+    'new rule\nmid\nend\n', 'my rule\nshared\nmid\nend\n', ['+ new rule']],
+] as const)('%s', async (_name, base, original, text, expected, skipped) => {
+  const result = await plan(original, { ...second, bases: [base], text });
+  expect(result.file).toMatchObject({ original, text: expected, ...(skipped.length === 0
+    ? { action: 'merge' } : { action: 'conflict', skipped }) });
+});
+
+it('merges an edited profile from schema 1', async () => {
+  expect((await plan(edited, second, { sourceSchema: 1 })).file).toMatchObject({ action: 'conflict', skipped: ['+ new rule'] });
+});
+
+it('uses the last base when a release restores an old text', async () => {
+  const fourth = { ...second, version: 4, bases: [first, latest, first], text: 'newer rule\nshared\nend\n' };
+  expect((await plan(first, fourth, record(2))).file).toMatchObject({ action: 'replace', text: 'newer rule\nshared\nend\n' });
+});
+
+it('quotes the home in the child merge command', async () => {
+  const result = await plan(edited, second, { tree: true }, layoutOf("/node's folder"));
+  expect(result.file).toMatchObject({ action: 'keep', line: { text:
+    '.factory/decision-profile/README-format.md was edited, so factory keeps it. Run "factory upgrade --home \'/node\'\\\'\'s folder\'" to check for a merge.',
+  } });
+});
+
+it('does not add a final line end in a conflict', async () => {
+  expect((await plan(edited.slice(0, -1))).file).toMatchObject({ action: 'conflict', text: 'my rule\nshared\nend' });
+});
+
 it('writes file versions even when no managed block changes', () => {
   const raw = { schema_version: 2, created_with: '0.6.0', blocks: { 'work-rules': 3 } };
   expect(stateFileText({ kind: 'current', version: 2, raw, text: null }, currentSpec, [], [second])).toEqual({
@@ -227,16 +270,25 @@ it('does not show owner text when the edit limit prevents a merge', async () => 
 
 it('keeps each owner-only line across small generated merges', async () => {
   const bodies = (alphabet: readonly string[]) => ['', ...alphabet, ...alphabet.flatMap((a) => alphabet.map((b) => `${a}\n${b}`))];
-  for (const base of bodies(['a', 'b'])) {
-    for (const incoming of bodies(['a', 'b'])) {
+  const alphabet = ['a', 'b'];
+  const short = bodies(alphabet);
+  const releases = [...short, ...short.filter((body) => body.includes('\n')).flatMap((body) => alphabet.map((line) => `${body}\n${line}`))];
+  const owners = new Set([...bodies(['a', 'b', 'x', 'y']), ...releases]);
+  for (const base of releases) {
+    for (const incoming of releases) {
       if (base === incoming) continue;
-      for (const owner of bodies(['a', 'b', 'x', 'y'])) {
+      for (const owner of owners) {
         if (owner === base || owner === incoming) continue;
         const { file } = await plan(owner, { ...second, bases: [`${base}\n`], text: `${incoming}\n` });
         if (file?.action !== 'merge' && file?.action !== 'conflict') throw new Error(`No merge for ${JSON.stringify({ base, owner, incoming })}`);
         const released = new Set([...base.split('\n'), ...incoming.split('\n')]);
-        for (const line of owner.split('\n').filter((item) => !released.has(item))) {
-          expect(file.text.split('\n').filter((item) => item === line).length).toBeGreaterThanOrEqual(owner.split('\n').filter((item) => item === line).length);
+        const count = (text: string, line: string) => text.split('\n').filter((item) => item === line).length;
+        for (const line of new Set(owner.split('\n'))) {
+          const owned = count(owner, line);
+          const kept = count(file.text, line);
+          if (!released.has(line)) expect(kept).toBeGreaterThanOrEqual(owned);
+          if (line !== '') expect(kept, JSON.stringify({ base, owner, incoming, line }))
+            .toBeGreaterThanOrEqual(Math.min(owned, count(incoming, line)));
         }
       }
     }

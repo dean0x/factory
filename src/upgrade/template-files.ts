@@ -28,6 +28,13 @@ export type TemplateFilePlan = { readonly template: TemplateFile } & (
 );
 
 const bodyOf = (text: string): string => text.endsWith('\n') ? text.slice(0, -1) : text;
+const lineCounts = (text: string): ReadonlyMap<string, number> => {
+  const counts = new Map<string, number>();
+  for (const line of text.split('\n')) {
+    if (line.trim() !== '') counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  return counts;
+};
 const pathOf = (template: TemplateFile): string => join(dirs.state, template.path);
 const overwriteRemedy = (name: string): string =>
   `Run "${commandText(commands.upgrade)} ${flagText(flags.overwrite)} ${name}" to take the package text.`;
@@ -64,36 +71,57 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
     } };
   }
   if (base === undefined) return { action: 'owner-text', template };
-  if (owner.includes('\r')) return skip(`${path} has CR line ends. Use LF line ends to merge it. ${overwriteRemedy(name)}`);
   if (options.tree) {
     const home = printable(shellWord(layout.home));
     return { action: 'keep', template, line: { level: 'warn', fullWidth: true, text:
       `${path} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" to check for a merge.`,
     } };
   }
+  if (owner.includes('\r')) return skip(`${path} has CR line ends. Use LF line ends to merge it. ${overwriteRemedy(name)}`);
   const merged = mergeText(base, owner, incoming);
   const changes = diffText(base, incoming);
   if (!merged.ok || !changes.ok) {
     const limit = !merged.ok && merged.error.kind === 'over-work' ? 'edit limit' : 'text limits';
     return skip(`${path} exceeds the merge ${limit}. ${overwriteRemedy(name)}`);
   }
-  const lf = original.endsWith('\n') ? '\n' : '';
-  if (merged.value.kind === 'clean') return { action: blockMergeActions.merge, template, original, text: merged.value.text + lf };
-  const { ownerText, hunks } = merged.value;
-  const written = new Set(ownerText.split('\n'));
-  let baseLine = -1;
-  const skipped = changes.value.flatMap(({ kind, line }) => {
-    if (kind !== 'insert') baseLine += 1;
-    if (line.trim() === '') return [];
-    if (kind === 'insert' && !written.has(line)) return [`+ ${line}`];
-    if (kind === 'remove' && hunks.some(({ start, end, owner }) => start <= baseLine && baseLine < end && owner.includes(line))) {
-      return [`- ${line}`];
+  const merge = merged.value;
+  const result = merge.kind === 'clean' ? merge.text : merge.ownerText;
+  const baseCounts = lineCounts(base);
+  const ownerCounts = lineCounts(owner);
+  const packageCounts = lineCounts(incoming);
+  const resultCounts = lineCounts(result);
+  const keepOwner = [...ownerCounts].some(([line, count]) =>
+    (resultCounts.get(line) ?? 0) < Math.min(count, packageCounts.get(line) ?? 0));
+  const hunks = (merge.kind === 'clean' ? [] : merge.hunks).map(({ start, end, owner: lines }) =>
+    ({ start, end, lines: new Set(lines) }));
+  const skipped: string[] = [];
+  let position = 0;
+  let index = 0;
+  for (const { kind, line } of changes.value) {
+    const at = position;
+    if (kind !== 'insert') position += 1;
+    if (kind === 'equal' || line.trim() === '') continue;
+    const packaged = packageCounts.get(line) ?? 0;
+    const owned = ownerCounts.get(line) ?? 0;
+    const removed = packaged < (baseCounts.get(line) ?? 0);
+    if (keepOwner) {
+      if (kind === 'insert') skipped.push(`+ ${line}`);
+      else if (removed && owned > packaged) skipped.push(`- ${line}`);
+      continue;
     }
-    return [];
-  });
+    for (; index < hunks.length && (hunks[index]?.end ?? at) < at;) index += 1;
+    const hunk = hunks[index];
+    if (hunk === undefined || at < hunk.start) continue;
+    const written = resultCounts.get(line) ?? 0;
+    if (kind === 'insert' && written < packaged) skipped.push(`+ ${line}`);
+    if (kind === 'remove' && at < hunk.end && written > packaged && (removed || written > owned) && hunk.lines.has(line)) {
+      skipped.push(`- ${line}`);
+    }
+  }
+  const updated = keepOwner ? original : result + (original.endsWith('\n') ? '\n' : '');
   return skipped.length === 0
-    ? { action: blockMergeActions.merge, template, original, text: ownerText + lf }
-    : { action: 'conflict', template, original, text: ownerText + lf, skipped };
+    ? { action: blockMergeActions.merge, template, original, text: updated }
+    : { action: 'conflict', template, original, text: updated, skipped };
 };
 
 export const planTemplateFiles = async (
