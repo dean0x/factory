@@ -308,6 +308,25 @@ it.each(['stays', 'part'] as const)('only asks for a lock check when a change re
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(kind === 'part' ? 'owner\n' : 'new\n');
 });
 
+it('keeps a staged entry of the owner after a locked index in a folder with an apostrophe', async () => {
+  stateDir = join(box.root, "o'brien", '.factory');
+  await mkdir(join(stateDir, 'locks'), { recursive: true });
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  const lock = join(stateDir, '.git', 'index.lock');
+  await writeFile(lock, 'lock');
+  const land = await landSave(deps, plan, written);
+  expect(land).toMatchObject({ kind: 'undo', lockFile: '.factory/.git/index.lock' });
+  if (land.kind !== 'undo') return;
+  await unlink(lock);
+  await git('add', 'note');
+  await undoSave(deps, { home: box.root, plan, journal: written, cause: land.cause, land });
+  expect(await git('show', ':note')).toBe('new\n');
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
+});
+
 it.each(['HEAD.lock', 'refs/heads/main.lock'])('names the lock file %s before the next run', async (name) => {
   await init();
   const lock = join(await realpath(stateDir), '.git', name);

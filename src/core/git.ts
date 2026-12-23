@@ -977,7 +977,7 @@ export const advanceStateHead = async (deps: Deps, dir: string, next: string, ol
   return failure(`${what}: git exited with ${result.value.exitCode}${fatal === undefined ? '' : ` (${fatal})`}`);
 };
 
-export const lockFileIn = (text: string): string | null => /Unable to create '([^'\n]+\.lock)': File exists/.exec(text)?.[1] ?? null;
+export const lockFileIn = (text: string): string | null => /Unable to create '([^\n]+\.lock)': File exists/.exec(text)?.[1] ?? null;
 
 const RAW_TREE_PAIR = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [AMDT]$/;
 
