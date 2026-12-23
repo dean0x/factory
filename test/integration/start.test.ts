@@ -267,7 +267,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(refused.code, refused.stderr).toBe(1);
     expect(refused.stderr.trim().split('\n').slice(-2)).toEqual([
       'error: .factory/.gitignore has uncommitted changes',
-      'Commit the change in .factory, then run "factory start" again.',
+      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory start" again.',
     ]);
     expect(await box.read(ignore)).toBe(`${oldIgnore}# owner text\n`);
     expect(await box.read(roleFile)).toBe(oldText);
@@ -299,8 +299,8 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     const refused = await startFactory('--yes');
     expect(refused.code, refused.stderr).toBe(1);
     expect(refused.stderr.trim().split('\n').slice(-2)).toEqual([
-      'error: .factory has 1 other staged change',
-      'Commit the staged changes in .factory, then run "factory start" again.',
+      'error: .factory has 1 other staged change: mine',
+      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory start" again.',
     ]);
     expect(await git('ls-files', '--stage')).toBe(index);
     expect(await git('rev-parse', 'HEAD')).toBe(head);
@@ -318,8 +318,8 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     const refused = await startFactory('--yes');
     expect(refused.code, refused.stderr).toBe(1);
     expect(refused.stderr.trim().split('\n').slice(0, 2)).toEqual([
-      'error: cannot commit the state files: .factory/.gitignore. The Git index is locked.',
-      'Wait for Git to finish. If no Git process runs, remove .factory/.git/index.lock. Run "factory start" again.',
+      'error: The state index is locked (.git/index.lock). The files are as they were.',
+      'Check the .git/index.lock file. Then run "factory start" again.',
     ]);
     expect(await git('ls-files', '--stage')).toBe(index);
     expect(await git('rev-parse', 'HEAD')).toBe(head);
