@@ -1,6 +1,6 @@
 {
   "name": "@dean0x/factory",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Set up and run a node of Claude Code sessions. A new factory starts open. The owner turns on the guards they want.",
   "license": "MIT",
   "repository": {
