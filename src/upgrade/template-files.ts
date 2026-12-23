@@ -7,7 +7,7 @@ import type { Deps } from '../core/deps.js';
 import { readStateIndex, sameEntry, stateBlobId, type StateReadyOptions, type StateRepoReady } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
-import { commands, commandText, dirs, flags, flagText, helpTopics, program, templateFileNames } from '../names.js';
+import { blockMergeActions, commands, commandText, dirs, flags, flagText, helpTopics, program, templateFileNames } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { TemplateFile } from '../templates/index.js';
 import { changedDuringRun, readSaveText } from './apply.js';
@@ -23,7 +23,7 @@ export type TemplateFilePlan = { readonly template: TemplateFile } & (
   | { readonly action: 'current' | 'owner-text' }
   | { readonly action: 'absent' | 'keep' | 'skip'; readonly line: OutLine }
   | { readonly action: 'replace'; readonly original: string | null; readonly text: string }
-  | { readonly action: 'merge'; readonly original: string; readonly text: string }
+  | { readonly action: typeof blockMergeActions.merge; readonly original: string; readonly text: string }
   | { readonly action: 'conflict'; readonly original: string; readonly text: string; readonly skipped: readonly string[] }
 );
 
@@ -77,7 +77,7 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
     return skip(`${path} exceeds the merge ${limit}. ${overwriteRemedy(name)}`);
   }
   const lf = original.endsWith('\n') ? '\n' : '';
-  if (merged.value.kind === 'clean') return { action: 'merge', template, original, text: merged.value.text + lf };
+  if (merged.value.kind === 'clean') return { action: blockMergeActions.merge, template, original, text: merged.value.text + lf };
   const { ownerText, hunks } = merged.value;
   const changes = diffText(base, incoming);
   if (!changes.ok) return skip(`${path} exceeds the merge limits. ${overwriteRemedy(name)}`);
@@ -93,7 +93,7 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
     return [];
   });
   return skipped.length === 0
-    ? { action: 'merge', template, original, text: ownerText + lf }
+    ? { action: blockMergeActions.merge, template, original, text: ownerText + lf }
     : { action: 'conflict', template, original, text: ownerText + lf, skipped };
 };
 
@@ -103,12 +103,12 @@ export const planTemplateFiles = async (
   const plans: TemplateFilePlan[] = [];
   for (const file of files) plans.push(await planFile(deps, layout, file, options));
   const templateLines = (backupPath?: string): readonly OutLine[] => plans.flatMap((plan): OutLine[] => {
-    if (plan.action !== 'merge' && plan.action !== 'conflict') return [];
+    if (plan.action !== blockMergeActions.merge && plan.action !== 'conflict') return [];
     const path = pathOf(plan.template);
     const backup = backupPath === undefined ? '' : ` The backup is in ${join(backupPath, path)}.`;
-    if (plan.action === 'merge') return [{ level: 'warn', text: `Read ${path} after the merge.${backup}` }];
+    if (plan.action === blockMergeActions.merge) return [{ level: 'warn', text: `Read ${path} after the merge.${backup}` }];
     return [{ level: 'warn', text: [...plan.skipped,
-      `${path} has a conflict. Factory kept your edits and skipped the package lines above.${backup} ${overwriteRemedy(plan.template.name)}`,
+      `${path} has a conflict. Your edits stay. The package lines above were skipped.${backup} ${overwriteRemedy(plan.template.name)}`,
     ].join('\n') }];
   });
   return { plans, templateLines };

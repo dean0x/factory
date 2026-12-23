@@ -3482,7 +3482,7 @@ describe('upgrade: template files', () => {
   };
   const skipped = '+ New rule.';
   const remedy = 'Run "factory upgrade --overwrite profile-format" to take the package text.';
-  const conflict = `${skipped}\n${label} has a conflict. Factory kept your edits and skipped the package lines above.`;
+  const conflict = `${skipped}\n${label} has a conflict. Your edits stay. The package lines above were skipped.`;
   const backupNote = `The backup is in ${relative(HOME, BACKUP)}/${label}.`;
   const command = 'git -C /w/node/.factory --work-tree=.';
   const keep = `${command} commit -m 'Keep my edit' -- ${path}`;

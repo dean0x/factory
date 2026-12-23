@@ -162,7 +162,7 @@ it.each(['schema 1', 'tree'])('keeps the edit in %s and uses version 1 at the ne
 it('reports only skipped package lines, then the remedy, with an optional backup path', async () => {
   const result = await plan(edited);
   expect(result.file).toMatchObject({ action: 'conflict', original: edited, text: edited, skipped: ['+ new rule'] });
-  const skipped = '+ new rule\n.factory/decision-profile/README-format.md has a conflict. Factory kept your edits and skipped the package lines above.';
+  const skipped = '+ new rule\n.factory/decision-profile/README-format.md has a conflict. Your edits stay. The package lines above were skipped.';
   const remedy = 'Run "factory upgrade --overwrite profile-format" to take the package text.';
   expect(result.templateLines()).toEqual([{ level: 'warn', text: `${skipped} ${remedy}` }]);
   expect(result.templateLines('.factory/backups/save')).toEqual([{ level: 'warn',
