@@ -728,6 +728,7 @@ describe('packet apply', () => {
     expect(result.err).toContain('holds the old text of block coordinator.');
     expect(commits(deps)).toEqual([]);
     expect(result.err).toContain('The apply record is not certain.');
+    expect(result.err.match(/Wait for the other command to finish\./g) ?? []).toHaveLength(lost ? 1 : 0);
     if (lost) {
       expect(result).toMatchObject({ exit: 1, err: expect.stringContaining('A commit of node.json alone does not complete the apply.') });
       expect(result.err).not.toContain('commit only');

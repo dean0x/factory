@@ -42,7 +42,9 @@ it('proves the state lock until another command takes it', async () => {
   await withStateLock(deps, { stateDir, locksDir }, async (check) => {
     expect(await check()).toEqual(ok(undefined));
     await writeFile(lockPath, 'another token\n');
-    expect(await check()).toMatchObject({ ok: false, error: { message: expect.stringContaining('Another factory command') } });
+    expect(await check()).toMatchObject({ ok: false, error: {
+      message: expect.stringMatching(/Another factory command.*Wait for the other command to finish\.$/),
+    } });
     return ok(undefined);
   });
   expect(await readFile(lockPath, 'utf8')).toBe('another token\n');

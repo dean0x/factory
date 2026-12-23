@@ -268,7 +268,7 @@ const applyLocked = async (
       const next = recordState === 'saved' && save?.commit != null && reviewed
         ? ` If ${files.nodeState} still needs its commit, commit only that file in ${dirs.state}.`
         : ` A commit of ${files.nodeState} alone does not complete the apply.`;
-      error = { ...error, hint: `${back.lockLost ? 'Wait for the other command to finish. ' : ''}${check}${next}` };
+      error = { ...error, hint: `${check}${next}` };
     }
     return ok({ kind: 'commit-unknown', error: withErrorFacts(error, facts) });
   };

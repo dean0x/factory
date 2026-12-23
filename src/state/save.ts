@@ -189,7 +189,7 @@ export const beforeSaveWrite = async (
   if (plan === null) return lock;
   if (!lock.ok) {
     const paths = [...plan.files.map(({ path }) => path), ...(plan.moves ?? []).flatMap(({ from, to }) => [from, to])];
-    return failure(`${lock.error.message} No files were written: ${paths.map(shownPath).join(', ')}.`, lock.error.hint);
+    return failure(`${lock.error.message} No files were written: ${paths.map(shownPath).join(', ')}.`);
   }
   const head = await stateHeadOf(deps, plan.stateDir);
   if (!head.ok) return head;
@@ -461,15 +461,17 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   const names = `Back: ${back.join(', ') || 'none'}. Files and entries that stay: ${kept.join(', ') || 'none'}.`;
   const { error: stop, lockLost = false, headMoved = false } = journal.stop ?? {};
   if (stop !== undefined && stop !== cause) facts.unshift(stop.message);
-  const message = [noRetry(cause.message), ...facts, kind === 'restored' ? input.restoredText ?? 'The files are as they were.' : '',
+  const details = [noRetry(cause.message), ...facts];
+  const message = [...(lockLost ? details.map((text) => text.replaceAll(` ${stateSaveWords.waitForLock}`, '')) : details),
+    kind === 'restored' ? input.restoredText ?? 'The files are as they were.' : '',
     ...(kind !== 'restored' || kept.length !== 0 || lockLost ? [names] : []),
-    ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups))].filter(Boolean).join(' ');
-  const wait = lockLost ? 'Wait for the other command to finish. ' : '';
+    ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups)),
+    lockLost ? stateSaveWords.waitForLock : ''].filter(Boolean).join(' ');
   const again = plan === null ? '' : ` Then run "${commandText(plan.command)}" again.`;
   const hint = kind === 'part'
-    ? `${wait}Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`
-    : kind === 'stays' ? `${wait}${stateSaveWords.checkFiles}. Commit or correct the files.${again}`
-    : `${wait}${land?.indexLocked === true ? 'Check the .git/index.lock file. ' : ''}${cause.hint ?? again.trimStart()}`;
+    ? `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`
+    : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit or correct the files.${again}`
+    : `${land?.indexLocked === true ? 'Check the .git/index.lock file. ' : ''}${cause.hint ?? again.trimStart()}`;
   const error = failure(message, hint.trim() || undefined).error;
   const reported = kind === 'part' ? { ...error, [partialSave]: true } : error;
   return { kind, error: reported, back, kept, lockLost, headMoved };

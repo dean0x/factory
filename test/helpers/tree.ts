@@ -24,7 +24,10 @@ export const patchNode = async (deps: FakeDeps, home: string, patch: (core: Core
 /** A registered tree with one grandchild. Apply the session environment only after init. */
 export const setup = async (options: FakeOptions = {}): Promise<FakeDeps> => {
   const homes = [ROOT, BRANCH, LEAF, SIBLING];
-  const git = gitHandler({ hooksPath: Object.fromEntries(homes.map((home) => [`${home}/.factory`, `${home}/.factory/.git/factory-guard`])) });
+  const git = gitHandler({
+    hooksPath: Object.fromEntries(homes.map((home) => [`${home}/.factory`, `${home}/.factory/.git/factory-guard`])),
+    saves: Object.fromEntries(homes.map((home) => [`${home}/.factory`, { files: {} }])),
+  });
   const deps = createFakeDeps({
     cwd: ROOT, ...options, env: { PATH: '/bin', XDG_STATE_HOME: '/state' },
     run: (call) => {

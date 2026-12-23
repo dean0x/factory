@@ -4024,6 +4024,8 @@ describe('upgrade: a node of schema 1', () => {
         if (fault === 'list write failed') expect(error.message).toContain('was not updated');
         if (fault === 'lock lost after land') {
           expect(error.message).toContain('The state commit is saved.');
+          expect(error.message.match(/Wait for the other command to finish\./g)).toHaveLength(1);
+          expect(error.hint).toBeUndefined();
           expect(error.message).toContain('This run did not change the factory list.');
           expect(error.message).toContain('Use "factory init" to add this folder to the factory list.');
           expect(text(node, CONFIG)).not.toBe(config);

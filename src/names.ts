@@ -707,6 +707,7 @@ export const minGitVersion = '2.26';
 /** Shared words for the checks and results of a state save. */
 export const stateSaveWords = {
   checkFiles: `In ${dirs.state}, use "git status", "git diff" and "git diff --cached" to check the files`,
+  waitForLock: 'Wait for the other command to finish.',
   checkedOwnerCommit: 'An owner commit holds the checked entries.',
   unfinishedMerge: 'has an unfinished merge',
   unreadableMerge: 'cannot read the merge state',

@@ -527,7 +527,7 @@ export async function installGuardWithUndo(
     keep: async () => {
       if (copy === null || saved !== null) return ok(undefined);
       const held = await check?.();
-      return held?.ok === false ? failure(`${held.error.message} The old guard folder stays in ${copy}.`, held.error.hint) : deps.fs.remove(copy);
+      return held?.ok === false ? failure(`${held.error.message} The old guard folder stays in ${copy}.`) : deps.fs.remove(copy);
     },
   });
 }

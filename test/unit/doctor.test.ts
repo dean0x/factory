@@ -3499,7 +3499,7 @@ describe('doctor: the packets of kept edits', () => {
 
   /** A node whose edited coordinator block has a packet that `upgrade` wrote. */
   const packetNode = async (record = false) => {
-    const deps = await initialized({ git: { ...GUARD_ON, repos: { [HOME]: {} }, committed: [`${HOME}/.factory`] } });
+    const deps = await initialized({ git: { ...GUARD_ON, repos: { [HOME]: {} }, saves: { [layout.stateDir]: { files: {} } } } });
     if (record) putRecord(deps);
     const packageBody = blockOf(deps).body;
     writeBody(deps, `${packageBody}\n${OWNER_LINE}`, sha256Hex(OLD_TEXT));

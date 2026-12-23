@@ -1,6 +1,6 @@
 import { basename, join } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { commands, commandText, places, program } from '../names.js';
+import { commands, commandText, places, program, stateSaveWords } from '../names.js';
 import type { Deps } from './deps.js';
 import { freeLock, holdsLock, takeLock, type LivenessInput, type LockPolicy } from './file-lock.js';
 import { comparable, isSameOrInside, realPathOf } from './paths.js';
@@ -185,8 +185,7 @@ export const withFolderLock = async <T>(
       const held = await holdsLock(deps, lockPath, token);
       if (held.ok && held.value) return ok(undefined);
       const reason = held.ok ? 'this run no longer holds it' : `cannot check it: ${held.error}`;
-      return failure(`Lock ${lockPath}: ${reason}. Another ${program} command can work in this folder.`,
-        'Wait for the other command to finish.');
+      return failure(`Lock ${lockPath}: ${reason}. Another ${program} command can work in this folder. ${stateSaveWords.waitForLock}`);
     });
   } finally {
     await freeLock(deps, lockPath, token);

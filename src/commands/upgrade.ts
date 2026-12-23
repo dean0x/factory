@@ -54,6 +54,7 @@ import {
   roles,
   rootRepo,
   schemaIds,
+  stateSaveWords,
   treeReasons,
   upgradeTreeFailureReason,
 } from '../names.js';
@@ -934,8 +935,7 @@ const upgradeAt = async (
         if (shared.ok && shared.value === configText.value.text && local.ok && local.value === localText.value.text) notes.push(registerNote);
       }
       return afterGuard(failure(
-        `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}${registrationUnchanged} The backup is in ${backupPath}.`,
-        'Wait for the other command to finish.',
+        `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}${registrationUnchanged} The backup is in ${backupPath}. ${stateSaveWords.waitForLock}`,
       ).error, notes, stateChanged);
     };
     if (heldAfterLand?.ok === false) return finished();

@@ -59,7 +59,7 @@ const seedOld = (deps: FakeDeps, home: string, id: string, display = 'Alex') => 
 };
 
 const legacyTree = (childOwner = 'Alex') => {
-  const git = gitHandler();
+  const git = gitHandler({ saves: Object.fromEntries([ROOT, LEAF, DECOY].map((home) => [layoutOf(home).stateDir, { files: {} }])) });
   const deps = createFakeDeps({ cwd: ROOT, env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: git.handler });
   seedOld(deps, ROOT, 'root');
   seedOld(deps, LEAF, 'leaf', childOwner);
