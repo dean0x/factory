@@ -102,6 +102,7 @@ import {
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
+import { checkNewRequestText, checkRequestText, checkStoredRequestText } from './request-text.js';
 import { requestsOf, type RequestLinkRules } from './requests.js';
 import { trackTaskWindows } from './task-windows.js';
 
@@ -488,12 +489,14 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
    * must be the hash that the owner saw. The new texts are the waiting file without the
    * request, the log with the row, the profile record and `log.md`. The value is the path of the profile record.
    */
-  const answerChange = (texts: BoardTexts, input: DecisionRecordCall, recordPath: string): CliResult<Applied<string>> => {
+  const answerChange = (texts: BoardTexts, input: DecisionRecordCall, recordPath: string, guards: GuardValues): CliResult<Applied<string>> => {
     const read = decisionDocsOf(texts);
     if (!read.ok) return read;
     const { id, hash } = input.request;
     const request = recheckRequest(read.value.waiting, read.value.log, id, hash);
     if (!request.ok) return request;
+    const safe = checkStoredRequestText(request.value, options.requestLinkRules, guards);
+    if (!safe.ok) return safe;
     if ((texts.get(recordPath) ?? null) !== null) {
       return failure(
         `${recordPath} has text already. ${program} does not write over a file`,
@@ -756,6 +759,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async askDecision(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
+      const safe = checkNewRequestText(input, options.requestLinkRules, await nodeGuards());
+      if (!safe.ok) return safe;
       const checked = checkDecision(input);
       if (!checked.ok) return checked;
       for (const path of checked.value.docs) {
@@ -782,6 +787,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkRequestId(input.id);
       if (!valid.ok) return valid;
+      const safe = checkRequestText(await nodeGuards(), ['document path', input.path]);
+      if (!safe.ok) return safe;
       const path = checkDocPath(input.path, commandLines.requestDoc);
       if (!path.ok) return path;
       const file = await requireDocFile(deps, layout, path.value);
@@ -807,6 +814,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async logDecision(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
+      const safe = checkRequestText(await nodeGuards(), ['title', input.title], ['decision text', input.decision]);
+      if (!safe.ok) return safe;
       const checked = checkLogEntry(input);
       if (!checked.ok) return checked;
       const place = await decisionPlaceOf(deps, layout.home, options.node);
@@ -837,6 +846,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkRequestId(id);
       if (!valid.ok) return valid;
+      const safe = checkRequestText(await nodeGuards(), ['decision text', settlement?.decision]);
+      if (!safe.ok) return safe;
       const settled = checkSettlement(settlement);
       if (!settled.ok) return settled;
       const place = await decisionPlaceOf(deps, layout.home, options.node);
@@ -956,6 +967,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async recordDecision(input, writeProof) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
+      const guards = await nodeGuards();
+      const safe = checkRequestText(guards, ['answer option', input.option], ['answer note', input.note], ['title', input.request.title]);
+      if (!safe.ok) return safe;
       const { request } = input;
       const path = decisionRecordPath({ id: request.id, title: request.title, at: input.at });
       if (!path.ok) return path;
@@ -963,7 +977,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const done = await commit(
         [...decisionFiles, path.value, stateRel.profileLog],
         commitMessages.recordDecision(request.id),
-        (texts) => answerChange(texts, input, path.value),
+        (texts) => answerChange(texts, input, path.value, guards),
         async () => {
           const folder = await prepareDecisionsFolder();
           if (!folder.ok) return folder;

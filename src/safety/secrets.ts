@@ -3,53 +3,13 @@ import { ok } from '../core/result.js';
 import { isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
 import { address, guardIds, keys, nodeSendReasons } from '../names.js';
+import { hasKnownTokenShape, looksLikeToken, textHasToken } from './token-text.js';
 
-const TOKEN_PREFIXES: readonly RegExp[] = [
-  /sk-ant-[A-Za-z0-9_-]{4,}/,
-  /gh[po]_[A-Za-z0-9]{8,}/,
-  /github_pat_[A-Za-z0-9_]{8,}/,
-  /xox[abp]-[A-Za-z0-9-]{8,}/,
-  /AKIA[A-Z0-9]{8,}/,
-  /AIza[A-Za-z0-9_-]{35}/,
-];
+export { looksLikeToken, redactTokens, textHasToken } from './token-text.js';
 
-const HEX_RUN = /[0-9a-fA-F]{40,}/;
-const BASE64_RUN = /[A-Za-z0-9+/_-]{40,}/g;
 const MAX_DEPTH = 16;
 const MAX_NODES = 5000;
 const HIDDEN_KEY = '<key>';
-
-/** A long run that mixes lower case, upper case and digits looks like random data. */
-const isRandomLooking = (run: string): boolean => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run);
-
-/** True when the text holds a known token prefix or a hex run of 40 characters or more. */
-const hasKnownTokenShape = (text: string): boolean =>
-  TOKEN_PREFIXES.some((pattern) => pattern.test(text)) || HEX_RUN.test(text);
-
-/**
- * True when the text looks like a token: a known prefix, a hex run of 40 characters or more,
- * or a long base64 run. A long name in lower case with hyphens, or a path, is not a token.
- */
-export const looksLikeToken = (text: string): boolean =>
-  hasKnownTokenShape(text) || (text.match(BASE64_RUN) ?? []).some(isRandomLooking);
-
-/**
- * A run is a path or a URL when it holds a slash and no plus sign, and it has one more sign. The first sign is a hyphen or an
- * underscore: neither base64 alphabet holds a slash together with one of them. The second sign is a leading slash with a
- * second slash, which is an absolute path. A base64 secret with a slash and no plus sign has neither sign, so it is no path.
- */
-const isPathLike = (run: string): boolean => {
-  const slashes = run.split('/').length - 1;
-  return slashes > 0 && !run.includes('+') && (/[-_]/.test(run) || (run.startsWith('/') && slashes > 1));
-};
-
-/**
- * True when the text of a file holds a token: a known prefix, a hex run of 40 characters or more, or a long base64 run.
- * A text holds paths and URLs, and a long path with mixed letters and digits looks like random data, so a run that is a
- * path (see `isPathLike`) is not a token.
- */
-export const textHasToken = (text: string): boolean =>
-  hasKnownTokenShape(text) || (text.match(BASE64_RUN) ?? []).some((run) => !isPathLike(run) && isRandomLooking(run));
 
 /** Check a file, a note or a close reason for tokens. The message never repeats the input text. */
 export const checkFileTokens = (text: string, guards: GuardValues, hint: string, reason: string = nodeSendReasons.token): CliResult<void> =>

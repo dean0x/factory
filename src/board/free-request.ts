@@ -47,7 +47,13 @@ const FREE_FIELDS = [
   [requestWords.freeCheckedAtLabel, ({ checkedAt }: FreeRequestFacts) => checkedAt],
 ] as const;
 
-export const freeRequestOf = (facts: FreeRequestFacts): DecisionAskInput => ({
+const freeHead = Symbol('freeHead');
+
+/** Only the factory form supplies a checked head. A label alone does not exempt a value. */
+export const madeFreeHead = (input: DecisionAskInput): unknown => freeHead in input ? input[freeHead] : undefined;
+
+export const freeRequestOf = (facts: FreeRequestFacts): DecisionAskInput & { readonly [freeHead]: string } => ({
+  [freeHead]: facts.head,
   title: freeTitleOf(facts.id),
   question: requestWords.freeQuestion,
   kind: requestKinds.command,

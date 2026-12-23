@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { err, ok, type Result } from '../core/result.js';
 import { parseYamlText } from '../core/yaml-text.js';
 import { boardIds, decisionPages, maxFileBytes } from '../names.js';
+import { redactTokens } from '../safety/token-text.js';
 
 const ULID = '[0-7][0-9A-HJKMNP-TV-Z]{25}';
 const id = z.string().regex(new RegExp(`^${decisionPages.idPrefix}${ULID}$`)).brand<'DecisionPageId'>();
@@ -68,6 +69,62 @@ export type DecisionContext = Readonly<z.output<typeof context>>;
 export type DecisionResponse = Readonly<z.output<typeof response>>;
 export type DecisionRisk = Readonly<z.output<typeof risk>>;
 
+export interface RedactedDecisionContext {
+  readonly context: DecisionContext;
+  readonly redactions: number;
+  readonly commandRedacted: boolean;
+}
+
+/** Use this context before serialization or hashing. Keep the command status for the owner view. */
+export const redactDecisionContext = (value: DecisionContext): RedactedDecisionContext => {
+  let redactions = 0;
+  const clean = (text: string): string => {
+    const redacted = redactTokens(text);
+    redactions += redacted.count;
+    return redacted.text;
+  };
+  const command = value.command === null ? null : clean(value.command);
+  const working_dir = value.working_dir === null ? null : clean(value.working_dir);
+  const commandRedacted = redactions > 0;
+  const summary = value.summary === null ? null : clean(value.summary);
+  const artifacts = value.artifacts.map(({ type, text, path }) => ({
+    type: clean(type), text: clean(text), ...(path === undefined ? {} : { path: clean(path) }),
+  }));
+  return { context: { command, working_dir, summary, artifacts }, redactions, commandRedacted };
+};
+
+const redactPage = (value: DecisionPage): DecisionPage => {
+  let shortRedactions = 0;
+  const clean = (text: string): string => {
+    const redacted = redactTokens(text);
+    shortRedactions += redacted.count;
+    return redacted.text;
+  };
+  const optional = (text: string | null): string | null => text === null ? null : clean(text);
+  const { context, agent_recommendation: rec, response, risk } = value;
+  const copy = context === null ? null : redactDecisionContext(context);
+  const safe: DecisionPage = {
+    ...value,
+    title: clean(value.title), question: clean(value.question),
+    project: optional(value.project), tags: value.tags.map(clean), ticket_id: optional(value.ticket_id),
+    ticket_title: optional(value.ticket_title), stage: optional(value.stage), priority: optional(value.priority),
+    raised_by: optional(value.raised_by), generated: { ...value.generated, by: clean(value.generated.by) },
+    options: value.options.map(({ key, text }) => ({ key: clean(key), text: clean(text) })),
+    agent_recommendation: rec === null ? null : { key: clean(rec.key), reason: optional(rec.reason) },
+    risk: risk === null ? null : { ...risk, level: clean(risk.level) },
+    response: response === null ? null : response.type === responses.option
+      ? { ...response, key: clean(response.key), reason: optional(response.reason) }
+      : { ...response, text: clean(response.text), reason: optional(response.reason) },
+    decider: optional(value.decider),
+    context: copy?.context ?? null,
+  };
+  return {
+    ...safe,
+    request: shortRedactions === 0 ? safe.request : null,
+    redactions: value.redactions + shortRedactions + (copy?.redactions ?? 0),
+  };
+};
+
 const delimiter = '---';
 const tooLarge = 'the decision page is too large';
 const checkHeader = (value: unknown): Result<DecisionPage, string> => {
@@ -119,7 +176,7 @@ export interface CapturedDecision {
 export const renderDecisionPage = (input: z.input<typeof headerSchema>): Result<CapturedDecision, string> => {
   const checked = checkHeader(input);
   if (!checked.ok) return checked;
-  const page = checked.value;
+  const page = redactPage(checked.value);
   const yaml = stringify(page, { lineWidth: 0 });
   const options = page.options.map(({ key, text }) => {
     const rec = page.agent_recommendation;

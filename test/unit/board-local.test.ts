@@ -1678,7 +1678,7 @@ describe('the local connector: request doc links', () => {
   const badPaths: readonly (readonly [string, number])[] = [
     ['', 2], ['../outside.md', 2], ['/outside.md', 2], ['docs//plan.md', 2], ['docs\\plan.md', 2],
     [`docs/a${String.fromCodePoint(0x200b)}.md`, 2], [`docs/a${String.fromCodePoint(0x202e)}.md`, 2],
-    [`${'d'.repeat(198)}.md`, 2], ['docs/missing.md', 2], ['docs', 2],
+    [`${'x'.repeat(198)}.md`, 2], ['docs/missing.md', 2], ['docs', 2],
     [fileNames.localConfig, 4], [fileNames.localConfig.toUpperCase(), 4],
     ['.hidden/plan.md', 4], ['docs/.plan.md', 4], [`${dirs.state}/${dirs.orders}/order.md`, 4],
   ];

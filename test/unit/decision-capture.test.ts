@@ -69,3 +69,28 @@ describe('decision capture', () => {
     expect(result?.path).toMatch(/^knowledge\/decisions\/2026\/01\//);
   });
 });
+
+it('masks copied text and leaves out proof text when a short value is not safe', () => {
+  const token = ['ghp', 'b'.repeat(36)].join('_');
+  const result = valueOf(raised({
+    ...input,
+    title: `Check the export ${token}`,
+    request: JSON.stringify({ title: `Check the export ${token}` }),
+    context: {
+      summary: null,
+      artifacts: [{ type: 'document', text: `Text before ${token}\nText after` }],
+      command: `npm run export -- --key=${token}`,
+      working_dir: 'services/export',
+    },
+  }));
+  expect(result?.header).toMatchObject({
+    title: 'Check the export [redacted]',
+    request: null,
+    redactions: 3,
+    context: {
+      artifacts: [{ type: 'document', text: 'Text before [redacted]\nText after' }],
+      command: 'npm run export -- --key=[redacted]', working_dir: 'services/export',
+    },
+  });
+  expect(result?.text).not.toContain(token);
+});

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
+import { redactTokens } from '../../src/safety/secrets.js';
 import { checkIds, commands, flags, flagText, guardDoctorWords, guardIds } from '../../src/names.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { gitHandler } from '../helpers/git-fake.js';
@@ -65,5 +66,13 @@ describe('the guard of secrets and output text', () => {
       expect(check?.text).toContain(on ? 'recipe.projects.0.heavy_test' : guardDoctorWords.notChecked(guardIds.secrets));
       expect(check?.text).not.toContain(FAKE_GITHUB_TOKEN);
     });
+  });
+});
+
+const pem = ['-----BEGIN', 'PRIVATE KEY-----\nopaque\n-----END', 'PRIVATE KEY-----'].join(' ');
+
+it('replaces a private key as one block and keeps other command text exact', () => {
+  expect(redactTokens(`  run --key '${FAKE_GITHUB_TOKEN}'\r\n${pem}\nfinish`)).toEqual({
+    text: "  run --key '[redacted]'\r\n[redacted]\nfinish", count: 2,
   });
 });

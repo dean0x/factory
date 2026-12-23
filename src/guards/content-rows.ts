@@ -178,7 +178,7 @@ const secretRows: readonly GuardRow[] = [
     name: 'A token in a tracked text stops the command, and the value is never printed',
     applies: `Scan of the ${folder}, ${commands.init}, ${commands.upgrade}, setup text and commits`,
     harm: true,
-    sites: [...at('src/commands/root-content.ts', 'scanTrackedTexts'), ...at('src/safety/secrets.ts', 'textHasToken', 'looksLikeToken')],
+    sites: [...at('src/commands/root-content.ts', 'scanTrackedTexts'), ...at('src/safety/token-text.ts', 'textHasToken', 'looksLikeToken')],
   }),
   codeRow({
     id: 'token-config-values',
