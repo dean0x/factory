@@ -25,7 +25,7 @@ import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-n
 import { currentSpec, loadConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { seedConfig } from '../helpers/sample-config.js';
-import { schema1Doc, schema1Paths, seedSchema1Node } from '../helpers/schema1.js';
+import { OLD_ROADMAPS_README, schema1Doc, schema1Paths, seedSchema1Node } from '../helpers/schema1.js';
 import { captureSink } from '../helpers/sink.js';
 
 const home = '/nodes/demo';
@@ -43,9 +43,9 @@ const otherRecord = {
   id: 'f'.repeat(32), at: '2026-01-01T00:00:00.000Z', root: '/nodes/other', target: 'coordinator/CLAUDE.md',
   block: name, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
 };
-const gitFixture = () => gitHandler({
+const gitFixture = (files: Readonly<Record<string, string>> = {}) => gitHandler({
   hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
-  repos: { [home]: {} }, saves: { [layout.stateDir]: {} },
+  repos: { [home]: {} }, saves: { [layout.stateDir]: { files } },
 });
 
 const valueOf = <T>(result: { ok: true; value: T } | { ok: false; error: { message: string } }): T => {
@@ -201,7 +201,8 @@ describe('packet apply', () => {
     ['an off guard, from the command line', [guardIds.taskFiles], 'cli'],
     ['an off guard, from a direct call', [guardIds.taskFiles], 'direct'],
   ] as const)('applies a new packet with no second upgrade when the upgrade also migrates the config (%s)', async (_label, off, route) => {
-    const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: gitFixture().handler,
+    const git = gitFixture({ 'roadmaps/README.md': OLD_ROADMAPS_README });
+    const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
       stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
     seedSchema1Node(deps, home, { ...schema1Doc(), guards: Object.fromEntries(off.map((id) => [id, 'off'])) });
     deps.seed(GUARD_STORE, guardStoreText('demo', home, off, deps.now()));
