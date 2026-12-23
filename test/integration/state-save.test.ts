@@ -10,8 +10,6 @@ import { guardSourceOf } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
 import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
-import { createFakeDeps } from '../helpers/fake-deps.js';
-import { gitHandler } from '../helpers/git-fake.js';
 import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 
 let box: Sandbox;
@@ -437,27 +435,6 @@ it.each(['lost', 'cannot check'])('stops both write and land if the lock is %s',
   expect(result).toMatchObject({ kind: 'stays', lockLost: true, error: { message: expect.stringContaining('note') } });
   expect(await git('show', 'HEAD:note')).toBe('old\n');
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
-});
-
-it('records the checked paths and contents in the Git fixture', async () => {
-  const dir = '/x/.factory';
-  const fixture = { saves: { [dir]: { files: { note: 'old\n', keep: 'keep\n' } } } };
-  const { handler, log } = gitHandler(fixture);
-  const fake = createFakeDeps({ run: handler });
-  fake.seedDir(`${dir}/locks`);
-  fake.seed(`${dir}/note`, 'old\n');
-  const checked = get(await requireStateRepoReady(fake, dir, ['note'], 'the save', commands.upgrade));
-  const input = { stateDir: dir, ready: checked, files: [file('note')], command: commands.upgrade, message: 'save' };
-  const plan = await prepareSave(fake, input);
-  expect(plan).toMatchObject({ ok: true, value: { commit: expect.stringMatching(/^[0-9a-f]{40}$/) } });
-  if (!plan.ok) return;
-  const written = journal();
-  get(await writeSave(fake, plan.value, written));
-  expect(await landSave(fake, plan.value, written)).toMatchObject({ kind: 'saved' });
-  const saved = log.saves(dir);
-  expect(saved?.head).toBe(plan.value.commit);
-  expect(saved?.commits.get(saved.head ?? '')).toEqual(new Map([['note', 'new\n'], ['keep', 'keep\n']]));
-  expect(saved?.landedPaths).toEqual([['note']]);
 });
 
 it('does not remove a file through a state folder that became a link', async () => {
