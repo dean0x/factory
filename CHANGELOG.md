@@ -19,6 +19,7 @@
 - With `git-safety` off, a factory commit does not take your staged changes. The save leaves your staged entries intact. With the guard on, other staged changes still stop the save.
 - A Git filter on a path of the save or an unfinished merge stops a state save even with `git-safety` off. The message tells you what to change.
 - A save stops if Git tracks a state file under another letter case. The message gives the steps to the expected name.
+- A save stops if an index mark (`assume-unchanged` or `skip-worktree`) hides the edits of a file that it changes. The message gives the command that removes the mark.
 
 ### Known limits
 

@@ -1,4 +1,4 @@
-import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile, readlink } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile, readlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -807,17 +807,22 @@ describe('factory upgrade of the queue key of the board (built binary)', () => {
 
   it('exits 4 and changes no file when the new board text drops an item id that the last commit holds', async () => {
     await leaveOldBoard(['B-1', 'B-2']);
-    // The work tree board lost an item, and git does not report it. Only the check against the last commit finds the loss.
-    expect((await box.git(stateOf(), ['update-index', '--assume-unchanged', 'board.json'])).code).toBe(0);
-    const short = boardWith(boardKeys.defaultQueue, ['B-1']);
-    await writeFile(boardFile(), short);
+    // Git reports no change for a text of the same size and time. Only the check against the last commit finds the lost item.
+    const time = new Date('2020-01-01T00:00:00Z');
+    await utimes(boardFile(), time, time);
+    expect((await box.git(stateOf(), ['config', 'core.trustctime', 'false'])).code).toBe(0);
+    expect((await box.git(stateOf(), ['update-index', '--refresh'])).code).toBe(0);
+    const other = boardWith(boardKeys.defaultQueue, ['B-1', 'B-3']);
+    await writeFile(boardFile(), other);
+    await utimes(boardFile(), time, time);
+    expect((await box.git(stateOf(), ['status', '--porcelain'])).stdout).toBe('');
     const head = (await box.git(stateOf(), ['rev-parse', 'HEAD'])).stdout.trim();
 
     const result = await box.run(['upgrade', '--home', box.node]);
     expect(result.code).toBe(4);
     expect(result.stderr).toContain('this change removes the item id B-2 from board.json');
     expect(result.stderr).toContain('factory upgrade');
-    expect(await box.read(boardFile())).toBe(short);
+    expect(await box.read(boardFile())).toBe(other);
     expect((await box.git(stateOf(), ['rev-parse', 'HEAD'])).stdout.trim()).toBe(head);
     expect(await readdir(stateOf())).not.toContain('backups');
     expect(existsSync(lockFile())).toBe(false);

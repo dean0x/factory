@@ -185,6 +185,31 @@ it('A save stops if Git tracks a state file under another letter case below a mo
   expect(await git('status', '--porcelain')).toBe('');
 });
 
+it.each([
+  ['assume-unchanged', ['--assume-unchanged'], ['--no-assume-unchanged']],
+  ['skip-worktree', ['--skip-worktree'], ['--no-skip-worktree']],
+  ['both marks', ['--assume-unchanged', '--skip-worktree'], ['--no-assume-unchanged', '--no-skip-worktree']],
+] as const)('stops a save of a file whose edits an index mark hides: %s', async (_case, marks, remedies) => {
+  await init([file('note'), file('keep')]);
+  await writeFile(join(stateDir, 'note'), 'owner\n');
+  for (const mark of marks) await git('update-index', mark, 'note');
+  expect(await git('status', '--porcelain')).toBe('');
+  const state = async () => [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage'), await git('ls-files', '-v')];
+  const before = await state();
+  for (const target of [deps, noGuards()]) {
+    const result = await ready(['note'], target);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: 'an index mark in .factory hides the edits of these files: note' } });
+    expect((result.ok ? '' : result.error.hint ?? '').match(/git -C \.factory [^"]+/g))
+      .toEqual(remedies.map((option) => `git -C .factory update-index ${option} note`));
+  }
+  expect(await state()).toEqual(before);
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('owner\n');
+  expect(await ready(['keep'])).toMatchObject({ ok: true });
+
+  for (const option of remedies) await git('update-index', option, 'note');
+  expect(await ready(['note'])).toMatchObject({ ok: false, error: { message: '.factory has changes in files that the save changes: note' } });
+});
+
 it('does not read a broken board when its entry stays the same', async () => {
   await init([file('board.json', 'not json\n')]);
   expect(get(await prepare([file('board.json', 'not json\n', 'not json\n')])).commit).toBeNull();

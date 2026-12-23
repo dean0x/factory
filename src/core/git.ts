@@ -872,6 +872,20 @@ const requireExactNames = (tracked: readonly TrackedPath[], roots: readonly stri
   );
 };
 
+/** Refuse a path with an index mark that hides its edits. A lower-case tag is `assume-unchanged`; the letter S is `skip-worktree`. */
+const requireNoIndexMarks = (tracked: readonly TrackedPath[], command: CommandText): CliResult<void> => {
+  const assumed = tracked.filter(({ tag }) => tag !== tag.toUpperCase());
+  const skipped = tracked.filter(({ tag }) => tag.toUpperCase() === 'S');
+  const marked = [...new Set([...assumed, ...skipped].map(({ path }) => path))];
+  if (marked.length === 0) return ok(undefined);
+  const steps = ([['--no-assume-unchanged', assumed], ['--no-skip-worktree', skipped]] as const).flatMap(([option, entries]) => {
+    const paths = entries.slice(0, MAX_SHOWN_PATHS).map(({ path }) => shellWord(path));
+    return paths.length === 0 ? [] : [`"git -C ${dirs.state} update-index ${option} ${paths.join(' ')}"`];
+  });
+  return failure(`an index mark in ${dirs.state} hides the edits of these files: ${shownPaths(marked)}`,
+    readyHint(command, `Remove the mark with ${steps.join(', then ')}. `));
+};
+
 export type StateEntries = ReadonlyMap<string, IndexEntry | null>;
 
 export const sameEntry = (a?: IndexEntry | null, b?: IndexEntry | null): boolean =>
@@ -1077,6 +1091,8 @@ const readReadyState = async (
   }
   const named = requireExactNames(tracked.value, direct, command);
   if (!named.ok) return named;
+  const unmarked = requireNoIndexMarks(tracked.value, command);
+  if (!unmarked.ok) return unmarked;
   const status = await stateStatusOf(deps, dir, strict ? ['--no-renames'] : []);
   if (!status.ok) return unreadable(status.error);
   const conflicts = status.value.filter((entry) => inConflict(entry) && all.some((path) => pathWithin(entry.path, path)));
