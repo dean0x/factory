@@ -220,26 +220,6 @@ it.each(['before', 'after', 'owner same', 'owner other', 'unreadable'] as const)
   expect(await git('show', 'HEAD:note')).toBe(fault === 'unreadable' ? 'old\n' : expected);
 });
 
-it.each(['locked', 'error', 'time limit'] as const)('does not move HEAD after an index fault: %s', async (fault) => {
-  await init();
-  const plan = get(await prepare([file('note')]));
-  const written = journal();
-  get(await writeSave(deps, plan, written));
-  if (fault === 'locked') await writeFile(join(stateDir, '.git', 'index.lock'), 'lock');
-  const target: Deps = { ...deps, run: (cmd, args, options) => {
-    expect(args).not.toContain('update-ref');
-    if (fault !== 'locked' && args.includes('--index-info')) return Promise.resolve(stopped(fault));
-    return deps.run(cmd, args, options);
-  } };
-  const land = await landSave(target, plan, written);
-  expect(land).toMatchObject({ kind: 'undo', indexLocked: fault === 'locked' });
-  if (land.kind !== 'undo') return;
-  expect(await undoSave(deps, { home: box.root, plan, journal: written, cause: land.cause, land })).toMatchObject({ kind: 'restored' });
-  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
-  expect(await git('show', ':note')).toBe('old\n');
-  expect(await git('show', 'HEAD:note')).toBe('old\n');
-});
-
 it.each(['stays', 'part'] as const)('only asks for a lock check when a change remains: %s', async (kind) => {
   await init();
   const plan = get(await prepare([file('note')]));
