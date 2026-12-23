@@ -4116,8 +4116,9 @@ describe('upgrade: a node of schema 1', () => {
 
     it('gives no command for the factory list after a part went back', async () => {
       const { deps } = makeOldNode({ run: (inner) => (call) => (call.args.includes('update-ref') ? exited(1) : inner(call)) });
-      const error = refusal(await upgrade(withFailingWrites(deps, (path, attempt) => path === INDEX || (path === CONFIG && attempt === 2))));
-      expect(error.message).toContain('was not updated');
+      const stuck = withFailingRemoves(deps, (path) => path === LOCAL);
+      const error = refusal(await upgrade(withFailingWrites(stuck, (path, attempt) => path === INDEX || (path === CONFIG && attempt === 2))));
+      expect(error.message).toContain(`The factory list ${INDEX} was not updated`);
       expect(error.hint).toContain('Do not commit yet.');
       expect(`${error.message} ${error.hint}`).not.toMatch(/\bagain\b|Run "/);
     });
