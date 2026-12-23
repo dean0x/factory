@@ -15,7 +15,7 @@ import { isRecord } from '../../src/migrate/inspect.js';
 import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { setStateConfig, stateConfigValue, unsetStateConfig } from '../../src/core/git.js';
 import {
-  boardKeys, commands, commandText, env, files, guardConfigWords, guardIds, guardRecordWords, hookNames, roleText, setupBlockNames, stateGuard,
+  applyRecords, blockNames, boardKeys, commands, commandText, env, files, guardConfigWords, guardIds, guardRecordWords, hookNames, roleText, setupBlockNames, stateGuard,
   maxFileBytes, stateLock,
 } from '../../src/names.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -91,6 +91,17 @@ const COORDINATOR_LINE = 'Coordinate. Do not produce.';
 /** The variables that name the folder of the home index. */
 const INDEX_ENV: Record<string, string | undefined> = { XDG_STATE_HOME: '/state', HOME: '/users/me' };
 const INDEX = '/state/factory/homes.json';
+const APPLY_RECORDS = `/state/factory/${files.applyRecords}`;
+
+const seedPriorStores = (deps: FakeDeps) => {
+  if (!deps.files.has(INDEX)) registerRoot(deps, '/w/other', 'other');
+  const records = `${JSON.stringify({ schema: applyRecords.schema, records: [{
+    id: 'f'.repeat(32), at: '2026-01-01T00:00:00.000Z', root: '/w/other', target: 'coordinator/CLAUDE.md',
+    block: blockNames.coordinator, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
+  }] })}\n`;
+  deps.seed(APPLY_RECORDS, records);
+  return { records, list: text(deps, INDEX) };
+};
 
 interface Node {
   readonly deps: FakeDeps;
@@ -194,6 +205,7 @@ const notAGuardRead = (command: string): boolean => !command.startsWith('config'
 
 const text = (deps: FakeDeps, path: string): string => deps.files.get(path) ?? '';
 const snapshot = (deps: FakeDeps): Map<string, string> => new Map(deps.files);
+const filesAndFolders = (deps: FakeDeps) => ({ files: snapshot(deps), dirs: new Set(deps.dirs) });
 const editAfterBackup = (deps: FakeDeps, path: string, late: string): FakeDeps => ({
   ...deps, fs: { ...deps.fs, copyTree: async (...args) => {
     const copied = await deps.fs.copyTree(...args);
@@ -1262,11 +1274,13 @@ describe('upgrade: the delete guard of the state repo', () => {
     const { deps, gitSince } = await makeNode();
     const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
     const before = text(deps, NODE_JSON);
-    const list = deps.files.get(INDEX);
+    const { list, records } = seedPriorStores(deps);
+    let atLoss: ReturnType<typeof filesAndFolders> | undefined;
     deps.seed(HOOK, 'old hook');
     const failing = withFailingWrites(deps, (path) => {
       if (path !== HOOKS[1]) return false;
       deps.seed(lock, 'Other command\n');
+      atLoss = filesAndFolders(deps);
       return true;
     });
     const error = refusal(await upgrade(failing, newer));
@@ -1275,6 +1289,9 @@ describe('upgrade: the delete guard of the state repo', () => {
     expect(text(deps, HOOK)).toBe(hookText());
     expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('old hook');
     expect(text(deps, NODE_JSON)).toBe(before);
+    expect(deps.files).toEqual(atLoss?.files);
+    expect(deps.dirs).toEqual(atLoss?.dirs);
+    expect(deps.files.get(APPLY_RECORDS)).toBe(records);
     expect(deps.files.get(INDEX)).toBe(list);
     expect(gitSince().some((command) => command.startsWith('update-ref'))).toBe(false);
   });
@@ -3994,9 +4011,11 @@ describe('upgrade: a node of schema 1', () => {
       'reports what stays and updates the factory list only when allowed: %s', async (fault) => {
         let deps: FakeDeps | undefined;
         let failed = false;
-        const { deps: node } = makeOldNode({ run: (inner) => (call) => {
-          if (fault === 'root undo refused' && call.args[1] === HOME && call.args.includes('commit')) {
-            deps?.seed(join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`), 'Other command\n');
+        let atLoss: ReturnType<typeof filesAndFolders> | undefined;
+        const { deps: node, gitSince } = makeOldNode({ run: (inner) => (call) => {
+          if (fault === 'root undo refused' && deps !== undefined && call.args[1] === HOME && call.args.includes('commit')) {
+            deps.seed(join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`), 'Other command\n');
+            atLoss = filesAndFolders(deps);
             return exited(1);
           }
           if (call.args.includes('update-ref')) {
@@ -4014,6 +4033,7 @@ describe('upgrade: a node of schema 1', () => {
           return inner(call);
         } });
         deps = node;
+        const stores = fault === 'root undo refused' ? seedPriorStores(node) : null;
         const config = text(node, CONFIG);
         const target = withFailingWrites(node, (path) => fault === 'list write failed' && path === INDEX);
         const error = refusal(await upgrade(target));
@@ -4022,7 +4042,7 @@ describe('upgrade: a node of schema 1', () => {
           expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
           expect(success(await upgrade(node)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
           expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
-        } else expect(node.files.has(INDEX)).toBe(false);
+        } else if (fault !== 'root undo refused') expect(node.files.has(INDEX)).toBe(false);
         if (fault === 'list write failed') expect(error.message).toContain('was not updated');
         if (fault === 'lock lost after land') {
           expect(error.message).toContain('The state commit is saved.');
@@ -4038,6 +4058,11 @@ describe('upgrade: a node of schema 1', () => {
           expect(error.message).toContain('This run did not change the factory list.');
           expect(node.dirs.has(ROOT_GIT)).toBe(true);
           expect(text(node, CONFIG)).not.toBe(config);
+          expect(node.files).toEqual(atLoss?.files);
+          expect(node.dirs).toEqual(atLoss?.dirs);
+          expect(node.files.get(APPLY_RECORDS)).toBe(stores?.records);
+          expect(node.files.get(INDEX)).toBe(stores?.list);
+          expect(gitSince().some((command) => command.startsWith('update-ref'))).toBe(false);
         }
         if (fault === 'local stays' || fault === 'config restored') expect(text(node, CONFIG)).toBe(config);
         if (fault === 'local stays') {
@@ -4560,14 +4585,15 @@ describe('upgrade: a node of schema 1', () => {
     const { deps, gitSince } = makeOldNode();
     const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
     const coordinator = text(deps, OLD.claude);
-    let filesAtFailure: Map<string, string> | undefined;
+    const { list, records } = seedPriorStores(deps);
+    let atLoss: ReturnType<typeof filesAndFolders> | undefined;
     let writesAtFailure = 0;
     const stuck: FakeDeps = {
       ...deps,
       fs: { ...deps.fs, rename: async (from, to) => {
         if (from !== OLD.protocol) return deps.fs.rename(from, to);
         deps.seed(lock, 'Other command\n');
-        filesAtFailure = snapshot(deps);
+        atLoss = filesAndFolders(deps);
         writesAtFailure = deps.atomicWrites.length;
         return failure(`cannot rename ${from}: EXDEV`);
       } },
@@ -4576,9 +4602,12 @@ describe('upgrade: a node of schema 1', () => {
     expect(error.message).toContain('CLAUDE.md -> coordinator/CLAUDE.md (move stays)');
     expect(deps.files.get(CLAUDE)).toBe(coordinator);
     expect(deps.dirs.has(ROLES)).toBe(true);
-    expect(deps.files).toEqual(filesAtFailure);
+    expect(deps.files).toEqual(atLoss?.files);
+    expect(deps.dirs).toEqual(atLoss?.dirs);
     expect(deps.atomicWrites).toHaveLength(writesAtFailure);
-    expect(deps.atomicWrites.filter((path) => path === INDEX || path === '/state/factory/apply-records.json')).toEqual([]);
+    expect(deps.atomicWrites.filter((path) => path === INDEX || path === APPLY_RECORDS)).toEqual([]);
+    expect(deps.files.get(APPLY_RECORDS)).toBe(records);
+    expect(deps.files.get(INDEX)).toBe(list);
     expect(gitWrites(gitSince())).toEqual([]);
   });
 

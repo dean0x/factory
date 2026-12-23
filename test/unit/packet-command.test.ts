@@ -11,7 +11,7 @@ import { userFileLockPath } from '../../src/core/private-file.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, commands, env, guardIds, guardRecords, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, guardRecords, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock, stateSaveWords } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { saveState } from '../../src/state/save.js';
@@ -1257,22 +1257,38 @@ describe('packet apply', () => {
   it('keeps all files after the packet close loses the lock during its own undo', async () => {
     const f = await packetNode();
     const { deps, packetPath, draftPath, packet, draft } = f;
+    const records = recordText([otherRecord]);
+    deps.seed(recordStore, records);
+    const listPath = '/state/factory/homes.json';
+    const list = read(deps, listPath);
+    const packetText = read(deps, packetPath);
+    const closedPacket = join(layout.mergeClosingDir, `${packet.id}.json`);
+    let filesAtLoss: Map<string, string> | undefined;
+    let dirsAtLoss: Set<string> | undefined;
     const replaced = replaceOnRename(f, packetPath);
     const result = await apply({ ...replaced, fs: { ...replaced.fs, rename: async (from, to) => {
       const moved = await replaced.fs.rename(from, to);
-      if (from === packetPath) deps.seed(lock, 'another run');
+      if (from === packetPath) {
+        deps.seed(lock, 'another run');
+        filesAtLoss = new Map(deps.files);
+        dirsAtLoss = new Set(deps.dirs);
+      }
       return moved;
     } } });
     expect(result.exit).toBe(1);
     expect(result.err).toContain('The apply record is not saved.');
-    expect(result.err).toContain(relative(home, join(layout.mergeClosingDir, `${packet.id}.json`)));
+    expect(result.err).toContain(relative(home, closedPacket));
+    expect(read(deps, closedPacket)).toBe(packetText);
     expect(result.err).toContain('Do not commit yet.');
     expect(result.err).not.toContain('again');
     expect(deps.files.has(packetPath)).toBe(false);
     expect(read(deps, draftPath)).toBe(draft);
     expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
     expect(JSON.parse(read(deps, layout.nodeJson)).blocks[name]).toBe(packet.binding.to);
-    expect(deps.files.has(recordStore)).toBe(false);
+    expect(deps.files).toEqual(filesAtLoss);
+    expect(deps.dirs).toEqual(dirsAtLoss);
+    expect(read(deps, recordStore)).toBe(records);
+    expect(read(deps, listPath)).toBe(list);
     expect(commits(deps)).toEqual([]);
   });
 
@@ -1419,8 +1435,12 @@ describe('packet apply', () => {
     expect(result.err).toContain('coordinator/CLAUDE.md changed after the write. Your edit stays');
     expect(result.err).toContain(`Block ${name} has version ${packet.binding.to}, but .factory/node.json records version ${packet.binding.to + 1}.`);
     expect(result.err).toContain('The apply record is saved.');
-    expect(result.err).toContain('Do not commit yet.');
-    expect(result.err).not.toContain('again');
+    const partHint = `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`;
+    const output = result.err + result.out;
+    expect(output).toContain(partHint);
+    const rest = output.replace(partHint, '');
+    expect(rest).not.toMatch(/\b(?:commit (?:yet|only|or|the|your|these|it)|(?:git|to|you|should|must|can) commit)\b|(?:^|[.!?]\s+)commit\b/i);
+    expect(rest).not.toMatch(/\b(?:run\b[^\n]*\bagain|re-?run|retry)\b/i);
     expect(result.err).toContain('holds the old text of block coordinator');
     expect(later).toContain(draft);
     expect(read(deps, layout.claudeMd)).toBe(later);

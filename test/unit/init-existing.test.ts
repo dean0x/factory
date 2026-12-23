@@ -12,7 +12,7 @@ import { locateHome } from '../../src/core/home.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { blockNames, commands, env, guardIds, mergeBlockNames, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, mergeBlockNames, stateGuard, stateKeys, stateLock, stateSaveWords, values } from '../../src/names.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
@@ -1504,12 +1504,16 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     if (!identity) expect(stateGit(log)).not.toContain('hash-object -w --stdin');
   });
 
-  it.each(['unchanged HEAD', 'unchanged HEAD with local and guard writes', 'moved HEAD', 'owner edit'])('reports a failed marker save with %s', async (fault) => {
+  it.each(['unchanged HEAD', 'unchanged HEAD with local and guard writes', 'moved HEAD', 'owner edit', 'locked index'])('reports a failed marker save with %s', async (fault) => {
     const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP },
       saves: { [STATE]: { files: { 'node.json': '{not json' } } } });
     const withOtherWrites = fault === 'unchanged HEAD with local and guard writes';
     let failed = false;
     const { deps } = existing({ state: 'broken-marker' }, { ...terminal, prompt: person({ points: ['delegated', 'owner'] }), run: (call) => {
+      if (fault === 'locked index' && call.args[1] === STATE && call.args.includes('update-index') && call.stateRepo?.indexFile === undefined) {
+        deps.seed(MARKER, 'Owner edit.');
+        return exited(128, '', `fatal: Unable to create '${STATE}/.git/index.lock': File exists.`);
+      }
       if (call.args[1] === STATE && call.args.includes('update-ref')) {
         failed = true;
         if (fault === 'owner edit') deps.seed(MARKER, 'Owner edit.');
@@ -1541,8 +1545,17 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       expect(warningsOf(result).join(' ')).toMatch(/node\.json.*git status.*git diff --cached/);
       expect((await inspectState(deps, ROOT)).kind).toBe('valid');
     } else {
-      expect(messageOf(result)).toMatch(/Back: .*Files and entries that stay: .*node\.json.*Do not commit yet/);
-      expect(messageOf(result)).not.toMatch(/run .*again/i);
+      const partHint = `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`;
+      const output = messageOf(result);
+      expect(result).toMatchObject({ ok: false, error: { hint: partHint } });
+      expect(output).toMatch(/Back: .*Files and entries that stay: .*node\.json.*Do not commit yet/);
+      const rest = output.replace(partHint, '');
+      expect(rest).not.toMatch(/\b(?:run\b[^\n]*\bagain|re-?run|retry)\b/i);
+      if (fault === 'locked index') {
+        expect(output).toContain('Check the .factory/.git/index.lock file.');
+        expect(rest).not.toMatch(/\b(?:commit (?:yet|only|or|the|your|these|it)|(?:git|to|you|should|must|can) commit)\b|(?:^|[.!?]\s+)commit\b/i);
+        expect(rest).not.toMatch(/\b(?:remove|delete|unlink)\b[^\n]*\b(?:index\.lock|lock file)\b/i);
+      }
       expect(deps.files.get(MARKER)).toBe('Owner edit.');
     }
   });
