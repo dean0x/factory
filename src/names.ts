@@ -222,8 +222,10 @@ export const commandLines = {
 } as const;
 
 /** What a remedy line names as the command to run again: a command, or a command with its subcommand. */
-export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines] | PacketApplyCommand;
+export type CommandText = CommandName | (typeof commandLines)[keyof typeof commandLines] | PacketApplyCommand | DecideAnswerCommand;
 
+/** `decide` with the id of a request and the key of an option. */
+export type DecideAnswerCommand = `${typeof commands.decide} ${string}`;
 export type PacketApplyCommand = `${typeof commandLines.packetApply} ${string}`;
 export const packetApplyOf = (block: string): PacketApplyCommand => `${commandLines.packetApply} ${block}`;
 

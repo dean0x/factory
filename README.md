@@ -650,7 +650,7 @@ The stops of the config and of the facts of the workers give the same exit codes
 
 ### Use the local board
 
-With `tracker.kind: local`, the files `board.json`, `waiting.json` and `decision-log.json` in `.factory/` hold the board. The commands `item`, `track`, `request` and `queue` write them. Each write takes the state lock once. A save commits only the checked changes. If a save fails, the message tells you what to check. If only part of the change was put back, do not commit yet. A read takes no lock. A board kind other than `local` refuses a write with exit code 4 and makes no commit.
+With `tracker.kind: local`, the files `board.json`, `waiting.json` and `decision-log.json` in `.factory/` hold the board. The commands `item`, `track`, `request` and `queue` write them. Each write takes the state lock once. A save commits only the checked changes. If a save fails, the message tells you what to check. If only part of the change was put back, do not commit yet. If all new files stay, commit them to complete the change. Run the command again only if you do not keep the change. A read takes no lock. A board kind other than `local` refuses a write with exit code 4 and makes no commit.
 
 The optional `board` block of `factory.yaml` says what an item and a queue row can hold: the states, the fields and their allowed values. The folder `examples/` of the package holds a sample, `examples/factory.board.yaml`. Copy its `board` block into your `factory.yaml`. The sample makes the field `priority` required, so the commands below name it. With no `board` block, `item add`, `item close` and `item move --state` exit with code 2 and point to that sample.
 

@@ -29,10 +29,11 @@ import {
   roles,
   values,
   type CommandName,
+  type CommandText,
 } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
 import { checkFileTokens } from '../safety/secrets.js';
-import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts, type CommitOutcome } from '../state/board-commit.js';
+import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts } from '../state/board-commit.js';
 import { requireGuardOn } from '../state/guard.js';
 import { stateRel, type Layout } from '../state/layout.js';
 import type {
@@ -272,11 +273,12 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     message: string,
     apply: (texts: BoardTexts) => CliResult<Applied<T>> | Promise<CliResult<Applied<T>>>,
     beforeWrite?: (updates: BoardTexts) => Promise<CliResult<void>>,
+    command: CommandText = options.command,
   ): Promise<Result<T, BoardCommitError>> => {
     const outcome: { current: Applied<T> | undefined } = { current: undefined };
     const done = await commitBoardChange(deps, layout, {
       touched,
-      command: options.command,
+      command,
       message,
       change: async (texts) => {
         const applied = await apply(texts);
@@ -529,31 +531,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     });
   };
 
-  /** Keep the shared outcome and give advice for the board copy of the saved answer. */
-  const savedLineOf = (outcome: CommitOutcome | undefined, id: string, option: string): string | null => {
+  /** The owner record stays after a failed save. Only a full undo asks for the same command. */
+  const afterStoreWrite = (error: BoardCommitError, warning: string | null): CliError => {
     const saved = `The answer is saved in the ${roles.owner} store.`;
-    const retry = `"${commandText(commands.decide)} ${id} ${option}" again to finish the board copy.`;
-    switch (outcome) {
-      case 'restored':
-        return `${saved} Run ${retry}`;
-      case 'stays':
-        return `${saved} If the item still waits, run ${retry}`;
-      case 'part':
-        return saved;
-      case undefined:
-        return null;
-      default: {
-        const unreachable: never = outcome;
-        return unreachable;
-      }
-    }
-  };
-
-  const afterStoreWrite = (error: BoardCommitError, id: string, option: string, warning: string | null): CliError => {
-    const again = `run "${commandText(commands.decide)}" again.`;
-    const hint = error.hint?.replace(` Then ${again}`, '').replace(`R${again.slice(1)}`, '').trim();
-    const lines = [hint, savedLineOf(error.commitOutcome, id, option), warning].filter((line): line is string => line !== undefined && line !== null && line !== '');
-    return lines.length === 0 ? error : { ...error, hint: lines.join(' ') };
+    const again = error.commitOutcome === 'restored' ? 'The next run finishes the board copy.' : null;
+    return { ...error, hint: [error.hint, saved, again, warning].filter(Boolean).join(' ') };
   };
 
   const itemIn = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
@@ -991,10 +973,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
           written.current = proof.value;
           return ok(undefined);
         },
+        `${commands.decide} ${request.id} ${input.option}`,
       );
-      if (!done.ok) {
-        return written.current === undefined ? done : err(afterStoreWrite(done.error, request.id, input.option, written.current.warning));
-      }
+      if (!done.ok) return written.current === undefined ? done : err(afterStoreWrite(done.error, written.current.warning));
       if (written.current === undefined) return failure(`the board change did not write the ${roles.owner} record`);
       return ok({ id: request.id, option: input.option, path: done.value, outcome: written.current.outcome, warning: written.current.warning });
     },

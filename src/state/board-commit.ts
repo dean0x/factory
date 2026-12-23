@@ -5,7 +5,7 @@ import { isPlainPath, requireStateRepoCommit } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
 import { LINK_REMEDY } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { dirs, maxFileBytes, type CommandName } from '../names.js';
+import { dirs, maxFileBytes, type CommandText } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
 import { requireGuardOn } from './guard.js';
 import { saveState, type SaveFile, type UndoKind } from './save.js';
@@ -26,7 +26,7 @@ export interface BoardChange {
   /** The files that the change may write, relative to the state folder. The ready check covers exactly these files. */
   readonly touched: readonly string[];
   /** The command that the person runs again after a stop. */
-  readonly command: CommandName;
+  readonly command: CommandText;
   /** The message of the commit. */
   readonly message: string;
   /**

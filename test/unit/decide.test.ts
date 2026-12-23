@@ -881,9 +881,8 @@ describe('decide: a failure after the store write says what is saved', () => {
     const error = errorOf(await decide(committing(atTerminal(repo), repo, 'lost-head')));
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('The last commit cannot be read');
+    expect(error.hint).toContain('Commit the files to complete this change. Run "factory decide D-1 a" again only if you do not keep the change.');
     expect(error.hint).toContain('saved in the owner store');
-    expect(error.hint).toContain('Commit or correct the files');
-    expect(error.hint).toContain('If the item still waits, run');
     expect(storedRecords(repo)).toEqual([storedRecord()]);
   });
 

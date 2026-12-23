@@ -2823,8 +2823,7 @@ describe('the local connector: record the answer of the owner', () => {
       const error = errorOf(await localOf(committing(repo, 'fails')).recordDecision(callOf(), proofSpy().writer));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain('The board files are as they were.');
-      expect(error.hint).toContain(SAVED);
-      expect(error.hint).toContain(`"${commandText(commands.decide)} D-1 a"`);
+      expect(error.hint).toBe('Run "factory decide D-1 a" again. The answer is saved in the owner store. The next run finishes the board copy.');
       expect(repo.textOf(fileNames.waiting)).toBe(waitingOf(ENTRY));
       expect(repo.deps.files.has(RECORD_FILE)).toBe(false);
     });
@@ -2852,9 +2851,8 @@ describe('the local connector: record the answer of the owner', () => {
       const error = errorOf(await localOf(committing(repo, 'lost-head')).recordDecision(callOf(), proofSpy().writer));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toContain('The last commit cannot be read');
-      expect(error.hint).toContain(SAVED);
-      expect(error.hint).toContain('Commit or correct the files');
-      expect(error.hint).toContain('If the item still waits, run');
+      expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Commit the files to complete this change. ' +
+        'Run "factory decide D-1 a" again only if you do not keep the change. The answer is saved in the owner store.');
     });
 
     it('says that the answer is saved, names what is back and what stays when a file cannot be put back', async () => {

@@ -459,14 +459,14 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups)),
     lockLost ? stateSaveWords.waitForLock : '',
     land?.indexLocked && kind !== 'restored' ? `Check the ${INDEX_LOCK} file.` : ''].filter(Boolean).join(' ');
-  const again = plan === null ? '' : ` Then run "${commandText(plan.command)}" again.`;
-  const ownerRetry = ownerEdit && plan === null ? retryEnd.exec(cause.message)?.[1] : undefined;
+  const again = plan === null ? '' : `Run "${commandText(plan.command)}" again`;
+  const step = (ownerEdit && plan === null ? retryEnd.exec(cause.message)?.[1] : undefined) ?? again;
   const retry = land?.indexLocked && plan !== null
-    ? `Wait for Git to finish. If no Git process runs, remove ${INDEX_LOCK}. Run "${commandText(plan.command)}" again.`
-    : cause.hint ?? (ownerRetry === undefined ? again.trimStart() : `${ownerRetry}.`);
+    ? `Wait for Git to finish. If no Git process runs, remove ${INDEX_LOCK}. ${again}.`
+    : cause.hint ?? (step && `${step}.`);
   const hint = kind === 'part'
     ? `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`
-    : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit or correct the files.${again}` : retry;
+    : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit the files to complete this change.${plan === null ? '' : ` ${again} only if you do not keep the change.`}` : retry;
   const error = failure(message, hint.trim() || undefined).error;
   const reported = kind === 'part' ? { ...error, [partialSave]: true } : error;
   return { kind, error: reported, back, kept, lockLost, headMoved };
