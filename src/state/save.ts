@@ -7,7 +7,7 @@ import {
 } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { namedItems, requireNoLinks, shownPath } from '../core/root-paths.js';
-import type { CheckLock } from '../core/safe-write.js';
+import { noLock, type CheckLock } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
 import { commandText, commands, dirs, files, guardIds, maxFileBytes, stateSaveWords, type CommandText } from '../names.js';
@@ -85,8 +85,6 @@ export interface PreparedSave extends SaveInput {
   readonly commit: string | null;
   readonly entries: StateEntries;
 }
-
-const noLock: CheckLock = async () => ok(undefined);
 
 /** Make the whole commit from the checked texts, without a change to any state file. */
 export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: CheckLock = noLock): Promise<CliResult<PreparedSave>> => {

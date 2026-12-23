@@ -14,7 +14,7 @@ import { guardReadOf } from '../core/guard-source.js';
 import type { GuardValues } from '../guards/types.js';
 import { err, ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
-import type { CheckLock } from '../core/safe-write.js';
+import { noLock, type CheckLock } from '../core/safe-write.js';
 import { runHomeTrust } from '../launch/home-trust.js';
 import {
   commands,
@@ -474,7 +474,7 @@ interface Written {
  * that fails keeps the list entry if its write worked.
  */
 const applyWrites = async (
-  deps: Deps, checked: Checked, plan: Plan, indexPath: string, checkLock?: CheckLock,
+  deps: Deps, checked: Checked, plan: Plan, indexPath: string, checkLock: CheckLock = noLock,
 ): Promise<CliResult<Written>> => {
   const { config, repair, root, standing } = checked;
   const { layout } = root;
@@ -509,9 +509,8 @@ const applyWrites = async (
   })();
   if (!marker.ok) return marker;
   const journal: SaveJournal = { written: [], moved: [] };
-  const lock = checkLock === undefined ? {} : { checkLock };
-  const check = checkLock === undefined ? undefined : saveUndoCheck(deps, marker.value, journal, checkLock);
-  const checkHeld = checkLock === undefined ? undefined : saveUndoCheck(deps, null, journal, checkLock);
+  const check = saveUndoCheck(deps, marker.value, journal, checkLock);
+  const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
   if (marker.value !== null) {
     const ready = await beforeSaveWrite(deps, marker.value, checkLock);
     if (!ready.ok) return ready;
@@ -539,7 +538,7 @@ const applyWrites = async (
         return [{ path, state: restored ? 'old' : 'other', ...(restored ? { restored: true } : {}) }];
       },
     }];
-    const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, ...lock, local, extraFiles: updates });
+    const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, checkLock, local, extraFiles: updates });
     return err(back.error);
   };
   const abort = (cause: CliError): Promise<CliResult<never>> => marker.value === null ? rollback(cause) : undoMarker(cause);
@@ -569,8 +568,8 @@ const applyWrites = async (
   }
 
   if (checked.guard.action === 'install') {
-    const held = await check?.();
-    if (held?.ok === false) return abort(held.error);
+    const held = await check();
+    if (!held.ok) return abort(held.error);
     const installed = await installGuardWithUndo(deps, layout.stateDir, checked.guard.expected, commands.init, check);
     if (!installed.ok) {
       guardFault = guardRecoveryOf(installed.error) !== null;
@@ -587,8 +586,8 @@ const applyWrites = async (
     }
   }
 
-  const held = await checkHeld?.();
-  if (held?.ok === false) return abort(held.error);
+  const held = await checkHeld();
+  if (!held.ok) return abort(held.error);
   const recorded = await recordNode(deps, indexPath, {
     home: layout.home,
     id,
@@ -618,7 +617,7 @@ const applyWrites = async (
         warnings.push(`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`);
       }
     } else {
-      const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause: land.cause, ...lock, land,
+      const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause: land.cause, checkLock, land,
         restoredText: `${STATE_LABEL} is back as it was.`,
       });
       if (back.kind !== 'stays' || !back.headMoved || back.lockLost) {

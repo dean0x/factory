@@ -28,7 +28,7 @@ import { allGuardsOn, allOn, guardSourceOf } from '../guards/effective.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
-import type { CheckLock } from '../core/safe-write.js';
+import { noLock, type CheckLock } from '../core/safe-write.js';
 import { blockRenamesOf } from '../migrate/files.js';
 import {
   actionTreeStates,
@@ -726,7 +726,7 @@ const upgradeAt = async (
     if (!freshPackets.ok) return freshPackets;
     return isDeepStrictEqual(freshPackets.value, packets.value) ? ok(undefined) : packetInputsChanged();
   };
-  const applyChanges = async (checkLock?: CheckLock): Promise<CliResult<Applied | UpgradeOutput>> => {
+  const applyChanges = async (checkLock: CheckLock = noLock): Promise<CliResult<Applied | UpgradeOutput>> => {
     const ready = touched.length > 0
       ? await requireStateRepoCommit(deps, layout.stateDir, touched, 'the upgrade', commands.upgrade, { folderMoves: stateMoves })
       : ok(null);
@@ -820,8 +820,8 @@ const upgradeAt = async (
     // The guard comes after every check that can refuse the run, so a refusal changes nothing (not the guard folder and not the
     // setting). It comes before the first file change, so the commit of this run runs with the guard in place. A later stop
     // leaves the guard as written, and the failure text says so.
-    const held = await checkLock?.();
-    if (held?.ok === false) {
+    const held = await checkLock();
+    if (!held.ok) {
       const error = withErrorFacts(held.error, [registrationUnchanged]);
       return tree ? done([{ level: 'warn', text: error.message }, { level: 'ok', text: `The backup is in ${backupPath}.` }],
         backupPath, false, savedBlocks.value, [], error, { action: 'current' }, false) : withBackup(error);
@@ -844,10 +844,15 @@ const upgradeAt = async (
       ? [packetFileOf(layout, change.packet)] : []);
     let baseFiles: readonly NewFile[] = [];
     const repairedPaths: string[] = [];
-    const registerNote: OutLine = { level: 'warn', text: `Use "${commandText(commands.init)}" to add this folder to the ${program} list.` };
+    const holds = async (path: string, next: { readonly text: string | null } | null): Promise<boolean> => {
+      const now = next === null ? null : await readSaveText(deps, home, path);
+      return now?.ok === true && now.value === next?.text;
+    };
+    const registerNotes = async (): Promise<readonly OutLine[]> =>
+      unregistered && await holds(layout.configFile, configText.value) && await holds(layout.localConfigFile, localText.value)
+        ? [{ level: 'warn', text: `Use "${commandText(commands.init)}" to add this folder to the ${program} list.` }] : [];
     const abort = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<UpgradeOutput>> => {
-      const back = await undoSave(deps, { home, plan, journal, cause, ...(checkLock === undefined ? {} : { checkLock }),
-        ...(land === undefined ? {} : { land }),
+      const back = await undoSave(deps, { home, plan, journal, cause, checkLock, ...(land === undefined ? {} : { land }),
         restoredText: 'The files covered by the undo are as they were.',
         extraFiles: [...plannedFiles, ...packetWrites, ...baseFiles].flatMap((file) =>
           file.expected === undefined ? [] : [{ ...file, expected: file.expected }]),
@@ -864,20 +869,14 @@ const upgradeAt = async (
         } }],
       });
       const notes: OutLine[] = repairedPaths.map((path) => ({ level: 'warn', text: `${path} stays.` }));
-      const configNow = await readSaveText(deps, home, layout.configFile);
-      const localNow = await readSaveText(deps, home, layout.localConfigFile);
-      const configStays = configText.value !== null && configNow.ok && configNow.value === configText.value.text;
-      const localStays = localText.value !== null && localNow.ok && localNow.value === localText.value.text;
-      const lock = back.lockLost || (configStays && (await checkLock?.())?.ok === false);
-      if (lock) {
-        notes.push({ level: 'warn', text: registrationUnchanged });
-        if (unregistered && configStays && localStays && back.kind !== 'part') {
-          notes.push(registerNote);
-        }
+      const configStays = await holds(layout.configFile, configText.value);
+      if (back.lockLost || (configStays && !(await checkLock()).ok)) {
+        notes.push({ level: 'warn', text: registrationUnchanged }, ...(back.kind === 'part' ? [] : await registerNotes()));
       } else if (configStays) {
         notes.push(...await indexUpgraded(deps, home, origin, registry, tree));
       }
-      if (local.value.kind === 'create' && configNow.ok && configNow.value === config.value.text && localNow.ok && localNow.value !== null) {
+      const localNow = await readSaveText(deps, home, layout.localConfigFile);
+      if (local.value.kind === 'create' && await holds(layout.configFile, config.value) && localNow.ok && localNow.value !== null) {
         notes.push({ level: 'warn', text: `${relative(home, layout.localConfigFile)} stays. Keep your edits in it. Move it away to complete the old config pair.` });
       }
       if (back.kind === 'part') {
@@ -923,26 +922,14 @@ const upgradeAt = async (
     const land = plan === null ? null : await landSave(deps, plan, journal, checkLock);
     if (land !== null && land.kind !== 'saved') return abort(land.cause, land);
     const stateChanged = land?.committed ?? false;
-    const heldAfterLand = await checkHeld();
-    const finished = async (): Promise<CliResult<UpgradeOutput>> => {
-      const notes: OutLine[] = [];
-      if (unregistered && configText.value !== null && localText.value !== null) {
-        const [shared, local] = await Promise.all([
-          readSaveText(deps, home, layout.configFile), readSaveText(deps, home, layout.localConfigFile),
-        ]);
-        if (shared.ok && shared.value === configText.value.text && local.ok && local.value === localText.value.text) notes.push(registerNote);
-      }
-      return afterGuard(failure(
-        `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}${registrationUnchanged} The backup is in ${backupPath}. ${stateSaveWords.waitForLock}`,
-      ).error, notes, stateChanged);
-    };
-    if (heldAfterLand?.ok === false) return finished();
+    const finished = async (): Promise<CliResult<UpgradeOutput>> => afterGuard(failure(
+      `The upgrade files stay. ${stateChanged ? 'The state commit is saved. ' : ''}${registrationUnchanged} The backup is in ${backupPath}. ${stateSaveWords.waitForLock}`,
+    ).error, await registerNotes(), stateChanged);
+    if (!(await checkHeld()).ok) return finished();
     const cleared = closedFiles.length > 0 ? await clearClosedPackets(deps, layout, closedFiles, commands.upgrade, checkHeld) : ok(undefined);
-    const heldForPrune = await checkHeld();
-    if (!heldForPrune.ok) return finished();
+    if (!(await checkHeld()).ok) return finished();
     const pruned = needsLock ? await pruneBases(deps, layout) : ok(undefined);
-    const heldForList = await checkHeld();
-    if (!heldForList.ok) return finished();
+    if (!(await checkHeld()).ok) return finished();
     const indexed = await indexUpgraded(deps, home, origin, registry, tree);
     return ok({
       backupDir: backupDir.value,

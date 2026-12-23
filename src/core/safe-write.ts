@@ -152,6 +152,9 @@ export interface FolderLock extends LockPolicy {
 /** Check that this call still holds its lock before a change. */
 export type CheckLock = () => Promise<CliResult<void>>;
 
+/** The check of a run that takes no lock. */
+export const noLock: CheckLock = async () => ok(undefined);
+
 /**
  * Run `work` while this call holds a lock file beside the file of the target. The folder is checked and made as for
  * `writeInFolder`, and the lock file is made in that real folder. A lock path that is a link is a security stop (exit 4),
