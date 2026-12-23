@@ -33,6 +33,7 @@ export default defineConfig({
         test: {
           name: 'integration',
           include: ['test/integration/**/*.test.ts'],
+          globalSetup: './test/integration/harness-setup.ts',
           maxWorkers: INTEGRATION_FILES,
           sequence: { groupOrder: 1 },
         },
