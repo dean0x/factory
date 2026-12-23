@@ -45,7 +45,7 @@ import {
 } from '../state/guard.js';
 import { stagingDirOf, stateRel, type Layout } from '../state/layout.js';
 import { STATE_LABEL } from '../state/load.js';
-import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type LocalUndo, type SaveJournal, type UndoInput } from '../state/save.js';
+import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type LocalUndo, type SaveJournal } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
@@ -525,7 +525,7 @@ const applyWrites = async (
   const written: FileWrite[] = [];
   let guard: GuardChange | null = null;
   let guardFault = false;
-  const undoMarker = async (cause: CliError, land?: UndoInput['land']): Promise<CliResult<never>> => {
+  const undoMarker = async (cause: CliError): Promise<CliResult<never>> => {
     journal.written.unshift(...written);
     let restored = false;
     const local: LocalUndo[] = guard === null && !guardFault ? [] : [{
@@ -539,8 +539,7 @@ const applyWrites = async (
         return [{ path, state: restored ? 'old' : 'other', ...(restored ? { restored: true } : {}) }];
       },
     }];
-    const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, ...lock, local, extraFiles: updates,
-      ...(land === undefined ? {} : { land }) });
+    const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, ...lock, local, extraFiles: updates });
     return err(back.error);
   };
   const abort = (cause: CliError): Promise<CliResult<never>> => marker.value === null ? rollback(cause) : undoMarker(cause);
@@ -604,10 +603,7 @@ const applyWrites = async (
   // An entry that is saved with only its lock file left counts as written: the run keeps its work and warns.
   if (recorded.value.warning !== null) warnings.push(recorded.value.warning);
   const kept = await guard?.keep();
-  if (kept?.ok === false) {
-    if (journal.stop?.lockLost === true) return undoMarker(kept.error);
-    warnings.push('The copy of the old guard folder stays. Remove it by hand.');
-  }
+  if (kept?.ok === false) warnings.push(kept.error.message);
 
   if (marker.value !== null) {
     const stopped = journal.stop;
@@ -620,7 +616,6 @@ const applyWrites = async (
       warnings.push(...land.warnings);
       if (marker.value.buildCommit === false) warnings.push(`No git identity: ${STATE_LABEL} was not committed. Set user.name and user.email, then commit there.`);
     } else {
-      if (land.lockLost) return undoMarker(land.cause, land);
       const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause: land.cause, ...lock, land,
         restoredText: `${STATE_LABEL} is back as it was.`,
       });
@@ -630,6 +625,7 @@ const applyWrites = async (
           ...(written.length > 0 || modeNotes.value.length > 0 ? [`${files.localConfig} stays.`] : []),
           ...(guard === null ? [] : [`${guardFolderLabel} stays.`]),
           ...(guard?.saved == null ? [] : [guardBackupText(guard.saved)]),
+          ...(kept?.ok === false ? [kept.error.message.replace(stopped?.error.message ?? '', '').trim()] : []),
         ]));
       }
       warnings.push(`${back.error.message} ${back.error.hint ?? ''}`.trim());

@@ -240,6 +240,25 @@ it.each(['locked', 'error', 'time limit'] as const)('does not move HEAD after an
   expect(await git('show', 'HEAD:note')).toBe('old\n');
 });
 
+it.each(['stays', 'part'] as const)('only asks for a lock check when a change remains: %s', async (kind) => {
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  await writeFile(join(stateDir, '.git', 'index.lock'), 'lock');
+  const land = await landSave(deps, plan, written);
+  expect(land).toMatchObject({ kind: 'undo', indexLocked: true });
+  if (land.kind !== 'undo') return;
+  if (kind === 'part') await writeFile(join(stateDir, 'note'), 'owner\n');
+  const checkLock = async () => kind === 'stays' ? stopped('Lost the lock.') : ok(undefined);
+  const result = await undoSave(deps, { home: box.root, plan, journal: written, cause: land.cause, land, checkLock });
+  expect(result.kind).toBe(kind);
+  const text = `${result.error.message} ${result.error.hint}`;
+  expect(text).toContain('Check the .factory/.git/index.lock file.');
+  expect(text).not.toContain('remove .factory/.git/index.lock');
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe(kind === 'part' ? 'owner\n' : 'new\n');
+});
+
 it('does not write after HEAD moves or becomes unreadable', async () => {
   const board = file('board.json', '{"items":[{"id":"old"}]}\n', '{"items":[{"id":"old","title":"new title"}]}\n');
   await init([board]);
@@ -284,6 +303,37 @@ it('puts back only submitted entries when the owner stages the same version', as
   expect(await git('show', ':note')).toBe('new\n');
   expect(await git('show', ':other')).toBe('old\n');
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('old\n');
+});
+
+it.each(['write', 'remove'] as const)('stops before a second %s if the lock check fails once', async (step) => {
+  await init([file('note'), file('other')]);
+  const next = step === 'write' ? file('other') : { path: 'other', expected: 'old\n', remove: true as const };
+  const input = await inputFor([file('note'), next]);
+  let failed = false;
+  const result = await saveState(deps, input, async () => {
+    if (failed || await readFile(join(stateDir, 'note'), 'utf8') !== 'new\n') return ok(undefined);
+    failed = true;
+    return stopped('Cannot check the lock.');
+  });
+  expect(result).toMatchObject({ kind: 'part', lockLost: true, error: {
+    message: expect.stringContaining('other (not written)'), hint: expect.stringContaining('Do not commit yet.'),
+  } });
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
+  expect(await readFile(join(stateDir, 'other'), 'utf8')).toBe('old\n');
+  expect(await git('show', 'HEAD:note')).toBe('old\n');
+});
+
+it('keeps a new file that appears when the parent folder is made', async () => {
+  await init();
+  const input = await inputFor([{ path: 'notes/owner', expected: null, text: 'new\n' }]);
+  const target: Deps = { ...deps, fs: { ...deps.fs, mkdir: async (...args) => {
+    const made = await deps.fs.mkdir(...args);
+    if (made.ok && args[0] === join(stateDir, 'notes')) await writeFile(join(args[0], 'owner'), 'owner\n');
+    return made;
+  } } };
+  expect(await saveState(target, input)).toMatchObject({ kind: 'refused', error: { message: expect.stringContaining('changed during the run') } });
+  expect(await readFile(join(stateDir, 'notes/owner'), 'utf8')).toBe('owner\n');
+  expect(await git('ls-tree', 'HEAD', '--', 'notes')).toBe('');
 });
 
 it.each(['head', 'lock', 'second write'] as const)('names the full plan after an interrupted undo: %s', async (fault) => {
@@ -367,7 +417,7 @@ it.each(['lost', 'cannot check'])('stops both write and land if the lock is %s',
   const plan = get(await prepare([file('note')]));
   const written = journal();
   const checkLock = async () => stopped(`Lock: ${fault}. Another factory command can work here.`);
-  expect(await writeSave(deps, plan, written, checkLock)).toMatchObject({ ok: false, error: { message: expect.stringContaining('No files were written: note') } });
+  expect(await writeSave(deps, plan, journal(), checkLock)).toMatchObject({ ok: false, error: { message: expect.stringContaining('No files were written: note') } });
   get(await writeSave(deps, plan, written));
   const land = await landSave(deps, plan, written, checkLock);
   expect(land.kind).toBe('keep');

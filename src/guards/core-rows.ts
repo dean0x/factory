@@ -701,10 +701,10 @@ const fileLinkSafetyRows: readonly GuardRow[] = [
   alwaysOnRow({
     id: 'upgrade-backups',
     guard: guardIds.fileLinkSafety,
-    name: 'An upgrade keeps a backup of the config, the local config and the state before it changes them, and an abort restores them',
+    name: 'An upgrade backs up the config, the local config and the state before a change. An undo keeps later edits.',
     applies: 'Upgrade',
     harm: true,
-    sites: [...at('src/upgrade/apply.ts', 'copyIntoBackup', 'backup', 'restore'), ...at('src/commands/upgrade.ts', 'runUpgrade')],
+    sites: [...at('src/upgrade/apply.ts', 'copyIntoBackup', 'backup', 'restoreWithOutcome'), ...at('src/commands/upgrade.ts', 'runUpgrade')],
   }),
   alwaysOnRow({
     id: 'upgrade-paths',

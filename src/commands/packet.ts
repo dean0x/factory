@@ -275,7 +275,8 @@ const applyLocked = async (
 
   const stillHeld = await check();
   if (!stillHeld.ok) return abort(stillHeld.error);
-  const wrote = await writeAll(deps, home, writes, journal.written, command);
+  const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
+  const wrote = await writeAll(deps, home, writes, journal.written, command, checkHeld);
   if (!wrote.ok) return abort(wrote.error);
   const closed = await closePacket(deps, layout, { stored, draftInfo: draft.info }, journal.moved, command,
     { skipDraft: !draftMatches, notes, paths: paths.value }, check);
@@ -283,7 +284,6 @@ const applyLocked = async (
   if (!wroteBlock() || !reviewedBlock(await readBlock())) {
     return abort(failure(`The reviewed draft no longer matches block ${plan.template.name}.`).error);
   }
-  const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
   const beforeRecord = await checkHeld();
   if (!beforeRecord.ok) return abort(beforeRecord.error);
   const recorded = await changeRecord('save');

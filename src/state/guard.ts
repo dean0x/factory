@@ -345,9 +345,15 @@ const removeGuardFolder = async (deps: Deps, folder: string, command: CommandNam
       info.mode !== stateGuard.hookMode || text !== hook.value)) {
     return failure(`${stateGuard.changed}. Check ${guardFolderLabel} before you restore it`);
   }
-  for (const { name } of entries) {
+  for (const [index, { name }] of entries.entries()) {
     const held = await check?.();
     if (held?.ok === false) return held;
+    // The HEAD check can take time. Compare the remaining hooks after it, not before it.
+    const now = await readGuardFolder(deps, folder);
+    if (!now.ok) return now;
+    const matches = await checkGuardSnapshot(deps, folder, now.value, entries.slice(index), command);
+    if (!matches.ok) return matches;
+    if (!matches.value) return failure(`${stateGuard.changed}. Check ${guardFolderLabel} before you restore it`);
     const removed = await deps.fs.removeFile(join(folder, name));
     if (!removed.ok) return removed;
   }
@@ -400,12 +406,12 @@ const restoreGuard = async (deps: Deps, stateDir: string, before: GuardBefore, c
       }
     }
   }
+  const held = await check?.();
+  if (held?.ok === false) return held;
   const now = await stateConfigValue(deps, stateDir, stateGuard.hooksPathKey, 'local');
   if (!now.ok) return now;
   if (now.value === before.hooksPath) return ok(undefined);
   if (now.value !== before.folder) return failure(`${stateGuard.hooksPathKey} changed after the write. Check the setting before you restore it`);
-  const held = await check?.();
-  if (held?.ok === false) return held;
   return before.hooksPath === null ? unsetStateConfig(deps, stateDir, stateGuard.hooksPathKey)
     : setStateConfig(deps, stateDir, stateGuard.hooksPathKey, before.hooksPath);
 };
@@ -429,6 +435,7 @@ export const guardBackupText = (saved: string): string => `Kept the old text of 
 
 interface FolderAside {
   readonly copy: string;
+  readonly snapshot: GuardSnapshot;
   /** True when the copy is a backup that stays. */
   readonly backup: boolean;
   readonly madeDir: string | null;
@@ -456,7 +463,7 @@ const setFolderAside = async (
     if (!stale.ok) return stale;
   }
   const moved = await deps.fs.rename(folder, target.value.path);
-  return moved.ok ? ok({ copy: target.value.path, backup, madeDir: target.value.madeDir }) : moved;
+  return moved.ok ? ok({ copy: target.value.path, snapshot: found.value, backup, madeDir: target.value.madeDir }) : moved;
 };
 
 /**
@@ -525,9 +532,13 @@ export async function installGuardWithUndo(
     },
     saved,
     keep: async () => {
-      if (copy === null || saved !== null) return ok(undefined);
+      if (aside === null || aside.backup) return ok(undefined);
       const held = await check?.();
-      return held?.ok === false ? failure(`${held.error.message} The old guard folder stays in ${copy}.`) : deps.fs.remove(copy);
+      if (held?.ok === false) return failure(`${held.error.message} The old guard folder stays in ${aside.copy}.`);
+      const read = await readGuardFolder(deps, aside.copy);
+      const same = read.ok ? await checkGuardSnapshot(deps, aside.copy, read.value, aside.snapshot, command) : read;
+      if (!same.ok || !same.value) return failure(`Check the copy of the old guard folder at ${aside.copy}.`);
+      return deps.fs.remove(aside.copy);
     },
   });
 }

@@ -26,7 +26,7 @@ import { jsonText, SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../
 import { guardHookText } from '../../src/state/guard.js';
 import { parseJsonText } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
-import { backup, restore, writeAll, type Written } from '../../src/upgrade/apply.js';
+import { backup, restoreWithOutcome, writeAll, type Written } from '../../src/upgrade/apply.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { isChange, planBlock, planBoardQueueKey } from '../../src/upgrade/plan.js';
@@ -4784,7 +4784,7 @@ describe('upgrade: a write path that is not a plain file, on a real disk', () =>
       expect(result.error.message).toContain('factory upgrade');
     }
     expect(written.map((entry) => entry.path)).toEqual([made]);
-    expect(await restore(real, home, written)).toEqual([]);
+    expect(await restoreWithOutcome(real, home, written)).toEqual({ problems: [], restored: [made] });
     await expect(lstat(made)).rejects.toThrow();
     await check(path, base);
   });

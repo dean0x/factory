@@ -12,7 +12,7 @@ import { dirs, files, mergeBlockNames, setupBlockNames, type CommandName } from 
 import type { ApprovalModes } from '../recipes/index.js';
 import { MERGE_GITIGNORE_LINE } from '../state/files.js';
 import { layoutOf, type Layout } from '../state/layout.js';
-import { beforeSaveWrite, landSave, prepareSave, saveState, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
+import { beforeSaveWrite, landSave, prepareSave, saveState, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
@@ -92,14 +92,15 @@ const writeAndCommit = async (
   })();
   if (!prepared.ok) return prepared;
   const plan = prepared.value;
-  const bases = await baseFilesFor(deps, layout, templates, command, keptPaths);
-  if (!bases.ok) return bases;
   const ready = await beforeSaveWrite(deps, plan, checkLock);
   if (!ready.ok) return ready;
+  const bases = await baseFilesFor(deps, layout, templates, command, keptPaths);
+  if (!bases.ok) return bases;
   const journal: SaveJournal = { written: [], moved: [] };
-  const stored = await writeAll(deps, home, bases.value, journal.written, command);
+  const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
+  const stored = await writeAll(deps, home, bases.value, journal.written, command, checkHeld);
   const wrote = stored.ok
-    ? await writeAll(deps, home, texts.value, journal.written, command)
+    ? await writeAll(deps, home, texts.value, journal.written, command, checkHeld)
     : err({ ...stored.error, hint: mergeStoreRemedy });
   const extraFiles = [...bases.value, ...texts.value].flatMap((file) =>
     file.expected === undefined ? [] : [{ ...file, expected: file.expected }]);

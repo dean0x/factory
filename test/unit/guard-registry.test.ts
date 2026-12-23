@@ -1344,7 +1344,7 @@ describe('the rows of the registry', () => {
     expect(row?.sites).toEqual([
       { path: 'src/upgrade/apply.ts', symbol: 'copyIntoBackup' },
       { path: 'src/upgrade/apply.ts', symbol: 'backup' },
-      { path: 'src/upgrade/apply.ts', symbol: 'restore' },
+      { path: 'src/upgrade/apply.ts', symbol: 'restoreWithOutcome' },
       { path: 'src/commands/upgrade.ts', symbol: 'runUpgrade' },
     ]);
   });

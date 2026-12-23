@@ -889,7 +889,7 @@ const upgradeAt = async (
     const checked = await beforeSaveWrite(deps, plan, checkHeld);
     if (!checked.ok) return abort(checked.error);
     if (ignore.text !== null) {
-      const saved = await writeAll(deps, home, [{ path: ignore.filePath, text: ignore.text, expected: ignore.original }], written, commands.upgrade);
+      const saved = await writeAll(deps, home, [{ path: ignore.filePath, text: ignore.text, expected: ignore.original }], written, commands.upgrade, checkHeld);
       if (!saved.ok) return abort(saved.error);
     }
     const closedFiles: ClosedPacketFile[] = [];
@@ -909,9 +909,7 @@ const upgradeAt = async (
     const movedFiles = await applyMoves(deps, files.moves, moved, commands.upgrade, check);
     if (!movedFiles.ok) return abort(movedFiles.error);
 
-    const stillHeld = await checkHeld();
-    if (!stillHeld.ok) return abort(stillHeld.error);
-    const wrote = await writeAll(deps, home, [...packetWrites, ...baseFiles, ...plannedFiles.filter(({ path }) => path !== ignore.filePath)], written, commands.upgrade);
+    const wrote = await writeAll(deps, home, [...packetWrites, ...baseFiles, ...plannedFiles.filter(({ path }) => path !== ignore.filePath)], written, commands.upgrade, checkHeld);
     if (!wrote.ok) return abort(wrote.error);
 
     if (root.value.repo) {

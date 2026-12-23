@@ -222,7 +222,8 @@ export const saveUndoCheck = (deps: Deps, plan: PreparedSave | null, journal: Sa
 export const writeSave = async (
   deps: Deps, plan: PreparedSave, journal: SaveJournal, checkLock: CheckLock = noLock,
 ): Promise<CliResult<void>> => {
-  const ready = await beforeSaveWrite(deps, plan, checkLock);
+  const checkHeld = saveUndoCheck(deps, null, journal, checkLock);
+  const ready = await beforeSaveWrite(deps, plan, checkHeld);
   if (!ready.ok) return ready;
   const { stateDir, command } = plan;
   const home = dirname(stateDir);
@@ -234,8 +235,8 @@ export const writeSave = async (
   for (const file of plan.files) {
     const path = join(stateDir, file.path);
     const wrote = await ('remove' in file
-      ? removeComparedFile(deps, home, path, file.expected, journal.written, command)
-      : writeAll(deps, home, [{ ...file, path }], journal.written, command));
+      ? removeComparedFile(deps, home, path, file.expected, journal.written, command, checkHeld)
+      : writeAll(deps, home, [{ ...file, path }], journal.written, command, checkHeld));
     if (!wrote.ok) return wrote;
   }
   return ok(undefined);
@@ -256,6 +257,8 @@ const matchingIndexChanges = (current: StateEntries, before: StateEntries, after
   }
   return matched;
 };
+
+const INDEX_LOCK = `${dirs.state}/${GIT_ENTRY}/index.lock`;
 
 export const landSave = async (
   deps: Deps, plan: PreparedSave, journal: SaveJournal, checkLock: CheckLock = noLock,
@@ -305,7 +308,7 @@ export const landSave = async (
   if (!changed.ok) return afterFailure(changed.error);
   if (changed.value === 'locked') {
     submitted.clear();
-    return afterFailure(failure('The state index is locked (.git/index.lock).').error, true);
+    return afterFailure(failure(`The state index is locked (${INDEX_LOCK}).`).error, true);
   }
   const beforeRef = await checkLock();
   if (!beforeRef.ok) return stop('keep', beforeRef.error, true);
@@ -466,12 +469,15 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     kind === 'restored' ? input.restoredText ?? 'The files are as they were.' : '',
     ...(kind !== 'restored' || kept.length !== 0 || lockLost ? [names] : []),
     ...(kind === 'part' ? partSources(plan, input.backups) : partSources(null, input.backups)),
-    lockLost ? stateSaveWords.waitForLock : ''].filter(Boolean).join(' ');
+    lockLost ? stateSaveWords.waitForLock : '',
+    land?.indexLocked && kind !== 'restored' ? `Check the ${INDEX_LOCK} file.` : ''].filter(Boolean).join(' ');
   const again = plan === null ? '' : ` Then run "${commandText(plan.command)}" again.`;
+  const retry = land?.indexLocked && plan !== null
+    ? `Wait for Git to finish. If no Git process runs, remove ${INDEX_LOCK}. Run "${commandText(plan.command)}" again.`
+    : cause.hint ?? again.trimStart();
   const hint = kind === 'part'
     ? `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`
-    : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit or correct the files.${again}`
-    : `${land?.indexLocked === true ? 'Check the .git/index.lock file. ' : ''}${cause.hint ?? again.trimStart()}`;
+    : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit or correct the files.${again}` : retry;
   const error = failure(message, hint.trim() || undefined).error;
   const reported = kind === 'part' ? { ...error, [partialSave]: true } : error;
   return { kind, error: reported, back, kept, lockLost, headMoved };

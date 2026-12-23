@@ -1,7 +1,7 @@
 import { dirname, join, relative } from 'node:path';
 import { fileOfTarget, inspectBlocks, renamedFromOf } from '../blocks/status.js';
 import { appendBlocks, checkBlockFileSize, insertBlocksBefore, parseBlocks, renderBlock, replaceBlock, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
-import { failure, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, initRootRepo } from '../core/git.js';
 import { isSameOrInside } from '../core/paths.js';
@@ -337,25 +337,22 @@ export const restoreWithOutcome = async (
   moved: readonly Moved[] = [],
   command: CommandText = commands.upgrade,
   check?: CheckLock,
-): Promise<{ readonly problems: readonly string[]; readonly editKept: boolean; readonly restored: readonly string[]; readonly stop?: CliError }> => {
+): Promise<{ readonly problems: readonly string[]; readonly restored: readonly string[] }> => {
   const layout = layoutOf(home);
   const problems: string[] = [];
   const kept = new Set<string>();
   const restored: string[] = [];
-  let editKept = false;
-  const stopped = (stop: CliError) => ({ problems, editKept, restored, stop });
   for (const entry of [...written].reverse()) {
     // The coordinator file that stays can name the new bases.
     if (kept.has(layout.claudeMd) && isSameOrInside(layout.mergeBasesDir, entry.path)) continue;
     const allowed = await check?.();
-    if (allowed?.ok === false) return stopped(allowed.error);
+    if (allowed?.ok === false) return { problems, restored };
     const result = await restoreEntry(deps, home, entry);
     if (!result.ok) {
       kept.add(entry.path);
       problems.push(result.error.message);
     } else if (result.value === 'changed') {
       kept.add(entry.path);
-      editKept = true;
       problems.push(keptEdit(home, entry.path));
     } else {
       restored.push(entry.path);
@@ -369,7 +366,7 @@ export const restoreWithOutcome = async (
     }
     if (kept.has(move.to)) continue;
     const allowed = await check?.();
-    if (allowed?.ok === false) return stopped(allowed.error);
+    if (allowed?.ok === false) return { problems, restored };
     const plain = await requireNoLinks(deps, home, [move.from, move.to]);
     const back = plain.ok ? await moveToFreePath(deps, move.to, move.from, command) : plain;
     if (!back.ok) {
@@ -381,17 +378,14 @@ export const restoreWithOutcome = async (
   }
   for (const folder of madeDirs) {
     const allowed = await check?.();
-    if (allowed?.ok === false) return stopped(allowed.error);
+    if (allowed?.ok === false) return { problems, restored };
     const plain = await requireNoLinks(deps, home, [folder]);
     const removed = plain.ok ? await deps.fs.removeEmptyDir(folder) : plain;
     if (removed.ok) restored.push(folder);
     else problems.push(removed.error.message);
   }
-  return { problems, editKept, restored };
+  return { problems, restored };
 };
-
-export const restore = async (deps: Deps, home: string, written: readonly Written[]): Promise<readonly string[]> =>
-  (await restoreWithOutcome(deps, home, written)).problems;
 
 export interface NewFile {
   readonly path: string;
@@ -404,8 +398,7 @@ export interface NewFile {
 
 /**
  * Write the files whose text changes. Each file is inside the node home `home`. Record only successful atomic writes.
- * A path that is not a plain file is a stop before the write, a link to a file also, because `restore` removes a path that
- * the run made.
+ * Refuse a link or any other non-file before a write. The undo can remove a file this run made.
  * `command` is the command that the person runs again after the stop.
  */
 export const writeAll = async (
@@ -414,8 +407,11 @@ export const writeAll = async (
   newFiles: readonly NewFile[],
   written: Written[],
   command: CommandText,
+  checkLock?: CheckLock,
 ): Promise<CliResult<void>> => {
   for (const file of newFiles) {
+    const held = await checkLock?.();
+    if (held?.ok === false) return held;
     const entry = await deps.fs.lstat(file.path);
     if (!entry.ok) return entry;
     if (entry.value !== null && entry.value !== 'file') {
@@ -434,6 +430,11 @@ export const writeAll = async (
     if (previous.value === null) {
       const folder = await deps.fs.mkdir(dirname(file.path));
       if (!folder.ok) return folder;
+      const held = await checkLock?.();
+      if (held?.ok === false) return held;
+      const current = await readSaveText(deps, home, file.path);
+      if (!current.ok) return current;
+      if (current.value !== null) return changedDuringRun(relative(home, file.path), command);
     }
     const result = await deps.fs.writeTextAtomic(file.path, file.text, home, file.mode);
     if (!result.ok) return result;
@@ -454,8 +455,10 @@ export const readSaveText = async (deps: Deps, home: string, path: string): Prom
 };
 
 export const removeComparedFile = async (
-  deps: Deps, home: string, path: string, expected: string, written: Written[], command: CommandText,
+  deps: Deps, home: string, path: string, expected: string, written: Written[], command: CommandText, checkLock: CheckLock,
 ): Promise<CliResult<void>> => {
+  const held = await checkLock();
+  if (!held.ok) return held;
   const info = await deps.fs.lstatInfo(path);
   if (!info.ok) return info;
   const current = await readSaveText(deps, home, path);

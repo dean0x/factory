@@ -1563,6 +1563,21 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       expect(deps.files.get(LOCK_FILE)).toBe('1\n');
     });
 
+    it('names the saved list entry if the marker save loses its lock after registration', async () => {
+      const { deps } = existing({ state: 'broken-marker', entry: null });
+      const result = await runInit({ ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args) => {
+        const saved = await deps.fs.writeTextAtomic(...args);
+        if (saved.ok && args[0] === INDEX) deps.seed(LOCK_FILE, 'Other run');
+        return saved;
+      } } }, options({ yes: true }));
+      expect(result.ok).toBe(false);
+      expect(entryOf(deps)).toMatchObject({ id: 'demo' });
+      expect(messageOf(result)).toContain(`The entry in the factory list ${INDEX} stays.`);
+      expect(messageOf(result)).toContain('Wait for the other command');
+      expect(messageOf(result)).toContain('.factory/node.json');
+      expect((await inspectState(deps, ROOT)).kind).toBe('valid');
+    });
+
     it('stops before the guard of the state repo is written, and leaves the git folder as it was', async () => {
       const { deps, log } = existing({ state: 'no-marker', entry: null });
       deps.seedDir(`${STATE}/.git`);

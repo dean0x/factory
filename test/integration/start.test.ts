@@ -318,8 +318,8 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     const refused = await startFactory('--yes');
     expect(refused.code, refused.stderr).toBe(1);
     expect(refused.stderr.trim().split('\n').slice(0, 2)).toEqual([
-      'error: The state index is locked (.git/index.lock). The files are as they were.',
-      'Check the .git/index.lock file. Then run "factory start" again.',
+      'error: The state index is locked (.factory/.git/index.lock). The files are as they were.',
+      'Wait for Git to finish. If no Git process runs, remove .factory/.git/index.lock. Run "factory start" again.',
     ]);
     expect(await git('ls-files', '--stage')).toBe(index);
     expect(await git('rev-parse', 'HEAD')).toBe(head);
