@@ -520,8 +520,25 @@ describe('init: the files', () => {
         created_with: FACTORY_VERSION,
         blocks: {
           coordinator: 12, safety: 3, 'work-rules': 1, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
+          'profile-format': 1, 'roadmaps-readme': 1,
         },
       },
+    });
+  });
+
+  it.each(['1', '2', '3'])('writes the exact template texts and records their versions on layer %s', async (layer) => {
+    const { deps } = setup();
+    expect((await runInit(deps, options({ layer }))).ok).toBe(true);
+    const paths = ['decision-profile/README-format.md', 'roadmaps/README.md'];
+    expect({
+      state: await loadState(deps, HOME),
+      hashes: paths.map((path) => createHash('sha256').update(deps.files.get(`${HOME}/.factory/${path}`) ?? '').digest('hex')),
+    }).toMatchObject({
+      state: { ok: true, value: { blocks: { 'profile-format': 1, 'roadmaps-readme': 1 } } },
+      hashes: [
+        '2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577',
+        '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',
+      ],
     });
   });
 
@@ -1070,6 +1087,7 @@ describe('init: the layer and the recipe', () => {
     const state = await loadState(deps, HOME);
     expect(state.ok && state.value.blocks).toEqual({
       manager: 5, safety: 3, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
+      'profile-format': 1, 'roadmaps-readme': 1,
     });
     const statuses = await inspectBlocks(deps, HOME, layer2Blocks);
     expect(statuses.map((status) => status.kind)).toEqual(Array(7).fill('intact'));
@@ -1085,7 +1103,10 @@ describe('init: the layer and the recipe', () => {
     expect(claudeBlocks(deps)).toEqual(['safety', 'context', 'setup']);
     expect(files(deps)).toContain('.factory/roles/worker.md');
     const state = await loadState(deps, HOME);
-    expect(state.ok && state.value.blocks).toEqual({ safety: 3, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1 });
+    expect(state.ok && state.value.blocks).toEqual({
+      safety: 3, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
+      'profile-format': 1, 'roadmaps-readme': 1,
+    });
     expect(result.value.warnings).toContain('Layer 3 has no role template: CLAUDE.md holds the safety and context blocks.');
     expect(result.value.json['warnings']).toEqual(result.value.warnings);
   });
@@ -3544,7 +3565,9 @@ describe('init: the setup texts and the link rule', () => {
     expect(blockNamesIn(deps, WORKER)).toEqual(['worker', 'worker-context']);
     expect(deps.files.get(SETUP)).toBe('\n\n');
     const state = await loadState(deps, HOME);
-    expect(state.ok && Object.keys(state.value.blocks).sort()).toEqual(['context', 'coordinator', 'safety', 'work-rules', 'worker', 'worker-context']);
+    expect(state.ok && Object.keys(state.value.blocks).sort()).toEqual([
+      'context', 'coordinator', 'profile-format', 'roadmaps-readme', 'safety', 'work-rules', 'worker', 'worker-context',
+    ]);
   });
 
   it('renders the worker setup block into the worker file of a node on layer 2, and writes no worker setup file text into CLAUDE.md', async () => {

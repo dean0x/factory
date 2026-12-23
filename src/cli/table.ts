@@ -45,6 +45,7 @@ import {
   packetCommands,
   commandText,
   decideWords,
+  dirs,
   files,
   flags,
   flagShorts,
@@ -80,6 +81,7 @@ import {
   workerHold,
 } from '../names.js';
 import { recipeIds, recipes, type RecipeRegistry } from '../recipes/index.js';
+import { templateFiles } from '../templates/index.js';
 import { FACTORY_BUILD, FACTORY_VERSION } from '../version.js';
 import { usageCallOf } from '../workers/usage.js';
 import { safetyRefusal, usageError, type CliResult } from './errors.js';
@@ -660,7 +662,10 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         multiple: true,
         placeholder: 'NAME',
-        description: 'Replace the managed block NAME, also when it was edited or is missing. Repeat the flag for more blocks.',
+        description:
+          'Replace the managed block or template file NAME, with or without edits. Create it if it is absent. ' +
+          `Files: ${templateFiles.map(({ name, path }) => `${name} (${dirs.state}/${path})`).join(', ')}. ` +
+          'Repeat the flag for more names.',
       },
       [flags.yes]: {
         type: 'boolean',

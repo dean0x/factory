@@ -85,7 +85,7 @@ import {
   type RecipeEntry,
   type RecipeRegistry,
 } from '../recipes/index.js';
-import { blockInputOf, blockTemplatesFor, fileTemplates } from '../templates/index.js';
+import { blockInputOf, blockTemplatesFor, fileTemplates, templateFiles } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { FACTORY_VERSION } from '../version.js';
 import {
@@ -341,18 +341,18 @@ const describeProjects = async (
 
 const MAX_PARENT_LEVELS = 64;
 
-const withNewline = (text: string): string => (text.endsWith('\n') ? text : `${text}\n`);
-
 /** The state files. The worker file exists only when the layer has a worker block. The board holds the queue under `queueKey`. */
 export const stateFilesOf = (
   templates: readonly BlockTemplate[],
   workerText: string | null,
   queueKey: string,
+  kind: 'folder' | 'marker' = 'folder',
 ): CliResult<readonly StateFile[]> => {
+  const plainFiles = kind === 'folder' ? templateFiles : [];
   const state = nodeStateSchema.safeParse({
     [stateKeys.schemaVersion]: STATE_SCHEMA_VERSION,
     [stateKeys.createdWith]: FACTORY_VERSION,
-    [stateKeys.blocks]: Object.fromEntries(templates.map((template) => [template.name, template.version])),
+    [stateKeys.blocks]: Object.fromEntries([...templates, ...plainFiles].map(({ name, version }) => [name, version])),
   });
   if (!state.success) return failure(`the ${roles.node} state is invalid: ${describeIssues(state.error)}`);
   if (workerText !== null) {
@@ -365,9 +365,8 @@ export const stateFilesOf = (
     { rel: stateRel.board, text: initialBoardText(queueKey) },
     { rel: stateRel.waiting, text: initialWaitingText() },
     { rel: stateRel.decisionLog, text: initialDecisionLogText() },
-    { rel: stateRel.profileReadme, text: withNewline(fileTemplates.profileReadme) },
+    ...plainFiles.map(({ path, text }) => ({ rel: path, text })),
     { rel: stateRel.profileIndex, text: fileTemplates.profileIndex },
-    { rel: stateRel.roadmapsReadme, text: fileTemplates.roadmapsReadme },
     { rel: stateRel.ordersKeep, text: '' },
     { rel: stateRel.gitignore, text: STATE_GITIGNORE },
   ]);
