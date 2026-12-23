@@ -843,11 +843,12 @@ export const stateBlobId = (deps: Deps, dir: string, input: string, store: boole
   objectFrom(saveGit(deps, dir, { input }), ['hash-object', ...(store ? ['-w'] : []), '--stdin'],
     store ? 'store the state text' : 'get the id of the state text');
 
+/** A row that removes a path has zeros as long as the ids of the repo. `knownId` gives that length; with no commit there is no path to remove. */
 export const changeStateIndex = async (
-  deps: Deps, dir: string, entries: StateEntries, indexFile?: string,
+  deps: Deps, dir: string, entries: StateEntries, knownId: string | null, indexFile?: string,
 ): Promise<CliResult<'changed' | 'locked'>> => {
   if (entries.size === 0) return ok('changed');
-  const row = (path: string, entry: IndexEntry | null) => `${entry?.mode ?? '0'} ${entry?.id ?? '0'.repeat(40)}\t${path}\0`;
+  const row = (path: string, entry: IndexEntry | null) => `${entry?.mode ?? '0'} ${entry?.id ?? '0'.repeat(knownId?.length ?? 0)}\t${path}\0`;
   const rows = [...entries];
   const input = [...rows.filter(([, entry]) => entry === null), ...rows.filter(([, entry]) => entry !== null)]
     .map(([path, entry]) => row(path, entry)).join('');
@@ -920,7 +921,7 @@ export const buildStateCommit = async (
   if (!read.ok) return read;
   const held = await check();
   if (!held.ok) return held;
-  const changed = await changeStateIndex(deps, dir, entries, indexFile);
+  const changed = await changeStateIndex(deps, dir, entries, head, indexFile);
   if (!changed.ok) return changed;
   if (changed.value === 'locked') return failure('the private state index is locked');
   const stillHeld = await check();

@@ -278,7 +278,7 @@ export const landSave = async (
     submitted.clear();
     return stop('keep', stillHeld.error, true);
   }
-  const changed = await changeStateIndex(deps, stateDir, changes);
+  const changed = await changeStateIndex(deps, stateDir, changes, commit);
   if (!changed.ok) return afterFailure(changed.error);
   if (changed.value === 'locked') {
     submitted.clear();
@@ -381,7 +381,7 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     const changes = index.ok ? matchingIndexChanges(index.value, wanted, land.submitted) : new Map();
     let putBack = false;
     if (changes.size > 0 && (await check()).ok) {
-      const restored = await changeStateIndex(deps, stateDir, changes);
+      const restored = await changeStateIndex(deps, stateDir, changes, plan.commit);
       putBack = restored.ok && restored.value === 'changed';
       if (!putBack) facts.push('The index entries could not be put back. Use "git diff --cached".');
     }

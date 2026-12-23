@@ -521,6 +521,25 @@ it.each(['second write', 'index error', 'index time limit', 'branch refusal'] as
   },
 );
 
+it.for(['remove', 'move'] as const)('can %s a file and undo it in a repo with SHA-256 ids', async (kind, { skip }) => {
+  skip((await box.git(stateDir, ['init', '-qb', 'main', '--object-format=sha256'])).code !== 0, 'this Git makes no SHA-256 repo');
+  await mkdir(join(stateDir, 'old'));
+  await writeFile(join(stateDir, 'old/note'), 'old\n');
+  await git('add', '-A');
+  await git('commit', '-qm', 'first');
+  const moves = kind === 'move' ? [{ from: 'old', to: 'next' }] : [];
+  const files = kind === 'move' ? [] : [{ path: 'old/note', expected: 'old\n', remove: true } as const];
+  const save = async (target: Deps) => saveState(target, { stateDir, files, moves, message: 'save notes', command: commands.upgrade,
+    ready: get(await requireStateRepoReady(deps, stateDir, files.map(({ path }) => path), 'the save', commands.upgrade, { folderMoves: moves })) });
+  const index = await git('ls-files', '--stage');
+  expect(await save(runAt('update-ref', () => Promise.resolve(stopped('branch step failed'))))).toMatchObject({ kind: 'restored' });
+  expect(await git('ls-files', '--stage')).toBe(index);
+  expect(await readFile(join(stateDir, 'old/note'), 'utf8')).toBe('old\n');
+  expect(await save(deps)).toMatchObject({ kind: 'saved', committed: true });
+  expect(await git('ls-tree', '-r', '--name-only', 'HEAD')).toBe(kind === 'move' ? 'next/note\n' : '');
+  expect(await git('status', '--porcelain')).toBe('');
+});
+
 it.each(['owner edit', 'later staged version', 'unreadable HEAD'] as const)('keeps the latest state after %s', async (fault) => {
   const files = [file('note'), file('other')];
   await init(files);
