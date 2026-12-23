@@ -22,6 +22,7 @@ import {
   rootRepo,
   setupBlockNames,
   stateKeys,
+  stateSaveWords,
   type CommandText,
 } from '../names.js';
 import { sharedRootPaths } from '../state/files.js';
@@ -117,7 +118,8 @@ const matchesPlan = (blocks: readonly ParsedBlock[], plan: BlockPlan): boolean =
 };
 
 const changedDuringRun = (path: string, command: CommandText): CliResult<never> =>
-  failure(`${path} changed during the run. Run "${commandText(command)}" again`);
+  failure(`${path} changed during the run`,
+    `${path.startsWith(`${dirs.state}/`) ? `${stateSaveWords.checkFiles}. ` : ''}Run "${commandText(command)}" again.`);
 
 /** The new text of a file that holds managed blocks. A block that the run adds goes before the setup block of the file. */
 const editBlockFile = async (

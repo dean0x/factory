@@ -487,7 +487,10 @@ describe('the mark of the active machine: the clear', () => {
       },
     };
     expect(await clearActiveMark(racing, HOME, commands.shutdown)).toMatchObject({
-      ok: false, error: { message: expect.stringContaining('changed during the run') },
+      ok: false, error: {
+        message: '.factory/active-machine.json changed during the run',
+        hint: 'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory shutdown" again.',
+      },
     });
     expect(deps.files.get(LAYOUT.activeMachineFile)).toBe(changed);
     expect(writesOf(deps)).toEqual([]);

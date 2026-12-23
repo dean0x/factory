@@ -673,7 +673,7 @@ describe('upgrade merge', () => {
     const deps = await editedNode();
     const changed = read(deps, layout.claudeMd).replace(owner, `${owner}\nAnother owner line.`);
     const result = await upgrade(atLock(deps, () => deps.seed(layout.claudeMd, changed)));
-    expect(errorOf(result).message).toMatch(/changed during the run.*Run "factory upgrade" again/);
+    expect(errorOf(result)).toMatchObject({ message: 'coordinator/CLAUDE.md changed during the run', hint: 'Run "factory upgrade" again.' });
     expect(read(deps, layout.claudeMd)).toBe(changed);
     expect([...deps.files.keys()].some((file) => file.startsWith(`${layout.backupsDir}/`))).toBe(false);
     expect(deps.files.has(basePath(incoming))).toBe(false);
@@ -683,7 +683,7 @@ describe('upgrade merge', () => {
     const deps = await editedNode();
     const before = read(deps, layout.claudeMd);
     const result = await upgrade(atLock(deps, () => deps.seed(basePath(base), 'Different base text.')));
-    expect(errorOf(result).message).toMatch(/changed during the run.*Run "factory upgrade" again/);
+    expect(errorOf(result)).toMatchObject({ message: 'coordinator/CLAUDE.md changed during the run', hint: 'Run "factory upgrade" again.' });
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect([...deps.files.keys()].some((file) => file.startsWith(`${layout.backupsDir}/`))).toBe(false);
     expect(deps.files.has(basePath(incoming))).toBe(false);
@@ -1122,7 +1122,7 @@ describe('upgrade merge', () => {
     valueOf(await upgrade(deps));
     const before = new Map(deps.files);
     const stale = await writeBlockPlans(deps, HOME, changes, commands.start);
-    expect(stale.ok ? null : stale.error.message).toMatch(/changed during the run.*Run "factory start" again/);
+    expect(stale).toMatchObject({ ok: false, error: { message: 'coordinator/CLAUDE.md changed during the run', hint: 'Run "factory start" again.' } });
     expect(blockOf(read(deps, layout.claudeMd)).body).toBe(merged);
     expect(deps.files).toEqual(before);
   });

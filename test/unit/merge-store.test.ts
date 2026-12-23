@@ -200,7 +200,7 @@ describe('the private merge store', () => {
     } } };
     expect(changes.map(({ action }) => action)).toEqual(['add']);
     expect(await startWrites(wrapped, changes)).toMatchObject({ ok: false, error: {
-      message: expect.stringContaining('changed during the run. Run "factory start" again'),
+      message: 'coordinator/CLAUDE.md changed during the run', hint: 'Run "factory start" again.',
     } });
     expect(deps.files.get(layout.claudeMd)).toBe(late);
     expect(deps.files.has(basePath)).toBe(false);

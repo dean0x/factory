@@ -338,8 +338,7 @@ export interface UndoResult {
   readonly headMoved: boolean;
 }
 
-const retryEnd = / +((?:Move it away, then run|Run) "[^"\n]+" again)\.?\s*$/i;
-const noRetry = (text: string) => text.replace(retryEnd, '').trim();
+const noRetry = (text: string) => text.replace(/ +(?:Move it away, then run|Run) "[^"\n]+" again\.?\s*$/i, '').trim();
 
 /** Name only the entries that each commit actually holds. Non-state text comes from the caller's backups. */
 const partSources = (plan: PreparedSave | null, backups: readonly SaveBackup[] = []): string[] => {
@@ -471,10 +470,9 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     lockLost ? stateSaveWords.waitForLock : '',
     lockFile !== null && kind !== 'restored' ? `Check the ${shownPath(lockFile)} file.` : ''].filter(Boolean).join(' ');
   const again = plan === null ? '' : `Run "${commandText(plan.command)}" again`;
-  const step = (ownerEdit && plan === null ? retryEnd.exec(cause.message)?.[1] : undefined) ?? again;
   const retry = lockFile !== null
     ? `Wait for Git to finish. If no Git process runs, remove ${shownPath(lockFile)}. ${again}.`
-    : cause.hint ?? (step && `${step}.`);
+    : cause.hint ?? (again && `${again}.`);
   const outside = stay.some((name) => !name.startsWith('index: ') && !name.startsWith(`${dirs.state}/`));
   const compare = outside && (input.backups ?? []).length > 0 ? ` Compare each listed file outside ${dirs.state} with the named backup.` : '';
   const hint = kind === 'part'
