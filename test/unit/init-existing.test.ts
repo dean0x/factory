@@ -12,7 +12,7 @@ import { locateHome } from '../../src/core/home.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { blockNames, commands, env, guardIds, mergeBlockNames, stateGuard, stateKeys, stateLock, stateSaveWords, values } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, mergeBlockNames, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
@@ -31,6 +31,7 @@ import {
   type FakeOptions,
 } from '../helpers/fake-deps.js';
 import { loadConfig, readNodeIdentity, runInit } from '../helpers/package-registry.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -1545,16 +1546,12 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
       expect(warningsOf(result).join(' ')).toMatch(/node\.json.*git status.*git diff --cached/);
       expect((await inspectState(deps, ROOT)).kind).toBe('valid');
     } else {
-      const partHint = `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`;
       const output = messageOf(result);
-      expect(result).toMatchObject({ ok: false, error: { hint: partHint } });
       expect(output).toMatch(/Back: .*Files and entries that stay: .*node\.json.*Do not commit yet/);
-      const rest = output.replace(partHint, '');
-      expect(rest).not.toMatch(/\b(?:run\b[^\n]*\bagain|re-?run|retry)\b/i);
+      expectPartSaveOutput(output);
       if (fault === 'locked index') {
         expect(output).toContain('Check the .factory/.git/index.lock file.');
-        expect(rest).not.toMatch(/\b(?:commit (?:yet|only|or|the|your|these|it)|(?:git|to|you|should|must|can) commit)\b|(?:^|[.!?]\s+)commit\b/i);
-        expect(rest).not.toMatch(/\b(?:remove|delete|unlink)\b[^\n]*\b(?:index\.lock|lock file)\b/i);
+        expect(output).not.toMatch(/\b(?:remove|delete|unlink)\b[^\n]*\b(?:index\.lock|lock file)\b/i);
       }
       expect(deps.files.get(MARKER)).toBe('Owner edit.');
     }

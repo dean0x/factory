@@ -8,7 +8,7 @@ import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, commands, env, guardIds, maxFileBytes, mergeLimits, schemaIds, stateLock, stateSaveWords } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, maxFileBytes, mergeLimits, schemaIds, stateLock } from '../../src/names.js';
 import { checkReport } from '../../src/report/build.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf, type Layout } from '../../src/state/layout.js';
@@ -21,6 +21,7 @@ import { createFakeDeps, exited, runUntilStop, withFailingRemoves, withFailingWr
 import { gitHandler, noGitFilters, traceGitLimits, withoutStateWords } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
+import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
@@ -1208,10 +1209,8 @@ describe('upgrade merge', () => {
       expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);
       expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
       expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(225_000);
-      const partHint = `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`;
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('roles/worker.md'),
-        hint: partHint } });
-      expect(JSON.stringify(result)).not.toMatch(/run .*again/i);
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('roles/worker.md') } });
+      expectPartSaveOutput(result.ok ? '' : `${result.error.message}\n${result.error.hint ?? ''}`);
       expect(read(deps, layout.workerMd)).toBe('Owner edit\n');
     } else {
       expect(result).toEqual({ ok: true, value: true });
