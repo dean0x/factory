@@ -1205,7 +1205,7 @@ describe('upgrade merge', () => {
       expect(read(deps, layout.workerMd)).toBe(worker);
       expect(read(deps, layout.stateGitignoreFile)).not.toBe(ignore);
     } else if (outcome === 'part') {
-      expect(steps).toHaveLength(42);
+      expect(steps).toHaveLength(44);
       expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);
       expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
       expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(225_000);

@@ -50,6 +50,7 @@ const setup = async (replies: { readonly tasks?: Reply; readonly collect?: Reply
       if (command === 'ps') return exited(0, 'Wed Jan  2 03:04:05 2030\n');
       const committed = base.files.get(boardPath) ?? '';
       if (args.includes('ls-tree')) return exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(committed)}\t${files.board}\0`);
+      if (args.includes('--git-dir')) return exited(0, '.git\n');
       if (args.includes('cat-file')) return exited(0, committed);
       return base.run(command, args, options);
     },

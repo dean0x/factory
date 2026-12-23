@@ -162,7 +162,7 @@ const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> 
   if ((marker.value === null) !== (text === null) || (text === null && problem.reason !== 'is missing')) {
     return failure(`Cannot read the checked text of ${STATE_LABEL}.`);
   }
-  const accepted = await requireGitAccepts(deps, layout.stateDir);
+  const accepted = await requireGitAccepts(deps, layout.stateDir, commands.init);
   if (!accepted.ok) return accepted;
   const top = await requireWorkTreeTop(deps, layout.stateDir, dirs.state);
   if (!top.ok) return top;

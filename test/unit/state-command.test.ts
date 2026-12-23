@@ -233,7 +233,7 @@ describe('the state guard command: changes that stop', () => {
   });
 
   it('stops with exit 1 and a remedy when git cannot tell the last commit, and does not take it for a repo with no commit', async () => {
-    const error = await stopOf({ head: board(['B-1', 'B-2']), index: board(['B-1']), fails: { 'rev-parse': 128 } });
+    const error = await stopOf({ head: board(['B-1', 'B-2']), index: board(['B-1']), fails: { 'rev-parse -q': 128 } });
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toBe(`cannot read the last commit of ${STATE}: git exited with 128`);
     expect(error.hint).toBe(
@@ -244,7 +244,7 @@ describe('the state guard command: changes that stop', () => {
   it('stops with exit 1 when git cannot run', async () => {
     const deps = createFakeDeps({ cwd: STATE });
     const result = await runState(deps, { words: ['guard'] });
-    expect(result.ok ? '' : result.error.message).toMatch(/^cannot read board\.json in the index of .*: cannot run git/);
+    expect(result.ok ? '' : result.error.message).toMatch(/^cannot read the git folder of .*: cannot run git/);
     expect(result.ok ? 0 : exitCodeOf[result.error.kind]).toBe(1);
   });
 });
@@ -394,7 +394,8 @@ describe('the state guard command: reads only', () => {
     const { deps } = await guardWith({ head: board(['B-1']), index: board(['B-1', 'B-2']) });
     const git = deps.calls.filter((call) => call.command === 'git');
     expect(git.length).toBeGreaterThan(0);
-    for (const call of git) expect(call.args.slice(0, 2 + STATE_GIT_WORDS.length)).toEqual(['-C', STATE, ...STATE_GIT_WORDS]);
+    expect(git[0]?.args).toEqual(['-C', STATE, 'rev-parse', '--git-dir']);
+    for (const call of git.slice(1)) expect(call.args.slice(0, 2 + STATE_GIT_WORDS.length)).toEqual(['-C', STATE, ...STATE_GIT_WORDS]);
     expect(commandsOf(deps).every((command) => /^(ls-files|rev-parse|ls-tree|cat-file|log)\b/.test(command))).toBe(true);
     expect(deps.files.size).toBe(0);
   });

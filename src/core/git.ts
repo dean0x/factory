@@ -317,14 +317,18 @@ const askGitDir = async (
   if (result.ok && result.value.exitCode === 0) return ok(result.value.stdout.replace(/\n$/, ''));
   const fatal = result.ok ? result.value.stderr.split('\n').find((line) => line.startsWith('fatal:')) : undefined;
   const detail = result.ok ? fatal ?? `git exited with ${result.value.exitCode}` : result.error.message;
-  return failure(`cannot read the git folder of ${dir}: ${withoutUserinfo(detail).slice(0, MAX_STDERR_CHARS)}`,
-    `Check the folder with "git -C ${dirs.state} status", then run the command again.`);
+  return failure(`cannot read the git folder of ${dir}: ${withoutUserinfo(detail).slice(0, MAX_STDERR_CHARS)}`);
 };
 
-/** Git accepts the state folder. Ask this before the first step that names the `.git` entry of a folder that exists. */
-export const requireGitAccepts = async (deps: Deps, dir: string): Promise<CliResult<void>> => {
+/**
+ * Git accepts the state folder. Ask this before the first step that names the `.git` entry of a folder that exists. `command` is the
+ * command that the person runs again; a caller with its own remedy gives none.
+ */
+export const requireGitAccepts = async (deps: Deps, dir: string, command?: CommandText): Promise<CliResult<void>> => {
   const asked = await askGitDir(deps, dir, '--git-dir', STATE_SAVE_TIMEOUT_MS);
-  return asked.ok ? ok(undefined) : asked;
+  if (asked.ok) return ok(undefined);
+  if (command === undefined) return asked;
+  return failure(asked.error.message, `Check the folder with "git -C ${dirs.state} status", then run "${commandText(command)}" again.`);
 };
 
 const stateStep = (deps: Deps, dir: string, args: readonly string[], what: string): Promise<CliResult<void>> =>
@@ -1159,7 +1163,7 @@ export const requireStateRepoCommit = async (
   const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
   if (!repo.ok) return repo;
   if (repo.value === null) return failure(`${dirs.state} is not a git repository`, `Run "${commandText(commands.doctor)}".`);
-  const accepted = await requireGitAccepts(deps, stateDir);
+  const accepted = await requireGitAccepts(deps, stateDir, command);
   if (!accepted.ok) return accepted;
   if (!(await hasStateIdentity(deps, stateDir))) return noIdentity(command);
   return requireStateRepoReady(deps, stateDir, touched, changing, command, options);
@@ -1174,7 +1178,7 @@ export const requireCleanStatePath = async (
   if (!repo.ok) return repo;
   if (repo.value === null) return failure(`${dirs.state} is not a git repository`, keep);
   if (repo.value !== 'dir') return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, keep);
-  const accepted = await requireGitAccepts(deps, dir);
+  const accepted = await requireGitAccepts(deps, dir, command);
   if (!accepted.ok) return accepted;
   if (!(await isStateWorkTreeRoot(deps, dir))) return failure(`${dirs.state} is not the top of a usable git work tree`, keep);
   const ready = await readReadyState(deps, dir, [path], command, [], true, otherPaths);

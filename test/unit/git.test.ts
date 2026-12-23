@@ -625,9 +625,11 @@ describe('git: every git step in a state folder runs with hooks off', () => {
 
 describe('A save stops in a state folder that Git itself refuses', () => {
   const dir = '/w/node/.factory';
-  const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<CliResult<unknown>>])[] = [
-    ['a save', (deps) => requireStateRepoCommit(deps, dir, ['node.json'], 'the upgrade', commands.upgrade)],
-    ['a save of the ignore file', (deps) => requireCleanStatePath(deps, dir, '.gitignore', commands.start)],
+  const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<CliResult<unknown>>, string?])[] = [
+    ['a save', (deps) => requireStateRepoCommit(deps, dir, ['node.json'], 'the upgrade', commands.upgrade),
+      'Check the folder with "git -C .factory status", then run "factory upgrade" again.'],
+    ['a save of the ignore file', (deps) => requireCleanStatePath(deps, dir, '.gitignore', commands.start),
+      'Check the folder with "git -C .factory status", then run "factory start" again.'],
     ['the check of a commit', (deps) => runStateGuard(deps, [])],
     ['a read of the committed board', (deps) => boardAtHead(deps, dir, true)],
   ];
@@ -636,8 +638,8 @@ describe('A save stops in a state folder that Git itself refuses', () => {
     ['no answer', () => failure('cannot run git: SIGTERM'), 'cannot run git: SIGTERM'],
   ] as const;
 
-  it.each(steps.flatMap(([name, step]) => answers.map(([kind, answer, text]) => [name, kind, step, answer, text] as const)))(
-    '%s, with %s', async (_name, _kind, step, answer, text) => {
+  it.each(steps.flatMap(([name, step, hint]) => answers.map(([kind, answer, text]) => [name, kind, step, answer, text, hint] as const)))(
+    '%s, with %s', async (_name, _kind, step, answer, text, hint) => {
       const { handler, log } = gitHandler({ repos: { [dir]: {} }, saves: { [dir]: { files: { 'node.json': 'old\n' } } } });
       let refuses = false;
       const calls: (readonly string[])[] = [];
@@ -654,7 +656,7 @@ describe('A save stops in a state folder that Git itself refuses', () => {
       calls.splice(0);
       const files = new Map(deps.files);
       expect(await step(deps)).toMatchObject({ ok: false, error: { kind: 'failure', message: `cannot read the git folder of ${dir}: ${text}`,
-        hint: expect.stringMatching(/git (?:-C \.factory )?status".*again/) } });
+        ...(hint === undefined ? {} : { hint }) } });
       expect(calls).toEqual([['-C', dir, 'rev-parse', '--git-dir']]);
       expect(deps.files).toEqual(files);
     },

@@ -1390,7 +1390,7 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('fatal: refused') } });
-    expect(messageOf(result)).toContain('"git -C .factory status"');
+    expect(messageOf(result)).toContain('Check the folder with "git -C .factory status", then run "factory init" again.');
     expect(calls).toEqual(['rev-parse --git-dir']);
     expect(snapshot(deps)).toBe(before);
   });
