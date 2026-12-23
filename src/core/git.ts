@@ -882,16 +882,11 @@ const requireExactNames = (tracked: readonly TrackedPath[], roots: readonly stri
   const expected = expectedOf(first.path);
   const inIndex = (name: string): boolean => tracked.some(({ tag, path }) => path === name && tag !== NOT_IN_INDEX);
   const [from, to] = [shellWord(first.path), shellWord(expected)];
-  const steps: string[] = [];
-  if (!inIndex(first.path) && !inIndex(expected)) steps.push(`reset -q -- ${from}`);
-  if (!inIndex(expected)) steps.push(`mv -- ${from} ${to}`);
-  else if (inIndex(first.path)) steps.push(`rm -q --cached -- ${from}`);
+  const step = !inIndex(first.path) ? '' : ` with "git -C ${dirs.state} ${inIndex(expected) ? `rm -q --cached -- ${from}` : `mv -- ${from} ${to}`}"`;
+  const unfinished = inIndex(first.path) || inIndex(expected) ? '' : `Finish the merge or the removal of ${first.path} first. `;
   const names = [...new Set(others.map(({ path }) => `${path} (expected: ${expectedOf(path)})`))];
-  return failure(
-    `Git tracks files of ${dirs.state} under another letter case: ${shownPaths(names)}`,
-    `Use the name ${expected} in Git${steps.length === 0 ? '' : ` with ${steps.map((step) => `"git -C ${dirs.state} ${step}"`).join(', then ')}`}. ` +
-    `Commit the new name in ${dirs.state}. Then run "${commandText(command)}" again.`,
-  );
+  return failure(`Git tracks files of ${dirs.state} under another letter case: ${shownPaths(names)}`,
+    readyHint(command, `${unfinished}Use the name ${expected} in Git${step}, and commit it. `));
 };
 
 /** Refuse a path with an index mark that hides its edits. A lower-case tag is `assume-unchanged`; the letter S is `skip-worktree`. */

@@ -144,11 +144,11 @@ it.each([
 
 const BOARD_TEXT = '{"items":[{"id":"keep"}]}\n';
 it.each([
-  ['in the index and the last commit', [], [['mv', '--', 'Board.json', 'board.json']]],
-  ['only in the last commit', [['rm', '-q', '--cached', 'Board.json']], [['reset', '-q', '--', 'Board.json'], ['mv', '--', 'Board.json', 'board.json']]],
-  ['next to the expected name', [['update-index', '--add', '--cacheinfo', '100644,ID,board.json']], [['rm', '-q', '--cached', '--', 'Board.json']]],
-  ['before the commit of the new name', [['mv', 'Board.json', 'board.json']], []],
-] as const)('A save stops if Git tracks a state file under another letter case: %s', async (_case, setup, steps) => {
+  ['in the index and the last commit', [], [['mv', '--', 'Board.json', 'board.json']], []],
+  ['only in the last commit', [['rm', '-q', '--cached', 'Board.json']], [], [['update-index', '--add', '--cacheinfo', '100644,ID,board.json']]],
+  ['next to the expected name', [['update-index', '--add', '--cacheinfo', '100644,ID,board.json']], [['rm', '-q', '--cached', '--', 'Board.json']], []],
+  ['before the commit of the new name', [['mv', 'Board.json', 'board.json']], [], []],
+] as const)('A save stops if Git tracks a state file under another letter case: %s', async (_case, setup, steps, ownerSteps) => {
   await init([file('Board.json', BOARD_TEXT)]);
   const id = (await git('rev-parse', 'HEAD:Board.json')).trim();
   for (const words of setup) await git(...words.map((word) => word.replace('ID', id)));
@@ -159,11 +159,12 @@ it.each([
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('Board.json (expected: board.json)') } });
     const hint = result.ok ? '' : result.error.hint ?? '';
     expect(hint.match(/git -C \.factory [^"]+/g) ?? []).toEqual(steps.map((words) => `git -C .factory ${words.join(' ')}`));
-    expect(hint).toContain('Commit the new name in .factory. Then run "factory upgrade" again.');
+    expect(hint).not.toContain('reset');
+    expect(hint).toContain('In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.');
   }
   expect(await state()).toEqual(before);
 
-  for (const words of steps) await git(...words);
+  for (const words of [...steps, ...ownerSteps]) await git(...words.map((word) => word.replace('ID', id)));
   await git('commit', '-qm', 'use the expected name');
   await writeFile(join(stateDir, 'board.json'), BOARD_TEXT);
   expect(await prepare([file('board.json', BOARD_TEXT, '{"items":[]}\n')])).toMatchObject({ ok: false, error: { message: expect.stringContaining('removes the item id') } });
@@ -741,7 +742,7 @@ it.each(['local', ...configSources] as const)('saves without calls to hooks, mon
     for (const [key, value] of Object.entries(config)) await git('config', key, value);
   } else {
     await writeFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', '');
-    setCommandConfig(source, { ...config, 'user.name': 'Config Author', 'user.email': 'config@example.test' });
+    setCommandConfig(source, { ...config, 'core.worktree': box.root, 'core.bare': 'true', 'user.name': 'Config Author', 'user.email': 'config@example.test' });
     expect(await hasStateIdentity(deps, stateDir)).toBe(true);
   }
   expect(await saveState(deps, await inputFor([file('note')]))).toMatchObject({ kind: 'saved', committed: true });

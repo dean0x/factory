@@ -212,8 +212,8 @@ const setReservedFilter = async (scope: typeof reservedScopes[number], name: str
   return writeFile(system, text);
 };
 
-const withoutGitSafety = (): Deps => ({ ...deps, guards: guardSourceOf({
-  home: dirname(stateDir), values: { 'git-safety': 'off' }, state: null,
+const withoutGitSafety = (others: { 'delete-guard'?: 'off' } = {}): Deps => ({ ...deps, guards: guardSourceOf({
+  home: dirname(stateDir), values: { 'git-safety': 'off', ...others }, state: null,
 }) });
 
 const enableGlobalFilter = async () => {
@@ -282,8 +282,8 @@ describe('attributes of state save paths', () => {
 
 describe('an unfinished state merge', () => {
   it('refuses a conflict left in the index after Git forgets the merge', async () => {
-    const target = withoutGitSafety();
-    expect(await ready(target)).toMatchObject({ ok: true });
+    const targets = [withoutGitSafety(), withoutGitSafety({ 'delete-guard': 'off' })];
+    for (const target of targets) expect(await ready(target)).toMatchObject({ ok: true });
     await mustGit(['switch', '-qc', 'side']);
     await writeFile(join(stateDir, BOARD), '{"side":true}\n');
     await mustGit(['commit', '-qam', 'edit on side']);
@@ -295,9 +295,14 @@ describe('an unfinished state merge', () => {
     const status = (await mustGit(['status', '--porcelain'])).stdout;
     expect(status).toContain(`UU ${BOARD}`);
 
-    expect(await ready(target)).toMatchObject({ ok: false, error: {
-      message: expect.stringContaining(BOARD), hint: expect.stringContaining('Finish the merge'),
-    } });
+    const otherCase = [BOARD.toUpperCase()];
+    for (const target of targets) {
+      for (const result of [await ready(target), await requireStateRepoReady(target, stateDir, otherCase, 'the upgrade', commands.upgrade)]) {
+        expect(result).toMatchObject({ ok: false, error: {
+          message: expect.stringContaining(BOARD), hint: expect.stringMatching(/^Finish the merge(?!.*git -C)/),
+        } });
+      }
+    }
     expect((await mustGit(['status', '--porcelain'])).stdout).toBe(status);
   });
 
