@@ -67,7 +67,9 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
   if (owner.includes('\r')) return skip(`${path} has CR line ends. Use LF line ends to merge it. ${overwriteRemedy(name)}`);
   if (options.tree) {
     const home = printable(shellWord(layout.home));
-    return skip(`${path} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" to check for a merge.`);
+    return { action: 'keep', template, line: { level: 'warn', text:
+      `${path} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" to check for a merge.`,
+    } };
   }
   const merged = mergeText(base, owner, incoming);
   if (!merged.ok) {
@@ -102,7 +104,7 @@ export const planTemplateFiles = async (
     const backup = backupPath === undefined ? '' : ` The backup is in ${join(backupPath, path)}.`;
     if (plan.action === 'merge') return [{ level: 'warn', text: `Read ${path} after the merge.${backup}` }];
     return [{ level: 'warn', text: [...plan.skipped,
-      `${path} has a conflict. Factory kept your edits.${backup} ${overwriteRemedy(plan.template.name)}`,
+      `${path} has a conflict. Factory kept your edits and skipped the package lines above.${backup} ${overwriteRemedy(plan.template.name)}`,
     ].join('\n') }];
   });
   return { plans, templateLines };
@@ -135,6 +137,7 @@ export const templateFileReadyHint = (
 /** Check the plan and the last state commit before the run prepares any writes. */
 export const checkTemplateFileBytes = async (
   deps: Deps, layout: Layout, changes: readonly TemplateFileChange[], ready: StateRepoReady,
+  onOpenEdit?: (notice: string) => void,
 ): Promise<CliResult<void>> => {
   for (const { template, original } of changes) {
     const current = await readSaveText(deps, layout.home, join(layout.stateDir, template.path));
@@ -153,7 +156,9 @@ export const checkTemplateFileBytes = async (
     const staged = index.value.get(template.path);
     const hint = templateEditHint(layout.stateDir, template.path, id.value === null,
       !sameEntry(staged, old) && (staged?.id ?? null) !== id.value);
-    return failure(`${pathOf(template)} has uncommitted changes`, hint + tryUpgradeAgain);
+    const message = `${pathOf(template)} has uncommitted changes`;
+    onOpenEdit?.(`${message}. ${hint}${tryUpgradeAgain}`);
+    return failure(message, hint + tryUpgradeAgain);
   }
   return ok(undefined);
 };

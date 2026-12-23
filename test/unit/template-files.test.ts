@@ -86,7 +86,7 @@ it.each([
   ['current text before CR', crlf(latest), {}, 'current', undefined],
   ['current record before CR', crlf(edited), record(2), 'owner-text', undefined],
   ['base text before tree', first, { tree: true }, 'replace', undefined],
-  ['tree before merge', edited, { tree: true }, 'skip', { level: 'warn', text: /was edited.*factory upgrade --home \/node/ }],
+  ['tree before merge', edited, { tree: true }, 'keep', { level: 'warn', text: /was edited.*factory upgrade --home \/node/ }],
 ] as const)('uses the correct action for %s', async (_label, original, options, action, line) => {
   const result = await plan(original, second, options);
   if (action === 'replace') {
@@ -154,7 +154,7 @@ it.each(['schema 1', 'tree'])('keeps the edit in %s and uses version 1 at the ne
   const original = 'old rule\nshared\nmy end\n';
   const before = await plan(original, kind === 'schema 1' ? one : two, kind === 'schema 1' ? { sourceSchema: 1 } : { tree: true });
   const message = kind === 'schema 1' ? /was edited.*old names.*factory help words/ : /was edited.*factory upgrade --home \/node/;
-  expect(before.file).toEqual({ action: kind === 'schema 1' ? 'keep' : 'skip', template: kind === 'schema 1' ? one : two,
+  expect(before.file).toEqual({ action: 'keep', template: kind === 'schema 1' ? one : two,
     line: { level: 'warn', text: expect.stringMatching(message) } });
   expect((await plan(original, one)).file).toEqual({ action: 'owner-text', template: one });
   expect((await plan(original, two)).file).toMatchObject({ action: 'merge', text: 'new rule\nshared\nmy end\n' });
@@ -163,7 +163,7 @@ it.each(['schema 1', 'tree'])('keeps the edit in %s and uses version 1 at the ne
 it('reports only skipped package lines, then the remedy, with an optional backup path', async () => {
   const result = await plan(edited);
   expect(result.file).toMatchObject({ action: 'conflict', original: edited, text: edited, skipped: ['+ new rule'] });
-  const skipped = '+ new rule\n.factory/decision-profile/README-format.md has a conflict. Factory kept your edits.';
+  const skipped = '+ new rule\n.factory/decision-profile/README-format.md has a conflict. Factory kept your edits and skipped the package lines above.';
   const remedy = 'Run "factory upgrade --overwrite profile-format" to take the package text.';
   expect(result.templateLines()).toEqual([{ level: 'warn', text: `${skipped} ${remedy}` }]);
   expect(result.templateLines('.factory/backups/save')).toEqual([{ level: 'warn',

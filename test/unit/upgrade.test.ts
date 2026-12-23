@@ -3482,7 +3482,7 @@ describe('upgrade: template files', () => {
   };
   const skipped = '+ New rule.';
   const remedy = 'Run "factory upgrade --overwrite profile-format" to take the package text.';
-  const conflict = `${skipped}\n${label} has a conflict. Factory kept your edits.`;
+  const conflict = `${skipped}\n${label} has a conflict. Factory kept your edits and skipped the package lines above.`;
   const backupNote = `The backup is in ${relative(HOME, BACKUP)}/${label}.`;
   const command = 'git -C /w/node/.factory --work-tree=.';
   const keep = `${command} commit -m 'Keep my edit' -- ${path}`;
@@ -3492,7 +3492,11 @@ describe('upgrade: template files', () => {
     ['replace', base, incoming], ['merge', `${base}Owner note.`, `${incoming}Owner note.`], ['replace', null, incoming],
   ] as const)('records the %s of a template and saves both paths once', async (action, original, expected) => {
     const { deps, gitSince } = await fixture(original);
-    if (original === null) expect(success(await upgrade(deps, spec)).warnings).toEqual([]);
+    if (original === null) {
+      const absent = success(await upgrade(deps, spec));
+      expect(absent.warnings).toEqual([]);
+      expect(absent.lines.filter((line) => line.text.includes(label))).toEqual([{ level: 'text', text: `${label} is absent.` }]);
+    }
     const run = success(await upgrade(deps, spec, { overwrite: original === null ? ['profile-format'] : [] }));
     expect(run.json).toMatchObject({ committed: true, replaces: [{ path: label, action }] });
     expect(text(deps, file)).toBe(expected);

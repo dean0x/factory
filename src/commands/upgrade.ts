@@ -765,11 +765,8 @@ const upgradeAt = async (
       return ready;
     }
     if (ready.value !== null) {
-      const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value);
-      if (!checked.ok) {
-        if (tree && checked.error.hint !== undefined) deps.warn(`${checked.error.message}. ${checked.error.hint}`);
-        return checked;
-      }
+      const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value, tree ? deps.warn : undefined);
+      if (!checked.ok) return checked;
     } else {
       const writable = await requireGuardWritable(deps, layout.stateDir, guard.value);
       if (!writable.ok) return writable;

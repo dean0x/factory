@@ -89,6 +89,22 @@ const specWithMigratedChild = () => {
 };
 
 describe('upgrade --tree', () => {
+  it('keeps a late template edit out of the child notices', async () => {
+    const deps = await setup();
+    const path = `${LEAF}/.factory/roadmaps/README.md`;
+    deps.seed(path, OLD_ROADMAPS_README);
+    const late = { ...deps, run: (...args: Parameters<FakeDeps['run']>) => {
+      if (args[1].includes('status') && args[1].includes(`${LEAF}/.factory`)) deps.seed(path, 'Late edit.\n');
+      return deps.run(...args);
+    } };
+    const spec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) => file.name === 'roadmaps-readme'
+      ? { ...file, version: 2, bases: [OLD_ROADMAPS_README] } : file) };
+    const result = await runUpgrade(late, { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true }, spec);
+    expect(result).toMatchObject({ ok: true, value: { exitCode: 1 } });
+    expect(deps.files.get(path)).toBe('Late edit.\n');
+    expect(JSON.stringify(result)).not.toContain('changed during the run');
+  });
+
   it('names the state ignore file and line without its text', async () => {
     const deps = await setup();
     const file = layoutOf(ROOT).stateGitignoreFile;

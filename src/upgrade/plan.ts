@@ -662,7 +662,7 @@ export const planLines = (
   const moveLines = files.moves.map((move): OutLine => ({ level: 'text', text: `move ${move.from} to ${move.to}` }));
   const templateLines = templates.flatMap((plan): OutLine[] => {
     if (plan.action === 'replace') return [{ level: 'text', text: `replace ${join(dirs.state, plan.template.path)} with the new text` }];
-    if (plan.action === 'keep' || plan.action === 'skip') return [plan.line];
+    if ('line' in plan) return [plan.line];
     return [];
   });
   return [
