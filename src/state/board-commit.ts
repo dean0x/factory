@@ -8,7 +8,7 @@ import type { CheckLock } from '../core/safe-write.js';
 import { dirs, maxFileBytes, type CommandName } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
 import { requireGuardOn } from './guard.js';
-import { landSave, prepareSave, undoSave, writeSave, type SaveFile, type SaveJournal, type UndoKind } from './save.js';
+import { saveState, type SaveFile, type UndoKind } from './save.js';
 import type { Layout } from './layout.js';
 import { withStateLock } from './state-lock.js';
 
@@ -148,30 +148,11 @@ const commitLocked = async (
     if (text !== null) files.push({ path, expected, text });
     else if (expected !== null) files.push({ path, expected, remove: true });
   }
-  const prepared = await prepareSave(deps, { stateDir: layout.stateDir, ready: ready.value, files, command, message }, checkLock);
-  if (!prepared.ok) return prepared;
-  if (request.beforeWrite !== undefined) {
-    const before = await request.beforeWrite(updates.value);
-    if (!before.ok) return before;
-  }
-
-  const plan = prepared.value;
-  const journal: SaveJournal = { written: [], moved: [] };
-  const undo = { home: layout.home, plan, journal, checkLock,
-    ...(request.beforeWrite === undefined ? {} : { restoredText: 'The board files are as they were.' }),
-  };
-  const wrote = await writeSave(deps, plan, journal, checkLock);
-  if (!wrote.ok) {
-    const back = await undoSave(deps, { ...undo, cause: wrote.error });
-    return err({ ...back.error, commitOutcome: back.kind });
-  }
-  const land = await landSave(deps, plan, journal, checkLock);
-  if (land.kind !== 'saved') {
-    const back = await undoSave(deps, { ...undo, cause: land.cause, land });
-    return err({ ...back.error, commitOutcome: back.kind });
-  }
-  for (const warning of land.warnings) deps.warn(warning);
-  return ok({ committed: land.committed });
+  const { beforeWrite } = request;
+  const saved = await saveState(deps, { stateDir: layout.stateDir, ready: ready.value, files, command, message }, checkLock,
+    beforeWrite === undefined ? {} : { beforeWrite: () => beforeWrite(updates.value), restoredText: 'The board files are as they were.' });
+  if (saved.kind === 'saved') return ok({ committed: saved.committed });
+  return err(saved.kind === 'refused' ? saved.error : { ...saved.error, commitOutcome: saved.kind });
 };
 
 /** Check and save one board change under the state lock. The callbacks must not take the state lock. */

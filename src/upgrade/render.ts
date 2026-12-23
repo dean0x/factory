@@ -51,7 +51,6 @@ const writeMergeIgnore = async (
     files: [{ path: files.gitignore, text, expected: original }],
   }, checkLock);
   if (saved.kind !== 'saved') return err(saved.error);
-  for (const warning of saved.warnings) deps.warn(warning);
   if (original === null) deps.warn(`Created ${IGNORE_LABEL} with ${MERGE_GITIGNORE_LINE}, so Git ignores the stored package texts.`);
   else if (added.length === 1) deps.warn(`Added ${MERGE_GITIGNORE_LINE} to ${IGNORE_LABEL}, so Git ignores the stored package texts.`);
   else deps.warn(`Added ${MERGE_GITIGNORE_LINE} and ${added.length - 1} other ${added.length === 2 ? 'rule' : 'rules'} to ${IGNORE_LABEL}. Git ignores the stored package texts.`);

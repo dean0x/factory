@@ -207,10 +207,7 @@ const claimLocked = async (deps: Deps, home: string, layout: Layout, machine: st
     stateDir: layout.stateDir, ready: ready.value, command: commands.start, message: activeMachine.commitMessages.set,
     files: [{ path: files.activeMachine, expected: previous, text: markTextOf(machine, deps.now()) }],
   }, checkLock);
-  if (saved.kind === 'saved') {
-    for (const warning of saved.warnings) deps.warn(warning);
-    return ok({ claimed: true, other });
-  }
+  if (saved.kind === 'saved') return ok({ claimed: true, other });
   const fact = saved.kind === 'stays'
     ? `The new mark is in ${files.activeMachine} on disk. The save has no confirmed commit.`
     : saved.kind === 'part' ? `Check the mark in ${files.activeMachine} on disk.` : 'The mark of the active machine is not written.';
@@ -260,10 +257,7 @@ const clearLocked = async (
     stateDir: layout.stateDir, ready: ready.value, command, message: activeMachine.commitMessages.clear,
     files: [{ path: files.activeMachine, expected, remove: true }],
   }, checkLock);
-  if (saved.kind === 'saved') {
-    for (const warning of saved.warnings) deps.warn(warning);
-    return ok('cleared');
-  }
+  if (saved.kind === 'saved') return ok('cleared');
   if (saved.kind === 'refused') return err(saved.error);
   if (saved.kind === 'restored') return err({ ...saved.error, disk: 'present' });
   const file = await deps.fs.lstat(layout.activeMachineFile);

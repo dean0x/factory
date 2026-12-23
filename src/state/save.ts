@@ -474,18 +474,29 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   return { kind, error: reported, back, kept, lockLost, headMoved };
 };
 
-/** Run a simple save after its caller checks readiness and supplies the compared texts. */
-export const saveState = async (deps: Deps, input: SaveInput, checkLock: CheckLock = noLock) => {
+/**
+ * Run a simple save after its caller checks readiness and supplies the compared texts. Print the warnings of a save that worked.
+ * With `board`, `beforeWrite` runs after all checks, and a later stop gives the result of the undo, also when no file was written.
+ */
+export const saveState = async (
+  deps: Deps, input: SaveInput, checkLock: CheckLock = noLock,
+  board?: { readonly beforeWrite?: () => Promise<CliResult<void>>; readonly restoredText?: string },
+) => {
   const prepared = await prepareSave(deps, input, checkLock);
   if (!prepared.ok) return { kind: 'refused', error: prepared.error } as const;
+  const before = await board?.beforeWrite?.();
+  if (before?.ok === false) return { kind: 'refused', error: before.error } as const;
   const plan = prepared.value;
   const journal: SaveJournal = { moved: [], written: [] };
+  const undo = { home: dirname(plan.stateDir), plan, journal, checkLock,
+    ...(board?.restoredText === undefined ? {} : { restoredText: board.restoredText }) };
   const wrote = await writeSave(deps, plan, journal, checkLock);
   if (!wrote.ok) {
-    if (journal.written.length + journal.moved.length === 0) return { kind: 'refused', error: wrote.error } as const;
-    return undoSave(deps, { home: dirname(plan.stateDir), plan, journal, checkLock, cause: wrote.error });
+    if (board === undefined && journal.written.length + journal.moved.length === 0) return { kind: 'refused', error: wrote.error } as const;
+    return undoSave(deps, { ...undo, cause: wrote.error });
   }
   const land = await landSave(deps, plan, journal, checkLock);
-  return land.kind === 'saved' ? land
-    : undoSave(deps, { home: dirname(plan.stateDir), plan, journal, checkLock, cause: land.cause, land });
+  if (land.kind !== 'saved') return undoSave(deps, { ...undo, cause: land.cause, land });
+  for (const warning of land.warnings) deps.warn(warning);
+  return land;
 };
