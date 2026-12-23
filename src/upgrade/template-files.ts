@@ -72,15 +72,14 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
     } };
   }
   const merged = mergeText(base, owner, incoming);
-  if (!merged.ok) {
-    const limit = merged.error.kind === 'over-work' ? 'edit limit' : 'text limits';
+  const changes = diffText(base, incoming);
+  if (!merged.ok || !changes.ok) {
+    const limit = !merged.ok && merged.error.kind === 'over-work' ? 'edit limit' : 'text limits';
     return skip(`${path} exceeds the merge ${limit}. ${overwriteRemedy(name)}`);
   }
   const lf = original.endsWith('\n') ? '\n' : '';
   if (merged.value.kind === 'clean') return { action: blockMergeActions.merge, template, original, text: merged.value.text + lf };
   const { ownerText, hunks } = merged.value;
-  const changes = diffText(base, incoming);
-  if (!changes.ok) return skip(`${path} exceeds the merge limits. ${overwriteRemedy(name)}`);
   const written = new Set(ownerText.split('\n'));
   let baseLine = -1;
   const skipped = changes.value.flatMap(({ kind, line }) => {
@@ -100,8 +99,7 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
 export const planTemplateFiles = async (
   deps: Deps, layout: Layout, files: readonly TemplateFile[], options: TemplatePlanOptions,
 ): Promise<{ readonly plans: readonly TemplateFilePlan[]; templateLines(backupPath?: string): readonly OutLine[] }> => {
-  const plans: TemplateFilePlan[] = [];
-  for (const file of files) plans.push(await planFile(deps, layout, file, options));
+  const plans = await Promise.all(files.map((file) => planFile(deps, layout, file, options)));
   const templateLines = (backupPath?: string): readonly OutLine[] => plans.flatMap((plan): OutLine[] => {
     if (plan.action !== blockMergeActions.merge && plan.action !== 'conflict') return [];
     const path = pathOf(plan.template);
@@ -129,13 +127,15 @@ const templateEditHint = (stateDir: string, path: string, absent: boolean, stage
 const tryUpgradeAgain = ` Then run "${commandText(commands.upgrade)}" again.`;
 
 export const templateFileReadyHint = (
-  stateDir: string, templates: readonly TemplateFile[],
-): NonNullable<StateReadyOptions['dirtyHint']> => (entries) => {
+  stateDir: string, templates: readonly TemplateFile[], onOpenEdit?: (notice: string) => void,
+): NonNullable<StateReadyOptions['dirtyHint']> => (entries, message) => {
   // A staged removal can hide a recreated file that Git ignores. A rename or copy can also name another path.
   if (entries.some(({ path, index, tree }) => !templates.some((file) => file.path === path) ||
     ['D', 'R', 'C'].includes(index) || ['R', 'C'].includes(tree))) return undefined;
-  return entries.map(({ path, index, tree }) => templateEditHint(stateDir, path, tree === 'D', index !== ' ' && index !== '?' && tree !== ' '))
+  const hint = entries.map(({ path, index, tree }) => templateEditHint(stateDir, path, tree === 'D', index !== ' ' && index !== '?' && tree !== ' '))
     .join(' ') + tryUpgradeAgain;
+  onOpenEdit?.(`${message}. ${hint}`);
+  return hint;
 };
 
 /** Check the plan and the last state commit before the run prepares any writes. */

@@ -64,6 +64,7 @@ import { readGitignore, shareDropWarning } from '../state/gitignore.js';
 import { guardAffectedPaths, guardBackupText, guardFolderLabel, guardPlanWarnings, guardRecoveryOf, installGuardWithUndo } from '../state/guard.js';
 import { pruneKeptTexts } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
+import { nodeStateSchema } from '../state/schema.js';
 import { withStateLock } from '../state/state-lock.js';
 import { workerFileTemplatesFor } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
@@ -475,12 +476,9 @@ const upgradeAt = async (
   // run later, when its text is made, so here it only leaves the record unknown.
   const migratedState = migratedFile(state.value, upgrade.state);
   const recorded = migratedState.ok ? recordedBlockNames(migratedState.value, renames) : null;
-  const versions = migratedState.ok && isRecord(migratedState.value) ? migratedState.value[stateKeys.blocks] : null;
-  const records = Object.fromEntries(isRecord(versions) ? Object.entries(versions).filter(
-    (entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isSafeInteger(entry[1]) && entry[1] >= 1,
-  ) : []);
+  const checkedState = nodeStateSchema.safeParse(migratedState.ok ? migratedState.value : null);
   const { plans: templatePlans, templateLines } = await planTemplateFiles(deps, layout, upgrade.templateFiles, {
-    records, overwrite: new Set(options.overwrite), tree,
+    records: checkedState.data?.[stateKeys.blocks] ?? {}, overwrite: new Set(options.overwrite), tree,
     sourceSchema: state.value.kind === 'current' ? state.value.version : state.value.from,
   });
   const fileChanges = templatePlans.filter((plan): plan is TemplateFileChange => 'original' in plan);
@@ -649,7 +647,6 @@ const upgradeAt = async (
     hookFailure?: CliError,
     guardPlan = guard.value,
     changesStay = otherChanges,
-    templateNotes: readonly OutLine[] = [],
   ): CliResult<UpgradeOutput> =>
     ok({
       lines: tree ? [...lines.filter((line) => line.level === 'warn'), ...extra]
@@ -678,6 +675,7 @@ const upgradeAt = async (
   const writtenSettings: string[] = [];
   const keptSettings: KeptSettings[] = [];
   let guardSaved: string | null = null;
+  let templateNotes: readonly OutLine[] = [];
   const noteSettingsWrite = (file: string, kept: KeptSettings | null): void => {
     writtenSettings.push(file);
     if (kept !== null) keptSettings.push(kept);
@@ -685,10 +683,10 @@ const upgradeAt = async (
 
   if (!changed) return done(tree ? [] : [{ level: 'text', text: 'Nothing to upgrade.' }], null, false);
   if (options.dryRun) {
-    const templateNotes = templateLines();
+    templateNotes = templateLines();
     const dryLines = [...valueLines(), ...templateNotes, ...hookPlanLines(hooks.value, { yes: options.yes, tree }),
       { level: 'text' as const, text: 'Dry run: no file was changed.' }];
-    return done(dryLines, null, false, [], hooks.value.map((change) => change.file), undefined, guard.value, otherChanges, templateNotes);
+    return done(dryLines, null, false, [], hooks.value.map((change) => change.file));
   }
 
   const guardFailed = (error: CliError, backupPath: string | null): CliResult<UpgradeOutput> => {
@@ -755,17 +753,12 @@ const upgradeAt = async (
     return isDeepStrictEqual(freshPackets.value, packets.value) ? ok(undefined) : packetInputsChanged();
   };
   const applyChanges = async (checkLock: CheckLock = noLock): Promise<CliResult<Applied | UpgradeOutput>> => {
-    const editHint = templateFileReadyHint(layout.stateDir, upgrade.templateFiles);
-    let templateHint: string | undefined;
     const ready = touched.length > 0
       ? await requireStateRepoCommit(deps, layout.stateDir, touched, 'the upgrade', commands.upgrade, {
-          folderMoves: stateMoves, dirtyHint: (entries) => (templateHint = editHint(entries)),
+          folderMoves: stateMoves, dirtyHint: templateFileReadyHint(layout.stateDir, upgrade.templateFiles, onOpenEdit),
         })
       : ok(null);
-    if (!ready.ok) {
-      if (templateHint !== undefined) onOpenEdit?.(`${ready.error.message}. ${templateHint}`);
-      return ready;
-    }
+    if (!ready.ok) return ready;
     if (ready.value !== null) {
       const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value, onOpenEdit);
       if (!checked.ok) return checked;
@@ -1001,7 +994,7 @@ const upgradeAt = async (
   const guardLines = guardWriteLines(guardWrite, !tree);
 
   const oldBackups = await pruneBackups(deps, home, backupDir);
-  const templateNotes = templateLines(backupPath);
+  templateNotes = templateLines(backupPath);
   const keptLines: readonly OutLine[] = [
     ...savedBlocks.map((saved): OutLine => ({ level: 'ok', text: `Kept the old text of block ${saved.block} in ${saved.path}.` })),
     ...closedLines,
@@ -1044,8 +1037,6 @@ const upgradeAt = async (
     hookApplied.value.changed,
     undefined,
     guardWrite.plan,
-    otherChanges,
-    templateNotes,
   );
 };
 
