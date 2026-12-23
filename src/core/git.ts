@@ -52,8 +52,12 @@ const gitIn = (dir: string, gitDir?: string): readonly string[] =>
 
 type GitRun = (args: readonly string[]) => Promise<CliResult<RunOutput>>;
 
-const gitAt = (deps: Deps, dir: string): GitRun =>
-  (args) => deps.run('git', ['-C', dir, ...args], { timeoutMs: GIT_TIMEOUT_MS });
+const gitAt = (
+  deps: Deps, dir: string, { timeoutMs = GIT_TIMEOUT_MS, gitDir }: { timeoutMs?: number; gitDir?: string | undefined } = {},
+): GitRun => (args) => deps.run('git', [...gitIn(dir, gitDir), ...args], { timeoutMs, stateRepo: {} });
+
+const gitForCurrentFolder = (deps: Deps): GitRun =>
+  (args) => deps.run('git', ['-C', deps.cwd, ...args], { timeoutMs: GIT_TIMEOUT_MS });
 
 /** Trimmed stdout of a git command, or null when it fails or git is absent. */
 const gitOutputWith = async (run: GitRun, args: readonly string[]): Promise<string | null> => {
@@ -64,8 +68,8 @@ const gitOutputWith = async (run: GitRun, args: readonly string[]): Promise<stri
 const gitOutput = (deps: Deps, dir: string, args: readonly string[]): Promise<string | null> =>
   gitOutputWith(gitAt(deps, dir), args);
 
-export const configValue = (deps: Deps, dir: string, key: string): Promise<string | null> =>
-  gitOutput(deps, dir, ['config', key]);
+export const currentConfigValue = (deps: Deps, key: string): Promise<string | null> =>
+  gitOutputWith(gitForCurrentFolder(deps), ['config', key]);
 
 /**
  * The first line of the message of git for a folder that no work tree holds: the plain form, the form that names the parent
@@ -94,11 +98,17 @@ export const isWorkTreeRoot = async (deps: Deps, dir: string): Promise<boolean> 
   return root.ok && root.value;
 };
 
-/** The git folder that all checkouts of one repo share, as an absolute path, or null when `dir` is in no repo. */
-export const commonDirOf = async (deps: Deps, dir: string): Promise<string | null> => {
-  const common = await gitOutput(deps, dir, ['rev-parse', '--git-common-dir']);
+/** The shared Git folder as an absolute path, or null when there is no repo. */
+const commonDirWith = async (run: GitRun, dir: string): Promise<string | null> => {
+  const common = await gitOutputWith(run, ['rev-parse', '--git-common-dir']);
   return common === null || common === '' ? null : resolve(dir, common);
 };
+
+export const commonDirOf = (deps: Deps, dir: string): Promise<string | null> =>
+  commonDirWith(gitAt(deps, dir), dir);
+
+export const currentCommonDir = (deps: Deps): Promise<string | null> =>
+  commonDirWith(gitForCurrentFolder(deps), deps.cwd);
 
 /** The most entries of a folder that a scan reads. */
 export const MAX_SCAN_ENTRIES = 200;
@@ -168,15 +178,15 @@ export const listRepoChildren = async (deps: Deps, dir: string): Promise<CliResu
   });
 };
 
-/** The top folder of the git work tree that holds `dir`, or null when `dir` is in none. Git resolves links. */
-export const workTreeTop = async (deps: Deps, dir: string): Promise<string | null> => {
-  const top = await gitOutput(deps, dir, ['rev-parse', '--show-toplevel']);
+/** The top folder of the current Git work tree, or null when there is no work tree. Git resolves links. */
+export const currentWorkTreeTop = async (deps: Deps): Promise<string | null> => {
+  const top = await gitOutputWith(gitForCurrentFolder(deps), ['rev-parse', '--show-toplevel']);
   return top === null || top === '' ? null : top;
 };
 
 /** The URL of the remote origin, or null when the repo has none. */
 export const originUrlOf = (deps: Deps, dir: string): Promise<string | null> =>
-  configValue(deps, dir, 'remote.origin.url');
+  gitOutput(deps, dir, ['config', 'remote.origin.url']);
 
 const hasIdentityWith = async (run: GitRun): Promise<boolean> => {
   const [name, email] = await Promise.all([
@@ -228,7 +238,7 @@ const TIME_LIMIT_SIGNAL = 'SIGTERM';
 
 /** Clone the repo at `url` into the folder `target`. The `--` keeps a URL from acting as an option. */
 export const gitClone = async (deps: Deps, url: string, target: string): Promise<CliResult<void>> => {
-  const result = await deps.run('git', ['clone', '--', url, target], { timeoutMs: CLONE_TIMEOUT_MS });
+  const result = await deps.run('git', ['clone', '--', url, target], { timeoutMs: CLONE_TIMEOUT_MS, stateRepo: {} });
   const shown = withoutUserinfo(url);
   if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
     return failure(
@@ -246,9 +256,7 @@ export const gitClone = async (deps: Deps, url: string, target: string): Promise
  */
 export const branchExists = async (deps: Deps, dir: string, branch: string): Promise<CliResult<boolean>> => {
   if (!isBranchName(branch)) return failure('cannot look for a branch: the name is not a branch name');
-  const result = await deps.run('git', ['-C', dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], {
-    timeoutMs: GIT_TIMEOUT_MS,
-  });
+  const result = await gitAt(deps, dir)(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
   if (!result.ok) return failure(`cannot look for the branch ${branch}: ${result.error.message}`);
   if (result.value.exitCode === 0) return ok(true);
   if (result.value.exitCode === 1) return ok(false);
@@ -264,7 +272,7 @@ export const addWorkTree = async (deps: Deps, clone: string, branch: string, fol
   if (!isBranchName(branch)) return failure('cannot make the work copy: the branch is not a branch name');
   if (!isAbsolute(folder)) return failure('cannot make the work copy: the folder is not an absolute path');
   const what = `make the work copy ${folder}`;
-  const result = await deps.run('git', ['-C', clone, 'worktree', 'add', '-b', branch, folder], { timeoutMs: WORKTREE_TIMEOUT_MS });
+  const result = await gitAt(deps, clone, { timeoutMs: WORKTREE_TIMEOUT_MS })(['worktree', 'add', '-b', branch, folder]);
   if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
     return failure(`cannot ${what}: git took longer than ${WORKTREE_TIMEOUT_MS / 1000} seconds`);
   }
@@ -365,7 +373,7 @@ export const trackedFilesOf = async (
   dir: string,
   maxCount: number = trackedFiles.maxCount,
 ): Promise<CliResult<TrackedList>> => {
-  const result = await deps.run('git', ['-C', dir, 'ls-files', '-z'], { timeoutMs: GIT_TIMEOUT_MS });
+  const result = await gitAt(deps, dir)(['ls-files', '-z']);
   if (!result.ok) {
     return result.error.message.endsWith(OUTPUT_TOO_LARGE)
       ? ok({ paths: [], reachedCap: true })
@@ -511,7 +519,7 @@ export const ignoredPathsOf = async (
   const what = `cannot check the ignore rules of ${dir}`;
   const ignored = new Set<string>();
   for (const path of paths) {
-    const result = await deps.run('git', ['-C', dir, 'check-ignore', '-q', '--', path], { timeoutMs: GIT_TIMEOUT_MS });
+    const result = await gitAt(deps, dir)(['check-ignore', '-q', '--', path]);
     if (!result.ok) return failure(`${what}: ${result.error.message}`);
     if (result.value.exitCode === 0) ignored.add(path);
     else if (result.value.exitCode !== 1) return failure(`${what}: git exited with ${result.value.exitCode}`);
@@ -541,7 +549,7 @@ export const requireWorkTreeTop = async (deps: Deps, dir: string, what: string):
  * folder that the repo of `dir` has; see `gitIn`.
  */
 export const headOf = async (deps: Deps, dir: string, gitDir?: string): Promise<CliResult<string | null>> => {
-  const result = await deps.run('git', [...gitIn(dir, gitDir), 'rev-parse', '--verify', HEAD_REV], { timeoutMs: GIT_TIMEOUT_MS });
+  const result = await gitAt(deps, dir, { gitDir })(['rev-parse', '--verify', HEAD_REV]);
   if (!result.ok) return failure(`cannot read the last commit of ${dir}: ${result.error.message}`);
   return ok(result.value.exitCode === 0 ? result.value.stdout.trim() : null);
 };
@@ -1107,7 +1115,7 @@ const STATUS_WORDS = ['status', '--porcelain', '-z', '--untracked-files=all'] as
  * folder that the repo of `dir` has; see `gitIn`.
  */
 export const statusOf = async (deps: Deps, dir: string, gitDir: string): Promise<CliResult<readonly StatusEntry[]>> =>
-  statusEntriesOf(await deps.run('git', [...gitIn(dir, gitDir), ...STATUS_WORDS], { timeoutMs: GIT_TIMEOUT_MS }), dir);
+  statusEntriesOf(await gitAt(deps, dir, { gitDir })(STATUS_WORDS), dir);
 
 /**
  * The changes in the index and in the work tree of the state repo at `dir`, as `statusOf`. A staged submodule pointer shows, because
@@ -1225,7 +1233,7 @@ export const fetchBranches = async (
     `+refs/heads/${prefix}/${ALL_BELOW}:refs/remotes/${remote}/${prefix}/${ALL_BELOW}`,
     ...also.map((branch) => `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`),
   ];
-  const result = await deps.run('git', ['-C', dir, 'fetch', '--prune', '--no-tags', remote, ...refspecs], { timeoutMs: FETCH_TIMEOUT_MS });
+  const result = await gitAt(deps, dir, { timeoutMs: FETCH_TIMEOUT_MS })(['fetch', '--prune', '--no-tags', remote, ...refspecs]);
   if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
     return failure(`cannot ${what}: git took longer than ${FETCH_TIMEOUT_MS / 1000} seconds`);
   }
@@ -1245,9 +1253,7 @@ export const remoteBranchHeadOf = async (
 ): Promise<CliResult<string | null>> => {
   if (!isBranchName(remote) || !isBranchName(branch)) return failure('cannot look for a remote branch: the names must be branch names');
   const what = `look for the branch ${branch} of ${remote}`;
-  const result = await deps.run('git', ['-C', dir, 'rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`], {
-    timeoutMs: GIT_TIMEOUT_MS,
-  });
+  const result = await gitAt(deps, dir)(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`]);
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   if (result.value.exitCode === 1) return ok(null);
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
@@ -1263,7 +1269,7 @@ export const remoteBranchHeadOf = async (
 export const isAncestor = async (deps: Deps, dir: string, ancestor: string, descendant: string): Promise<CliResult<boolean>> => {
   if (!OBJECT_ID.test(ancestor) || !OBJECT_ID.test(descendant)) return failure('cannot compare commits: a commit id is not valid');
   const what = 'compare two commits';
-  const result = await deps.run('git', ['-C', dir, 'rev-list', '--count', `${descendant}..${ancestor}`], { timeoutMs: GIT_TIMEOUT_MS });
+  const result = await gitAt(deps, dir)(['rev-list', '--count', `${descendant}..${ancestor}`]);
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
   const count = result.value.stdout.trim();
@@ -1276,7 +1282,7 @@ export const isAncestor = async (deps: Deps, dir: string, ancestor: string, desc
  */
 export const stashCountOf = async (deps: Deps, dir: string): Promise<CliResult<number>> => {
   const what = `read the stash of ${dir}`;
-  const result = await deps.run('git', ['-C', dir, 'stash', 'list', '--format=%gd'], { timeoutMs: GIT_TIMEOUT_MS });
+  const result = await gitAt(deps, dir)(['stash', 'list', '--format=%gd']);
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
   return ok(result.value.stdout.split('\n').filter((line) => line !== '').length);
@@ -1289,7 +1295,7 @@ export const stashCountOf = async (deps: Deps, dir: string): Promise<CliResult<n
 export const removeWorkTree = async (deps: Deps, clone: string, folder: string): Promise<CliResult<void>> => {
   if (!isAbsolute(folder)) return failure('cannot remove the work copy: the folder is not an absolute path');
   const what = `remove the work copy ${folder}`;
-  const result = await deps.run('git', ['-C', clone, 'worktree', 'remove', '--', folder], { timeoutMs: WORKTREE_TIMEOUT_MS });
+  const result = await gitAt(deps, clone, { timeoutMs: WORKTREE_TIMEOUT_MS })(['worktree', 'remove', '--', folder]);
   if (!result.ok && result.error.message.endsWith(`: ${TIME_LIMIT_SIGNAL}`)) {
     return failure(`cannot ${what}: git took longer than ${WORKTREE_TIMEOUT_MS / 1000} seconds`);
   }
@@ -1323,7 +1329,7 @@ export interface IgnoredList {
  */
 export const ignoredFilesOf = async (deps: Deps, dir: string, maxCount: number, gitDir?: string): Promise<CliResult<IgnoredList>> => {
   const what = `read the ignored files of ${dir}`;
-  const result = await deps.run('git', [...gitIn(dir, gitDir), 'status', '--porcelain', '-z', '--ignored'], { timeoutMs: GIT_TIMEOUT_MS });
+  const result = await gitAt(deps, dir, { gitDir })(['status', '--porcelain', '-z', '--ignored']);
   if (!result.ok) {
     return result.error.message.endsWith(OUTPUT_TOO_LARGE) ? ok({ paths: [], reachedCap: true }) : failure(`cannot ${what}: ${result.error.message}`);
   }

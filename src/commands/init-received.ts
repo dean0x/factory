@@ -8,7 +8,7 @@ import { localConfigSchema, mergeConfig, type FactoryConfig, type SharedConfig }
 import type { Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { checkInitGuardRecord, clearInitGuardRecord } from '../core/guard-records.js';
-import { configValue, ignoredPathsOf, isWorkTreeRoot, trackedFilesOf } from '../core/git.js';
+import { currentConfigValue, ignoredPathsOf, isWorkTreeRoot, trackedFilesOf } from '../core/git.js';
 import { rootRefusalOf } from '../core/home.js';
 import { entryOfHome, readHomeIndex } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
@@ -368,7 +368,7 @@ export const CHECK_FLAGS_REMEDY = `Check the flags. Then run "${commandText(comm
  * identity and the GitHub login. The yes flag takes the defaults without a question.
  */
 const ownerFieldsOf = async (deps: Deps, options: InitOptions, ask: boolean): Promise<CliResult<OwnerFields>> => {
-  const defaultName = (options.ownerName ?? (await configValue(deps, deps.cwd, 'user.name')) ?? '').trim();
+  const defaultName = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
   const defaultGithub = options.ownerGithub ?? (await detectGithubLogin(deps));
   let name = defaultName;
   if (options.ownerName === undefined && ask) {

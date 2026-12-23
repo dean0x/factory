@@ -3,7 +3,7 @@ import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { printable } from '../cli/output.js';
 import { localFileAccess } from '../config/load.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
-import { listRepoChildren, MAX_SCAN_ENTRIES, workTreeTop, type SkippedFolder } from '../core/git.js';
+import { currentWorkTreeTop, listRepoChildren, MAX_SCAN_ENTRIES, type SkippedFolder } from '../core/git.js';
 import { listedRootAbove, readHomeIndex } from '../core/home-index.js';
 import { requireOutsideUserClaudeFolder } from '../core/paths.js';
 import { ok } from '../core/result.js';
@@ -172,7 +172,7 @@ export const chooseHome = async (
       `Run "${commandText(commands.init)}" again with ${flagText(flags.home)} DIR.`,
     );
 
-  const top = await workTreeTop(deps, deps.cwd);
+  const top = await currentWorkTreeTop(deps);
   if (top !== null) {
     const kind = await folderKindOf(deps, top);
     if (!kind.ok) return kind;

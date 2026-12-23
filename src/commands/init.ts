@@ -15,7 +15,7 @@ import {
 import { checkLocalSource, type OriginClass } from '../core/clone-url.js';
 import type { Deps } from '../core/deps.js';
 import {
-  configValue,
+  currentConfigValue,
   defaultBranchOf,
   GIT_ENTRY,
   initRootRepo,
@@ -649,7 +649,7 @@ const checkOptions = async (
   if (!approvals.ok) return approvals;
   const outside = await checkHomeOutsideRoots(deps, indexPath, home);
   if (!outside.ok) return outside;
-  const ownerName = (options.ownerName ?? (await configValue(deps, deps.cwd, 'user.name')) ?? '').trim();
+  const ownerName = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
   if (ownerName === '') return usageError(`no ${roles.owner} name`, OWNER_NAME_REMEDY);
   const id = options.name ?? slugify(basename(home));
   if (id === null) {

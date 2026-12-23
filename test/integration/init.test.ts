@@ -1221,10 +1221,13 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect(await listed()).toEqual(before);
   });
 
-  it('makes and commits missing state with another repo in the Git environment', async () => {
-    await registered();
-    const other = join(box.root, 'other');
-    expect((await box.git(box.root, ['clone', '-q', '--no-local', box.node, other])).code).toBe(0);
+  it.each(['first init', 'state repair'])('%s commits in the factory folder and leaves the other repo as it was', async (kind) => {
+    const repair = kind === 'state repair';
+    if (repair) await registered();
+    const other = await box.makeProject('other');
+    await writeFile(join(other, 'note'), 'other text\n');
+    expect((await box.git(other, ['add', '--', 'note'])).code).toBe(0);
+    expect((await box.git(other, ['commit', '-q', '-m', 'first'])).code).toBe(0);
     const gitDir = join(other, '.git');
     const index = join(gitDir, 'index');
     const head = await box.git(other, ['rev-parse', 'HEAD']);
@@ -1232,12 +1235,16 @@ describe('factory init: a folder that holds both config files (built binary)', (
     const staged = await readFile(index);
     const objects = await box.git(other, ['cat-file', '--batch-all-objects', '--batch-check=%(objectname)']);
     expect(objects.code).toBe(0);
-    await rm(join(box.node, '.factory'), { recursive: true, force: true });
-    expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
-    const result = await box.run(['init', '--yes'], { cwd: box.node, env: {
+    if (repair) {
+      await rm(join(box.node, '.factory'), { recursive: true, force: true });
+      expect((await box.run(['doctor', '--home', box.node])).code).toBe(4);
+    }
+    const result = await box.run(repair ? ['init', '--yes', '--home', box.node] : initArgs(), { cwd: box.root, env: {
       GIT_DIR: gitDir, GIT_INDEX_FILE: index, GIT_OBJECT_DIRECTORY: join(gitDir, 'objects'),
+      GIT_COMMON_DIR: gitDir, GIT_WORK_TREE: other,
     } });
     expect(result.code, result.stderr).toBe(0);
+    expect(await box.git(box.node, ['show', 'HEAD:factory.yaml'])).toMatchObject({ code: 0, stdout: await box.read(join(box.node, 'factory.yaml')) });
     const state = join(box.node, '.factory');
     expect((await box.git(state, ['show', 'HEAD:node.json']))).toMatchObject({ code: 0, stdout: await box.read(join(state, 'node.json')) });
     expect(await box.git(other, ['rev-parse', 'HEAD'])).toEqual(head);

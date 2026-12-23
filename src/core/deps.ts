@@ -165,7 +165,7 @@ export interface Fs {
 export interface RunOptions {
   readonly cwd?: string;
   readonly timeoutMs?: number;
-  /** Ignore the parent's Git repository variables. Use only this index override, if given. */
+  /** Use the repository of the named folder. If set, use this index file. */
   readonly stateRepo?: { readonly indexFile?: string };
   /**
    * Run the program with the environment of this process as it is. By default the locale is C and git asks no question,

@@ -7,6 +7,7 @@ import {
   addWorkTree,
   blobTextOf,
   branchExists,
+  commonDirOf,
   defaultBranchOf,
   fetchBranches,
   gitClone,
@@ -19,10 +20,12 @@ import {
   isAncestor,
   isFileMode,
   isGitNewEnough,
+  isWorkTreeRoot,
   LINK_MODE,
   listRepoChildren,
   MAX_IGNORE_PATHS,
   MAX_SCAN_ENTRIES,
+  originUrlOf,
   parseGitVersion,
   remoteBranchHeadOf,
   remoteDefaultBranchOf,
@@ -547,6 +550,45 @@ describe('git: the status of a state repo', () => {
       error: { message: 'cannot read the changes of /w/node/.factory: git exited with 128' },
     });
     expect(await status(() => failure('cannot run git: SIGTERM'))).toMatchObject({ ok: false });
+  });
+});
+
+describe('git: the repository of a named folder', () => {
+  const dir = '/w/node';
+  const copy = '/w/copy';
+  const gitDir = '/w/git';
+  const sha = 'a'.repeat(40);
+  const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<unknown>])[] = [
+    ['initRootRepo', (deps) => initRootRepo(deps, dir, { paths: ['setup'], message: 'first', branch: 'main' })],
+    ['gitClone', (deps) => gitClone(deps, copy, dir)],
+    ['branchExists', (deps) => branchExists(deps, dir, 'main')],
+    ['addWorkTree', (deps) => addWorkTree(deps, dir, 'work', copy)],
+    ['removeWorkTree', (deps) => removeWorkTree(deps, dir, copy)],
+    ['fetchBranches', (deps) => fetchBranches(deps, dir, 'origin', 'work')],
+    ['remoteBranchHeadOf', (deps) => remoteBranchHeadOf(deps, dir, 'origin', 'main')],
+    ['isAncestor', (deps) => isAncestor(deps, dir, sha, 'b'.repeat(40))],
+    ['stashCountOf', (deps) => stashCountOf(deps, dir)],
+    ['commonDirOf', (deps) => commonDirOf(deps, dir)],
+    ['originUrlOf', (deps) => originUrlOf(deps, dir)],
+    ['remoteDefaultBranchOf', (deps) => remoteDefaultBranchOf(deps, dir)],
+    ['defaultBranchOf', (deps) => defaultBranchOf(deps, dir)],
+    ['workTreeRootOf', (deps) => workTreeRootOf(deps, dir)],
+    ['isWorkTreeRoot', (deps) => isWorkTreeRoot(deps, dir)],
+    ['trackedFilesOf', (deps) => trackedFilesOf(deps, dir)],
+    ['ignoredPathsOf', (deps) => ignoredPathsOf(deps, dir, ['note'])],
+    ['headEntriesAt', (deps) => headEntriesAt(deps, dir, 'note')],
+    ['blobTextOf', (deps) => blobTextOf(deps, dir, sha)],
+    ['headOf', (deps) => headOf(deps, dir, gitDir)],
+    ['statusOf', (deps) => statusOf(deps, dir, gitDir)],
+    ['ignoredFilesOf', (deps) => ignoredFilesOf(deps, dir, 1, gitDir)],
+  ];
+
+  it.each(steps)('%s uses the repository of the folder', async (_name, step) => {
+    const deps = createFakeDeps({ cwd: WS, run: () => exited(0, 'value\n') });
+    await step(deps);
+    const calls = deps.calls.filter(({ command }) => command === 'git');
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call.stateRepo).toEqual({});
   });
 });
 

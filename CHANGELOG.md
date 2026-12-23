@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Factory commands always use the repository of their own folder.
 - A state save commits only the changes that factory checked. It keeps a later file edit out of the commit and warns if it finds one. A commit you make during the save stays. If it already has the checked changes, the save counts as complete.
 - Factory can save to a state repo with no commits or with a detached HEAD. In a detached state, it leaves the branches alone. State saves do not use a Git commit template or signing. A temporary index or its lock left by a stopped save does not block the next save.
 - If changes stay after a failed save, the message names the files and staged entries to check. Factory puts back only changes that still match its own writes. If only part goes back, the message names both lists. It also gives commit ids and backup paths when available. Do not commit or repeat the command yet.

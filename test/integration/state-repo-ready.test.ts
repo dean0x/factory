@@ -1,10 +1,11 @@
 import { existsSync } from 'node:fs';
-import { appendFile, chmod, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import {
-  gitInit, requireCleanStatePath, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop, stateStatusOf,
+  addWorkTree, branchExists, currentCommonDir, currentConfigValue, currentWorkTreeTop, fetchBranches, gitInit,
+  remoteBranchHeadOf, requireCleanStatePath, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop, stateStatusOf, trackedFilesOf,
 } from '../../src/core/git.js';
 import { guardSourceOf } from '../../src/guards/effective.js';
 import { guardStateOf, installGuard } from '../../src/state/guard.js';
@@ -34,8 +35,8 @@ const BOARD = 'board.json';
 
 const git = (args: readonly string[]): Promise<RunResult> => box.git(stateDir, args);
 
-const mustGit = async (args: readonly string[]): Promise<RunResult> => {
-  const result = await git(args);
+const mustGit = async (args: readonly string[], dir = stateDir): Promise<RunResult> => {
+  const result = await box.git(dir, args);
   if (result.code !== 0) throw new Error(`git ${args.join(' ')} failed (${result.code}): ${result.stderr}`);
   return result;
 };
@@ -109,17 +110,72 @@ const setCommandConfig = (source: typeof configSources[number], key: string, val
 const ready = (target = deps) => requireStateRepoReady(target, stateDir, [BOARD], 'the upgrade', commands.upgrade);
 const expectReady = async () => expect(await ready()).toMatchObject({ ok: true });
 
+const selectStateRepo = (): void => {
+  const dir = join(stateDir, '.git');
+  vi.stubEnv('GIT_DIR', dir);
+  vi.stubEnv('GIT_WORK_TREE', stateDir);
+  vi.stubEnv('GIT_INDEX_FILE', join(dir, 'index'));
+  vi.stubEnv('GIT_OBJECT_DIRECTORY', join(dir, 'objects'));
+  vi.stubEnv('GIT_COMMON_DIR', dir);
+};
+
+describe('the repository of the selected folder', () => {
+  it.each(['work copy', 'fetch and branch reads', 'tracked files', 'current folder'] as const)(
+    'uses the repository for %s', async (step) => {
+      const source = await box.makeProject('source');
+      const clone = join(box.root, 'project');
+      await writeFile(join(source, 'factory.yaml'), 'name: demo\n');
+      await mustGit(['add', 'factory.yaml'], source);
+      await mustGit(['commit', '-q', '-m', 'first'], source);
+      await mustGit(['clone', '-q', source, clone], box.root);
+      await mustGit(['branch', 'topic'], source);
+      await mustGit(['branch', 'local'], clone);
+      await mustGit(['config', 'user.name', 'Current Owner']);
+      const head = (await mustGit(['rev-parse', 'HEAD'], source)).stdout.trim();
+      const otherState = async () => ({
+        head: (await mustGit(['rev-parse', 'HEAD'])).stdout,
+        refs: (await mustGit(['for-each-ref'])).stdout,
+        index: await readFile(join(stateDir, '.git', 'index')),
+        objects: (await mustGit(['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'])).stdout,
+      });
+      const before = await otherState();
+      selectStateRepo();
+
+      switch (step) {
+        case 'work copy': {
+          const copy = join(box.root, 'copy');
+          expect(await addWorkTree(deps, clone, 'copy', copy)).toMatchObject({ ok: true });
+          expect(await box.read(join(copy, 'factory.yaml'))).toBe('name: demo\n');
+          expect((await mustGit(['worktree', 'list', '--porcelain'], clone)).stdout).toContain(await realpath(copy));
+          break;
+        }
+        case 'fetch and branch reads':
+          expect(await fetchBranches(deps, clone, 'origin', 'worker', ['topic'])).toMatchObject({ ok: true });
+          expect(await remoteBranchHeadOf(deps, clone, 'origin', 'topic')).toEqual({ ok: true, value: head });
+          expect(await branchExists(deps, clone, 'local')).toEqual({ ok: true, value: true });
+          break;
+        case 'tracked files':
+          expect(await trackedFilesOf(deps, clone)).toEqual({ ok: true, value: { paths: ['factory.yaml'], reachedCap: false } });
+          break;
+        case 'current folder': {
+          const current = { ...deps, cwd: clone };
+          expect(await currentWorkTreeTop(current)).toBe(await realpath(stateDir));
+          expect(await currentCommonDir(current)).toBe(join(stateDir, '.git'));
+          expect(await currentConfigValue(current, 'user.name')).toBe('Current Owner');
+          break;
+        }
+      }
+      expect(await otherState()).toEqual(before);
+    },
+  );
+});
+
 describe('the state repo of a Git child', () => {
-  it('initializes and commits in the state folder without a change to the inherited repo', async () => {
-    const other = join(stateDir, '.git');
+  it('commits in the state folder and leaves the other repo as it was', async () => {
     const oldHead = (await mustGit(['rev-parse', 'HEAD'])).stdout;
     const fresh = join(box.root, 'fresh-state');
     await mkdir(join(fresh, 'locks'), { recursive: true });
-    vi.stubEnv('GIT_DIR', other);
-    vi.stubEnv('GIT_WORK_TREE', stateDir);
-    vi.stubEnv('GIT_INDEX_FILE', join(other, 'index'));
-    vi.stubEnv('GIT_OBJECT_DIRECTORY', join(other, 'objects'));
-    vi.stubEnv('GIT_COMMON_DIR', other);
+    selectStateRepo();
 
     expect(await gitInit(deps, fresh)).toMatchObject({ ok: true });
     expect(await requireWorkTreeTop(deps, fresh, '.factory')).toMatchObject({ ok: true });

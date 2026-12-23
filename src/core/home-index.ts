@@ -5,7 +5,7 @@ import { absolutePath, slug } from '../config/primitives.js';
 import { commands, commandText, env, files, flagText, flags, homeIndex, places, type CommandText } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
-import { commonDirOf, GIT_ENTRY } from './git.js';
+import { currentCommonDir, GIT_ENTRY } from './git.js';
 import { comparable, folderKeyOf, isInUserClaudeFolder, isSameOrInside, realPathOf, requireOutsideUserClaudeFolder } from './paths.js';
 import { changePrivateFile, readPrivateText, userStatePathOf } from './private-file.js';
 import { err, ok, type Result } from './result.js';
@@ -408,7 +408,7 @@ const homeHoldingCwd = async (deps: Deps, entries: readonly HomeEntry[], command
 const homeOfWorkTree = async (deps: Deps, entries: readonly HomeEntry[], command: CommandText): Promise<CliResult<string | null>> => {
   const projects = projectsOf(entries);
   if (projects.length === 0) return ok(null);
-  const common = await commonDirOf(deps, deps.cwd);
+  const common = await currentCommonDir(deps);
   if (common === null) return ok(null);
   const real = await realPathOf(deps, common);
   if (!real.ok) return real;

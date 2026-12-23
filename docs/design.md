@@ -333,6 +333,8 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` "not ready" (a check 
 
 The factory folder is a git repo of its own, the config repo. It holds the config of the factory and every file that a person needs to make the same factory on another machine. The clones of the projects, the coordinator folder and the work copies are inside it. It has no instruction file at its top.
 
+When factory selects a folder, its Git calls use the repo of that folder. To find the current work tree or read its settings, factory uses the caller's Git environment.
+
 ```
 ~/work/acme/                        # the factory folder: a git repo, the config repo
   factory.yaml                      # shared config; tracked (§4.4)
