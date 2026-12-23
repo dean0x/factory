@@ -495,7 +495,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     const { id, hash } = input.request;
     const request = recheckRequest(read.value.waiting, read.value.log, id, hash);
     if (!request.ok) return request;
-    const safe = checkStoredRequestText(request.value, options.requestLinkRules, guards);
+    const safe = checkStoredRequestText(request.value, options.requestLinkRules, guards, commands.decide);
     if (!safe.ok) return safe;
     if ((texts.get(recordPath) ?? null) !== null) {
       return failure(
@@ -759,7 +759,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async askDecision(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
-      const safe = checkNewRequestText(input, options.requestLinkRules, await nodeGuards());
+      const safe = checkNewRequestText(input, options.requestLinkRules, await nodeGuards(),
+        options.command === commands.request ? commandLines.requestAdd : options.command);
       if (!safe.ok) return safe;
       const checked = checkDecision(input);
       if (!checked.ok) return checked;
@@ -787,7 +788,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkRequestId(input.id);
       if (!valid.ok) return valid;
-      const safe = checkRequestText(await nodeGuards(), ['document path', input.path]);
+      const safe = checkRequestText(await nodeGuards(), commandLines.requestDoc, ['document path', input.path]);
       if (!safe.ok) return safe;
       const path = checkDocPath(input.path, commandLines.requestDoc);
       if (!path.ok) return path;
@@ -814,7 +815,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async logDecision(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
-      const safe = checkRequestText(await nodeGuards(), ['title', input.title], ['decision text', input.decision]);
+      const safe = checkRequestText(await nodeGuards(), commandLines.requestLog, ['title', input.title], ['decision text', input.decision]);
       if (!safe.ok) return safe;
       const checked = checkLogEntry(input);
       if (!checked.ok) return checked;
@@ -846,7 +847,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkRequestId(id);
       if (!valid.ok) return valid;
-      const safe = checkRequestText(await nodeGuards(), ['decision text', settlement?.decision]);
+      const safe = checkRequestText(await nodeGuards(), commandLines.requestClose, ['decision text', settlement?.decision]);
       if (!safe.ok) return safe;
       const settled = checkSettlement(settlement);
       if (!settled.ok) return settled;
@@ -968,7 +969,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const local = await requireLocalTracker();
       if (!local.ok) return local;
       const guards = await nodeGuards();
-      const safe = checkRequestText(guards, ['answer option', input.option], ['answer note', input.note], ['title', input.request.title]);
+      const safe = checkRequestText(guards, commands.decide, ['answer option', input.option], ['answer note', input.note], ['title', input.request.title]);
       if (!safe.ok) return safe;
       const { request } = input;
       const path = decisionRecordPath({ id: request.id, title: request.title, at: input.at });

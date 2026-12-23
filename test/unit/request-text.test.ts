@@ -24,7 +24,10 @@ const setup = async (off = false) => {
   return { repo, board: localBoardOf(deps, HOME, sampleConfigWithBoard(), 'request') };
 };
 
-const stop = (name: string) => ({ ok: false, error: { kind: 'safety', message: `the ${name} contains a token`, hint: `Remove the token from the ${name}. Then run the command again.` } });
+const stop = (name: string, command: string) => ({
+  ok: false,
+  error: { kind: 'safety', message: `the ${name} contains a token`, hint: `Remove the token from the ${name}. Then run "factory ${command}" again.` },
+});
 
 describe('short request text', () => {
   it.each([
@@ -39,7 +42,7 @@ describe('short request text', () => {
   ] satisfies [string, Partial<DecisionAskInput>][])('refuses a token in the %s before a state commit', async (name, change) => {
     const { repo, board } = await setup();
     const result = await board.askDecision({ ...request, ...change });
-    expect(result).toEqual(stop(name));
+    expect(result).toEqual(stop(name, 'request add'));
     expect(result.ok ? 0 : exitCodeFor(result.error)).toBe(4);
     expect(repo.commits).toHaveLength(0);
   });
@@ -71,7 +74,8 @@ describe('short request text', () => {
       record: () => board.recordDecision({ request: read.value.request, option: 'yes', note: token, at: '2030-01-02T03:04:05.678Z' }, proof),
     };
     const names = { close: 'decision text', document: 'document path', log: 'title', record: 'answer note' };
-    expect(await cases[kind]()).toEqual(stop(names[kind]));
+    const commands = { close: 'request close', document: 'request doc', log: 'request log', record: 'decide' };
+    expect(await cases[kind]()).toEqual(stop(names[kind], commands[kind]));
     expect(repo.commits).toHaveLength(before);
     expect(proof).not.toHaveBeenCalled();
   });

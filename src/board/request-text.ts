@@ -2,7 +2,7 @@ import type { CliResult } from '../cli/errors.js';
 import { ok } from '../core/result.js';
 import type { GuardValues } from '../guards/types.js';
 import { isRecord } from '../migrate/inspect.js';
-import { approvalLinkLabels, boardTextLimits, decisionKeys, requestFieldKeys, requestWords } from '../names.js';
+import { approvalLinkLabels, boardTextLimits, commandText, decisionKeys, requestFieldKeys, requestWords, type CommandText } from '../names.js';
 import { checkFileTokens, textHasToken } from '../safety/secrets.js';
 import type { DecisionAskInput, RequestField } from './contract.js';
 import type { DecideRequest } from './decide.js';
@@ -12,10 +12,10 @@ import { answeredRequestOf, linkOfFields, type RequestLinkRules } from './reques
 type Field = readonly [label: string, text: string | null | undefined];
 const fullHead = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
-export const checkRequestText = (guards: GuardValues, ...fields: readonly Field[]): CliResult<void> => {
+export const checkRequestText = (guards: GuardValues, command: CommandText, ...fields: readonly Field[]): CliResult<void> => {
   for (const [label, text] of fields) {
     if (text == null) continue;
-    const checked = checkFileTokens(text, guards, `Remove the token from the ${label}. Then run the command again.`, `the ${label} contains a token`);
+    const checked = checkFileTokens(text, guards, `Remove the token from the ${label}. Then run "${commandText(command)}" again.`, `the ${label} contains a token`);
     if (!checked.ok) return checked;
   }
   return ok(undefined);
@@ -31,7 +31,9 @@ const shortFields = (input: RequestText, exempt: (field: RequestField) => boolea
   ...(input.docs ?? []).slice(0, boardTextLimits.maxRequestDocs).map((path): Field => ['document path', path]),
 ];
 
-export const checkNewRequestText = (input: DecisionAskInput, rules: RequestLinkRules | undefined, guards: GuardValues): CliResult<void> => {
+export const checkNewRequestText = (
+  input: DecisionAskInput, rules: RequestLinkRules | undefined, guards: GuardValues, command: CommandText,
+): CliResult<void> => {
   const head = madeFreeHead(input);
   const fields = shortFields(input, (field) => field.label === requestWords.freePushedHeadLabel && field.text === head && fullHead.test(field.text));
   if (input.link !== undefined) {
@@ -40,7 +42,7 @@ export const checkNewRequestText = (input: DecisionAskInput, rules: RequestLinkR
     const headText = parsed?.ok && parsed.value === link.head ? null : link.head;
     fields.push(['link point', link.point], ['link item', link.item], ['link reference', link.ref], ['link head', headText]);
   }
-  return checkRequestText(guards, ...fields);
+  return checkRequestText(guards, command, ...fields);
 };
 
 const storedHeadCheck = (request: DecideRequest, rules: RequestLinkRules | undefined): ((field: RequestField) => boolean) => {
@@ -69,9 +71,11 @@ export const requestTextForPage = (request: DecideRequest, rules: RequestLinkRul
   return textHasToken(checked) ? null : request.canonical;
 };
 
-export const checkStoredRequestText = (request: DecideRequest, rules: RequestLinkRules | undefined, guards: GuardValues): CliResult<void> => {
-  const checked = checkRequestText(guards, ...shortFields(request, storedHeadCheck(request, rules)));
+export const checkStoredRequestText = (
+  request: DecideRequest, rules: RequestLinkRules | undefined, guards: GuardValues, command: CommandText,
+): CliResult<void> => {
+  const checked = checkRequestText(guards, command, ...shortFields(request, storedHeadCheck(request, rules)));
   if (!checked.ok) return checked;
   const exact = requestTextForPage(request, rules);
-  return checkRequestText(guards, [`${requestWords.request} text`, exact === null ? request.canonical : null]);
+  return checkRequestText(guards, command, [`${requestWords.request} text`, exact === null ? request.canonical : null]);
 };
