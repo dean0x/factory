@@ -871,6 +871,7 @@ describe('init: the text of the coordinator follows a changed mode of a register
     });
     let firstBase: string | null = null;
     const source = partial ? withFailingWrites(watched, (path) => {
+      if (path === RECORDS) return true;
       if (!path.startsWith(baseDir)) return false;
       if (firstBase === null) {
         firstBase = path;
@@ -884,7 +885,7 @@ describe('init: the text of the coordinator follows a changed mode of a register
     if (partial) {
       const warnings = warningsOf(result).join(' ');
       expect(warnings).toContain('Do not commit yet.');
-      expect(warnings).not.toContain('render it again');
+      expect(warnings).not.toMatch(/Run "|again|then commit/);
       expect(deps.files.get(COORDINATOR_FILE)).toBe(stale);
       expect(deps.files.get(firstBase ?? '')).toBe('Owner text.');
       expect(coordinatorLocks).toEqual([]);

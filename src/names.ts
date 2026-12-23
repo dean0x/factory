@@ -2095,6 +2095,7 @@ export const treeReasons = {
   registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
   upgradeFailed: upgradeTreeFailureReason(),
+  upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',
   setupConsent: `Accept the setup files with "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal.`,
   setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
   settingsConsent: `Add --${flags.yes} to agree to the Claude settings changes.`,

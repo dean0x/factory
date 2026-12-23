@@ -7,7 +7,7 @@ import { isRecord } from '../../src/migrate/inspect.js';
 import { claudeSettingKeys, env, guardIds, maxDisplayWidth, reportLimits, schemaIds, stateGuard, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
-import { createFakeDeps, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, exited, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, seedGuardedHome, withFirstConfigReadFault } from '../helpers/guarded-node.js';
 import { currentSpec, inspectConfig, runUpgrade } from '../helpers/package-registry.js';
@@ -360,6 +360,20 @@ describe('upgrade --tree', () => {
     });
     expect(json.stdout).not.toContain('owner-local-hook');
     expect(deps.files.has(extra)).toBe(!guardInstalled);
+  });
+
+  it('gives the advice for a part, and no command, if a child upgrade goes back only in part', async () => {
+    const deps = await setup();
+    stateOld(deps, LEAF);
+    const file = layoutOf(LEAF).stateGitignoreFile;
+    const target = withFailingWrites<FakeDeps>({ ...deps, run: (command, args, options) =>
+      args.includes('update-ref') ? Promise.resolve(exited(1)) : deps.run(command, args, options) }, (path, attempt) => path === file && attempt === 2);
+    const { exitCode, stdout } = await cli(target, '--yes');
+    expect(exitCode).toBe(1);
+    const words = stdout.replace(/\s+/g, ' ');
+    expect(words).toContain('Only a part of the failed upgrade went back. Do not commit yet.');
+    expect(words).toContain('Make the files fit together with all the old text or all the new text.');
+    expect(words).not.toMatch(/Run "|again/);
   });
 
   it('names settings already written if a later settings write fails', async () => {

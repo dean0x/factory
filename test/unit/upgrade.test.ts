@@ -3156,6 +3156,27 @@ describe('upgrade: when a step fails after the backup', () => {
     expect(text(deps, `${BACKUP}/coordinator/CLAUDE.md`)).toBe(before.get(CLAUDE));
   });
 
+  it('gives no next command after a part went back and the guard folder changed', async () => {
+    const folder = `${HOME}/.factory/.git/${stateGuard.folder}`;
+    let current: FakeDeps | undefined;
+    const { deps } = await makeNode({ run: (inner) => (call) => {
+      if (call.args.includes('--show-scope')) current?.seed(`${folder}/late`, 'new entry');
+      return inner(call);
+    } });
+    current = deps;
+    deps.seed(`${folder}/old`, 'old entry');
+    deps.files.set(CLAUDE, text(deps, CLAUDE).replace(COORDINATOR_LINE, `${COORDINATOR_LINE} Owner words.`));
+    const failing = withFailingWrites(deps, (path, attempt) => (path === NODE_JSON && attempt === 1) || (path === CLAUDE && attempt === 2));
+    const error = refusal(await upgrade(failing, newer, { overwrite: ['coordinator'] }));
+    expect(error.message).toContain('The delete guard was not written: the guard folder changed after the plan.');
+    expect(error.message).toMatch(/Backup \.factory\/backups\/\S+block-coordinator\.md holds the old text of block coordinator\./);
+    expect(error.hint).toBe(
+      'Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ' +
+      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Compare each listed file outside .factory with the named backup.',
+    );
+    expect(`${error.message} ${error.hint}`).not.toMatch(/\bagain\b|Run "/);
+  });
+
   it('says that the files could not be put back when two files fail', async () => {
     const { deps } = await makeNode({ run: (inner) => (call) => call.args.includes('update-ref') ? exited(1) : inner(call) });
     const failing = withFailingWrites(deps, (path, attempt) => (path === NODE_JSON || path === CLAUDE) && attempt === 2);

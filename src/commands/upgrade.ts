@@ -58,7 +58,7 @@ import {
   treeReasons,
   upgradeTreeFailureReason,
 } from '../names.js';
-import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
+import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
 import { readGitignore, shareDropWarning } from '../state/gitignore.js';
 import { guardAffectedPaths, guardBackupText, guardFolderLabel, guardPlanWarnings, guardRecoveryOf, installGuardWithUndo } from '../state/guard.js';
 import { pruneKeptTexts } from '../state/kept-texts.js';
@@ -137,6 +137,7 @@ interface UpgradeJson extends JsonDoc {
 
 interface UpgradeOutput extends CommandOutput {
   readonly json: UpgradeJson;
+  readonly part?: boolean;
 }
 
 const upgradeHome = (deps: Deps, home: string | undefined, registry: RecipeRegistry, tree: boolean, checkedRealHome = false) => {
@@ -157,6 +158,7 @@ const indexUpgraded = async (
   origin: Origin,
   registry: RecipeRegistry,
   tree: boolean,
+  part = false,
 ): Promise<readonly OutLine[]> => {
   const warn = (texts: readonly string[]): readonly OutLine[] => texts.map((text) => ({ level: 'warn', text }));
   const indexPath = await indexPathOf(deps);
@@ -171,7 +173,7 @@ const indexUpgraded = async (
   }, tree ? 'update-checked' : 'register');
   return recorded.ok
     ? warn(recorded.value.warning === null ? [] : [recorded.value.warning])
-    : warn([tree ? recorded.error : `${recorded.error} Run "${commandText(commands.init)}" in the ${places.folder} ${home} to register it.`]);
+    : warn([tree || part ? recorded.error : `${recorded.error} Run "${commandText(commands.init)}" in the ${places.folder} ${home} to register it.`]);
 };
 
 /**
@@ -648,7 +650,7 @@ const upgradeAt = async (
       },
       warnings: [...warnings, ...extra.filter((line) => line.level === 'warn').map((line) => line.text)],
       failed: hookFailure !== undefined,
-      ...(hookFailure === undefined ? {} : { exitCode: exitCodeFor(hookFailure) }),
+      ...(hookFailure === undefined ? {} : { exitCode: exitCodeFor(hookFailure), part: isPartialSave(hookFailure) }),
     });
 
   const writtenSettings: string[] = [];
@@ -832,9 +834,12 @@ const upgradeAt = async (
     const guardWrite = guarded.value;
     guardSaved = guardWrite.saved;
     const afterGuard = (error: CliError, extra: readonly OutLine[] = [], committed = false, changesStay = true): CliResult<UpgradeOutput> => {
-      const details = [...guardFailureLines(guardWrite), ...extra];
+      const { plan } = guardWrite;
+      const details = [...guardFailureLines(isPartialSave(error) && plan.action === 'unsupported'
+        ? { ...guardWrite, notes: [`The delete guard was not written: ${plan.why}.`] } : guardWrite), ...extra];
+      const next: OutLine[] = changesStay && error.hint !== undefined ? [{ level: 'warn', text: error.hint }] : [];
       if (!tree) return err(withErrorFacts(error, details.map(({ text }) => text), pathDetailsOf(guardWrite)));
-      return done([{ level: 'ok', text: `The backup is in ${backupPath}.` }, { level: 'warn', text: error.message }, ...details],
+      return done([{ level: 'ok', text: `The backup is in ${backupPath}.` }, { level: 'warn', text: error.message }, ...details, ...next],
         backupPath, committed, savedBlocks.value, [], error, guardWrite.plan, changesStay);
     };
 
@@ -859,7 +864,8 @@ const upgradeAt = async (
         extraMoves: [...files.moves.filter(({ fromPath }) => !stateMoves.some(({ from }) => join(layout.stateDir, from) === fromPath))
           .map(({ fromPath, toPath }) => ({ from: fromPath, to: toPath })),
           ...moved.filter(({ from }) => isSameOrInside(layout.mergeDir, from))],
-        backups: [{ path: backupPath, contents: 'the files from before the upgrade' }],
+        backups: [{ path: backupPath, contents: 'the files from before the upgrade' },
+          ...savedBlocks.value.map(({ path, block }) => ({ path, contents: `the old text of block ${block}` }))],
         local: rootMade === null ? [] : [{ restore: async (allowed) => {
           const held = await allowed();
           return held.ok ? deps.fs.remove(gitPath) : held;
@@ -873,7 +879,7 @@ const upgradeAt = async (
       if (back.lockLost || (configStays && !(await checkLock()).ok)) {
         notes.push({ level: 'warn', text: registrationUnchanged }, ...(back.kind === 'part' ? [] : await registerNotes()));
       } else if (configStays) {
-        notes.push(...await indexUpgraded(deps, home, origin, registry, tree));
+        notes.push(...await indexUpgraded(deps, home, origin, registry, tree, back.kind === 'part'));
       }
       const localNow = await readSaveText(deps, home, layout.localConfigFile);
       if (local.value.kind === 'create' && await holds(layout.configFile, config.value) && localNow.ok && localNow.value !== null) {
@@ -1082,7 +1088,7 @@ const upgradeNode = async (
     },
     core: null,
   });
-  if (exitCode !== undefined) return stopped({ reason: treeReasons.upgradeFailed, exitCode });
+  if (exitCode !== undefined) return stopped({ reason: upgraded.value.part === true ? treeReasons.upgradePart : treeReasons.upgradeFailed, exitCode });
   if (options.dryRun && before.kind === 'older') return ok({ action, core: null });
 
   const after = await loadConfig(deps, home, registry);

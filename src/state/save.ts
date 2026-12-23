@@ -475,8 +475,10 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
   const retry = lockFile !== null
     ? `Wait for Git to finish. If no Git process runs, remove ${shownPath(lockFile)}. ${again}.`
     : cause.hint ?? (step && `${step}.`);
+  const outside = stay.some((name) => !name.startsWith('index: ') && !name.startsWith(`${dirs.state}/`));
+  const compare = outside && (input.backups ?? []).length > 0 ? ` Compare each listed file outside ${dirs.state} with the named backup.` : '';
   const hint = kind === 'part'
-    ? `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.`
+    ? `Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ${stateSaveWords.checkFiles}.${compare}`
     : kind === 'stays' ? `${stateSaveWords.checkFiles}. Commit the files to complete this change.${plan === null ? '' : ` ${again} only if you do not keep the change.`}` : retry;
   const error = failure(message, hint.trim() || undefined).error;
   const reported = kind === 'part' ? { ...error, [partialSave]: true } : error;

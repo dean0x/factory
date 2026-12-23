@@ -461,6 +461,9 @@ const renderWarnings = (home: string, tightened: CliResult<CoordinatorRender>, s
   return [...new Set([...failed, ...kept])];
 };
 
+/** After a part of a render, no other warning gives a next step that writes or commits. */
+const withoutNextStep = (text: string): string => text.replace(/ (?:Run "|Set user\.name )[^\n]*$/, '');
+
 /** What the writes of `init` up to the marker commit made: whether the state repo holds a commit of it, and the warnings. */
 interface Written {
   readonly committed: boolean;
@@ -677,6 +680,8 @@ const applyExisting = async (
   const settled = change === null || (tightened?.ok === false && isPartialSave(tightened.error))
     ? null : await renderCoordinatorText(deps, layout.home, config, approval, commands.init, checked.guards);
   const accepted = await recordAcceptance(deps, plan.acceptance);
+  const others = [...warnings, ...records.warnings, ...accepted.warnings];
+  const part = [tightened, settled].some((run) => run?.ok === false && isPartialSave(run.error));
   return ok({
     committed,
     guarded,
@@ -691,10 +696,8 @@ const applyExisting = async (
             current: tightened.ok && settled?.ok === true && settled.value.kept.length === 0,
           },
     warnings: [
-      ...warnings,
-      ...records.warnings,
+      ...(part ? others.map(withoutNextStep) : others),
       ...(tightened === null ? [] : renderWarnings(layout.home, tightened, settled)),
-      ...accepted.warnings,
     ],
   });
 };
