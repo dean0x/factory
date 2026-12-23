@@ -20,7 +20,7 @@ export interface ConflictHunk {
 
 export type TextMerge =
   | { readonly kind: 'clean'; readonly text: string }
-  | { readonly kind: 'conflict'; readonly hunks: readonly ConflictHunk[] };
+  | { readonly kind: 'conflict'; readonly hunks: readonly ConflictHunk[]; readonly ownerText: string };
 
 const linesOf = (text: string): Result<readonly string[], CapFault> => {
   if (Buffer.byteLength(text, 'utf8') > mergeLimits.maxBytes) return err({ kind: 'over-cap', cap: 'bytes' });
@@ -235,14 +235,16 @@ const combine = (base: readonly string[], ownerEdits: readonly Change[], incomin
     const sameChange = touches && group.owner.length === 1 && group.incoming.length === 1 && isSameChange(left, right);
     if (!sameChange && (touches || addsElsewhere(group.owner, incomingAdditions) || addsElsewhere(group.incoming, ownerAdditions))) {
       hunks.push({ start, end, base: base.slice(start, end), owner, incoming });
+      lines.push(...owner);
     } else {
       lines.push(...(left === undefined ? incoming : owner));
     }
     cursor = end;
   }
-  if (hunks.length > 0) return { kind: 'conflict', hunks };
   lines.push(...base.slice(cursor));
-  return { kind: 'clean', text: lines.join('\n') };
+  const text = lines.join('\n');
+  if (hunks.length > 0) return { kind: 'conflict', hunks, ownerText: text };
+  return { kind: 'clean', text };
 };
 
 /** Merge LF bodies. An over-work fault gives a complete owner-to-package diff with no search. */

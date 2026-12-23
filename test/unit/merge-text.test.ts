@@ -30,9 +30,9 @@ describe('mergeText', () => {
     ['a common line next to a replacement', 'h\na\nb', 'h\na\nX\nb', 'h\na2\nX\nb', { start: 1, end: 2, base: ['a'], owner: ['a', 'X'], incoming: ['a2', 'X'] }],
     ['a chain of three adjacent replacements', 'a\nb\nc', 'A\nb\nC', 'a\nB\nc', { start: 0, end: 3, base: ['a', 'b', 'c'], owner: ['A', 'b', 'C'], incoming: ['a', 'B', 'c'] }],
   ])('returns the conflict hunk for %s in both orders', (_label, base, owner, incoming, hunk) => {
-    expect(mergeText(base, owner, incoming)).toEqual({ ok: true, value: { kind: 'conflict', hunks: [hunk] } });
+    expect(mergeText(base, owner, incoming)).toEqual({ ok: true, value: { kind: 'conflict', hunks: [hunk], ownerText: owner } });
     const reversed = { ...hunk, owner: hunk.incoming, incoming: hunk.owner };
-    expect(mergeText(base, incoming, owner)).toEqual({ ok: true, value: { kind: 'conflict', hunks: [reversed] } });
+    expect(mergeText(base, incoming, owner)).toEqual({ ok: true, value: { kind: 'conflict', hunks: [reversed], ownerText: incoming } });
   });
 
   it('reports a line moved to two separate places in both orders', () => {
@@ -43,9 +43,19 @@ describe('mergeText', () => {
       { start: 3, end: 3, base: [], owner: ['a'], incoming: [] },
       { start: 4, end: 4, base: [], owner: [], incoming: ['a'] },
     ];
-    expect(mergeText(base, owner, incoming)).toEqual({ ok: true, value: { kind: 'conflict', hunks } });
+    expect(mergeText(base, owner, incoming)).toEqual({ ok: true, value: { kind: 'conflict', hunks, ownerText: owner } });
     const reversed = hunks.map((hunk) => ({ ...hunk, owner: hunk.incoming, incoming: hunk.owner }));
-    expect(mergeText(base, incoming, owner)).toEqual({ ok: true, value: { kind: 'conflict', hunks: reversed } });
+    expect(mergeText(base, incoming, owner)).toEqual({ ok: true, value: { kind: 'conflict', hunks: reversed, ownerText: incoming } });
+  });
+
+  it('keeps the owner location of a shared addition and a separate package change', () => {
+    const base = 'a\nb\nc\nd\ne\n';
+    const owner = 'a\nx\nb\nc\nd\ne\n';
+    const incoming = 'a\nb\nx\nc\nD\ne\n';
+    expect(mergeText(base, owner, incoming)).toMatchObject({
+      ok: true,
+      value: { kind: 'conflict', ownerText: 'a\nx\nb\nc\nD\ne\n' },
+    });
   });
 
   it('keeps only lines from the owner or the new body across generated inputs', () => {
