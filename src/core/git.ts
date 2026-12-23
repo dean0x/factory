@@ -1179,6 +1179,7 @@ export const requireStateRepoCommit = async (
 /** A repair that the command makes on its own must not take an owner's edit, even with the Git guard off. */
 export const requireCleanStatePath = async (
   deps: Deps, dir: string, path: string, command: CommandText, otherPaths: readonly string[] = [],
+  { allowOtherStaged = false }: { readonly allowOtherStaged?: boolean } = {},
 ): Promise<CliResult<StateRepoReady>> => {
   const keep = `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`;
   const repo = await deps.fs.lstat(join(dir, GIT_ENTRY));
@@ -1195,7 +1196,7 @@ export const requireCleanStatePath = async (
     return failure(`${dirs.state}/${path} has uncommitted changes`, readyHint(command));
   }
   const staged = stagedChanges(status);
-  if (staged.length > 0) {
+  if (!allowOtherStaged && staged.length > 0) {
     return failure(`${dirs.state} has ${staged.length} other staged ${staged.length === 1 ? 'change' : 'changes'}: ${shownPaths(staged.map(({ path }) => path))}`,
       readyHint(command));
   }

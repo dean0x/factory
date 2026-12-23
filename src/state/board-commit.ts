@@ -148,7 +148,7 @@ const checkedPageFile = async (
   const { stateDir, ready, command } = base;
   const before = await currentTextOf(deps, layout, path);
   if (!before.ok) return before;
-  const clean = await requireCleanStatePath(deps, stateDir, path, command);
+  const clean = await requireCleanStatePath(deps, stateDir, path, command, [], { allowOtherStaged: true });
   if (!clean.ok) return clean;
   if (clean.value.head !== ready.head) return failure('The last state commit changed.');
   const ignored = await ignoredPathsOf(deps, stateDir, [path]);
@@ -207,7 +207,8 @@ const checkBoardAgain = async (
 ): Promise<CliResult<void>> => {
   const held = await checkLock();
   if (!held.ok) return held;
-  const ready = await requireStateRepoCommit(deps, input.stateDir, input.ready.paths, 'the board change', input.command, { requireUnstaged: true });
+  const ready = await requireStateRepoCommit(deps, input.stateDir, input.ready.paths, 'the board change', input.command,
+    phase === 'the second try' ? { requireUnstaged: true } : undefined);
   if (!ready.ok) return ready;
   if (ready.value.head !== input.ready.head) return failure(`The last state commit changed before ${phase}.`);
   const now = await currentTexts(deps, layout, input.ready.paths);
@@ -262,8 +263,7 @@ const commitLocked = async (
   checkLock: CheckLock,
 ): Promise<BoardCommitResult> => {
   const { beforeWrite, command, message, preparePage } = request;
-  const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, 'the board change', command,
-    preparePage === undefined ? undefined : { requireUnstaged: true });
+  const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, 'the board change', command);
   if (!ready.ok) return ready;
   // The refusal for a guard that is off comes before any write, and before the change of the caller runs.
   const guarded = await requireGuardOn(deps, layout.stateDir);

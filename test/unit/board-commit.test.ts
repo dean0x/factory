@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { withGuards, type Deps, type RunOutput } from '../../src/core/deps.js';
+import { changeStateIndex, readStateIndex, stateBlobId } from '../../src/core/git.js';
 import { ok } from '../../src/core/result.js';
 import type { GuardSource } from '../../src/guards/types.js';
 import { commandText, commands, files as fileNames, guardIds, guardValues, maxFileBytes, stateLock } from '../../src/names.js';
@@ -803,6 +804,20 @@ describe('the board commit helper: a decision page', () => {
     expect(state?.commits.get(state.head ?? '')?.get(PAGE_REL)).toBe(PAGE_TEXT);
     expect(state?.commits.get(state.head ?? '')?.get('knowledge/decisions/index.md')).toBe('# Decision log\n');
     expect(steps).toEqual(['event:true:true', 'proof:true:true', 'remove:true']);
+  });
+
+  it('saves the board and page with the Git guard off and leaves another staged file out of the commit', async () => {
+    const { deps, saved } = await setup({}, { status: { [STATE]: 'A  other.md\0' } });
+    const off: GuardSource = { read: async () => ({ home: HOME, values: { [guardIds.gitSafety]: guardValues.off }, state: null }) };
+    const blob = await stateBlobId(deps, STATE, 'Staged text\n', true);
+    if (!blob.ok) throw new Error(blob.error.message);
+    const staged = new Map([['other.md', { mode: '100644', id: blob.value }]]);
+    expect(await changeStateIndex(deps, STATE, staged, blob.value)).toEqual(ok('changed'));
+
+    const result = await commitBoardChange(withGuards(deps, off), LAYOUT, pageRequest(deps, []));
+    expect(result).toEqual(ok({ committed: true, pageCommitted: true }));
+    expect(saved()?.landedPaths).toEqual([['board.json', PAGE_REL, 'knowledge/decisions/index.md']]);
+    expect(await readStateIndex(deps, STATE, ['other.md'])).toEqual(ok(staged));
   });
 
   it.each(['ignored path', 'link', 'folder', 'size', 'hand edit', 'path outside the page folder'])(
