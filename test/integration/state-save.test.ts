@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readdir, readFile, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
@@ -137,6 +137,50 @@ it.each([
   await init([file('board.json', old)]);
   const head = await git('rev-parse', 'HEAD');
   expect(await prepare([file('board.json', old, next)])).toMatchObject({ ok: false, error: { message: expect.stringContaining(reason) } });
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  expect(await git('status', '--porcelain')).toBe('');
+});
+
+const BOARD_TEXT = '{"items":[{"id":"keep"}]}\n';
+it.each([
+  ['in the index and the last commit', [], [['mv', '--', 'Board.json', 'board.json']]],
+  ['only in the last commit', [['rm', '-q', '--cached', 'Board.json']], [['reset', '-q', '--', 'Board.json'], ['mv', '--', 'Board.json', 'board.json']]],
+  ['next to the expected name', [['update-index', '--add', '--cacheinfo', '100644,ID,board.json']], [['rm', '-q', '--cached', '--', 'Board.json']]],
+  ['before the commit of the new name', [['mv', 'Board.json', 'board.json']], []],
+] as const)('A save stops if Git tracks a state file under another letter case: %s', async (_case, setup, steps) => {
+  await init([file('Board.json', BOARD_TEXT)]);
+  const id = (await git('rev-parse', 'HEAD:Board.json')).trim();
+  for (const words of setup) await git(...words.map((word) => word.replace('ID', id)));
+  const state = async () => [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage'), await readdir(stateDir)];
+  const before = await state();
+  for (const target of [deps, noGuards()]) {
+    const result = await ready(['board.json'], target);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('Board.json (expected: board.json)') } });
+    const hint = result.ok ? '' : result.error.hint ?? '';
+    expect(hint.match(/git -C \.factory [^"]+/g) ?? []).toEqual(steps.map((words) => `git -C .factory ${words.join(' ')}`));
+    expect(hint).toContain('Commit the new name in .factory. Then run "factory upgrade" again.');
+  }
+  expect(await state()).toEqual(before);
+
+  for (const words of steps) await git(...words);
+  await git('commit', '-qm', 'use the expected name');
+  await writeFile(join(stateDir, 'board.json'), BOARD_TEXT);
+  expect(await prepare([file('board.json', BOARD_TEXT, '{"items":[]}\n')])).toMatchObject({ ok: false, error: { message: expect.stringContaining('removes the item id') } });
+  const next = '{"items":[{"id":"keep"},{"id":"new"}]}\n';
+  expect(await saveState(deps, await inputFor([file('board.json', BOARD_TEXT, next)]))).toMatchObject({ kind: 'saved', committed: true });
+  expect(await git('ls-tree', '--name-only', 'HEAD')).toBe('board.json\n');
+  expect(await git('show', 'HEAD:board.json')).toBe(next);
+});
+
+it('A save stops if Git tracks a state file under another letter case below a moved folder', async () => {
+  vi.stubEnv('GIT_LITERAL_PATHSPECS', '1');
+  await mkdir(join(stateDir, 'Briefs'));
+  await init([file('Briefs/first.md')]);
+  const head = await git('rev-parse', 'HEAD');
+  const folderMoves = [{ from: 'briefs', to: 'orders' }];
+  expect(await requireStateRepoReady(deps, stateDir, [], 'the save', commands.upgrade, { folderMoves })).toMatchObject({
+    ok: false, error: { kind: 'failure', message: expect.stringContaining('Briefs/first.md (expected: briefs/first.md)') },
+  });
   expect(await git('rev-parse', 'HEAD')).toBe(head);
   expect(await git('status', '--porcelain')).toBe('');
 });

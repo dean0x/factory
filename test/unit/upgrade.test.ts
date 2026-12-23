@@ -194,7 +194,7 @@ const gitLine = (call: RunCall): string => {
 };
 
 const gitWrites = (commands: readonly string[]): string[] =>
-  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|--literal-pathspecs (?:ls-tree|ls-files))\b/.test(command));
+  commands.filter((command) => !/^(?:config|rev-parse|status|check-attr|hash-object|cat-file|private-index|read-tree|write-tree|commit-tree|diff-tree|--literal-pathspecs (?:ls-tree|ls-files)|--no-literal-pathspecs ls-files)\b/.test(command));
 
 /** The git commands that set or unset a setting. `gitWrites` leaves them out, and a read of the whole config (`config --list`) is no write. */
 const settingWrites = (commands: readonly string[]): string[] =>

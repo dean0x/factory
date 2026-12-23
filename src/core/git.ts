@@ -823,6 +823,55 @@ const treeForReady = async (run: GitRun, head: string | null, paths: readonly st
   return ok(entries);
 };
 
+/** One path of `git ls-files -v`. */
+interface TrackedPath {
+  readonly tag: string;
+  readonly path: string;
+}
+
+/** The tag of a path that only the last commit has, or of a path in conflict. */
+const NOT_IN_INDEX = 'M';
+
+/** Each path of the index and of the last commit that is one of `roots` or below one, when letter case is ignored. */
+const trackedInAnyCase = async (run: GitRun, head: string | null, roots: readonly string[]): Promise<CliResult<readonly TrackedPath[]>> => {
+  if (roots.length === 0) return ok([]);
+  const words = ['--no-literal-pathspecs', 'ls-files', '-v', '-z', ...(head === null ? [] : [`--with-tree=${head}`]), '--'];
+  const what = 'cannot read the names of the state files';
+  const records = readyRecords(await run([...words, ...roots.map((root) => `:(icase,literal)${root}`)]), what);
+  if (!records.ok) return records;
+  const found: TrackedPath[] = [];
+  for (const record of records.value) {
+    const [, tag, path] = /^([A-Za-z]) ([\s\S]+)$/.exec(record) ?? [];
+    if (tag === undefined || path === undefined) return failure(`${what}: git printed an unexpected entry`);
+    found.push({ tag, path });
+  }
+  return ok(found);
+};
+
+/** Refuse a path that Git tracks under another letter case. The remedy is for the first path; the next run names the next one. */
+const requireExactNames = (tracked: readonly TrackedPath[], roots: readonly string[], command: CommandText): CliResult<void> => {
+  const others = tracked.filter(({ path }) => !roots.some((root) => pathWithin(path, root)));
+  const [first] = others;
+  if (first === undefined) return ok(undefined);
+  const expectedOf = (path: string): string => {
+    const root = roots.find((name) => pathWithin(path.toLowerCase(), name.toLowerCase())) ?? '';
+    return `${root}${path.slice(root.length)}`;
+  };
+  const expected = expectedOf(first.path);
+  const inIndex = (name: string): boolean => tracked.some(({ tag, path }) => path === name && tag !== NOT_IN_INDEX);
+  const [from, to] = [shellWord(first.path), shellWord(expected)];
+  const steps: string[] = [];
+  if (!inIndex(first.path) && !inIndex(expected)) steps.push(`reset -q -- ${from}`);
+  if (!inIndex(expected)) steps.push(`mv -- ${from} ${to}`);
+  else if (inIndex(first.path)) steps.push(`rm -q --cached -- ${from}`);
+  const names = [...new Set(others.map(({ path }) => `${path} (expected: ${expectedOf(path)})`))];
+  return failure(
+    `Git tracks files of ${dirs.state} under another letter case: ${shownPaths(names)}`,
+    `Use the name ${expected} in Git${steps.length === 0 ? '' : ` with ${steps.map((step) => `"git -C ${dirs.state} ${step}"`).join(', then ')}`}. ` +
+    `Commit the new name in ${dirs.state}. Then run "${commandText(command)}" again.`,
+  );
+};
+
 export type StateEntries = ReadonlyMap<string, IndexEntry | null>;
 
 export const sameEntry = (a?: IndexEntry | null, b?: IndexEntry | null): boolean =>
@@ -1008,9 +1057,12 @@ const readReadyState = async (
   const safe = await requireStateConfigSafe(deps, dir, command, strict);
   if (!safe.ok) return safe;
   const run = stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS });
-  const [oldEntries, indexPaths] = await Promise.all([treeForReady(run, head.value, direct), moveIndexPaths(run, moves)]);
+  const [oldEntries, indexPaths, tracked] = await Promise.all([
+    treeForReady(run, head.value, direct), moveIndexPaths(run, moves), trackedInAnyCase(run, head.value, direct),
+  ]);
   if (!oldEntries.ok) return unreadable(oldEntries.error);
   if (!indexPaths.ok) return unreadable(indexPaths.error);
+  if (!tracked.ok) return unreadable(tracked.error);
   const paths = new Set(direct);
   addMoveNames(paths, oldEntries.value.keys(), moves);
   const filterPaths = new Set([...paths, ...otherPaths]);
@@ -1023,6 +1075,8 @@ const readReadyState = async (
   if (pending.value.exitCode !== GIT_NOT_FOUND_EXIT) {
     return unreadable({ kind: 'failure', message: `${stateSaveWords.unreadableMerge} of ${dirs.state}: git exited with ${pending.value.exitCode}` });
   }
+  const named = requireExactNames(tracked.value, direct, command);
+  if (!named.ok) return named;
   const status = await stateStatusOf(deps, dir, strict ? ['--no-renames'] : []);
   if (!status.ok) return unreadable(status.error);
   const conflicts = status.value.filter((entry) => inConflict(entry) && all.some((path) => pathWithin(entry.path, path)));

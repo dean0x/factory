@@ -18,6 +18,7 @@
 - The clean-up of a failed first `init` could delete files in the new state folder. Now it deletes nothing in that folder. Once `.factory/` is in place, the factory folder stays. `init` moves the state folder to `.factory.kept-<n>/state` and names it. If it cannot move the folder, it tells you how to move it before you run `init` again.
 - With `git-safety` off, a factory commit does not take your staged changes. The save leaves your staged entries intact. With the guard on, other staged changes still stop the save.
 - A Git filter on a path of the save or an unfinished merge stops a state save even with `git-safety` off. The message tells you what to change.
+- A save stops if Git tracks a state file under another letter case. The message gives the steps to the expected name.
 
 ### Known limits
 

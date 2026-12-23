@@ -865,6 +865,7 @@ describe('git: a state repo whose local config names a program', () => {
     expect(log.rawCommands()).toEqual([
       `${STATE_GIT} rev-parse -q --verify HEAD`,
       `${STATE_GIT} config --list --show-scope --includes -z`,
+      `${STATE_GIT} --no-literal-pathspecs ls-files -v -z -- :(icase,literal)board.json`,
       `${STATE_GIT} check-attr -z --stdin filter`,
       `${STATE_GIT} rev-parse -q --verify MERGE_HEAD`,
       `${STATE_GIT} status --porcelain -z --untracked-files=all --ignore-submodules=dirty`,
