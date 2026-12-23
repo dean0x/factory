@@ -434,6 +434,19 @@ it('names only the built commit in a part with no prior commit', async () => {
   expect(await git('ls-tree', '--name-only', plan.commit ?? '')).toBe('note\n');
 });
 
+it.each([[2, 'old\n'], [3, 'new\n']] as const)('stops the land when check %i finds that the lock is lost', async (lost, index) => {
+  await init();
+  const plan = get(await prepare([file('note')]));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  let checks = 0;
+  const land = await landSave(deps, plan, written, async () => (++checks >= lost ? stopped('Lost the lock.') : ok(undefined)));
+  expect(land).toMatchObject({ kind: 'keep', lockLost: true });
+  expect(checks).toBe(lost);
+  expect(await git('show', ':note')).toBe(index);
+  expect(await git('show', 'HEAD:note')).toBe('old\n');
+});
+
 it.each(['lost', 'cannot check'])('stops both write and land if the lock is %s', async (fault) => {
   await init();
   const plan = get(await prepare([file('note')]));
