@@ -6,15 +6,16 @@ import { ok } from '../../src/core/result.js';
 import { isRecord } from '../../src/migrate/inspect.js';
 import { claudeSettingKeys, env, guardIds, maxDisplayWidth, reportLimits, schemaIds, stateGuard, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
+import * as upgradeSpec from '../../src/upgrade/spec.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { GUARD_STORE, guardStoreText, seedGuardedHome, withFirstConfigReadFault } from '../helpers/guarded-node.js';
-import { currentSpec, inspectConfig, runUpgrade } from '../helpers/package-registry.js';
+import { currentSpec, inspectConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { OLD_ROADMAPS_README, schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
 import { ACCEPTANCES } from '../helpers/setup-acceptance.js';
-import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, setup } from '../helpers/tree.js';
+import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
 const INDEX = '/state/factory/homes.json';
 const SETTINGS = '/.claude/settings.local.json';
@@ -88,21 +89,51 @@ const specWithMigratedChild = () => {
   };
 };
 
+const LONG_LEAF = `/nodes/${'long-'.repeat(24)}leaf`;
+const setupLongLeaf = async () => {
+  const deps = await setup();
+  withoutEntry(deps, LEAF);
+  expect((await runInit(deps, {
+    home: LONG_LEAF, name: 'leaf', layer: '1', yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
+  })).ok).toBe(true);
+  await patchNode(deps, BRANCH, (core) => ({ ...core, children: [link('leaf', LONG_LEAF)] }));
+  return deps;
+};
+
 describe('upgrade --tree', () => {
-  it('keeps a late template edit out of the child notices', async () => {
-    const deps = await setup();
-    const path = `${LEAF}/.factory/roadmaps/README.md`;
-    deps.seed(path, OLD_ROADMAPS_README);
-    const late = { ...deps, run: (...args: Parameters<FakeDeps['run']>) => {
-      if (args[1].includes('status') && args[1].includes(`${LEAF}/.factory`)) deps.seed(path, 'Late edit.\n');
-      return deps.run(...args);
+  it.each(['late edit', 'dirty status', 'changed bytes', 'kept edit'])('checks child template notices: %s', async (edit) => {
+    const deps = await setupLongLeaf();
+    const dir = `${LONG_LEAF}/.factory`;
+    const path = `${dir}/roadmaps/README.md`;
+    const kept = edit === 'kept edit';
+    const original = kept ? `${OLD_ROADMAPS_README}\nOwner note.\n` : OLD_ROADMAPS_README;
+    const saved = kept || edit === 'late edit' ? original : 'Previously saved text.\n';
+    deps.seed(path, original);
+    const before = snapshot(deps, LONG_LEAF);
+    const git = gitHandler({ saves: { [dir]: { files: { 'roadmaps/README.md': saved } } },
+      hooksPath: { [dir]: `${dir}/.git/factory-guard` }, status: edit === 'dirty status' ? { [dir]: ' M roadmaps/README.md\0' } : {} });
+    const tracked = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<FakeDeps['run']>[2]) => {
+      if (command !== 'git' || args[1] !== dir) return deps.run(command, args, options);
+      if (edit === 'late edit' && args.includes('status')) deps.seed(path, 'Late edit.\n');
+      return git.handler({ command, args, cwd: options?.cwd, ...options });
     } };
     const spec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) => file.name === 'roadmaps-readme'
       ? { ...file, version: 2, bases: [OLD_ROADMAPS_README] } : file) };
-    const result = await runUpgrade(late, { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true }, spec);
-    expect(result).toMatchObject({ ok: true, value: { exitCode: 1 } });
-    expect(deps.files.get(path)).toBe('Late edit.\n');
-    expect(JSON.stringify(result)).not.toContain('changed during the run');
+    const mock = vi.spyOn(upgradeSpec, 'specFor').mockReturnValueOnce(spec);
+    const { exitCode, stdout } = await cli(tracked, kept ? '--quiet' : '--yes');
+    mock.mockRestore();
+    expect(exitCode).toBe(kept ? 0 : 1);
+    if (edit === 'late edit') {
+      expect(deps.files.get(path)).toBe('Late edit.\n');
+      expect(stdout).not.toContain('changed during the run');
+      return;
+    }
+    expect(snapshot(deps, LONG_LEAF)).toEqual(before);
+    const leaf = kept ? stdout : stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));
+    const gitPrefix = `git -C ${LONG_LEAF}/.factory --work-tree=.`;
+    const command = kept ? `factory upgrade --home ${LONG_LEAF}`
+      : `${gitPrefix} add -f -- roadmaps/README.md && ${gitPrefix} commit -m 'Keep my edit' -- roadmaps/README.md`;
+    expect(leaf.split('\n').find((line) => line.includes('roadmaps/README.md'))).toContain(`Run "${command}"`);
   });
 
   it('updates an intact child file and leaves a merge for the edited child at home', async () => {
@@ -132,7 +163,7 @@ describe('upgrade --tree', () => {
       { id: 'leaf', result: { replaces: [{ path: `.factory/${path}`, action: 'keep' }] } },
       { id: 'sibling', result: { replaces: [{ path: `.factory/${path}`, action: 'replace' }] } },
     ] });
-    expect(tree.value.lines.filter(({ text }) => text.includes(`.factory/${path}`))).toEqual([
+    expect(tree.value.lines.filter(({ text }) => text.includes(`.factory/${path}`))).toMatchObject([
       { level: 'warn', text: expect.stringContaining('Run "factory upgrade --home /nodes/leaf"') },
     ]);
     const leaf = `${LEAF}/.factory/${path}`;

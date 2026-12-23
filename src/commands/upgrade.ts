@@ -391,6 +391,7 @@ const upgradeAt = async (
   registry: RecipeRegistry,
   upgrade: UpgradeSpec,
   { home, unregistered }: LocatedHome,
+  onOpenEdit?: (notice: string) => void,
 ): Promise<CliResult<UpgradeOutput>> => {
   if (unregistered) {
     const consent = await requireRegistrationConsent(base, home, options, registry);
@@ -761,11 +762,11 @@ const upgradeAt = async (
         })
       : ok(null);
     if (!ready.ok) {
-      if (tree && templateHint !== undefined) deps.warn(`${ready.error.message}. ${templateHint}`);
+      if (templateHint !== undefined) onOpenEdit?.(`${ready.error.message}. ${templateHint}`);
       return ready;
     }
     if (ready.value !== null) {
-      const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value, tree ? deps.warn : undefined);
+      const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value, onOpenEdit);
       if (!checked.ok) return checked;
     } else {
       const writable = await requireGuardWritable(deps, layout.stateDir, guard.value);
@@ -1115,7 +1116,8 @@ const upgradeNode = async (
   const nodeDeps = withoutTreePrompt(deps, (text) => {
     for (const line of text.split('\n')) notices.push({ level: 'warn', text: line });
   });
-  const upgraded = await upgradeAt(withGuards(nodeDeps, guards), options, registry, upgrade, located);
+  const upgraded = await upgradeAt(withGuards(nodeDeps, guards), options, registry, upgrade, located,
+    (text) => notices.push({ level: 'warn', text, fullWidth: true }));
   if (!upgraded.ok) return err({ ...upgradeFault(upgraded.error), lines: notices });
   const { exitCode } = upgraded.value;
   const node = before.kind === 'valid' ? before.value.core.node : { id: identity.value.id, layer: null };

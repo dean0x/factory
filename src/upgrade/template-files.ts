@@ -67,7 +67,7 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
   if (owner.includes('\r')) return skip(`${path} has CR line ends. Use LF line ends to merge it. ${overwriteRemedy(name)}`);
   if (options.tree) {
     const home = printable(shellWord(layout.home));
-    return { action: 'keep', template, line: { level: 'warn', text:
+    return { action: 'keep', template, line: { level: 'warn', fullWidth: true, text:
       `${path} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" to check for a merge.`,
     } };
   }

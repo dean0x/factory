@@ -92,7 +92,7 @@ it.each([
     expect(result.file).toMatchObject({ action, original, text: latest, template: { version: 2 } });
   } else {
     expect(result.file).toEqual({ action, template: second, ...(line === undefined ? {} : {
-      line: { level: line.level, text: expect.stringMatching(line.text) },
+      line: { level: line.level, text: expect.stringMatching(line.text), ...(action === 'keep' ? { fullWidth: true } : {}) },
     }) });
   }
   expect(result.templateLines()).toEqual([]);
@@ -154,7 +154,7 @@ it.each(['schema 1', 'tree'])('keeps the edit in %s and uses version 1 at the ne
   const before = await plan(original, kind === 'schema 1' ? one : two, kind === 'schema 1' ? { sourceSchema: 1 } : { tree: true });
   const message = kind === 'schema 1' ? /was edited.*old names.*factory help words/ : /was edited.*factory upgrade --home \/node/;
   expect(before.file).toEqual({ action: 'keep', template: kind === 'schema 1' ? one : two,
-    line: { level: 'warn', text: expect.stringMatching(message) } });
+    line: { level: 'warn', text: expect.stringMatching(message), ...(kind === 'tree' ? { fullWidth: true } : {}) } });
   expect((await plan(original, one)).file).toEqual({ action: 'owner-text', template: one });
   expect((await plan(original, two)).file).toMatchObject({ action: 'merge', text: 'new rule\nshared\nmy end\n' });
 });
