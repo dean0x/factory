@@ -47,7 +47,7 @@ interface RemoteLocation {
   readonly runtimeDir: string;
 }
 
-/** Call before the state lock. Use fresh mode for a report or repair that must not trust a saved result. */
+/** Call before the state lock. Fresh mode does not read or write the saved result. */
 export const checkRemoteVisibility = async (
   deps: Deps, { stateDir, runtimeDir }: RemoteLocation, mode: 'cached' | 'fresh' = 'cached',
 ): Promise<RemoteVisibility> => {
@@ -77,7 +77,7 @@ export const checkRemoteVisibility = async (
       return result;
     }));
     observed = results.includes('public') ? 'public' : results.includes(unchecked) ? unchecked : 'not-readable';
-    if (!addresses.includes(null) && remaining() > 0 && (await requireNoLinks(deps, home, [path])).ok &&
+    if (mode === 'cached' && !addresses.includes(null) && remaining() > 0 && (await requireNoLinks(deps, home, [path])).ok &&
       (await deps.fs.mkdirOne(runtimeDir, privateFile.folderMode)).ok && remaining() > 0) {
       await deps.fs.writeTextAtomic(path, `${key}:${observed}\n`, home, privateFile.fileMode);
     }

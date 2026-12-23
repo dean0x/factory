@@ -78,6 +78,14 @@ describe('check the remote of the state store', () => {
     expect(deps.fetched).toHaveLength(3);
   });
 
+  it('makes a fresh check without a cache file write', async () => {
+    const deps = setup();
+    const files = [...deps.files];
+    expect(await check(deps, 'fresh')).toBe('not-readable');
+    expect(deps.fetched).toEqual([URL + PROBE]);
+    expect([...deps.files]).toEqual(files);
+  });
+
   it('checks again when only a push address changes', async () => {
     const remotes: Record<string, readonly [string, string]> = { origin: [URL, URL] };
     const deps = setup(remotes, (url) => ok({ status: url === PUSH + PROBE ? 200 : 403 }));
