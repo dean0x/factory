@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join, normalize, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
@@ -17,25 +17,11 @@ import { lostItemIds } from './item-ids.js';
 
 const BOARD = files.board;
 
-/**
- * A path in the change is a plain path below the state folder: no folder above it, no empty or dotted part, and no part that is
- * a git folder. The git folder is compared in lower case, because a disk that ignores case gives `.GIT` the same folder as `.git`.
- */
-export const isPlainPath = (path: string): boolean => {
-  const parts = path.split('/');
-  return (
-    path !== '' && !path.includes('\0') &&
-    !isAbsolute(path) &&
-    normalize(path) === path &&
-    parts.every((part) => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== GIT_ENTRY)
-  );
-};
-
 const SIZE_REMEDY = `Move old text out of the file. "${commandText(commands.doctor)}" shows how full the board files are.`;
 
 /**
  * Every new text is within `maxFileBytes`, counted in bytes: the reader refuses a larger file, so a write must never make one. A file
- * that the change removes has no text. The check is private: the helper is the one writer, so no caller needs it alone.
+ * that the change removes has no text.
  */
 export const requireWithinCap = (updates: ReadonlyMap<string, string | null>): CliResult<void> => {
   for (const [path, text] of updates) {
@@ -79,18 +65,6 @@ const lostIdsCheck = async (
   );
 };
 
-/** `lostIdsCheck`, whose stop counts only while the delete guard of the node is on. A change that the check passes reads no guard value. */
-const requireNoLostIds = async (
-  deps: Deps,
-  stateDir: string,
-  oldBoard: TreeEntry | null,
-  newBoard: string | null,
-  command: CommandText,
-): Promise<CliResult<void>> => {
-  const kept = await lostIdsCheck(deps, stateDir, oldBoard, newBoard, command);
-  return kept.ok || (await guardOn(deps, guardIds.deleteGuard, dirname(stateDir))) ? kept : ok(undefined);
-};
-
 export type SaveFile = { readonly path: string; readonly expected: string | null } & (
   | { readonly text: string; readonly mode?: number }
   | { readonly remove: true; readonly expected: string }
@@ -120,20 +94,19 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
   const checked = new Set(ready.paths);
   const entries = new Map<string, IndexEntry | null>();
   const texts = new Map<string, string | null>();
-  const valid = (path: string) => isPlainPath(path) && checked.has(path);
   const badPath = (path: string) => failure(`cannot save ${shownPath(path)}: it is not a checked plain path`);
   for (const { from, to } of moves) {
-    if (!valid(from) || !valid(to)) return badPath(!valid(from) ? from : to);
+    if (!checked.has(from) || !checked.has(to)) return badPath(checked.has(from) ? to : from);
     for (const [path, entry] of ready.oldEntries) {
       if (path !== from && !path.startsWith(`${from}/`)) continue;
       const dest = `${to}${path.slice(from.length)}`;
-      if (!valid(path) || !valid(dest)) return badPath(!valid(path) ? path : dest);
+      if (!checked.has(path) || !checked.has(dest)) return badPath(checked.has(path) ? dest : path);
       entries.set(path, null);
       entries.set(dest, entry);
     }
   }
   for (const file of files) {
-    if (!valid(file.path) || texts.has(file.path)) return badPath(file.path);
+    if (!checked.has(file.path) || texts.has(file.path)) return badPath(file.path);
     texts.set(file.path, 'remove' in file ? null : file.text);
   }
   const sized = requireWithinCap(texts);
@@ -164,8 +137,8 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
       if (moved.value.kind !== 'text') return failure(`cannot save ${BOARD}: it is not a readable plain file`);
       board = moved.value.text;
     }
-    const kept = await requireNoLostIds(deps, stateDir, ready.oldEntries.get(BOARD) ?? null, board, command);
-    if (!kept.ok) return kept;
+    const kept = await lostIdsCheck(deps, stateDir, ready.oldEntries.get(BOARD) ?? null, board, command);
+    if (!kept.ok && await guardOn(deps, guardIds.deleteGuard, dirname(stateDir))) return kept;
   }
   const indexFile = join(stateDir, dirs.locks, 'save-index');
   const clean = async (): Promise<CliResult<void>> => {

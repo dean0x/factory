@@ -1,14 +1,14 @@
 import { join } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { requireStateRepoCommit } from '../core/git.js';
+import { isPlainPath, requireStateRepoCommit } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
 import { LINK_REMEDY } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { dirs, maxFileBytes, type CommandName } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
 import { requireGuardOn } from './guard.js';
-import { isPlainPath, landSave, prepareSave, undoSave, writeSave, type SaveFile, type SaveJournal, type UndoKind } from './save.js';
+import { landSave, prepareSave, undoSave, writeSave, type SaveFile, type SaveJournal, type UndoKind } from './save.js';
 import type { Layout } from './layout.js';
 import { withStateLock } from './state-lock.js';
 

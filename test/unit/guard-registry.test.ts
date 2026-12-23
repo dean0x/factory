@@ -167,8 +167,8 @@ const unreadSiteExceptions: readonly { readonly row: string; readonly path: stri
   { row: 'delete-hook-required', path: 'src/state/board-commit.ts', symbol: 'commitLocked', reason: 'Calls requireGuardOn, which reads the value.' },
   { row: 'delete-hook-warning', path: 'src/commands/start.ts', symbol: 'runStart', reason: 'Calls guardWarning, which reads the value.' },
   { row: 'delete-hook-warning', path: 'src/state/guard.ts', symbol: 'guardPlanWarnings', reason: 'A pure text of the plan of guardPlanOf, which reads the value and gives no warning when the guard is off.' },
-  { row: 'no-lost-item-ids', path: 'src/commands/upgrade.ts', symbol: 'runUpgrade', reason: 'Reaches requireNoLostIds through lockedBoardText, and requireNoLostIds reads the value.' },
-  { row: 'no-lost-item-ids', path: 'src/state/item-ids.ts', symbol: 'lostItemIds', reason: 'A pure comparison of two board texts; requireNoLostIds reads the value.' },
+  { row: 'no-lost-item-ids', path: 'src/commands/upgrade.ts', symbol: 'runUpgrade', reason: 'Reaches prepareSave, which reads the value.' },
+  { row: 'no-lost-item-ids', path: 'src/state/item-ids.ts', symbol: 'lostItemIds', reason: 'A pure comparison of two board texts; prepareSave reads the value.' },
   { row: 'state-git-config', path: 'src/commands/init-state.ts', symbol: 'makeStateFolder', reason: 'Checks the config of a new repo in a staging folder of init; a new folder is no node yet, so every guard is on there.' },
   { row: 'state-git-config', path: 'src/commands/start.ts', symbol: 'runStart', reason: 'Calls requireStateConfigListable, whose one stop is a git that can not list the config; that stop applies with every value.' },
   { row: 'state-git-config', path: 'src/commands/init-existing.ts', symbol: 'checkExisting', reason: 'Calls requireStateConfigSafe, which reads the value.' },
@@ -1310,10 +1310,10 @@ describe('the rows of the registry', () => {
 
   it('pins state save checks to their shared module', () => {
     const paths = software.rows.find((row) => row.id === 'board-commit-paths');
-    expect(paths?.sites).toContainEqual({ path: 'src/state/save.ts', symbol: 'isPlainPath' });
+    expect(paths?.sites).toContainEqual({ path: 'src/core/git.ts', symbol: 'isPlainPath' });
     expect(paths?.sites).toContainEqual({ path: 'src/state/save.ts', symbol: 'requireWithinCap' });
     const ids = software.rows.find((row) => row.id === 'no-lost-item-ids');
-    expect(ids?.sites).toContainEqual({ path: 'src/state/save.ts', symbol: 'requireNoLostIds' });
+    expect(ids?.sites).toContainEqual({ path: 'src/state/save.ts', symbol: 'prepareSave' });
   });
 
   it('lists the token check under secrets at each command that uses it', () => {

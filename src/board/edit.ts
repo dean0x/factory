@@ -1,6 +1,7 @@
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, removedByDisplay } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
+import { isPlainPath } from '../core/git.js';
 import { dotRuleReason, localConfigReason, type NameCompare, type PlaceRule } from '../core/place-rule.js';
 import { projectFolderKey } from '../core/project-path.js';
 import { ok, type Err } from '../core/result.js';
@@ -41,7 +42,6 @@ import {
   type CommandText,
 } from '../names.js';
 import type { CheckedRecord, RecipeBoard } from '../recipes/entry.js';
-import { isPlainPath } from '../state/save.js';
 import type {
   BoardItem,
   DecisionAskInput,

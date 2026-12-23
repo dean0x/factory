@@ -1,4 +1,4 @@
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
 import { codedFailure, failure, gitConfigUnreadable, hasCode, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
 import { guardOnAtState } from '../guards/effective.js';
@@ -776,8 +776,20 @@ export interface StateReadyOptions {
 }
 
 const pathWithin = (path: string, root: string): boolean => path === root || path.startsWith(`${root}/`);
-const validStatePath = (path: string): boolean =>
-  !path.includes('\0') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+
+/**
+ * A path in the change is a plain path below the state folder: no folder above it, no empty or dotted part, and no part that is
+ * a git folder. The git folder is compared in lower case, because a disk that ignores case gives `.GIT` the same folder as `.git`.
+ */
+export const isPlainPath = (path: string): boolean => {
+  const parts = path.split('/');
+  return (
+    path !== '' && !path.includes('\0') &&
+    !isAbsolute(path) &&
+    normalize(path) === path &&
+    parts.every((part) => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== GIT_ENTRY)
+  );
+};
 
 const readyHint = (command: CommandText, action = ''): string =>
   `${action}${stateSaveWords.checkFiles} before you commit. ` +
@@ -803,7 +815,7 @@ const treeForReady = async (run: GitRun, head: string | null, paths: readonly st
   if (!records.ok) return records;
   for (const record of records.value) {
     const entry = treeEntryOf(record);
-    if (entry === null || !validStatePath(entry.path) || entries.has(entry.path) || !paths.some((path) => pathWithin(entry.path, path))) {
+    if (entry === null || !isPlainPath(entry.path) || entries.has(entry.path) || !paths.some((path) => pathWithin(entry.path, path))) {
       return failure('cannot read the state tree: git printed an unexpected entry');
     }
     entries.set(entry.path, entry);
@@ -937,7 +949,7 @@ const moveIndexPaths = async (run: GitRun, moves: readonly StateFolderMove[]): P
   const paths = new Set<string>();
   for (const record of records.value) {
     const [, , , stage, path] = INDEX_ENTRY.exec(record) ?? [];
-    if (path === undefined || stage === undefined || !'0123'.includes(stage) || !validStatePath(path) ||
+    if (path === undefined || stage === undefined || !'0123'.includes(stage) || !isPlainPath(path) ||
         !moves.some(({ from }) => pathWithin(path, from))) {
       return failure('cannot read the index of the moved folders: git printed an unexpected entry');
     }
@@ -996,7 +1008,7 @@ const readReadyState = async (
   const direct = [...new Set([...touched, ...moves.flatMap(({ from, to }) => [from, to])])];
   const all = [...new Set([...direct, ...otherPaths])];
   const unreadable = (error: CliError) => readyReadFailure(error, all, command);
-  if (!all.every(validStatePath)) return failure('cannot check the state files: a path is not relative to the state folder');
+  if (!all.every(isPlainPath)) return failure('cannot check the state files: a path is not relative to the state folder');
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return unreadable(head.error);
   const safe = await requireStateConfigSafe(deps, dir, command, strict);
@@ -1046,6 +1058,9 @@ export const requireStateRepoReady = async (
     readyHint(command));
 };
 
+const noIdentity = (command: CommandText): CliResult<never> =>
+  failure('git has no user.name and user.email', `Set both with "git config --global", then run "${commandText(command)}" again.`);
+
 /**
  * Refuse before a command writes files of the state repo and commits them: the state folder must be a git repo, git must
  * have an identity, and the commit must not take a change of the owner (`requireStateRepoReady`). `changing` names the
@@ -1062,12 +1077,7 @@ export const requireStateRepoCommit = async (
   const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
   if (!repo.ok) return repo;
   if (repo.value === null) return failure(`${dirs.state} is not a git repository`, `Run "${commandText(commands.doctor)}".`);
-  if (!(await hasStateIdentity(deps, stateDir))) {
-    return failure(
-      'git has no user.name and user.email',
-      `Set both with "git config --global", then run "${commandText(command)}" again.`,
-    );
-  }
+  if (!(await hasStateIdentity(deps, stateDir))) return noIdentity(command);
   return requireStateRepoReady(deps, stateDir, touched, changing, command, options);
 };
 
@@ -1075,18 +1085,12 @@ export const requireStateRepoCommit = async (
 export const requireCleanStatePath = async (
   deps: Deps, dir: string, path: string, command: CommandText, otherPaths: readonly string[] = [],
 ): Promise<CliResult<StateRepoReady>> => {
-  const again = `then run "${commandText(command)}" again.`;
+  const keep = `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`;
   const repo = await deps.fs.lstat(join(dir, GIT_ENTRY));
   if (!repo.ok) return repo;
-  if (repo.value === null) {
-    return failure(`${dirs.state} is not a git repository`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
-  }
-  if (repo.value !== 'dir') {
-    return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
-  }
-  if (!(await isStateWorkTreeRoot(deps, dir))) {
-    return failure(`${dirs.state} is not the top of a usable git work tree`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
-  }
+  if (repo.value === null) return failure(`${dirs.state} is not a git repository`, keep);
+  if (repo.value !== 'dir') return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, keep);
+  if (!(await isStateWorkTreeRoot(deps, dir))) return failure(`${dirs.state} is not the top of a usable git work tree`, keep);
   const ready = await readReadyState(deps, dir, [path], command, [], true, otherPaths);
   if (!ready.ok) return ready;
   const { checked, status } = ready.value;
@@ -1098,8 +1102,7 @@ export const requireCleanStatePath = async (
     return failure(`${dirs.state} has ${staged.length} other staged ${staged.length === 1 ? 'change' : 'changes'}: ${shownPaths(staged.map(({ path }) => path))}`,
       readyHint(command));
   }
-  return await hasStateIdentity(deps, dir) ? ok(checked)
-    : failure('git has no user.name and user.email', `Set both with "git config --global", ${again}`);
+  return await hasStateIdentity(deps, dir) ? ok(checked) : noIdentity(command);
 };
 
 const statusEntriesOf = (result: CliResult<RunOutput>, dir: string): CliResult<readonly StatusEntry[]> => {
