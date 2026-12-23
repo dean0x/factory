@@ -2208,6 +2208,13 @@ describe('doctor: state repository', () => {
     expect(result.text).toContain('no git identity');
   });
 
+  it('warns with the words of git when git refuses the folder', async () => {
+    const deps = await initialized({ git: { committed: [`${HOME}/.factory`] } });
+    const run: typeof deps.run = async (command, args, options) =>
+      args.at(-1) === '--git-dir' ? exited(128, '', 'fatal: refused\n') : deps.run(command, args, options);
+    expect(await checkStateRepo({ ...deps, run }, HOME)).toMatchObject({ level: 'warn', text: expect.stringContaining('fatal: refused') });
+  });
+
   it('warns when git is missing', async () => {
     const deps = await initialized({ tools: ['tmux'] });
     expect((await checkStateRepo(deps, HOME)).text).toContain('git is missing');

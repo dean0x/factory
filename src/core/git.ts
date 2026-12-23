@@ -309,6 +309,24 @@ const stateGit = (deps: Deps, dir: string, { indexFile, mode, timeoutMs = GIT_TI
   return (args) => deps.run('git', [...lead, ...args], { timeoutMs, stateRepo, ...(input === undefined ? {} : { input }) });
 };
 
+/** Ask Git for the folder of its repo, with no repo named in the call. */
+const askGitDir = async (
+  deps: Deps, dir: string, option: '--git-dir' | '--absolute-git-dir', timeoutMs = GIT_TIMEOUT_MS,
+): Promise<CliResult<string>> => {
+  const result = await gitAt(deps, dir, { timeoutMs })(['rev-parse', option]);
+  if (result.ok && result.value.exitCode === 0) return ok(result.value.stdout.replace(/\n$/, ''));
+  const fatal = result.ok ? result.value.stderr.split('\n').find((line) => line.startsWith('fatal:')) : undefined;
+  const detail = result.ok ? fatal ?? `git exited with ${result.value.exitCode}` : result.error.message;
+  return failure(`cannot read the git folder of ${dir}: ${withoutUserinfo(detail).slice(0, MAX_STDERR_CHARS)}`,
+    `Check the folder with "git -C ${dirs.state} status", then run the command again.`);
+};
+
+/** Git accepts the state folder. Ask this before the first step that names the `.git` entry of a folder that exists. */
+export const requireGitAccepts = async (deps: Deps, dir: string): Promise<CliResult<void>> => {
+  const asked = await askGitDir(deps, dir, '--git-dir', STATE_SAVE_TIMEOUT_MS);
+  return asked.ok ? ok(undefined) : asked;
+};
+
 const stateStep = (deps: Deps, dir: string, args: readonly string[], what: string): Promise<CliResult<void>> =>
   gitStepWith(stateGit(deps, dir), args, what);
 
@@ -1141,6 +1159,8 @@ export const requireStateRepoCommit = async (
   const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
   if (!repo.ok) return repo;
   if (repo.value === null) return failure(`${dirs.state} is not a git repository`, `Run "${commandText(commands.doctor)}".`);
+  const accepted = await requireGitAccepts(deps, stateDir);
+  if (!accepted.ok) return accepted;
   if (!(await hasStateIdentity(deps, stateDir))) return noIdentity(command);
   return requireStateRepoReady(deps, stateDir, touched, changing, command, options);
 };
@@ -1154,6 +1174,8 @@ export const requireCleanStatePath = async (
   if (!repo.ok) return repo;
   if (repo.value === null) return failure(`${dirs.state} is not a git repository`, keep);
   if (repo.value !== 'dir') return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, keep);
+  const accepted = await requireGitAccepts(deps, dir);
+  if (!accepted.ok) return accepted;
   if (!(await isStateWorkTreeRoot(deps, dir))) return failure(`${dirs.state} is not the top of a usable git work tree`, keep);
   const ready = await readReadyState(deps, dir, [path], command, [], true, otherPaths);
   if (!ready.ok) return ready;
@@ -1233,14 +1255,11 @@ export const unsetStateConfig = async (deps: Deps, dir: string, key: string): Pr
   return exitFailure(what, result.value.exitCode, result.value.stderr);
 };
 
-/** The absolute path of the git folder of the state repo at `dir`. */
+/** The absolute path of the git folder of the state repo at `dir`. An answer also means that Git accepts the folder (`requireGitAccepts`). */
 export const absoluteGitDirOf = async (deps: Deps, dir: string): Promise<CliResult<string>> => {
-  const what = `read the git folder of ${dir}`;
-  const result = await stateGit(deps, dir)(['rev-parse', '--absolute-git-dir']);
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
-  const printed = result.value.stdout.replace(/\n$/, '');
-  return isAbsolute(printed) ? ok(printed) : failure(`cannot ${what}: git printed a path that is not absolute`);
+  const asked = await askGitDir(deps, dir, '--absolute-git-dir');
+  if (!asked.ok || isAbsolute(asked.value)) return asked;
+  return failure(`cannot read the git folder of ${dir}: git printed a path that is not absolute`);
 };
 
 /** One entry of the index: the mode and the id of the file. */

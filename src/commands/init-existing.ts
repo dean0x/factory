@@ -6,7 +6,7 @@ import { inspectSharedConfig, loadConfig, parseConfigTexts, readNodeIdentity, se
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
-import { hasStateIdentity, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
+import { hasStateIdentity, requireGitAccepts, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
 import { entryProblemOf, markerReadOf, reasonOf, rootRefusalOf } from '../core/home.js';
 import { originOfHome, recordNode } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
@@ -162,6 +162,8 @@ const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> 
   if ((marker.value === null) !== (text === null) || (text === null && problem.reason !== 'is missing')) {
     return failure(`Cannot read the checked text of ${STATE_LABEL}.`);
   }
+  const accepted = await requireGitAccepts(deps, layout.stateDir);
+  if (!accepted.ok) return accepted;
   const top = await requireWorkTreeTop(deps, layout.stateDir, dirs.state);
   if (!top.ok) return top;
   const ready = await markerRepoReady(deps, layout);

@@ -3545,7 +3545,7 @@ describe('upgrade: a node of schema 1', () => {
     const { run, steps } = traceGitLimits(deps.run, () => deps.files.has(lock));
     const error = refusal(await upgrade({ ...deps, run }));
     expect(error.message).toContain('cannot advance the state commit');
-    expect(steps).toHaveLength(50);
+    expect(steps).toHaveLength(51);
     expect(steps.filter((ms) => ms === 15_000)).toHaveLength(11);
     expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
     expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(297_000);

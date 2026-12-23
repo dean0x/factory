@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { failure, gitConfigUnreadable } from '../../src/cli/errors.js';
+import { failure, gitConfigUnreadable, type CliResult } from '../../src/cli/errors.js';
+import { runStateGuard } from '../../src/commands/state.js';
 import {
   absoluteGitDirOf,
   addWorkTree,
@@ -50,6 +51,7 @@ import {
 } from '../../src/core/git.js';
 import { guardSourceOf } from '../../src/guards/effective.js';
 import { commands, commandText, trackedFiles } from '../../src/names.js';
+import { boardAtHead } from '../../src/state/head-board.js';
 import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import {
   FILE_MONITOR_OFF_WORD,
@@ -570,6 +572,7 @@ describe('git: the repository of a named folder', () => {
     ['stashCountOf', (deps) => stashCountOf(deps, dir)],
     ['commonDirOf', (deps) => commonDirOf(deps, dir)],
     ['originUrlOf', (deps) => originUrlOf(deps, dir)],
+    ['absoluteGitDirOf', (deps) => absoluteGitDirOf(deps, dir)],
     ['remoteDefaultBranchOf', (deps) => remoteDefaultBranchOf(deps, dir)],
     ['defaultBranchOf', (deps) => defaultBranchOf(deps, dir)],
     ['workTreeRootOf', (deps) => workTreeRootOf(deps, dir)],
@@ -598,7 +601,6 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     ['stateStatusOf', (deps) => stateStatusOf(deps, STATE_DIR)],
     ['setStateConfig', (deps) => setStateConfig(deps, STATE_DIR, 'core.hooksPath', '/g/factory-guard')],
     ['unsetStateConfig', (deps) => unsetStateConfig(deps, STATE_DIR, 'core.hooksPath')],
-    ['absoluteGitDirOf', (deps) => absoluteGitDirOf(deps, STATE_DIR)],
     ['stateHeadOf', (deps) => stateHeadOf(deps, STATE_DIR)],
     ['requireStateConfigSafe', (deps) => requireStateConfigSafe(deps, STATE_DIR, commands.upgrade)],
     ['requireStateRepoReady', (deps) => requireStateRepoReady(deps, STATE_DIR, [], 'the upgrade', commands.upgrade)],
@@ -619,6 +621,44 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     await initRootRepo(createFakeDeps({ cwd: WS, run: handler }), '/w/node', { paths: ['setup'], message: 'm', branch: 'main' });
     expect(log.calls.some((call) => call.args.includes(FILE_MONITOR_OFF_WORD))).toBe(false);
   });
+});
+
+describe('A save stops in a state folder that Git itself refuses', () => {
+  const dir = '/w/node/.factory';
+  const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<CliResult<unknown>>])[] = [
+    ['a save', (deps) => requireStateRepoCommit(deps, dir, ['node.json'], 'the upgrade', commands.upgrade)],
+    ['a save of the ignore file', (deps) => requireCleanStatePath(deps, dir, '.gitignore', commands.start)],
+    ['the check of a commit', (deps) => runStateGuard(deps, [])],
+    ['a read of the committed board', (deps) => boardAtHead(deps, dir, true)],
+  ];
+  const answers = [
+    ['a refusal', () => exited(128, '', 'warning: first line\nfatal: refused\n\nhint: last line\n'), 'fatal: refused'],
+    ['no answer', () => failure('cannot run git: SIGTERM'), 'cannot run git: SIGTERM'],
+  ] as const;
+
+  it.each(steps.flatMap(([name, step]) => answers.map(([kind, answer, text]) => [name, kind, step, answer, text] as const)))(
+    '%s, with %s', async (_name, _kind, step, answer, text) => {
+      const { handler, log } = gitHandler({ repos: { [dir]: {} }, saves: { [dir]: { files: { 'node.json': 'old\n' } } } });
+      let refuses = false;
+      const calls: (readonly string[])[] = [];
+      const deps = createFakeDeps({ cwd: dir, run: (call) => {
+        calls.push(call.args);
+        return refuses && call.args.join(' ') === `-C ${dir} rev-parse --git-dir` ? answer() : handler(call);
+      } });
+      deps.seedDir(`${dir}/.git`);
+      deps.seed(`${dir}/node.json`, 'old\n');
+      expect(await step(deps)).toMatchObject({ ok: true });
+      expect(log.commands().length).toBeGreaterThan(1);
+
+      refuses = true;
+      calls.splice(0);
+      const files = new Map(deps.files);
+      expect(await step(deps)).toMatchObject({ ok: false, error: { kind: 'failure', message: `cannot read the git folder of ${dir}: ${text}`,
+        hint: expect.stringMatching(/git (?:-C \.factory )?status".*again/) } });
+      expect(calls).toEqual([['-C', dir, 'rev-parse', '--git-dir']]);
+      expect(deps.files).toEqual(files);
+    },
+  );
 });
 
 describe('git: one setting of a state folder', () => {

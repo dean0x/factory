@@ -20,7 +20,7 @@ import { inspectConfig, localFileAccess, readNodeIdentity, wideModeNote } from '
 import { folderKey } from '../config/primitives.js';
 import { CONFIG_SCHEMA_VERSION, fixedGuardKeyWarnings, type FactoryConfig, type LinkConfig } from '../config/schema.js';
 import { withGuards, type Deps } from '../core/deps.js';
-import { GIT_ENTRY, gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot } from '../core/git.js';
+import { GIT_ENTRY, gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
 import { guardStorePathOf, type GuardReadState } from '../core/guard-records.js';
 import { guardReadOf, guardSourceFor } from '../core/guard-source.js';
 import { locateHomeFolder, type LocateOptions } from '../core/home.js';
@@ -889,6 +889,8 @@ export const checkStateRepo = async (deps: Deps, home: string): Promise<CheckRes
   if (!(await onPath(deps, 'git'))) {
     return check(checkIds.stateRepo, 'warn', 'git is missing: the repository cannot be checked');
   }
+  const accepted = await requireGitAccepts(deps, stateDir);
+  if (!accepted.ok) return check(checkIds.stateRepo, 'warn', accepted.error.message);
   const problems: string[] = [];
   if (!(await hasCommit(deps, stateDir))) problems.push('no commit yet');
   if (!(await hasStateIdentity(deps, stateDir))) problems.push('no git identity (set user.name and user.email)');

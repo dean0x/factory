@@ -1379,6 +1379,22 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(linesOf(result)).toContain('.factory/node.json');
   });
 
+  it('A save stops in a state folder that Git itself refuses: the marker repair', async () => {
+    const calls: string[] = [];
+    const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP } });
+    const { deps } = existing({ state: 'broken-marker' }, { run: (call) => {
+      if (call.args[1] !== STATE) return handler(call);
+      calls.push(call.args.slice(2).join(' '));
+      return exited(128, '', 'fatal: refused\n');
+    } });
+    const before = snapshot(deps);
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('fatal: refused') } });
+    expect(messageOf(result)).toContain('"git -C .factory status"');
+    expect(calls).toEqual(['rev-parse --git-dir']);
+    expect(snapshot(deps)).toBe(before);
+  });
+
   it('commits only the marker, after the entry in the factory list', async () => {
     const seen: string[] = [];
     const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP }, status: MARKER_CHANGED, saves: { [STATE]: {} } });

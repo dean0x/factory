@@ -272,6 +272,7 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       const value = local ?? (rest === 'config core.hooksPath' ? fixture.otherLevelHooksPath?.[dir] : undefined);
       return value === undefined || value === null ? exited(1) : exited(0, `${value}\n`);
     }
+    if (rest === 'rev-parse --git-dir') return exited(0, '.git\n');
     if (rest === 'rev-parse --absolute-git-dir') return exited(0, `${fixture.gitDirs?.[dir] ?? `${dir}/.git`}\n`);
     if (rest === 'ls-files -z') {
       if (repo === undefined) return exited(128, '', 'fatal: not a git repository');
