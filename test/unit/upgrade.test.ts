@@ -3486,7 +3486,6 @@ describe('upgrade: template files', () => {
   const backupNote = `The backup is in ${relative(HOME, BACKUP)}/${label}.`;
   const command = 'git -C /w/node/.factory --work-tree=.';
   const keep = `${command} commit -m 'Keep my edit' -- ${path}`;
-  const again = ' Then run "factory upgrade" again.';
 
   it.each([
     ['replace', base, incoming], ['merge', `${base}Owner note.`, `${incoming}Owner note.`], ['replace', null, incoming],
@@ -3533,11 +3532,15 @@ describe('upgrade: template files', () => {
     expect(JSON.stringify(result)).not.toContain('Private owner rule.');
   });
 
-  it.each(['guard on', 'guard off', 'ignored', 'absent', 'record only', 'late edit', 'late creation', 'blob fault', 'index fault'] as const)(
-    'stops before any state write for %s', async (fault) => {
+  it.each([
+    ...['guard on', 'guard off', 'ignored', 'record only', 'late edit', 'blob fault', 'index fault'].map((fault) => [fault, [], ''] as const),
+    ['absent', ['profile-format'], ' --overwrite profile-format'], ['late creation', ['profile-format'], ''],
+    ['guard on overwrite', ['roadmaps-readme', 'profile-format'], ' --overwrite roadmaps-readme --overwrite profile-format'],
+  ] as const)(
+    'stops before any state write for %s', async (fault, overwrite, retryFlags) => {
       let target: FakeDeps | undefined;
       const absent = fault === 'absent' || fault === 'late creation';
-      const dirty = fault === 'guard on' || fault === 'guard off';
+      const dirty = fault.startsWith('guard ');
       const { deps, gitSince } = await fixture(fault === 'ignored' || fault === 'late creation' ? null : base, (inner) => (call) => {
         if (fault === 'blob fault' && call.args.includes('hash-object') && call.input === base) return exited(0, '');
         if (fault === 'index fault' && call.args.includes('--stage')) return exited(0, 'invalid\0');
@@ -3557,7 +3560,7 @@ describe('upgrade: template files', () => {
       const before = snapshot(deps);
       const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
         ? { ...item, text: 'New rule.\nShared line.\nOld end.\nLast line.\n' } : item) } : spec;
-      const error = refusal(await upgrade(deps, input, { overwrite: absent ? ['profile-format'] : [] }));
+      const error = refusal(await upgrade(deps, input, { overwrite: [...overwrite] }));
       if (late) {
         expect(error.message).toBe(`${label} changed during the run`);
         expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory upgrade" again.');
@@ -3568,8 +3571,8 @@ describe('upgrade: template files', () => {
         expect(error.message).toBe(`${label}: cannot get the id of the state text: git printed an invalid object id`);
         expect(error.hint).toBeUndefined();
       } else {
-        expect(error.message).toBe(fault === 'guard on' ? `.factory has changes in files that the upgrade changes: ${path}` : `${label} has uncommitted changes`);
-        expect(error.hint).toBe(`Run "${absent ? '' : `${command} add -f -- ${path} && `}${keep}".${again}`);
+        expect(error.message).toBe(fault.startsWith('guard on') ? `.factory has changes in files that the upgrade changes: ${path}` : `${label} has uncommitted changes`);
+        expect(error.hint).toBe(`Run "${absent ? '' : `${command} add -f -- ${path} && `}${keep}". Then run "factory upgrade${retryFlags}" again.`);
       }
       if (late) before.set(file, owner);
       expect(snapshot(deps)).toEqual(before);
@@ -4086,12 +4089,13 @@ describe('upgrade: a node of schema 1', () => {
       expect(gitWrites(gitSince())).toEqual([]);
     });
 
-    it('is kept when the owner edited it, with a note that names the file and the help for the words', async () => {
+    it('keeps an edited roadmap template and names the help for the words', async () => {
       const { deps, gitSince } = makeOldNode();
       deps.files.set(OLD.roadmaps, owned);
       const output = success(await upgrade(deps));
       expect(text(deps, OLD.roadmaps)).toBe(owned);
-      expect(output.json).toMatchObject({ replaces: [{ path: '.factory/roadmaps/README.md', action: 'keep' }] });
+      expect(output.json).toMatchObject({ replaces: [{ path: '.factory/roadmaps/README.md', action: 'keep' }],
+        warnings: ['.factory/roadmaps/README.md was edited, so factory keeps it. It can hold old names: run "factory help words" for the current names.'] });
       const note = output.lines.find((line) => line.text.includes('roadmaps/README.md was edited'));
       expect(note?.level).toBe('warn');
       expect(note?.text).toContain('factory help words');

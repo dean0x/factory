@@ -612,6 +612,7 @@ const upgradeAt = async (
   ];
   const warnings = lines.filter((line) => line.level === 'warn').map((line) => line.text);
   const skips = templatePlans.flatMap((plan) => plan.action === 'skip' ? [plan.line] : []);
+  const keeps = templatePlans.flatMap((plan) => plan.action === 'keep' ? [plan.line] : []);
   const summary = {
     config: { from: config.value.kind === 'current' ? config.value.version : config.value.from, to: upgrade.config.spec.supported },
     local: {
@@ -657,7 +658,7 @@ const upgradeAt = async (
         dryRun: options.dryRun,
         changed: changesStay || guardPlan.action === 'install',
         ...summary,
-        ...(skips.length + templateNotes.length === 0 ? {} : { warnings: [...skips, ...templateNotes].map(({ text }) => text) }),
+        ...(skips.length + keeps.length + templateNotes.length === 0 ? {} : { warnings: [...skips, ...keeps, ...templateNotes].map(({ text }) => text) }),
         stateGuard: guardPlan.action,
         ...(guardAffectedPaths(guardPlan) === 0 ? {} : { stateGuardAffectedPaths: guardAffectedPaths(guardPlan) }),
         ...(guardSaved === null ? {} : { stateGuardBackup: guardSaved }),
@@ -755,12 +756,12 @@ const upgradeAt = async (
   const applyChanges = async (checkLock: CheckLock = noLock): Promise<CliResult<Applied | UpgradeOutput>> => {
     const ready = touched.length > 0
       ? await requireStateRepoCommit(deps, layout.stateDir, touched, 'the upgrade', commands.upgrade, {
-          folderMoves: stateMoves, dirtyHint: templateFileReadyHint(layout.stateDir, upgrade.templateFiles, onOpenEdit),
+          folderMoves: stateMoves, dirtyHint: templateFileReadyHint(layout.stateDir, upgrade.templateFiles, options.overwrite, onOpenEdit),
         })
       : ok(null);
     if (!ready.ok) return ready;
     if (ready.value !== null) {
-      const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value, onOpenEdit);
+      const checked = await checkTemplateFileBytes(deps, layout, fileChanges, ready.value, options.overwrite, onOpenEdit);
       if (!checked.ok) return checked;
     } else {
       const writable = await requireGuardWritable(deps, layout.stateDir, guard.value);

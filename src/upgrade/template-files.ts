@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { sha256Hex } from '../blocks/managed.js';
 import { diffText, mergeText } from '../blocks/merge-text.js';
 import { asSentence, failure, type CliResult } from '../cli/errors.js';
-import { printable, type OutLine } from '../cli/output.js';
+import { displayLine, printable, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { readStateIndex, sameEntry, stateBlobId, type StateReadyOptions, type StateRepoReady } from '../core/git.js';
 import { ok } from '../core/result.js';
@@ -36,6 +36,7 @@ const lineCounts = (text: string): ReadonlyMap<string, number> => {
   return counts;
 };
 const pathOf = (template: TemplateFile): string => join(dirs.state, template.path);
+const pathSurvivesDisplay = (path: string): boolean => path === displayLine(path, Infinity);
 const overwriteRemedy = (name: string): string =>
   `Run "${commandText(commands.upgrade)} ${flagText(flags.overwrite)} ${name}" to take the package text.`;
 
@@ -72,9 +73,11 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
   }
   if (base === undefined) return { action: 'owner-text', template };
   if (options.tree) {
-    const home = printable(shellWord(layout.home));
+    const remedy = pathSurvivesDisplay(layout.home)
+      ? `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${printable(shellWord(layout.home))}" to check for a merge.`
+      : `Go to the folder of this node. Then run "${commandText(commands.upgrade)}" to check for a merge.`;
     return { action: 'keep', template, line: { level: 'warn', fullWidth: true, text:
-      `${path} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" to check for a merge.`,
+      `${path} was edited, so ${program} keeps it. ${remedy}`,
     } };
   }
   if (owner.includes('\r')) return skip(`${path} has CR line ends. Use LF line ends to merge it. ${overwriteRemedy(name)}`);
@@ -143,25 +146,27 @@ export const planTemplateFiles = async (
 export type TemplateFileChange = Extract<TemplateFilePlan, { readonly original: string | null }>;
 
 const templateEditHint = (stateDir: string, path: string, absent: boolean, staged: boolean): string => {
-  const git = `git -C ${shellWord(stateDir)} --work-tree=.`;
+  const absolute = pathSurvivesDisplay(stateDir);
+  const git = `git -C ${shellWord(absolute ? stateDir : dirs.state)} --work-tree=.`;
   const file = shellWord(path);
   const commit = `${git} commit -m 'Keep my edit' -- ${file}`;
   const add = absent ? '' : `${git} add -f -- ${file} && `;
-  return staged
+  return (absolute ? '' : 'Go to the folder of this node. ') + (staged
     ? `Review the staged edit with "${git} diff --cached -- ${file}". Commit or remove the staged edit first.`
-    : `Run "${add}${commit}".`;
+    : `Run "${add}${commit}".`);
 };
 
-const tryUpgradeAgain = ` Then run "${commandText(commands.upgrade)}" again.`;
+const tryUpgradeAgain = (overwrite: readonly string[]): string =>
+  ` Then run "${commandText(commands.upgrade)}${overwrite.map((name) => ` ${flagText(flags.overwrite)} ${name}`).join('')}" again.`;
 
 export const templateFileReadyHint = (
-  stateDir: string, templates: readonly TemplateFile[], onOpenEdit?: (notice: string) => void,
+  stateDir: string, templates: readonly TemplateFile[], overwrite: readonly string[], onOpenEdit?: (notice: string) => void,
 ): NonNullable<StateReadyOptions['dirtyHint']> => (entries, message) => {
   // A staged removal can hide a recreated file that Git ignores. A rename or copy can also name another path.
   if (entries.some(({ path, index, tree }) => !templates.some((file) => file.path === path) ||
     ['D', 'R', 'C'].includes(index) || ['R', 'C'].includes(tree))) return undefined;
   const hint = entries.map(({ path, index, tree }) => templateEditHint(stateDir, path, tree === 'D', index !== ' ' && index !== '?' && tree !== ' '))
-    .join(' ') + tryUpgradeAgain;
+    .join(' ') + tryUpgradeAgain(overwrite);
   onOpenEdit?.(`${message}. ${hint}`);
   return hint;
 };
@@ -169,7 +174,7 @@ export const templateFileReadyHint = (
 /** Check the plan and the last state commit before the run prepares any writes. */
 export const checkTemplateFileBytes = async (
   deps: Deps, layout: Layout, changes: readonly TemplateFileChange[], ready: StateRepoReady,
-  onOpenEdit?: (notice: string) => void,
+  overwrite: readonly string[], onOpenEdit?: (notice: string) => void,
 ): Promise<CliResult<void>> => {
   for (const { template, original } of changes) {
     const current = await readSaveText(deps, layout.home, join(layout.stateDir, template.path));
@@ -187,10 +192,10 @@ export const checkTemplateFileBytes = async (
     if (!index.ok) return failure(`${pathOf(template)}: ${index.error.message}`);
     const staged = index.value.get(template.path);
     const hint = templateEditHint(layout.stateDir, template.path, id.value === null,
-      !sameEntry(staged, old) && (staged?.id ?? null) !== id.value);
+      !sameEntry(staged, old) && (staged?.id ?? null) !== id.value) + tryUpgradeAgain(overwrite);
     const message = `${pathOf(template)} has uncommitted changes`;
-    onOpenEdit?.(`${message}. ${hint}${tryUpgradeAgain}`);
-    return failure(message, hint + tryUpgradeAgain);
+    onOpenEdit?.(`${message}. ${hint}`);
+    return failure(message, hint);
   }
   return ok(undefined);
 };

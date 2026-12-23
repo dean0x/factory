@@ -217,10 +217,13 @@ it('uses the last base when a release restores an old text', async () => {
   expect((await plan(first, fourth, record(2))).file).toMatchObject({ action: 'replace', text: 'newer rule\nshared\nend\n' });
 });
 
-it('quotes the home in the child merge command', async () => {
-  const result = await plan(edited, second, { tree: true }, layoutOf("/node's folder"));
+it.each([
+  ["/node's folder", 'Run "factory upgrade --home \'/node\'\\\'\'s folder\'" to check for a merge.'],
+  ['/node\tfolder', 'Go to the folder of this node. Then run "factory upgrade" to check for a merge.'],
+])('gives the child merge command for %j', async (home, remedy) => {
+  const result = await plan(edited, second, { tree: true }, layoutOf(home));
   expect(result.file).toMatchObject({ action: 'keep', line: { text:
-    '.factory/decision-profile/README-format.md was edited, so factory keeps it. Run "factory upgrade --home \'/node\'\\\'\'s folder\'" to check for a merge.',
+    `.factory/decision-profile/README-format.md was edited, so factory keeps it. ${remedy}`,
   } });
 });
 
@@ -249,12 +252,13 @@ it.each([
   ['MM decision-profile/README-format.md\0', `${diff}${again}`],
   ['MM decision-profile/README-format.md\0M  unrelated\0', null],
   ['D  decision-profile/README-format.md\0', null],
-] as const)('uses the ready hint for status %j', async (status, hint) => {
-  const fixture = gitHandler({ status: { [repo]: status } });
-  const deps = createFakeDeps({ cwd: dirname(repo), run: fixture.handler });
-  deps.seedDir(join(repo, '.git'));
-  expect(await requireStateRepoCommit(deps, repo, [profile.path], 'the upgrade', commands.upgrade, {
-    dirtyHint: templateFileReadyHint(repo, templateFiles),
+  [' M decision-profile/README-format.md\0', `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\uFE0F/.factory'],
+] as const)('uses the ready hint for status %j', async (status, hint, stateDir: string = repo) => {
+  const fixture = gitHandler({ status: { [stateDir]: status } });
+  const deps = createFakeDeps({ cwd: dirname(stateDir), run: fixture.handler });
+  deps.seedDir(join(stateDir, '.git'));
+  expect(await requireStateRepoCommit(deps, stateDir, [profile.path], 'the upgrade', commands.upgrade, {
+    dirtyHint: templateFileReadyHint(stateDir, templateFiles, []),
   })).toMatchObject({ ok: false, error: { hint: hint ??
     'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.' } });
 });
