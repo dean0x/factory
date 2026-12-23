@@ -1697,6 +1697,7 @@ describe('usage sync after worker changes', () => {
       if (args.includes(state) && args.includes('ls-tree') && args.includes('board.json')) {
         return Promise.resolve(exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(board)}\tboard.json\0`));
       }
+      if (args.includes(state) && args.includes('--git-dir')) return Promise.resolve(exited(0, '.git\n'));
       if (args.includes(state) && args.includes('cat-file')) return Promise.resolve(exited(0, board));
       return made.deps.run(command, args, given);
     } }, HOME, () => {
