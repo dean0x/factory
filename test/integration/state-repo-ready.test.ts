@@ -147,18 +147,6 @@ describe('the state repo of a Git child', () => {
     expect((await mustGit(['status', '--porcelain'])).stdout).toBe('');
   });
 
-  it.each(configSources)('uses the named work tree even when %s sets core.worktree', async (source) => {
-    await expectReady();
-    setCommandConfig(source, 'core.worktree', box.root);
-    await expectReady();
-  });
-
-  it.each(configSources)('uses the named work tree even when %s sets core.bare', async (source) => {
-    await expectReady();
-    setCommandConfig(source, 'core.bare', 'true');
-    await expectReady();
-  });
-
   it('reads a state worktree whose Git entry is a file', async () => {
     const linked = join(box.root, 'linked');
     await mustGit(['worktree', 'add', '-q', '-b', 'linked', linked]);

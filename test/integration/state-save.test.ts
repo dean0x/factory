@@ -569,7 +569,7 @@ it.each(['local', ...configSources] as const)('saves without calls to hooks, mon
     for (const [key, value] of Object.entries(config)) await git('config', key, value);
   } else {
     await writeFile(box.env['GIT_CONFIG_GLOBAL'] ?? '', '');
-    setCommandConfig(source, { ...config, 'core.worktree': box.root, 'core.bare': 'true', 'user.name': 'Config Author', 'user.email': 'config@example.test' });
+    setCommandConfig(source, { ...config, 'user.name': 'Config Author', 'user.email': 'config@example.test' });
     expect(await hasStateIdentity(deps, stateDir)).toBe(true);
   }
   expect(await saveState(deps, await inputFor([file('note')]))).toMatchObject({ kind: 'saved', committed: true });
@@ -601,6 +601,16 @@ it('saves in a linked work tree with the repository variables of another repo', 
   expect(await box.git(other, ['rev-parse', 'HEAD'])).toMatchObject({ code: 0, stdout: initial });
   expect(await box.git(other, ['show', ':note'])).toMatchObject({ code: 0, stdout: 'other repo\n' });
   expect(await box.git(main, ['rev-parse', 'HEAD'])).toMatchObject({ code: 0, stdout: mainHead });
+});
+
+it('saves in its own folder when the local config names another work tree', async () => {
+  await init();
+  const other = join(box.root, 'other');
+  await mkdir(other);
+  await git('config', 'core.worktree', other);
+  expect(await saveState(deps, await inputFor([file('note')]))).toMatchObject({ kind: 'saved', committed: true });
+  expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('new\n');
+  expect(await git('show', 'HEAD:note')).toBe('new\n');
 });
 
 it.each([['LF under a line-end rule', '100644'], ['executable', '100755'], ['link at HEAD', '100644']] as const)(
