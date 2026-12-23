@@ -270,6 +270,19 @@ it('keeps owner entries staged at the same path and at another path', async () =
   for (const path of ['note', 'keep']) expect(await git('show', `:${path}`)).toBe('owner\n');
 });
 
+it('keeps an owner entry that is staged below the path of a new file', async () => {
+  await init();
+  const files = [{ path: 'area', expected: null, text: 'new\n' }];
+  const plan = get(await prepareSave(deps, { stateDir, ready: get(await ready(['area'])), files, command: commands.upgrade, message: 'save area' }));
+  const written = journal();
+  get(await writeSave(deps, plan, written));
+  await git('update-index', '--add', '--cacheinfo', `100644,${(await git('rev-parse', 'HEAD:note')).trim()},area/owner`);
+  const land = await landSave(deps, plan, written);
+  expect(await git('ls-files')).toBe('area/owner\nnote\n');
+  expect(land).toMatchObject({ kind: 'saved', warnings: [expect.stringContaining('staged entry for area')] });
+  expect(await git('show', 'HEAD:area')).toBe('new\n');
+});
+
 it('puts back only submitted entries when the owner stages the same version', async () => {
   await init([file('note'), file('other')]);
   const plan = get(await prepare([file('note'), file('other')]));
