@@ -117,7 +117,7 @@ const matchesPlan = (blocks: readonly ParsedBlock[], plan: BlockPlan): boolean =
   return found.name === block.name && found.version === block.version && found.sha === block.sha && found.body === block.body;
 };
 
-const changedDuringRun = (path: string, command: CommandText): CliResult<never> =>
+export const changedDuringRun = (path: string, command: CommandText): CliResult<never> =>
   failure(`${path} changed during the run`,
     `${path.startsWith(`${dirs.state}/`) ? `${stateSaveWords.checkFiles}. ` : ''}Run "${commandText(command)}" again.`);
 
@@ -174,15 +174,17 @@ const editBlockFile = async (
   return ok(appended.length === 0 ? inserted : appendBlocks(inserted, appended));
 };
 
+type FileVersions = readonly { readonly name: string; readonly version: number }[];
+
 /**
- * The new raw value of the state file: the migrated value and the versions of the changed blocks.
+ * The migrated state and the versions of changed blocks and template files.
  * A block that gets a new name leaves its old name.
  */
-export const nextStateRaw = (migrated: unknown, changes: readonly BlockPlan[]): CliResult<unknown> => {
-  if (changes.length === 0) return ok(migrated);
+export const nextStateRaw = (migrated: unknown, changes: readonly BlockPlan[], files: FileVersions = []): CliResult<unknown> => {
+  if (changes.length === 0 && files.length === 0) return ok(migrated);
   if (!isRecord(migrated)) return failure(`${stateKeys.blocks}: the migrated state is not a mapping`);
   const current = migrated[stateKeys.blocks];
-  const versions = Object.fromEntries(changes.map((change) => [change.template.name, change.template.version]));
+  const versions = Object.fromEntries([...changes.map(({ template }) => template), ...files].map(({ name, version }) => [name, version]));
   const oldNames = new Set(changes.flatMap((change) => renamedFromOf(change.status) ?? []));
   const kept = Object.entries(isRecord(current) ? current : {}).filter(([name]) => !oldNames.has(name));
   return ok({ ...migrated, [stateKeys.blocks]: { ...Object.fromEntries(kept), ...versions } });
@@ -540,11 +542,13 @@ export const blockFileTexts = async (
   return ok(result);
 };
 
-export const stateFileText = (state: FilePlan, upgrade: UpgradeSpec, changes: readonly BlockPlan[]): CliResult<string | null> => {
-  if (state.kind === 'current' && changes.length === 0) return ok(null);
+export const stateFileText = (
+  state: FilePlan, upgrade: UpgradeSpec, changes: readonly BlockPlan[], files: FileVersions = [],
+): CliResult<string | null> => {
+  if (state.kind === 'current' && changes.length === 0 && files.length === 0) return ok(null);
   const migrated = state.kind === 'migrate' ? runMigrations(state.raw, state.steps) : ok(state.raw);
   if (!migrated.ok) return failure(`${upgrade.state.spec.file}: ${migrated.error.message}`);
-  const next = nextStateRaw(migrated.value, changes);
+  const next = nextStateRaw(migrated.value, changes, files);
   if (!next.ok) return next;
   const text = upgrade.state.finish(next.value);
   return text.ok ? ok(text.value) : failure(`${upgrade.state.spec.file}: ${text.error.message}`);

@@ -1,14 +1,16 @@
 import { join } from 'node:path';
 import { sha256Hex } from '../blocks/managed.js';
 import { diffText, mergeText } from '../blocks/merge-text.js';
-import { asSentence } from '../cli/errors.js';
+import { asSentence, failure, type CliResult } from '../cli/errors.js';
 import { printable, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
+import { readStateIndex, sameEntry, stateBlobId, type StateReadyOptions, type StateRepoReady } from '../core/git.js';
+import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { commands, commandText, dirs, flags, flagText, helpTopics, program, templateFileNames } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { TemplateFile } from '../templates/index.js';
-import { readSaveText } from './apply.js';
+import { changedDuringRun, readSaveText } from './apply.js';
 
 export interface TemplatePlanOptions {
   readonly records: Readonly<Record<string, number>>;
@@ -104,4 +106,54 @@ export const planTemplateFiles = async (
     ].join('\n') }];
   });
   return { plans, templateLines };
+};
+
+export type TemplateFileChange = Extract<TemplateFilePlan, { readonly original: string | null }>;
+
+const templateEditHint = (stateDir: string, path: string, absent: boolean, staged: boolean): string => {
+  const git = `git -C ${shellWord(stateDir)} --work-tree=.`;
+  const file = shellWord(path);
+  const commit = `${git} commit -m 'Keep my edit' -- ${file}`;
+  const add = absent ? '' : `${git} add -f -- ${file} && `;
+  return staged
+    ? `Review the staged edit with ${git} diff --cached -- ${file}. Commit or remove the staged edit first.`
+    : `Run ${add}${commit}.`;
+};
+
+const tryUpgradeAgain = ` Then run "${commandText(commands.upgrade)}" again.`;
+
+export const templateFileReadyHint = (
+  stateDir: string, templates: readonly TemplateFile[],
+): NonNullable<StateReadyOptions['dirtyHint']> => (entries) => {
+  // A staged removal can hide a recreated file that Git ignores. A rename or copy can also name another path.
+  if (entries.some(({ path, index, tree }) => !templates.some((file) => file.path === path) ||
+    ['D', 'R', 'C'].includes(index) || ['R', 'C'].includes(tree))) return undefined;
+  return entries.map(({ path, index, tree }) => templateEditHint(stateDir, path, tree === 'D', index !== ' ' && index !== '?' && tree !== ' '))
+    .join(' ') + tryUpgradeAgain;
+};
+
+/** Check the plan and the last state commit before the run prepares any writes. */
+export const checkTemplateFileBytes = async (
+  deps: Deps, layout: Layout, changes: readonly TemplateFileChange[], ready: StateRepoReady,
+): Promise<CliResult<void>> => {
+  for (const { template, original } of changes) {
+    const current = await readSaveText(deps, layout.home, join(layout.stateDir, template.path));
+    if (!current.ok) return current;
+    if (current.value !== original) return changedDuringRun(pathOf(template), commands.upgrade);
+  }
+  const blobs = await Promise.all(changes.map(async ({ template, original }) => ({
+    template, id: original === null ? ok(null) : await stateBlobId(deps, layout.stateDir, original, false),
+  })));
+  for (const { template, id } of blobs) {
+    if (!id.ok) return failure(`${pathOf(template)}: ${id.error.message}`);
+    const old = ready.oldEntries.get(template.path);
+    if ((old?.id ?? null) === id.value) continue;
+    const index = await readStateIndex(deps, layout.stateDir, [template.path]);
+    if (!index.ok) return failure(`${pathOf(template)}: ${index.error.message}`);
+    const staged = index.value.get(template.path);
+    const hint = templateEditHint(layout.stateDir, template.path, id.value === null,
+      !sameEntry(staged, old) && (staged?.id ?? null) !== id.value);
+    return failure(`${pathOf(template)} has uncommitted changes`, hint + tryUpgradeAgain);
+  }
+  return ok(undefined);
 };
