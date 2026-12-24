@@ -816,6 +816,7 @@ describe('item note and close with a reason', () => {
     expect(result).toMatchObject({ ok: true, value: { lines: [{ text: 'Noted B-1: Item B-1' }] } });
     expect(valueOf(result).json).toEqual({ schema: 'factory.item/v1', action: 'note', item: {
       id: 'B-1', title: 'Item B-1', status, stage: null, track: null, epic: null, stages: null, docs: [],
+      issues: [], result: null, unreadable: [],
     }, note });
     expect(itemIn(repo, 'B-1')['notes']).toEqual([prior, note]);
     expect(repo.commits).toEqual([{ message: 'chore: note item B-1: Work can continue', staged: [fileNames.board] }]);
@@ -919,6 +920,34 @@ describe('item note and close with a reason', () => {
   });
 });
 
+describe('item issue flags', () => {
+  it('stores repeated issue flags in order on add and update', async () => {
+    const repo = await boardNode({ board: START });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'add', '--title', 'New', '--field', 'priority=P1', '--issue', '#12', '--issue', '.repo#2'], repo.deps, sink)).toBe(0);
+    expect(await runCli(['item', '--home', HOME, 'update', 'B-2', '--remove-issue', '#12', '--issue', 'Org/Repo#3', '--issue', '#4'], repo.deps, sink)).toBe(0);
+    expect(itemIn(repo, 'B-2')['issues']).toEqual(['.repo#2', 'Org/Repo#3', '#4']);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json'], ['board.json']]);
+  });
+
+  it.each(['#01', '#1234567890', 'Repo12', '..#12', `${'a'.repeat(40)}/Repo#12`])('refuses the bad issue form %s', async (ref) => {
+    const repo = await boardNode({ board: START });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--issue', ref], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('an issue reference must look like');
+    expectUntouched(repo, START);
+  });
+
+  it('refuses a new issue on a full list', async () => {
+    const board = boardText([itemRecord('B-1', { issues: Array.from({ length: 20 }, (_, i) => `#${i + 1}`) })]);
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--issue', '#21'], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('an item can hold at most 20 issues');
+    expectUntouched(repo, board);
+  });
+});
+
 describe('item: the keys of the item in the JSON', () => {
   const STAGES = ['ticket', 'review'];
 
@@ -937,7 +966,7 @@ describe('item: the keys of the item in the JSON', () => {
   it('adds the epic, the stage copy and the docs after the old keys, and keeps the old keys as they were', async () => {
     const repo = await boardNode({ board: START });
     const item = itemIn(valueOf(await run(repo, { words: ['add'], title: 'New', fields: ['priority=P1'] })));
-    expect(Object.keys(item)).toEqual(['id', 'title', 'status', 'stage', 'track', 'epic', 'stages', 'docs']);
+    expect(Object.keys(item)).toEqual(['id', 'title', 'status', 'stage', 'track', 'epic', 'stages', 'docs', 'issues', 'result', 'unreadable']);
     expect(item).toMatchObject({ id: 'B-2', title: 'New', status: 'open', stage: softwareBoard.stages?.[0], track: null });
     expect(item['epic']).toBeNull();
     expect(item['stages']).toEqual(softwareBoard.stages);
@@ -945,7 +974,10 @@ describe('item: the keys of the item in the JSON', () => {
   });
 
   it('gives no epic, no stage copy and no docs for an item from before the keys', async () => {
-    expect(await jsonItemOf({})).toMatchObject({ epic: null, stages: null, docs: [] });
+    expect(await jsonItemOf({})).toMatchObject({ epic: null, stages: null, docs: [], issues: [], result: null, unreadable: [] });
+    expect(await jsonItemOf({ issues: 'bad list', result: ['bad result'] })).toMatchObject({
+      issues: [], result: null, unreadable: ['issues', 'result'],
+    });
   });
 
   it('gives the stored epic, the stored stage copy and the stored docs', async () => {
@@ -993,14 +1025,14 @@ describe('item list: the JSON', () => {
     expect(json).toEqual({
       schema: 'factory.item-list/v1', all: false, track: null,
       items: [
-        { id: 'B-1', title: 'Item B-1', stage: 'ticket', stageAt, status: 'open', epic: 'Launch', track: 'core', fields: { priority: 'P1', lane: false } },
-        { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: { type: 'bug' } },
-        { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {} },
+        { id: 'B-1', title: 'Item B-1', stage: 'ticket', stageAt, status: 'open', epic: 'Launch', track: 'core', fields: { priority: 'P1', lane: false }, docs: [], issues: [], result: null, unreadable: [] },
+        { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: { type: 'bug' }, docs: [], issues: [], result: null, unreadable: [] },
+        { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {}, docs: ['docs/plan.md'], issues: [], result: null, unreadable: [] },
       ],
     });
     const rows = json['items'];
     if (!Array.isArray(rows)) throw new Error('expected an array of items');
-    for (const row of rows) expect(Object.keys(row)).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields']);
+    for (const row of rows) expect(Object.keys(row)).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields', 'docs', 'issues', 'result', 'unreadable']);
   });
 
   it('keeps every item and gives empty fields when the setup has no board block', async () => {
@@ -1015,9 +1047,9 @@ describe('item list: the JSON', () => {
     const json = await listJson(repo);
     expect(json['all']).toBe(false);
     expect(json['items']).toEqual([
-      { id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'missing', fields: {} },
-      { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {} },
-      { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'done', epic: null, track: null, fields: {} },
+      { id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'missing', fields: {}, docs: [], issues: [], result: null, unreadable: [] },
+      { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {}, docs: [], issues: [], result: null, unreadable: [] },
+      { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'done', epic: null, track: null, fields: {}, docs: [], issues: [], result: null, unreadable: [] },
     ]);
   });
 

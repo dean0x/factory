@@ -656,6 +656,49 @@ describe('the local connector: each write is one state commit of the local files
   });
 });
 
+describe('the local connector: issue edits', () => {
+  it('keeps the first form and does not commit a repeat or an absent removal', async () => {
+    const board = boardWith([item('B-1', { issues: ['Org/Repo#12'] })]);
+    const repo = await repoWith(board);
+    const saved = valueOf(await connectorOf(repo).updateItem('B-1', { issues: ['org/repo#12'], removeIssues: ['#9'] }));
+    expect(saved.record['issues']).toEqual(['Org/Repo#12']);
+    expectUntouched(repo, board);
+  });
+
+  it('refuses the same issue in both flags', async () => {
+    const board = boardWith([item('B-1', { issues: ['Org/Repo#12'] })]);
+    const repo = await repoWith(board);
+    const done = await connectorOf(repo).updateItem('B-1', { issues: ['org/repo#12'], removeIssues: ['Org/Repo#12'] });
+    expect(done).toMatchObject({ ok: false, error: { kind: 'usage', message: 'the same issue can not be added and removed' } });
+    expectUntouched(repo, board);
+  });
+
+  it('removes issues from a list over the cap and deletes the last key', async () => {
+    const issues = Array.from({ length: 21 }, (_, i) => `#${i + 1}`);
+    const board = boardWith([item('B-1', { issues }), item('B-2', { title: 'Other item', extra: ['keep', 2] })]);
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    const first = valueOf(await connector.updateItem('B-1', { removeIssues: ['#21'] }));
+    expect(first.record['issues']).toEqual(issues.slice(0, 20));
+    expect(repo.textOf('board.json')).toBe(boardWith([item('B-1', { issues: issues.slice(0, 20) }), item('B-2', { title: 'Other item', extra: ['keep', 2] })]));
+    const last = valueOf(await connector.updateItem('B-1', { removeIssues: issues }));
+    expect(last.record).not.toHaveProperty('issues');
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json'], ['board.json']]);
+  });
+
+  it('leaves unreadable item data in place unless the change edits its key', async () => {
+    const board = boardWith([item('B-1', { issues: 'bad list', result: ['bad result'] })]);
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    const refused = await connector.updateItem('B-1', { issues: ['#1'] });
+    expect(refused).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('the "issues" of B-1') } });
+    expectUntouched(repo, board);
+    const saved = valueOf(await connector.updateItem('B-1', { title: 'Changed' }));
+    expect(saved.record).toMatchObject({ issues: 'bad list', result: ['bad result'] });
+    expect(repo.commits).toHaveLength(1);
+  });
+});
+
 describe('the local connector: item notes', () => {
   const fullCommitId = 'a1b2c3d4e5'.repeat(4);
   const writeNote = (c: BoardConnector, action: 'note' | 'close', text: string, id = 'B-1'): Promise<CliResult<unknown>> =>

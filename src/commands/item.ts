@@ -13,6 +13,7 @@ import type {
 import { checkItemId, checkNoteText, docPathIssue } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
+import { itemDataOf } from '../board/item-data.js';
 import { displayOf } from '../board/item-display.js';
 import { boardView, trackView } from '../board/list-view.js';
 import { requireLocalKind } from '../board/local.js';
@@ -60,6 +61,8 @@ export interface ItemOptions extends UsageTargetOptions {
   readonly track: string | undefined;
   /** The epic of the item. Only `add` and `update` take it. */
   readonly epic: string | undefined;
+  readonly issues?: readonly string[];
+  readonly removeIssues?: readonly string[];
   /** The `NAME=VALUE` words of the field flag, in order. */
   readonly fields: readonly string[];
   readonly state: string | undefined;
@@ -104,8 +107,8 @@ const syncFlags = [flags.tokenmeter, flags.usageDataDir] as const;
 
 /** The flags that each subcommand takes, besides the flags that every command takes. A flag of another subcommand is a usage error. */
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
-  [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.field, ...syncFlags],
-  [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.field, ...syncFlags],
+  [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.field, flags.issue, ...syncFlags],
+  [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.field, flags.issue, flags.removeIssue, ...syncFlags],
   [itemCommands.move]: [flags.state, flags.stage, flags.since, ...syncFlags],
   [itemCommands.close]: [flags.reason, ...syncFlags],
   [itemCommands.list]: [flags.all, flags.track, flags.follow],
@@ -126,6 +129,8 @@ const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResu
     [flags.text, options.text !== undefined],
     [flags.track, options.track !== undefined],
     [flags.epic, options.epic !== undefined],
+    [flags.issue, (options.issues?.length ?? 0) > 0],
+    [flags.removeIssue, (options.removeIssues?.length ?? 0) > 0],
     [flags.field, options.fields.length > 0],
     [flags.state, options.state !== undefined],
     [flags.stage, options.stage !== undefined],
@@ -204,7 +209,7 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
       if (options.title === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.title)} TEXT`);
       return ok({
         kind: subcommand,
-        input: { title: options.title, fields: fields.value, ...withText(options), ...withTrack(options), ...withEpic(options) },
+        input: { title: options.title, fields: fields.value, issues: options.issues ?? [], ...withText(options), ...withTrack(options), ...withEpic(options) },
       });
     }
     case itemCommands.update: {
@@ -215,17 +220,22 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
         options.text === undefined &&
         options.track === undefined &&
         options.epic === undefined &&
+        (options.issues?.length ?? 0) === 0 &&
+        (options.removeIssues?.length ?? 0) === 0 &&
         options.fields.length === 0
       ) {
         return needsUsage(
-          `${subcommand} needs at least one of ${[flags.title, flags.text, flags.track, flags.epic, flags.field].map(flagText).join(', ')}`,
+          `${subcommand} needs at least one of ${[flags.title, flags.text, flags.track, flags.epic, flags.field, flags.issue, flags.removeIssue].map(flagText).join(', ')}`,
         );
       }
       const title = options.title === undefined ? {} : { title: options.title };
       return ok({
         kind: subcommand,
         id: id.value,
-        patch: { fields: fields.value, ...title, ...withText(options), ...withTrack(options), ...withEpic(options) },
+        patch: {
+          fields: fields.value, issues: options.issues ?? [], removeIssues: options.removeIssues ?? [],
+          ...title, ...withText(options), ...withTrack(options), ...withEpic(options),
+        },
       });
     }
     case itemCommands.move: {
@@ -325,15 +335,18 @@ const itemJson = (action: Subcommand, item: BoardItem, guards: GuardValues): Jso
     epic: epicOf(item),
     stages: stageCopyOf(item),
     docs: docsOf(item, guards),
+    ...itemDataOf(item),
   },
 });
 
-const listRowOf = (item: BoardItem, declared: readonly BoardField[]) => ({
+const listRowOf = (item: BoardItem, declared: readonly BoardField[], guards: GuardValues) => ({
   id: item.id,
   ...displayOf(item),
   epic: epicOf(item),
   track: item.track,
   fields: storedFieldsOf(item, declared),
+  docs: docsOf(item, guards),
+  ...itemDataOf(item),
 });
 
 const itemAnswer = (verb: string, action: Subcommand, item: BoardItem, guards: GuardValues): CommandOutput =>
@@ -370,7 +383,10 @@ const rankAnswer = (ranked: ItemRanked): CommandOutput => {
 };
 
 /** The list: the whole board by track, or the items of one track. It reads the local files and takes no lock. */
-const listAnswer = async (connector: BoardConnector, config: FactoryConfig, query: ItemQuery, json: boolean): Promise<CliResult<CommandOutput>> => {
+const listAnswer = async (
+  connector: BoardConnector, config: FactoryConfig, query: ItemQuery, jsonGuards: GuardValues | undefined,
+): Promise<CliResult<CommandOutput>> => {
+  const json = jsonGuards !== undefined;
   const items = await connector.listItems(query);
   if (!items.ok) return items;
   const tracks = json && query.track === undefined ? ok([]) : await connector.listTracks();
@@ -381,7 +397,7 @@ const listAnswer = async (connector: BoardConnector, config: FactoryConfig, quer
   const declared = declaredFields(config.core.board, itemTarget);
   if (json) {
     // Include all matching items of the 1 MiB board file. Read at most 20 fields per row.
-    const rows = items.value.map((item) => listRowOf(item, declared));
+    const rows = items.value.map((item) => listRowOf(item, declared, jsonGuards));
     return ok({
       lines: [], json: { schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows }, warnings: [], failed: false,
     });
@@ -457,8 +473,20 @@ const noteTextFor = async (
   if (!local.ok) return local;
   const checked = checkNoteText(what, text);
   if (!checked.ok) return checked;
-  const { prefix, display } = board.config.core.owner;
-  return hasOwnerPrefixInText(text, prefix, display) ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : checked;
+  const owner = checkOwnerText(board.config, what, [text]);
+  return owner.ok ? checked : owner;
+};
+
+const checkOwnerText = (config: FactoryConfig, what: string, texts: readonly string[]): CliResult<void> => {
+  const { prefix, display } = config.core.owner;
+  return texts.some((text) => hasOwnerPrefixInText(text, prefix, display))
+    ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : ok(undefined);
+};
+
+const checkIssueOwner = async (deps: Deps, board: OpenBoard, refs: readonly string[]): Promise<CliResult<void>> => {
+  if (refs.length === 0) return ok(undefined);
+  const local = requireLocalKind(board.config.core.tracker.kind, commands.item, await guardValuesFor(deps, board.home));
+  return local.ok ? checkOwnerText(board.config, itemWords.issueRef, refs) : local;
 };
 
 const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<CliResult<CommandOutput>> => {
@@ -467,10 +495,14 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
   const guards = (): Promise<GuardValues> => guardValuesFor(deps, board.home);
   switch (action.kind) {
     case itemCommands.add: {
+      const owner = await checkIssueOwner(deps, board, action.input.issues ?? []);
+      if (!owner.ok) return owner;
       const added = await connector.addItem(action.input);
       return added.ok ? ok(itemAnswer('Added', action.kind, added.value, await guards())) : added;
     }
     case itemCommands.update: {
+      const owner = await checkIssueOwner(deps, board, [...(action.patch.issues ?? []), ...(action.patch.removeIssues ?? [])]);
+      if (!owner.ok) return owner;
       const saved = await connector.updateItem(action.id, action.patch);
       return saved.ok ? ok(itemAnswer('Saved', action.kind, saved.value, await guards())) : saved;
     }
@@ -489,8 +521,8 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
       return closed.ok ? ok(itemAnswer('Closed', action.kind, closed.value, await guards())) : closed;
     }
     case itemCommands.list: {
-      if (!action.follow) return listAnswer(connector, config, action.query, action.json);
-      const ended = await followBoard(deps, { layout: layoutOf(board.home), draw: () => listAnswer(connector, config, action.query, false) });
+      if (!action.follow) return listAnswer(connector, config, action.query, action.json ? await guards() : undefined);
+      const ended = await followBoard(deps, { layout: layoutOf(board.home), draw: () => listAnswer(connector, config, action.query, undefined) });
       return ended.ok ? ok(followed()) : ended;
     }
     case itemCommands.record:

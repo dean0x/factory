@@ -284,6 +284,8 @@ export const flags = {
   last: 'last',
   priority: 'priority',
   epic: 'epic',
+  issue: 'issue',
+  removeIssue: 'remove-issue',
   releaseGroup: 'release-group',
   dryRun: 'dry-run',
   result: 'result',
@@ -735,6 +737,8 @@ export const boardKeys = {
   roadmap: 'roadmap',
   text: 'text',
   docs: 'docs',
+  issues: 'issues',
+  result: 'result',
   note: 'note',
   /** The list of notes on an item. The `note` key holds one line on a queue row. */
   notes: 'notes',
@@ -822,6 +826,15 @@ export const boardIds = {
  */
 export const trackLimits = { idPattern: /^[a-z][a-z0-9-]*$/, maxIdChars: 32, maxNameChars: 60, maxTracks: 30 } as const;
 
+export const issueLimits = {
+  pattern: /^(?:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,38}\/)?([A-Za-z0-9._-]{1,100}))?#[1-9][0-9]{0,8}$/,
+  maxIssues: 20,
+} as const;
+
+export const resultKeys = { kind: 'kind', ref: 'ref', version: 'version', at: 'at', text: 'text' } as const;
+
+export const resultLimits = { maxRefChars: 200, maxVersionChars: 60, maxTextChars: 500 } as const;
+
 /**
  * The most track lines that `item list` prints. The output holds at most 20 lines (`MAX_OUTPUT_LINES` in
  * `test/helpers/short-output.ts`). Of them, one is the summary line, one is the heading line of the table (`tableLines` in
@@ -849,6 +862,9 @@ export const itemWords = {
   note: 'note',
   reason: 'reason',
   noteToken: 'the note or close reason looks like a token',
+  issueRef: 'issue reference',
+  issueForm: 'an issue reference must look like "#12", "repo#12" or "owner/repo#12"',
+  issueToken: 'the issue reference looks like a token',
   track: 'track',
   tracks: 'tracks',
   columns: { id: 'ID', stage: 'STAGE', status: 'STATUS', title: 'TITLE' },

@@ -67,6 +67,7 @@ import type {
 } from './contract.js';
 import { declaredFields, itemTarget, resolveFields, rowTarget, type FieldInput } from './fields.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
+import { checkIssues, issuesAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { approvalLinkRemedy, linkOfFields, optionKeysOf, requestTitleOf, type RequestLinkRules } from './requests.js';
 import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
@@ -147,6 +148,7 @@ export interface NewItem {
   readonly stage: string | null;
   /** The stage list of the recipe at the add. It is empty for a recipe with no list, and the item then stores no `stages` key. */
   readonly stages: readonly string[];
+  readonly issues: IssueChanges;
   readonly fields: FieldValues;
 }
 
@@ -165,7 +167,10 @@ export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<
   if (!epic.ok) return epic;
   const fields = resolveFields(setup.config, itemTarget, inputsOf(input.fields), { complete: true });
   if (!fields.ok) return fields;
+  const issues = checkIssues(input.issues);
+  if (!issues.ok) return issues;
   return ok({
+    issues: issues.value,
     title: title.value,
     text: text.value,
     track: input.track,
@@ -182,6 +187,7 @@ export interface ItemChanges {
   readonly text: string | undefined;
   readonly track: string | undefined;
   readonly epic: string | undefined;
+  readonly issues: IssueChanges;
   readonly fields: FieldValues;
   /**
    * The refusal of an empty value for the worker field, held back until the item is read under the lock. An item that holds a worker
@@ -207,8 +213,11 @@ export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemC
   const held = emptied.length === 1 && inputs.filter((input) => input.name === workerField).length === 1;
   const fields = resolveFields(setup.config, itemTarget, held ? inputs.filter((input) => !emptied.includes(input)) : inputs, { complete: false });
   if (!fields.ok) return fields;
+  const issues = checkIssues(patch.issues, patch.removeIssues);
+  if (!issues.ok) return issues;
   const refusal = held ? resolveFields(setup.config, itemTarget, emptied, { complete: false }) : undefined;
   return ok({
+    issues: issues.value,
     title: title.value,
     text: text.value,
     track: patch.track,
@@ -554,6 +563,9 @@ export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<E
   if (item.track !== undefined) entries.push([boardKeys.track, item.track]);
   if (item.text !== undefined) entries.push([boardKeys.text, item.text]);
   if (item.epic !== undefined) entries.push([boardKeys.epic, item.epic]);
+  const issues = issuesAfter(undefined, item.issues);
+  if (!issues.ok) return issues;
+  if (issues.value !== undefined) entries.push([boardKeys.issues, issues.value]);
   entries.push(...Object.entries(item.fields));
   return ok({ top: withItems(doc, [...doc.items.map((entry) => entry.record), Object.fromEntries(entries)]), value: id.value });
 };
@@ -598,8 +610,15 @@ export const changeItemIn = (
   if (changes.track !== undefined) entries.push([boardKeys.track, changes.track]);
   if (changes.text !== undefined) entries.push([boardKeys.text, changes.text]);
   if (changes.epic !== undefined) entries.push([boardKeys.epic, changes.epic]);
+  const issues = issuesAfter(found.value, changes.issues);
+  if (!issues.ok) return issues;
+  if (issues.value !== undefined && issues.value !== null) entries.push([boardKeys.issues, issues.value]);
   entries.push(...Object.entries(changes.fields));
   const next = withKeys(marked.value, entries);
+  if (issues.value === null) {
+    const { [boardKeys.issues]: _issues, ...rest } = next.record;
+    return ok({ top: withItem(doc, id, rest), value: id });
+  }
   return ok({ top: next.changed ? withItem(doc, id, next.record) : null, value: id });
 };
 

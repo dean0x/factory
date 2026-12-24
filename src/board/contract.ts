@@ -49,6 +49,7 @@ export interface ItemAddInput {
   readonly track?: string;
   /** One line of at most `boardTextLimits.maxEpicChars` characters. A view groups items by it. */
   readonly epic?: string;
+  readonly issues?: readonly string[];
   readonly fields?: FieldValues;
 }
 
@@ -58,8 +59,18 @@ export interface ItemPatch {
   readonly text?: string;
   readonly track?: string;
   readonly epic?: string;
+  readonly issues?: readonly string[];
+  readonly removeIssues?: readonly string[];
   readonly fields?: FieldValues;
 }
+
+export type ItemResult = {
+  readonly kind: string;
+  readonly ref?: string | undefined;
+  readonly version?: string | undefined;
+  readonly at?: string | undefined;
+  readonly text?: string | undefined;
+};
 
 /** A move sets the state of an item, or its stage. A stage move can carry the exact stored stage time. */
 export type ItemMove = { readonly state: string } | { readonly stage: string; readonly since?: string | undefined };

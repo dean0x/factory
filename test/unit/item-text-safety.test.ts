@@ -35,6 +35,38 @@ describe('the owner prefix in item text', () => {
   });
 });
 
+describe('new issue text', () => {
+  const ordinary = 'Repo#12';
+  const token = 'a1b2c3d4e5'.repeat(4);
+
+  it.each(['issue', 'remove-issue'])('refuses a token or a hidden character in --%s', async (flag) => {
+    for (const [text, expected, message] of [
+      [`${token}#12`, 4, 'the issue reference looks like a token'],
+      [`${ordinary}\u200b`, 2, 'an issue reference must look like'],
+    ] as const) {
+      const repo = await boardNode({ board: BOARD });
+      const sink = captureSink();
+      expect(await runCli(['item', '--home', HOME, 'update', 'B-1', `--${flag}`, text], repo.deps, sink)).toBe(expected);
+      expect(sink.errors.join('')).toContain(message);
+      expect(sink.errors.join('')).not.toContain(text);
+      expect(repo.textOf('board.json')).toBe(BOARD);
+      expect(repo.commits).toEqual([]);
+    }
+  });
+
+  it('refuses an issue reference that includes the owner prefix with secrets off', async () => {
+    const repo = await boardNode({ board: BOARD });
+    const sample = sampleConfigWithBoard();
+    const owner = { ...sample.core.owner, display: 'Ada', prefix: '{owner}/' };
+    seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...sample, core: { ...sample.core, owner } } });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--issue', `Ada/${ordinary}`], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('the issue reference must not include the owner prefix');
+    expect(repo.textOf('board.json')).toBe(BOARD);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('checkFileTokens', () => {
   const shortHead = 'abcdef0';
   const fullHead = shortHead + '1'.repeat(33);

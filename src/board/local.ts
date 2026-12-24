@@ -246,8 +246,16 @@ const checkDocTokens = async (deps: Deps, layout: Layout, path: string, guards: 
   return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(commandLines.itemDoc)}" again.`);
 };
 
-const checkNoteTokens = (text: string, guards: GuardValues, again: string): CliResult<void> =>
-  checkFileTokens(text, guards, `Remove the token from the text. Then run "${again}" again.`, itemWords.noteToken);
+const checkItemTokens = (text: string, guards: GuardValues, again: string, reason: string): CliResult<void> =>
+  checkFileTokens(text, guards, `Remove the token from the text. Then run "${again}" again.`, reason);
+
+const checkIssueTokens = (refs: readonly string[], guards: GuardValues, again: string): CliResult<void> => {
+  for (const ref of refs) {
+    const checked = checkItemTokens(ref, guards, again, itemWords.issueToken);
+    if (!checked.ok) return checked;
+  }
+  return ok(undefined);
+};
 
 export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoardOptions): LocalBoard => {
   const { queueKey } = options;
@@ -551,7 +559,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   const checkedNoteText = async (what: string, text: string, again: string): Promise<CliResult<string>> => {
     const checked = checkNoteText(what, text);
     if (!checked.ok) return checked;
-    const tokens = checkNoteTokens(checked.value, await nodeGuards(), again);
+    const tokens = checkItemTokens(checked.value, await nodeGuards(), again, itemWords.noteToken);
     return tokens.ok ? checked : tokens;
   };
 
@@ -576,6 +584,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
+      if (checked.value.issues.add.length > 0) {
+        const again = `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.issue)} REF`;
+        const safe = checkIssueTokens(checked.value.issues.add, await nodeGuards(), again);
+        if (!safe.ok) return safe;
+      }
       return itemWrite(commitMessages.addItem, (doc) => addItemIn(doc, checked.value, deps.now().toISOString()), 'task-edit');
     },
 
@@ -587,6 +600,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const changes = checkPatch(setup, patch);
       if (!changes.ok) return changes;
       const guards = await nodeGuards();
+      const update = `${commandText(commandLines.itemUpdate)} ${id}`;
+      const added = checkIssueTokens(changes.value.issues.add, guards, `${update} ${flagText(flags.issue)} REF`);
+      if (!added.ok) return added;
+      const removed = checkIssueTokens(patch.removeIssues ?? [], guards, `${update} ${flagText(flags.removeIssue)} REF`);
+      if (!removed.ok) return removed;
       return itemWrite(commitMessages.updateItem(id), (doc) => changeItemIn(doc, id, changes.value, setup.config?.worker_field, guards), 'worker-edit');
     },
 

@@ -710,8 +710,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.item,
     summary: recordHelpOf(registry).summary,
     usage: [
-      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemMove)} ID ${flagText(flags.state)} STATE|${flagText(flags.stage)} STAGE [${flagText(flags.home)} DIR]`,
       ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
         `${commandText(commandLines.itemMove)} ID ${flagText(flags.stage)} ${board.ownerGate.next} ${flagText(flags.since)} STAMP [${flagText(flags.home)} DIR]`,
@@ -756,6 +756,18 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         description:
           `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. One line of at most ${boardTextLimits.maxEpicChars} characters. ` +
           'A new text replaces the old one. The epic can not be cleared.',
+      },
+      [flags.issue]: {
+        type: 'string',
+        multiple: true,
+        placeholder: 'REF',
+        description: `With ${itemCommands.add} and ${itemCommands.update}: add an issue. Quote the reference: ${flagText(flags.issue)} "#12". Repeat for more issues.`,
+      },
+      [flags.removeIssue]: {
+        type: 'string',
+        multiple: true,
+        placeholder: 'REF',
+        description: `With ${itemCommands.update}: remove an issue. Repeat for more issues.`,
       },
       [flags.field]: {
         type: 'string',
@@ -831,6 +843,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           text: given.string(flags.text),
           track: given.string(flags.track),
           epic: given.string(flags.epic),
+          issues: given.strings(flags.issue),
+          removeIssues: given.strings(flags.removeIssue),
           fields: given.strings(flags.field),
           state: given.string(flags.state),
           stage: given.string(flags.stage),

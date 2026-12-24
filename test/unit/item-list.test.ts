@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
+import { runCli } from '../../src/cli/run.js';
+import { captureSink } from '../helpers/sink.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runItem, type ItemOptions } from '../../src/commands/item.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -57,6 +59,33 @@ const track = (id: string, name = id, roadmap = false): Record<string, unknown> 
 const tracksOf = (count: number): Record<string, unknown>[] => Array.from({ length: count }, (_, at) => track(`track${at + 1}`));
 
 const CORE = [track('core', 'Core', true), track('docs', 'Docs')];
+
+describe('item list and new item data', () => {
+  it('appends the new JSON keys without a change to text or board JSON', async () => {
+    const original = itemRecord('B-1', { track: 'core' });
+    const result = { kind: 'shipped', ref: '12', at: '2030-01-02T00:00:00.000Z' };
+    const board = boardText([{ ...original, docs: ['docs/plan.md'], issues: ['#12'], result }], CORE);
+    const repo = await boardNode({ board });
+    const oldRepo = await boardNode({ board: boardText([original], CORE) });
+    expect(await linesOf(repo)).toEqual(await linesOf(oldRepo));
+    expect(await linesOf(repo, { track: 'core' })).toEqual(await linesOf(oldRepo, { track: 'core' }));
+    const json = valueOf(await list(repo, { json: true })).json;
+    expect(json).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [{
+      id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'core', fields: {},
+      docs: ['docs/plan.md'], issues: ['#12'], result, unreadable: [],
+    }] });
+    const rows = json['items'];
+    if (!Array.isArray(rows)) throw new Error('expected items');
+    expect(Object.keys(rows[0])).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields', 'docs', 'issues', 'result', 'unreadable']);
+    const next = captureSink();
+    const old = captureSink();
+    expect(await runCli(['board', '--home', HOME, '--json'], repo.deps, next)).toBe(0);
+    expect(await runCli(['board', '--home', HOME, '--json'], oldRepo.deps, old)).toBe(0);
+    expect(next.out).toEqual(old.out);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+});
 
 describe('item list hides closed items, and --all shows them', () => {
   const BOARD = boardText(
