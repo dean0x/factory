@@ -26,3 +26,9 @@ export const hasOwnerPrefix = (decision: string, prefix: string, display: string
   }
   return true;
 };
+
+/** Refuse the owner prefix in new text even when the white space differs. Do not use this to accept a relay. */
+export const hasOwnerPrefixInText = (text: string, prefix: string, display: string): boolean => {
+  const oneSpace = (value: string): string => value.replace(/\s+/gu, ' ');
+  return hasOwnerPrefix(oneSpace(text), oneSpace(prefix), oneSpace(display));
+};

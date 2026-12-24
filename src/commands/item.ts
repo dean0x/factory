@@ -43,7 +43,7 @@ import {
 } from '../names.js';
 import type { RecordGuard } from '../recipes/entry.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hasOwnerPrefix } from '../safety/owner-prefix.js';
+import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { layoutOf } from '../state/layout.js';
 import { requireCoordinatorCaller } from '../workers/panes.js';
 import { resolveUsageTarget, type UsageTargetOptions } from '../workers/usage-target.js';
@@ -458,7 +458,7 @@ const noteTextFor = async (
   const checked = checkNoteText(what, text);
   if (!checked.ok) return checked;
   const { prefix, display } = board.config.core.owner;
-  return hasOwnerPrefix(text, prefix, display) ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : checked;
+  return hasOwnerPrefixInText(text, prefix, display) ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : checked;
 };
 
 const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<CliResult<CommandOutput>> => {
