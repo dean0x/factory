@@ -651,6 +651,9 @@ export const maxFileBytes = 1_048_576;
 /** The most bytes in a file linked as a doc. */
 export const maxDocBytes = 10_485_760;
 
+export const docFolderLimits = { maxCount: 10, name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
+
+
 /** The share of `maxFileBytes`, in percent, at which `doctor` warns about the board, the waiting file or the decision log. */
 export const boardWarnPercent = 80;
 
@@ -1440,6 +1443,8 @@ export const keys = {
     parent: 'parent',
     children: 'children',
     sources: 'sources',
+    docFolders: 'doc_folders',
+
     state: 'state',
     board: 'board',
   },

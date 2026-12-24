@@ -36,6 +36,33 @@ const hosted = (raw: Raw, extra: Raw = {}): void => {
   raw['tracker'] = { kind: 'github', items: 'acme/web', decisions: 'acme/decisions', ...extra };
 };
 
+describe('doc folder config', () => {
+  const path = '/srv/docs/example';
+  const mapOf = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`docs-${at}`, path]));
+
+  it.each([1, 10])('loads %s absolute doc folder paths without a file check', (count) => {
+    const { shared, local } = sampleFiles();
+    expect(parseConfig(shared, { ...local, doc_folders: mapOf(count) })).toMatchObject({ success: true, data: { core: { doc_folders: mapOf(count) } } });
+  });
+
+  it.each([
+    [mapOf(11), 'has more than 10 entries'],
+    [{ guide: 'private/example' }, 'must hold an absolute path'],
+    [{ 'bad_name': path }, 'must use a lower case folder name'],
+    [{ 'https': path }, 'is a reserved folder name'],
+    [{ 'guide': path, 'Guide': path }, 'has names that match in another form'],
+  ])('refuses a wrong map and names no path', (doc_folders, message) => {
+    const { shared, local } = sampleFiles();
+    const checked = parseConfig(shared, { ...local, doc_folders });
+    expect(checked.success).toBe(false);
+    if (checked.success) return;
+    const reason = describeIssues(checked.error);
+    expect(reason).toContain(`doc_folders: ${message}`);
+    expect(reason).not.toContain(path);
+    expect(reason).not.toContain('private/example');
+  });
+});
+
 describe('guard config values', () => {
   const guards = guardsFor(recipes[0]);
   const known = guards.filter((guard) => !guard.fixed).map((guard) => guard.id);

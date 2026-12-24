@@ -1,3 +1,7 @@
+import { isAbsolute } from 'node:path';
+import { projectFolderKey } from '../core/project-path.js';
+import { docFolderLimits } from '../names.js';
+
 import { z } from 'zod';
 import { checkFileAddress } from '../comms/address.js';
 import { guardsFor, retiredGuardIds } from '../guards/registry.js';
@@ -165,6 +169,18 @@ const sourcesSchema = z
   .refine((sources) => Object.keys(sources).length <= MAX_SOURCES, { error: 'has too many entries' })
   .default({});
 
+const docFoldersSchema = z.record(z.string(), z.string()).superRefine((folders, ctx) => {
+  const names = Object.keys(folders);
+  const { maxCount, name, reserved } = docFolderLimits;
+  const issue = (message: string): void => ctx.addIssue({ code: 'custom', message });
+  if (names.length > maxCount) return issue(`has more than ${maxCount} entries`);
+  if (names.length === 0) return issue('must hold at least one folder');
+  if (new Set(names.map(projectFolderKey)).size !== names.length) return issue('has names that match in another form');
+  if (names.some((key) => !name.test(key))) return issue('must use a lower case folder name');
+  if (names.some((key) => reserved.some((word) => word === key))) return issue('is a reserved folder name');
+  if (Object.values(folders).some((path) => !isAbsolute(path))) return issue('must hold an absolute path');
+}).optional();
+
 const trackerText = z.string().min(1).max(MAX_TRACKER_TEXT);
 
 /** The local tracker keeps its items in the state folder, so it takes no other key. */
@@ -305,6 +321,8 @@ const localFileSchema = z
     [keys.root.parent]: linkSchema.nullable().default(null),
     [keys.root.children]: z.array(linkSchema).max(MAX_CHILDREN).default([]),
     [keys.root.sources]: sourcesSchema,
+    [keys.root.docFolders]: docFoldersSchema,
+
   })
   .superRefine((config, ctx) => {
     uniqueIds(ctx, [keys.root.proxies], keys.proxy.id, config.proxies);
@@ -393,6 +411,8 @@ const LOCAL_ROOT_KEYS: readonly string[] = [
   keys.root.parent,
   keys.root.children,
   keys.root.sources,
+  keys.root.docFolders,
+
   keys.root.state,
 ];
 
@@ -624,7 +644,7 @@ export const sharedOf = (config: FactoryConfig): SharedConfig => {
 
 /** The parts of a combined config that belong in the local file. */
 export const localOf = (config: FactoryConfig): LocalConfig => {
-  const { owner, session, proxies, workers, approval, parent, children, sources, guards } = config.core;
+  const { owner, session, proxies, workers, approval, parent, children, sources, doc_folders, guards } = config.core;
   return {
     [guardKeys.local]: guards,
     owner,
@@ -635,6 +655,8 @@ export const localOf = (config: FactoryConfig): LocalConfig => {
     parent,
     children,
     sources,
+    ...(doc_folders === undefined ? {} : { [keys.root.docFolders]: doc_folders }),
+
   };
 };
 

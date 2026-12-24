@@ -795,6 +795,15 @@ describe('upgrade: file limits', () => {
   });
 });
 
+describe('upgrade: local doc folders', () => {
+  it('keeps a folder map when it updates the local config', async () => {
+    const { deps } = await makeNode();
+    deps.seed(LOCAL, `${text(deps, LOCAL)}\ndoc_folders:\n  guides: "/srv/Team Guides"\n`);
+    expect((await upgrade(deps)).ok).toBe(true);
+    expect(parseYamlText(text(deps, LOCAL))).toMatchObject({ ok: true, value: { doc_folders: { guides: '/srv/Team Guides' } } });
+  });
+});
+
 describe('upgrade: when nothing changes', () => {
   it('changes no file and runs no git command when all is current', async () => {
     const { deps, gitSince } = await makeNode();
