@@ -163,7 +163,12 @@ export interface DocLinkInput {
   readonly path: string;
 }
 
-/** What a doc link did: the item with its docs, and whether the board changed. */
+/** A doc edit on an item. A remove compares the stored text as it is. */
+export interface ItemDocInput extends DocLinkInput {
+  readonly remove?: boolean;
+}
+
+/** What a doc edit did: the item with its docs, and whether the board changed. */
 export interface DocLinked {
   readonly item: BoardItem;
   /** False when the item held the path already: the board stays as it is. */
@@ -326,7 +331,7 @@ export interface BoardConnector {
   listTracks(): Promise<CliResult<readonly BoardTrack[]>>;
   /** Add a decision item. The value is its id. */
   askDecision(input: DecisionAskInput): Promise<CliResult<string>>;
-  linkDoc(input: DocLinkInput): Promise<CliResult<DocLinked>>;
+  linkDoc(input: ItemDocInput): Promise<CliResult<DocLinked>>;
   /** The local connector has no changes: it gives an empty list. */
   readChanges(cursor: string | null): Promise<CliResult<ChangesRead>>;
 }

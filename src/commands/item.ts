@@ -11,7 +11,8 @@ import type {
   ItemRanked,
   ItemResultPatch,
 } from '../board/contract.js';
-import { checkItemId, checkNoteText, docPathIssue } from '../board/edit.js';
+import { docEntryOf } from '../board/doc-entry.js';
+import { checkItemId, checkNoteText } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
 import { itemDataOf } from '../board/item-data.js';
@@ -64,6 +65,8 @@ export interface ItemOptions extends UsageTargetOptions {
   readonly epic: string | undefined;
   readonly issues?: readonly string[];
   readonly removeIssues?: readonly string[];
+  readonly remove?: boolean;
+
   /** The `NAME=VALUE` words of the field flag, in order. */
   readonly fields: readonly string[];
   readonly state: string | undefined;
@@ -101,7 +104,7 @@ type Action =
   | { readonly kind: typeof itemCommands.list; readonly query: ItemQuery; readonly follow: boolean; readonly json: boolean }
   | ({ readonly kind: typeof itemCommands.record } & RecordWorkInput)
   | { readonly kind: typeof itemCommands.unassign; readonly id: string }
-  | { readonly kind: typeof itemCommands.doc; readonly id: string; readonly path: string }
+  | { readonly kind: typeof itemCommands.doc; readonly id: string; readonly path: string; readonly remove: boolean }
   | { readonly kind: typeof itemCommands.note; readonly id: string; readonly text: string }
   | { readonly kind: typeof itemCommands.rank; readonly id: string; readonly place: ItemPlace };
 
@@ -118,7 +121,7 @@ const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [itemCommands.list]: [flags.all, flags.track, flags.follow],
   [itemCommands.record]: [flags.ref, flags.project, ...syncFlags],
   [itemCommands.unassign]: syncFlags,
-  [itemCommands.doc]: [],
+  [itemCommands.doc]: [flags.remove],
   [itemCommands.note]: [],
   [itemCommands.rank]: [flags.after, flags.first, flags.last],
 };
@@ -135,6 +138,8 @@ const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResu
     [flags.epic, options.epic !== undefined],
     [flags.issue, (options.issues?.length ?? 0) > 0],
     [flags.removeIssue, (options.removeIssues?.length ?? 0) > 0],
+    [flags.remove, options.remove === true],
+
     [flags.field, options.fields.length > 0],
     [flags.state, options.state !== undefined],
     [flags.stage, options.stage !== undefined],
@@ -285,7 +290,7 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
     }
     case itemCommands.doc: {
       const given = docArguments(subcommand, args);
-      return given.ok ? ok({ kind: subcommand, id: given.value.id, path: given.value.path }) : given;
+      return given.ok ? ok({ kind: subcommand, id: given.value.id, path: given.value.path, remove: options.remove === true }) : given;
     }
     case itemCommands.note: {
       const given = noteArguments(args);
@@ -331,7 +336,7 @@ const stageCopyOf = (item: BoardItem): readonly string[] | null => {
  */
 const docsOf = (item: BoardItem, guards: GuardValues): readonly string[] => {
   const stored = item.record[boardKeys.docs];
-  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string' && docPathIssue(entry, guards) === null) : [];
+  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string' && docEntryOf(entry, guards).ok) : [];
 };
 
 const itemJson = (action: Subcommand, item: BoardItem, guards: GuardValues): JsonDoc => ({
@@ -546,8 +551,17 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
     case itemCommands.unassign:
       return unassign(deps, board, action.id);
     case itemCommands.doc: {
-      const linked = await connector.linkDoc({ id: action.id, path: action.path });
-      return linked.ok ? ok(linkAnswer(action.path, linked.value, await guards())) : linked;
+      if (!action.remove) {
+        const owner = await checkItemOwner(deps, board, 'doc entry', [action.path]);
+        if (!owner.ok) return owner;
+      }
+      const linked = await connector.linkDoc({ id: action.id, path: action.path, remove: action.remove });
+      if (!linked.ok) return linked;
+      const values = await guards();
+      if (!action.remove) return ok(linkAnswer(action.path, linked.value, values));
+      const { item, changed } = linked.value;
+      return ok(changed ? itemAnswer('Removed doc from', action.kind, item, values)
+        : answer('No change.', itemJson(action.kind, item, values)));
     }
     case itemCommands.note: {
       const checked = await noteTextFor(deps, board, action.id, itemWords.note, action.text);

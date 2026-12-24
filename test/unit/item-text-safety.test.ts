@@ -101,6 +101,61 @@ describe('result text', () => {
   });
 });
 
+describe('doc links', () => {
+  const hex = 'a1b2c3d4e5'.repeat(4);
+  const page = 'https://example.test';
+
+  it.each([
+    [`${page}/guides/pre-${hex}`, 4, 'the web address looks like a token'],
+    [`${page}?ref=${hex}`, 4, 'the web address looks like a token'],
+    [`${page}#${hex}`, 4, 'the web address looks like a token'],
+    [`http://example.test/${hex}`, 2, 'the web address must start with https://'],
+    [`${page}/guides/one\u200b`, 2, 'the web address must use visible ASCII and no backslash'],
+  ])('refuses an address without echoing it', async (text, expected, message) => {
+    const repo = await boardNode({ board: BOARD });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', text], repo.deps, sink)).toBe(expected);
+    expect(sink.errors.join('')).toContain(message);
+    expect(sink.errors.join('')).not.toContain(text);
+    expect(repo.textOf('board.json')).toBe(BOARD);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it.each([hex, 'a1b2c3d4'.repeat(8)])('accepts a whole commit path part and makes no second commit', async (head) => {
+    const repo = await boardNode({ board: BOARD });
+    const args = ['item', '--home', HOME, 'doc', 'B-1', `${page}/changes/${head}/show`];
+    expect(await runCli(args, repo.deps, captureSink())).toBe(0);
+    const stored = repo.textOf('board.json');
+    expect(await runCli(args, repo.deps, captureSink())).toBe(0);
+    expect(repo.textOf('board.json')).toBe(stored);
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('refuses the owner prefix in a web link with secrets off', async () => {
+    const repo = await boardNode({ board: BOARD });
+    const sample = sampleConfigWithBoard();
+    const owner = { ...sample.core.owner, display: 'example.test', prefix: 'https://{owner}/' };
+    seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...sample, core: { ...sample.core, owner } } });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `${page}/guide`], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('the doc entry must not include the owner prefix');
+    expect(sink.errors.join('')).not.toContain(`${page}/guide`);
+    expect(repo.textOf('board.json')).toBe(BOARD);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('checks the content of a file with a picture name', async () => {
+    const repo = await boardNode({ board: BOARD });
+    repo.deps.seed(`${HOME}/docs/slide.png`, `PNG\u0000${hex}\u0000`);
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', 'docs/slide.png'], repo.deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('Remove the token from the doc file');
+    expect(sink.errors.join('')).not.toContain(hex);
+    expect(repo.textOf('board.json')).toBe(BOARD);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('checkFileTokens', () => {
   const shortHead = 'abcdef0';
   const fullHead = shortHead + '1'.repeat(33);

@@ -1573,12 +1573,41 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
   it('refuses a file over the size limit with exit 2, and takes a file of exactly the limit', async () => {
     const board = boardWith([item('B-1')]);
     const repo = await repoWith(board);
-    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(maxFileBytes + 1));
-    repo.deps.seed(join(HOME, 'docs/edge.md'), 'x'.repeat(maxFileBytes));
-    expect(exitOf(await link(repo, 'docs/big.md'))).toBe(2);
+    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
+    repo.deps.seed(join(HOME, 'docs/edge.md'), 'x'.repeat(10_485_760));
+    expect(errorOf(await link(repo, 'docs/big.md'))).toMatchObject({ kind: 'usage', message: '"docs/big.md" is larger than 10485760 bytes' });
     expectUntouched(repo, board);
     valueOf(await link(repo, 'docs/edge.md'));
     expect(repo.commits).toHaveLength(1);
+  });
+
+  it('removes exact stored text from an overfull list without opening a doc', async () => {
+    const rest = Array.from({ length: 9 }, (_, at) => `docs/d${at}.md`);
+    const bad = 'bad\\path';
+    const gone = 'docs/gone.md';
+    const repo = await repoWith(boardWith([item('B-1', { docs: [bad, gone, ...rest] })]));
+    const connector = connectorOf(repo);
+    for (const path of [bad, gone]) expect(valueOf(await connector.linkDoc({ id: 'B-1', path, remove: true })).changed).toBe(true);
+    expect(valueOf(parseBoard(repo.textOf(fileNames.board) ?? '', QUEUE)).items[0]?.record['docs']).toEqual(rest);
+    const stored = repo.textOf(fileNames.board);
+    expect(valueOf(await connector.linkDoc({ id: 'B-1', path: gone, remove: true })).changed).toBe(false);
+    expect(repo.textOf(fileNames.board)).toBe(stored);
+    expect(repo.commits).toHaveLength(2);
+  });
+
+  it('drops the docs key when the last exact match is removed', async () => {
+    const repo = await repoWith(boardWith([item('B-1', { docs: [DOC_PATH] })]));
+    expect(valueOf(await connectorOf(repo).linkDoc({ id: 'B-1', path: DOC_PATH, remove: true })).item.record).not.toHaveProperty('docs');
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('still refuses a board file over one MiB', async () => {
+    const board = boardWith([item('B-1')]).padEnd(1_048_577, ' ');
+    const repo = await repoWith(board);
+    const error = errorOf(await link(repo, DOC_PATH));
+    expect(error.message).toContain('1048576');
+    expect(repo.textOf(fileNames.board) === board).toBe(true);
+    expect(repo.commits).toEqual([]);
   });
 
   const DIR_INFO: LinkInfo = { kind: 'dir', uid: 0, mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
@@ -1785,10 +1814,10 @@ describe('the local connector: request doc links', () => {
     const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs() });
     const connector = connectorOf(repo);
     const write = (): Promise<CliResult<unknown>> => operation === 'add' ? connector.askDecision({ ...DECISION, docs: [DOC_PATH] }) : link(connector);
-    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(maxFileBytes + 1));
+    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(10_485_761));
     expect(exitOf(await write())).toBe(2);
     expect(repo.commits).toEqual([]);
-    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(maxFileBytes));
+    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(10_485_760));
     expect((await write()).ok).toBe(true);
     expect(repo.commits).toHaveLength(1);
   });

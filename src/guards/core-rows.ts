@@ -154,6 +154,14 @@ const boardEditRows: readonly GuardRow[] = [
     harm: true,
     sites: at('src/core/place-rule.ts', 'localConfigReason'),
   }),
+  alwaysOnRow({
+    id: 'board-doc-web-link',
+    guard: guardIds.boardEdits,
+    name: 'A web doc uses an HTTPS address with a plain host and no user information',
+    applies: commandLines.itemDoc,
+    harm: true,
+    sites: at('src/board/doc-entry.ts', 'webEntryOf'),
+  }),
   codeRow({
     id: 'board-doc-view',
     guard: guardIds.boardEdits,

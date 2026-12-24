@@ -625,6 +625,8 @@ describe('the rows of the registry', () => {
         'board-file-links',
         'board-doc-place',
         'board-doc-local-config',
+        'board-doc-web-link',
+
         'board-doc-view',
         'board-commit-paths',
         'active-machine-mark',
@@ -1063,7 +1065,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the split between core rows and recipe rows', () => {
-    expect(guardRowsFor(publishRecipe)).toHaveLength(248);
+    expect(guardRowsFor(publishRecipe)).toHaveLength(249);
     expect(softwareRecipe.guardRows).toHaveLength(106);
   });
 
@@ -1080,14 +1082,14 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the rows that are always on: rows of the data form, the safe write, the config parse, the home and a new folder, and their texts', () => {
-    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(187);
+    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(188);
     const pinned = Object.fromEntries(
       software.guards
         .map((guard) => [guard.id, rowsOf(guard).filter((row) => row.alwaysOn).map((row) => row.id)] as const)
         .filter(([, ids]) => ids.length > 0),
     );
     expect(pinned).toEqual({
-      'board-edits': ['board-owner-gate', 'board-former-worker-mark', 'board-reserved-names', 'board-file-links', 'board-doc-local-config', 'board-commit-paths', 'board-reserved-names-text'],
+      'board-edits': ['board-owner-gate', 'board-former-worker-mark', 'board-reserved-names', 'board-file-links', 'board-doc-local-config', 'board-doc-web-link', 'board-commit-paths', 'board-reserved-names-text'],
       'clone-rules': [
         'clone-source', 'clone-option-end', 'clone-inside-folder', 'clone-missing-folder', 'clone-received-local', 'clone-url',
         'clone-project-path', 'clone-unique-targets',

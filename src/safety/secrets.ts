@@ -39,8 +39,8 @@ export const looksLikeToken = (text: string): boolean =>
  * second slash, which is an absolute path. A base64 secret with a slash and no plus sign has neither sign, so it is no path.
  */
 const isPathLike = (run: string): boolean => {
-  const slashes = run.split('/').length - 1;
-  return slashes > 0 && !run.includes('+') && (/[-_]/.test(run) || (run.startsWith('/') && slashes > 1));
+  const slash = run.indexOf('/');
+  return slash >= 0 && !run.includes('+') && (/[-_]/.test(run) || (slash === 0 && run.includes('/', 1)));
 };
 
 /**
@@ -48,8 +48,22 @@ const isPathLike = (run: string): boolean => {
  * A text holds paths and URLs, and a long path with mixed letters and digits looks like random data, so a run that is a
  * path (see `isPathLike`) is not a token.
  */
-export const textHasToken = (text: string): boolean =>
-  hasKnownTokenShape(text) || (text.match(BASE64_RUN) ?? []).some((run) => !isPathLike(run) && isRandomLooking(run));
+export const textHasToken = (text: string): boolean => {
+  if (hasKnownTokenShape(text)) return true;
+  // Find the edges of each run. A single run can fill a whole doc file.
+  const edges = /[^A-Za-z0-9+/_-]/g;
+  let start = 0;
+  for (const edge of text.matchAll(edges)) {
+    if (edge.index - start >= 40) {
+      const run = text.slice(start, edge.index);
+      if (!isPathLike(run) && isRandomLooking(run)) return true;
+    }
+    start = edge.index + 1;
+  }
+  if (text.length - start < 40) return false;
+  const run = text.slice(start);
+  return !isPathLike(run) && isRandomLooking(run);
+};
 
 /** Check a file, a note or a close reason for tokens. The message never repeats the input text. */
 export const checkFileTokens = (text: string, guards: GuardValues, hint: string, reason: string = nodeSendReasons.token): CliResult<void> =>

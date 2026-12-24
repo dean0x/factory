@@ -12,7 +12,7 @@ import { recordDelegation } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
 import { guardsFor } from '../../src/guards/registry.js';
-import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, maxFileBytes, program, stateLock } from '../../src/names.js';
+import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, program, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
@@ -731,6 +731,18 @@ describe('item doc: link a file to an item', () => {
     expect(repo.textOf(fileNames.board)).toContain(DOC);
   });
 
+  it('stores a web address as typed and shows it in the item', async () => {
+    const url = 'https://Example.test/Design?lang=en#Overview';
+    const repo = await withDoc();
+    const output = valueOf(await run(repo, { words: ['doc', 'B-1', url] }));
+    expect(output.json).toMatchObject({ action: 'doc', item: { docs: [url] } });
+    expect(repo.textOf(fileNames.board)).toContain(url);
+    expect(repo.commits).toHaveLength(1);
+    expect(plainText(valueOf(await run(repo, { words: ['doc', 'B-1', url], remove: true }))).trimEnd()).toBe('Removed doc from B-1: Item B-1');
+    expect(plainText(valueOf(await run(repo, { words: ['doc', 'B-1', url], remove: true }))).trimEnd()).toBe('No change.');
+    expect(repo.commits).toHaveLength(2);
+  });
+
   it('makes no second commit for a path that the item holds already, says so, and exits 0', async () => {
     const repo = await withDoc();
     const first = valueOf(await run(repo, { words: ['doc', 'B-1', DOC] }));
@@ -775,7 +787,7 @@ describe('item doc: link a file to an item', () => {
     ['a file over the size limit', 'docs/big.md'],
   ])('refuses %s with exit 2 and changes no file', async (_name, path) => {
     const repo = await withDoc();
-    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(maxFileBytes + 1));
+    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
     expect(exitOf(await run(repo, { words: ['doc', 'B-1', path] }))).toBe(2);
     expectUntouched(repo, START);
   });

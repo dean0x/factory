@@ -22,6 +22,7 @@ import {
   hostedBoardLine,
   itemWords,
   maxEchoChars,
+  maxDocBytes,
   maxFileBytes,
   places,
   program,
@@ -57,6 +58,7 @@ import {
   requireLogRoom, requireOpen, strictRequestOf, type ApprovalCheck, type RequestState,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
+import { checkWebDocTokens, docEntryOf } from './doc-entry.js';
 import {
   addItemIn,
   addTrackIn,
@@ -146,7 +148,7 @@ const commitMessages = {
   rankItem: (id: string): string => `chore: rank item ${id}`,
   noteItem: (id: string, text: string): string => `chore: note item ${id}: ${text}`,
   closeItem: (id: string, reason?: string): string => `chore: close item ${id}${reason === undefined ? '' : `: ${reason}`}`,
-  linkDoc: (id: string): string => `chore: link a file to item ${id}`,
+  linkDoc: (id: string): string => `chore: link a doc to item ${id}`,
   addTrack: (id: string): string => `chore: add track ${id}`,
   unassignItem: (id: string): string => `chore: take the ${roles.worker} off item ${id}`,
   askDecision: 'chore: add a decision to the board',
@@ -216,7 +218,7 @@ const recordNeedsApproval = (guards: GuardValues): boolean => isGuardOn(guards, 
 
 /**
  * The file checks of a doc link, after the name check: the file must be a plain file of the factory folder, with no link on the
- * way (a link is a security stop, exit 4), and it holds at most `maxFileBytes` bytes (exit 2). One look at the file itself gives
+ * way (a link is a security stop, exit 4), and it holds at most `maxDocBytes` bytes (exit 2). One look at the file itself gives
  * its kind and its size, and follows no link. A look that fails stops the link, so the check fails closed. The checks run with every
  * guard value, because they keep a doc link inside the factory folder and bound the size of the file.
  */
@@ -228,19 +230,19 @@ const requireDocFile = async (deps: Deps, layout: Layout, path: string): Promise
   if (!info.ok) return info;
   const shownPath = JSON.stringify(displayLine(path, maxEchoChars));
   if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of the ${places.folder}`);
-  return info.value.size > maxFileBytes ? usageError(`${shownPath} is larger than ${maxFileBytes} bytes`) : ok(undefined);
+  return info.value.size > maxDocBytes ? usageError(`${shownPath} is larger than ${maxDocBytes} bytes`) : ok(undefined);
 };
 
 /** Read only for the token check. The open refuses a link at the file and checks the cap on the handle. */
 const checkDocTokens = async (deps: Deps, layout: Layout, path: string, guards: GuardValues): Promise<CliResult<void>> => {
   if (!isGuardOn(guards, guardIds.secrets)) return ok(undefined);
   const full = join(layout.home, path);
-  const read = await deps.fs.openChecked(full, { uid: null, maxBytes: maxFileBytes, access: 'content' });
+  const read = await deps.fs.openChecked(full, { uid: null, maxBytes: maxDocBytes, access: 'content' });
   if (!read.ok) return read;
   const { value } = read;
   const shownPath = shown(path);
   if (value.state === 'link') return safetyRefusal(`${shownPath} is a link, so ${program} does not use it`, LINK_REMEDY);
-  if (value.state === 'refused' && value.fault === 'size') return usageError(`${shownPath} is larger than ${maxFileBytes} bytes`);
+  if (value.state === 'refused' && value.fault === 'size') return usageError(`${shownPath} is larger than ${maxDocBytes} bytes`);
   if (value.state !== 'opened' || value.text === null) return failure(`cannot read ${shownPath}`);
   const linked = await requireNoLinks(deps, layout.home, [full]);
   if (!linked.ok) return linked;
@@ -916,16 +918,23 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkItemId(input.id);
       if (!valid.ok) return valid;
-      const guards = await nodeGuards();
-      const path = checkDocPath(input.path, commandLines.itemDoc, guards);
-      if (!path.ok) return path;
-      const file = await requireDocFile(deps, layout, path.value);
-      if (!file.ok) return file;
-      const tokens = await checkDocTokens(deps, layout, path.value, guards);
-      if (!tokens.ok) return tokens;
+      if (!input.remove) {
+        const guards = await nodeGuards();
+        const entry = docEntryOf(input.path, guards);
+        if (!entry.ok) return entry;
+        if (entry.value.kind === 'web') {
+          const tokens = checkWebDocTokens(entry.value.text, guards);
+          if (!tokens.ok) return tokens;
+        } else {
+          const file = await requireDocFile(deps, layout, entry.value.text);
+          if (!file.ok) return file;
+          const tokens = await checkDocTokens(deps, layout, entry.value.text, guards);
+          if (!tokens.ok) return tokens;
+        }
+      }
       return boardWrite<boolean, DocLinked>({
-        message: commitMessages.linkDoc(input.id),
-        edit: (doc) => linkDocIn(doc, input.id, path.value),
+        message: input.remove ? `chore: remove a doc from item ${input.id}` : commitMessages.linkDoc(input.id),
+        edit: (doc) => linkDocIn(doc, input.id, input.path, input.remove),
         resultOf: (doc, changed) => {
           const item = itemIn(doc, input.id);
           return item.ok ? ok({ item: item.value, changed }) : item;

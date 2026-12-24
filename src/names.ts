@@ -285,6 +285,7 @@ export const flags = {
   priority: 'priority',
   epic: 'epic',
   issue: 'issue',
+  remove: 'remove',
   removeIssue: 'remove-issue',
   releaseGroup: 'release-group',
   dryRun: 'dry-run',
@@ -646,6 +647,9 @@ export const stateEnvNames = [env.stateHome, env.userHome] as const;
 
 /** The most bytes that factory reads from one config, state or index file. A larger file is refused. */
 export const maxFileBytes = 1_048_576;
+
+/** The most bytes in a file linked as a doc. */
+export const maxDocBytes = 10_485_760;
 
 /** The share of `maxFileBytes`, in percent, at which `doctor` warns about the board, the waiting file or the decision log. */
 export const boardWarnPercent = 80;
@@ -1144,6 +1148,7 @@ export const boardTextLimits = {
   maxNoteChars: 500,
   maxOptions: 9,
   maxDocPathChars: 200,
+  maxDocWebChars: 300,
   /** The most characters of the epic of an item. */
   maxEpicChars: 60,
   /** The most characters of the release group of a queue row. */

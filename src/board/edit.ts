@@ -941,7 +941,7 @@ export const unassignIn = (doc: BoardDoc, id: string, workerField: string): CliR
  * `boardTextLimits.maxItemDocs` paths already; a longer list that a hand edit made is read as it is. The value is true when the
  * path is new, and false when the item had it and the file stays as it is.
  */
-export const linkDocIn = (doc: BoardDoc, id: string, path: string): CliResult<Edit<boolean>> => {
+export const linkDocIn = (doc: BoardDoc, id: string, path: string, remove = false): CliResult<Edit<boolean>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
   const docs = found.value.record[boardKeys.docs];
@@ -949,14 +949,17 @@ export const linkDocIn = (doc: BoardDoc, id: string, path: string): CliResult<Ed
     return failure(`${files.board}: the "${boardKeys.docs}" of ${id} is not a list of text`);
   }
   const current: readonly unknown[] = docs ?? [];
-  if (current.includes(path)) return ok({ top: null, value: false });
-  if (current.length >= boardTextLimits.maxItemDocs) {
+  if (current.includes(path) !== remove) return ok({ top: null, value: false });
+  if (!remove && current.length >= boardTextLimits.maxItemDocs) {
     return usageError(
       `the item ${id} holds ${boardTextLimits.maxItemDocs} docs already, so it takes no more`,
-      `Take a path out of the "${boardKeys.docs}" of the item in ${files.board}, then run "${commandText(commandLines.itemDoc)}" again with the new path.`,
+      `Run "${commandText(commandLines.itemDoc)} ${id} TEXT ${flagText(flags.remove)}" with the exact stored text to remove one doc.`,
     );
   }
-  return ok({ top: withItem(doc, id, withKeys(found.value.record, [[boardKeys.docs, [...current, path]]]).record), value: true });
+  const next = remove ? current.filter((entry) => entry !== path) : [...current, path];
+  const record: Record<string, unknown> = { ...found.value.record, [boardKeys.docs]: next };
+  if (next.length === 0) delete record[boardKeys.docs];
+  return ok({ top: withItem(doc, id, record), value: true });
 };
 
 /**

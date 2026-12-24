@@ -721,7 +721,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRecord)} ID ${flagText(flags.ref)} REF [${flagText(flags.project)} PROJECT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUnassign)} ID [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemDoc)} ID PATH [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemDoc)} ID PATH|https://... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemDoc)} ID TEXT ${flagText(flags.remove)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemNote)} ID TEXT [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRank)} ID ${flagText(flags.after)} ID|${flagText(flags.first)}|${flagText(flags.last)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
@@ -764,6 +765,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'REF',
         description: `With ${itemCommands.add} and ${itemCommands.update}: add an issue. Quote the reference: ${flagText(flags.issue)} "#12". Repeat for more issues.`,
       },
+      [flags.remove]: {
+        type: 'boolean',
+        description: `With ${itemCommands.doc}: remove the doc with this exact text.`,
+      },
+
       [flags.removeIssue]: {
         type: 'string',
         multiple: true,
@@ -862,6 +868,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           epic: given.string(flags.epic),
           issues: given.strings(flags.issue),
           removeIssues: given.strings(flags.removeIssue),
+          remove: given.bool(flags.remove),
+
           fields: given.strings(flags.field),
           state: given.string(flags.state),
           stage: given.string(flags.stage),

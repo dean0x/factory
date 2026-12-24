@@ -1236,6 +1236,20 @@ describe('request doc', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
+  it('keeps a colon in a factory path and refuses a web address', async () => {
+    const repo = await OPEN();
+    const path = 'guide:plan.md';
+    repo.deps.seed(join(HOME, path), '# Plan\n');
+    const deps = inPane(repo.deps, '%0');
+    expect((await link(deps, ['doc', 'D-1', path])).ok).toBe(true);
+    expect(waitingOf(repo).items[0]?.['docs']).toEqual([path]);
+    const stored = repo.textOf(fileNames.waiting);
+    const rejected = await link(deps, ['doc', 'D-1', 'https://example.test/guide']);
+    expect(errorOf(rejected)).toMatchObject({ kind: 'usage', message: expect.stringContaining('is not a plain relative path') });
+    expect(repo.textOf(fileNames.waiting)).toBe(stored);
+    expect(repo.commits).toHaveLength(1);
+  });
+
   it.each(['outside', 'worker'] as const)('refuses a caller %s the coordinator pane before the connector reads a file', async (place) => {
     const repo = await OPEN();
     const before = new Map(repo.deps.files);

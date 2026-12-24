@@ -6,6 +6,7 @@ export const MAX_CLONE_URL_CHARS = 2048;
 
 const USER = '[A-Za-z0-9_][A-Za-z0-9._-]*';
 const HOST = '[A-Za-z0-9][A-Za-z0-9.-]*';
+export const plainHostPattern = new RegExp(`^${HOST}$`);
 const PORT = '(:\\d{1,5})?';
 const URL_PATH = '[A-Za-z0-9._~%+/-]+';
 const HTTPS_URL = new RegExp(`^https://(${HOST})${PORT}/(${URL_PATH})$`);
