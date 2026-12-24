@@ -1,4 +1,8 @@
 import { join, resolve } from 'node:path';
+import { docEntryOf } from '../board/doc-entry.js';
+import { docFolderOf, factoryDocExists } from '../board/doc-folders.js';
+import { readBoard } from '../board/files.js';
+
 import { sha256Hex, linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
 import {
   inspectBlocks,
@@ -12,7 +16,7 @@ import {
   type BlockStatus,
 } from '../blocks/status.js';
 import { exitCodeOf, type CliError, type CliResult } from '../cli/errors.js';
-import type { CommandOutput, OutLine } from '../cli/output.js';
+import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import { probeChildren } from '../comms/children.js';
 import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
 import { agreeWithLister, trustTreeTarget } from '../comms/tree-target.js';
@@ -50,6 +54,8 @@ import {
   boardWarnPercent,
   actionTreeStates,
   checkIds,
+  boardKeys,
+
   doctorMachineCheckIds,
   commandText,
   commands,
@@ -85,7 +91,7 @@ import {
   treeReasons,
   values,
 } from '../names.js';
-import type { ApprovalModes, RecipeRegistry } from '../recipes/index.js';
+import { queueKeyOf, type ApprovalModes, type RecipeRegistry } from '../recipes/index.js';
 import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import { findTokenPaths } from '../safety/secrets.js';
 import { locateShareList } from '../state/files.js';
@@ -936,6 +942,58 @@ export const checkBoardSize = async (deps: Deps, home: string): Promise<CheckRes
     : check(checkIds.boardSize, 'warn', `${near.join('; ')}. A file above ${maxFileBytes} bytes cannot be read.`);
 };
 
+interface DocFolderReport {
+  readonly result: CheckResult;
+  readonly paths: readonly string[];
+}
+
+/** Check declared folders and names used by the board. Do not open any doc. */
+export const checkDocFolders = async (deps: Deps, home: string, config: DocState<FactoryConfig>): Promise<DocFolderReport | null> => {
+  if (config.kind !== 'valid') return null;
+  const folders = config.value.core.doc_folders ?? {};
+  const paths: string[] = [];
+  const notes: string[] = [];
+  let failures = 0;
+  let warnings = 0;
+  for (const [name, path] of Object.entries(folders)) {
+    const checked = await docFolderOf(deps, home, name, path);
+    if (!checked.ok) {
+      failures += 1;
+      notes.push(checked.error.message);
+    } else if (checked.value.kind === 'missing') {
+      warnings += 1;
+      notes.push(`folder ${name} is missing`);
+    } else {
+      notes.push(`folder ${name} is ready`);
+      const { real } = checked.value;
+      paths.push(`${name}: ${displayLine(real, real.length)}`);
+    }
+  }
+  const board = await readBoard(deps, layoutOf(home), queueKeyOf(config.value.entry));
+  const seen = new Set<string>();
+  const unset = new Set<string>();
+  if (board.ok) {
+    for (const { record } of board.value.items) {
+      const stored = record[boardKeys.docs];
+      if (!Array.isArray(stored)) continue;
+      for (const text of stored) {
+        if (typeof text !== 'string' || seen.has(text)) continue;
+        seen.add(text);
+        const entry = docEntryOf(text);
+        if (!entry.ok || entry.value.kind !== 'folder') continue;
+        const { name } = entry.value;
+        if (Object.hasOwn(folders, name) || unset.has(name)) continue;
+        const legacy = await factoryDocExists(deps, home, text);
+        if (!legacy.ok || !legacy.value) unset.add(name);
+      }
+    }
+  }
+  for (const name of unset) notes.push(`folder ${name} is not set here`);
+  if (notes.length === 0) return null;
+  const level = failures > 0 ? 'fail' : warnings + unset.size > 0 ? 'warn' : 'ok';
+  return { result: check(checkIds.docFolders, level, notes.join('; ')), paths };
+};
+
 /** The entries of a lessons text: the lines that start with the mark of an entry. */
 const lessonEntries = (text: string): number => text.split('\n').filter((line) => line.startsWith(lessonLimits.entryMark)).length;
 
@@ -1071,6 +1129,8 @@ const checkGuards = async (
 
 interface CheckRun {
   readonly results: readonly CheckResult[];
+  readonly docFolderPaths: readonly string[];
+
   readonly localMissing: boolean;
   /** True when the local file is a link, of another account, or open to write: a security stop. */
   readonly localUnsafe: boolean;
@@ -1178,6 +1238,8 @@ const runChecks = async (
     stateRepo,
     stateGuard,
     boardSize,
+    docFolders,
+
     lessons,
     projects,
     localFile,
@@ -1198,6 +1260,8 @@ const runChecks = async (
     checkStateRepo(deps, home),
     checkStateGuard(deps, home),
     checkBoardSize(deps, home),
+    checkDocFolders(deps, home, config),
+
     checkLessons(deps, home),
     checkProjects(deps, home, config),
     checkLocalFile(deps, home),
@@ -1230,12 +1294,15 @@ const runChecks = async (
     stateRepo,
     stateGuard,
     boardSize,
+    ...(docFolders === null ? [] : [docFolders.result]),
     lessons,
     projects,
     ...checkProjectUrls(config),
   ];
   return {
     results,
+    docFolderPaths: docFolders?.paths ?? [],
+
     localMissing: isLocalFileMissing(config),
     localUnsafe: config.kind === 'unsafe' && config.file === files.localConfig,
   };
@@ -1357,13 +1424,15 @@ export const runDoctor = async (
   if (options.tree === true) return runTreeDoctor(deps, home, registry);
 
   const config = await inspectConfig(deps, home, registry);
-  const { results, localMissing, localUnsafe } = await runChecks(deps, home, registry, config);
+  const { results, docFolderPaths, localMissing, localUnsafe } = await runChecks(deps, home, registry, config);
   const json = doctorJson(home, results);
   const { summary } = json;
   const width = Math.max(...results.map((result) => result.id.length));
   const lines: OutLine[] = [
     { level: 'text', text: `Config: ${layoutOf(home).configFile}` },
     ...results.map((result) => ({ level: result.level, text: `${result.id.padEnd(width)}  ${result.text}` })),
+    ...docFolderPaths.map((text) => ({ level: 'text' as const, text })),
+
     {
       level: 'text',
       text: `${summary.ok} ok, ${summary.warn} warnings, ${summary.fail} failures`,

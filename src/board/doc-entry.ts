@@ -1,16 +1,23 @@
-import { usageError, type CliResult } from '../cli/errors.js';
+import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { isPlainPath } from '../core/git.js';
+import { projectFolderKey } from '../core/project-path.js';
 import { plainHostPattern } from '../core/clone-url.js';
 import { ok } from '../core/result.js';
 import { allOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
-import { boardTextLimits, commandLines } from '../names.js';
+import { boardTextLimits, commandLines, docFolderLimits, files } from '../names.js';
+import { visibleLineIssue } from './text.js';
+import { DOC_FOLDER_LINK_REMEDY } from './doc-folders.js';
 import { checkFileTokens } from '../safety/secrets.js';
 import { checkDocPath } from './edit.js';
 
-export type DocEntry = { readonly kind: 'factory-path' | 'web'; readonly text: string };
+export type DocEntry =
+  | { readonly kind: 'factory-path'; readonly text: string }
+  | { readonly kind: 'web'; readonly text: string }
+  | { readonly kind: 'folder'; readonly text: string; readonly name: string; readonly path: string };
 
 const HTTPS = 'https://';
-const URL_FORM = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//;
+const URL_MARK = '://';
 const WEB_CHAR_FAULT = /[^\x21-\x7e]|\\/;
 const COMMIT_PART = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
@@ -25,9 +32,30 @@ const webEntryOf = (text: string): CliResult<DocEntry> => {
   return ok({ kind: 'web', text });
 };
 
+const folderNameOf = (text: string): string | undefined => {
+  const colon = text.indexOf(':');
+  if (colon < 1 || colon > 32) return undefined;
+  const name = text.slice(0, colon);
+  return docFolderLimits.name.test(name) && !docFolderLimits.reserved.some((word) => word === name) ? name : undefined;
+};
+
+const folderEntryOf = (text: string, name: string): CliResult<DocEntry> => {
+  const path = text.slice(name.length + 1);
+  if (visibleLineIssue(path) !== null || path.length > boardTextLimits.maxDocPathChars || path.includes('\\')) {
+    return usageError(`the doc folder path must use one visible line of at most ${boardTextLimits.maxDocPathChars} characters and no backslash`);
+  }
+  const config = projectFolderKey(files.localConfig);
+  if (path.split('/').some((part) => part.startsWith('.') || projectFolderKey(part) === config)) {
+    return safetyRefusal('the doc folder path has a refused part', DOC_FOLDER_LINK_REMEDY);
+  }
+  return isPlainPath(path) ? ok({ kind: 'folder', text, name, path }) : usageError('the doc folder path must be a plain relative path');
+};
+
 /** Read the typed entry without opening a page or a file. Requests use the factory path rule directly. */
 export const docEntryOf = (text: string, guards: GuardValues = allOn): CliResult<DocEntry> => {
-  if (URL_FORM.test(text) || /^(?:https?|file):/i.test(text)) return webEntryOf(text);
+  if (text.includes(URL_MARK) || /^(?:https?|file):/i.test(text)) return webEntryOf(text);
+  const name = folderNameOf(text);
+  if (name !== undefined) return folderEntryOf(text, name);
   const path = checkDocPath(text, commandLines.itemDoc, guards);
   return path.ok ? ok({ kind: 'factory-path', text }) : path;
 };

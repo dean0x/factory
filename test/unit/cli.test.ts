@@ -1019,7 +1019,7 @@ describe('the item and track commands in the command line', () => {
   it('shows the doc subcommand and the epic flag in the help of item', async () => {
     const result = await run(['item', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory item doc ID PATH|https://... [--home DIR]');
+    expect(result.out).toContain('factory item doc ID PATH|NAME:PATH|https://... [--home DIR]');
     expect(result.out).toContain('[--epic TEXT]');
     expect(result.out).toMatch(/--epic TEXT\s+With add and update: the epic of the item\./);
   });

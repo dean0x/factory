@@ -162,6 +162,14 @@ const boardEditRows: readonly GuardRow[] = [
     harm: true,
     sites: at('src/board/doc-entry.ts', 'webEntryOf'),
   }),
+  alwaysOnRow({
+    id: 'board-doc-folder-place',
+    guard: guardIds.boardEdits,
+    name: 'A doc folder and its files stay outside protected places and use plain paths',
+    applies: `${commandLines.itemDoc} and Doctor`,
+    harm: true,
+    sites: [...at('src/board/doc-folders.ts', 'docFolderOf'), ...at('src/board/doc-entry.ts', 'folderEntryOf')],
+  }),
   codeRow({
     id: 'board-doc-view',
     guard: guardIds.boardEdits,

@@ -721,7 +721,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRecord)} ID ${flagText(flags.ref)} REF [${flagText(flags.project)} PROJECT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUnassign)} ID [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemDoc)} ID PATH|https://... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemDoc)} ID PATH|NAME:PATH|https://... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemDoc)} ID TEXT ${flagText(flags.remove)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemNote)} ID TEXT [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRank)} ID ${flagText(flags.after)} ID|${flagText(flags.first)}|${flagText(flags.last)} [${flagText(flags.home)} DIR]`,

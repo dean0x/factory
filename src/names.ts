@@ -2560,6 +2560,8 @@ export const checkIds = {
   stateGuard: 'state-guard',
   /** The size of the board, the waiting file and the decision log against the read cap: a warning from `boardWarnPercent` on. */
   boardSize: 'board-size',
+  docFolders: 'doc-folders',
+
   /** The lessons file of the coordinator against its limits: a plain file, at most `lessonLimits.maxBytes` bytes and `lessonLimits.maxEntries` entries. */
   lessons: 'lessons',
   projects: 'projects',

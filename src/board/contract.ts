@@ -171,8 +171,10 @@ export interface ItemDocInput extends DocLinkInput {
 /** What a doc edit did: the item with its docs, and whether the board changed. */
 export interface DocLinked {
   readonly item: BoardItem;
-  /** False when the item held the path already: the board stays as it is. */
+  /** False when the edit changes no docs: the board stays as it is. */
   readonly changed: boolean;
+  /** The resolved file name of a doc folder link. Keep it out of item JSON. */
+  readonly realPath?: string;
 }
 
 /** An event on the board since a cursor, with its author. A connector with no events gives none. */

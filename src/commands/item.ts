@@ -369,10 +369,13 @@ const itemAnswer = (verb: string, action: Subcommand, item: BoardItem, guards: G
   answer(`${verb} ${displayLine(item.id)}: ${titleText(item)}`, itemJson(action, item, guards));
 
 /** The line of a doc link: the item as for any write, or one line that says the item held the path already. */
-const linkAnswer = (path: string, linked: DocLinked, guards: GuardValues): CommandOutput =>
-  linked.changed
+const linkAnswer = (path: string, linked: DocLinked, guards: GuardValues): CommandOutput => {
+  const output = linked.changed
     ? itemAnswer('Linked', itemCommands.doc, linked.item, guards)
     : answer(`Already linked ${displayLine(path)} to ${displayLine(linked.item.id)}.`, itemJson(itemCommands.doc, linked.item, guards));
+  if (linked.realPath === undefined) return output;
+  return { ...output, lines: [...output.lines, textLine(`File: ${displayLine(linked.realPath, linked.realPath.length)}`)] };
+};
 
 /** The one line of a move: the id, the part that moved, and its old and new value. A move to the same value says that nothing changed. */
 const moveAnswer = (config: FactoryConfig, move: ItemMove, moved: ItemMoved): CommandOutput => {

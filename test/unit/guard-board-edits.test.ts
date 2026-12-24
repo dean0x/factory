@@ -184,10 +184,24 @@ describe('the guard of board edits', () => {
       ['a file over the size limit', 'docs/big.md'],
     ])('item doc still refuses %s with exit 2, because the doc link keeps its form and its size bound', async (_name, path) => {
       const repo = await nodeOf(OFF, origin);
-      repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(maxFileBytes + 1));
+      repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
       const result = await runOn(repo.deps, ['item', 'doc', 'B-1', path]);
       expect(result.code, result.err).toBe(2);
       expect(repo.commits).toEqual([]);
+    });
+
+    it('still refuses local config names and dot parts in a doc folder', async () => {
+      const base = sampleConfigWithBoard();
+      const config = { ...base, core: { ...base.core, doc_folders: { guides: '/exports/guides' } } };
+      const repo = await nodeOf(OFF, origin, START, config);
+      repo.deps.seedDir('/exports/guides');
+      for (const path of ['guides:docs/FACTORY.LOCAL.YAML', 'guides:.private/notes.md']) {
+        const result = await runOn(repo.deps, ['item', 'doc', 'B-1', path]);
+        expect(result.code).toBe(4);
+        expect(result.err).toContain('the doc folder path has a refused part');
+        expect(repo.textOf(files.board)).toBe(START);
+        expect(repo.commits).toEqual([]);
+      }
     });
 
     it('item doc still stops with exit 4 for a doc in a linked folder, because a doc link stays in the factory folder', async () => {

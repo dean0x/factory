@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'vitest';
+import { runCli } from '../../src/cli/run.js';
+import { ok } from '../../src/core/result.js';
+import { withFsWatch } from '../helpers/fake-deps.js';
+import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
+import { HOME } from '../helpers/guard-fixture.js';
+import { sampleConfigWithBoard } from '../helpers/sample-config.js';
+import { captureSink } from '../helpers/sink.js';
+
+const board = boardText([itemRecord('B-1')]);
+const dir = '/exports/guides';
+const home = '/person';
+
+const node = async (path: string, stored = board) => {
+  const config = sampleConfigWithBoard();
+  return boardNode({ board: stored, env: { PATH: '/bin', HOME: home, XDG_STATE_HOME: '/local/state' }, config: {
+    ...config, core: { ...config.core, doc_folders: { guides: path } },
+  } });
+};
+
+const link = ['item', '--home', HOME, 'doc', 'B-1'];
+
+describe('external doc folders', () => {
+  it.each([HOME, `${HOME}/docs`, '/h', '/', home, '/local/state', '/local/state/factory', '/local/state/factory/docs', `${home}/.claude`, `${home}/.claude/docs`])('refuses a protected location', async (path) => {
+    const repo = await node(path);
+    repo.deps.seedDir(path);
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], repo.deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('is in a protected place or contains one');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it.each(['.private/plan.md', '../plan.md', 'FACTORY.LOCAL.YAML/plan.md', 'docs/factory.local.yaml'])('refuses a protected path part', async (path) => {
+    const repo = await node(dir);
+    repo.deps.seedDir(dir);
+    const sink = captureSink();
+    expect(await runCli([...link, `guides:${path}`], repo.deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('the doc folder path has a refused part');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('stores only the short text and prints the real file path', async () => {
+    const path = `${home}/guides`;
+    const repo = await node(path);
+    repo.deps.seed(`${path}/plan.md`, '# Plan');
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], repo.deps, sink)).toBe(0);
+    expect(sink.out.join('')).toContain(`${path}/plan.md`);
+    expect(repo.textOf('board.json')).toContain('guides:plan.md');
+    expect(repo.textOf('board.json')).not.toContain(path);
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it.each([
+    ['remote:plan.md', 2, 'folder remote is not set here'],
+    ['guides:plan.md', 4, 'folder guides is missing'],
+  ] as const)('distinguishes an unset name and a missing folder', async (text, exit, reason) => {
+    const repo = await node(dir);
+    const sink = captureSink();
+    expect(await runCli([...link, text], repo.deps, sink)).toBe(exit);
+    expect(sink.errors.join('')).toContain(reason);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it.each(['remote', 'guides'])('refuses a new link with the same text as a factory file', async (name) => {
+    const text = `${name}:plan.md`;
+    const stored = boardText([itemRecord('B-1', { docs: [text] })]);
+    const repo = await node(dir, stored);
+    repo.deps.seed(`${HOME}/${text}`, '# Factory plan');
+    repo.deps.seed(`${dir}/plan.md`, '# Folder plan');
+    const sink = captureSink();
+    expect(await runCli([...link, text], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain(name === 'guides' ? 'the doc entry is not clear' : 'the factory file name has the form of a doc folder link');
+    expect(sink.errors.join('')).toContain('Rename the');
+    expect(repo.textOf('board.json')).toBe(stored);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it.each(['root', 'below', 'parent'] as const)('refuses a linked %s', async (where) => {
+    const repo = await node(dir);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    const fs = repo.deps.fs;
+    const deps = { ...repo.deps, fs: { ...fs,
+      lstatInfo: (path: string) => where === 'root' && path === dir ? Promise.resolve(ok({ kind: 'link' as const })) : fs.lstatInfo(path),
+      realpath: (path: string) => where === 'parent' && path === dir ? Promise.resolve(ok(HOME)) : fs.realpath(path),
+      lstat: (path: string) => where === 'below' && path === `${dir}/plan.md` ? Promise.resolve(ok('link' as const)) : fs.lstat(path),
+    } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    const reason = { root: 'is not a plain folder', below: 'is a link', parent: 'is in a protected place or contains one' }[where];
+    expect(sink.errors.join('')).toContain(reason);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('checks the whole doc file for a token', async () => {
+    const repo = await node(dir);
+    const token = 'a1b2c3d4e5'.repeat(4);
+    repo.deps.seed(`${dir}/plan.md`, `# Plan\n${token}`);
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], repo.deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('Remove the token from the doc file');
+    expect(sink.errors.join('')).not.toContain(token);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('refuses a doc folder if the user home is unknown', async () => {
+    const repo = await node(dir);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    const sink = captureSink();
+    const deps = { ...repo.deps, env: { ...repo.deps.env, HOME: '' } };
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('a protected place is unknown');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('lists short text even when a folder is missing or refused', async () => {
+    const stored = boardText([itemRecord('B-1', { docs: ['guides:plan.md', 'remote:guide.md'] })]);
+    for (const path of [dir, HOME]) {
+      const repo = await node(path, stored);
+      const opened: string[] = [];
+      const deps = withFsWatch(repo.deps, (method, name) => {
+        if (method === 'openChecked' && name.endsWith('.md')) opened.push(name);
+      });
+      const sink = captureSink();
+      expect(await runCli(['item', '--home', HOME, 'list', '--json'], deps, sink)).toBe(0);
+      expect(JSON.parse(sink.out.join(''))).toMatchObject({ items: [{ docs: ['guides:plan.md', 'remote:guide.md'] }] });
+      expect(repo.textOf('board.json')).toBe(stored);
+      expect(repo.commits).toEqual([]);
+      expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--title', 'New title'], deps, captureSink())).toBe(0);
+      expect(repo.textOf('board.json')).toContain('remote:guide.md');
+      expect(opened).toEqual([]);
+    }
+  });
+});

@@ -2788,6 +2788,23 @@ describe('doctor: the command', () => {
     expect(output.lines.at(-1)?.text).toBe('33 ok, 1 warnings, 0 failures');
   });
 
+  it('reports each doc folder but keeps resolved folder paths out of JSON', async () => {
+    const deps = await initialized({ env: { HOME: '/person', XDG_STATE_HOME: '/local/state' } });
+    const local = `${HOME}/factory.local.yaml`;
+    deps.seedDir('/exports/guides');
+    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /exports/guides, gone: /exports/gone, refused: ${HOME} }\n`);
+    deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
+    const output = await doctor(deps);
+    const row = (output.json['checks'] as CheckResult[]).find(({ id }) => id === 'doc-folders');
+    expect(row).toMatchObject({ level: 'fail' });
+    expect(row?.text).toContain('folder guides is ready');
+    expect(row?.text).toContain('folder gone is missing');
+    expect(row?.text).toContain('folder refused is in a protected place or contains one');
+    expect(row?.text).toContain('folder remote is not set here');
+    expect(output.lines.some((line) => line.text.includes('guides: /exports/guides'))).toBe(true);
+    expect(JSON.stringify(output.json)).not.toContain('/exports/');
+  });
+
   it('is failed when one check fails, and not failed for warnings only', async () => {
     const warned = await initialized({ env: { ANTHROPIC_BASE_URL: 'http://x' } });
     warned.seedDir(`${HOME}/.factory/.git`);

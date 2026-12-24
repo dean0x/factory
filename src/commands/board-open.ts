@@ -50,6 +50,8 @@ export const localBoardOf = (
     tracker: config.core.tracker.kind,
     node: config.core.node.id,
     requestLinkRules: requestLinkRulesOf(config),
+    docFolders: config.core.doc_folders,
+
     afterTaskCommit,
   });
 };

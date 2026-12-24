@@ -58,7 +58,9 @@ import {
   requireLogRoom, requireOpen, strictRequestOf, type ApprovalCheck, type RequestState,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
-import { checkWebDocTokens, docEntryOf } from './doc-entry.js';
+import { checkWebDocTokens, docEntryOf, type DocEntry } from './doc-entry.js';
+import { DOC_FOLDER_LINK_REMEDY, DOC_FOLDER_REMEDY, docFolderOf, factoryDocExists } from './doc-folders.js';
+
 import {
   addItemIn,
   addTrackIn,
@@ -137,6 +139,8 @@ export interface LocalBoardOptions {
   /** The id of the node: `core.node.id` of the config. The owner decision file keeps the node id of each answer. */
   readonly node: string;
   readonly requestLinkRules?: RequestLinkRules | undefined;
+  readonly docFolders?: Readonly<Record<string, string>> | undefined;
+
   readonly afterTaskCommit?: (() => Promise<void>) | undefined;
 }
 
@@ -222,9 +226,9 @@ const recordNeedsApproval = (guards: GuardValues): boolean => isGuardOn(guards, 
  * its kind and its size, and follows no link. A look that fails stops the link, so the check fails closed. The checks run with every
  * guard value, because they keep a doc link inside the factory folder and bound the size of the file.
  */
-const requireDocFile = async (deps: Deps, layout: Layout, path: string): Promise<CliResult<void>> => {
-  const full = join(layout.home, path);
-  const linked = await requireNoLinks(deps, layout.home, [full]);
+const requireDocFile = async (deps: Deps, root: string, path: string, remedy = LINK_REMEDY): Promise<CliResult<void>> => {
+  const full = join(root, path);
+  const linked = await requireNoLinks(deps, root, [full], remedy);
   if (!linked.ok) return linked;
   const info = await deps.fs.lstatInfo(full);
   if (!info.ok) return info;
@@ -234,19 +238,41 @@ const requireDocFile = async (deps: Deps, layout: Layout, path: string): Promise
 };
 
 /** Read only for the token check. The open refuses a link at the file and checks the cap on the handle. */
-const checkDocTokens = async (deps: Deps, layout: Layout, path: string, guards: GuardValues): Promise<CliResult<void>> => {
+const checkDocTokens = async (deps: Deps, root: string, path: string, guards: GuardValues, remedy = LINK_REMEDY): Promise<CliResult<void>> => {
   if (!isGuardOn(guards, guardIds.secrets)) return ok(undefined);
-  const full = join(layout.home, path);
+  const full = join(root, path);
   const read = await deps.fs.openChecked(full, { uid: null, maxBytes: maxDocBytes, access: 'content' });
   if (!read.ok) return read;
   const { value } = read;
   const shownPath = shown(path);
-  if (value.state === 'link') return safetyRefusal(`${shownPath} is a link, so ${program} does not use it`, LINK_REMEDY);
+  if (value.state === 'link') return safetyRefusal(`${shownPath} is a link, so ${program} does not use it`, remedy);
   if (value.state === 'refused' && value.fault === 'size') return usageError(`${shownPath} is larger than ${maxDocBytes} bytes`);
   if (value.state !== 'opened' || value.text === null) return failure(`cannot read ${shownPath}`);
-  const linked = await requireNoLinks(deps, layout.home, [full]);
+  const linked = await requireNoLinks(deps, root, [full], remedy);
   if (!linked.ok) return linked;
   return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(commandLines.itemDoc)}" again.`);
+};
+
+const checkFolderDoc = async (
+  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<DocEntry, { kind: 'folder' }>, guards: GuardValues,
+): Promise<CliResult<string>> => {
+  const token = checkFileTokens(entry.text, guards, 'Remove the token from the doc entry.', 'the doc entry looks like a token');
+  if (!token.ok) return token;
+  const legacy = await factoryDocExists(deps, factory, entry.text);
+  if (!legacy.ok) return legacy;
+  const declared = Object.hasOwn(folders, entry.name) ? folders[entry.name] : undefined;
+  if (legacy.value) return declared === undefined
+    ? usageError(`the ${program} file name has the form of a doc folder link`, 'Rename the file, then link it again.')
+    : usageError(`the doc entry is not clear: it names a ${program} file and a doc folder`, `Rename the ${program} file, then link it again.`);
+  if (declared === undefined) return usageError(`folder ${entry.name} is not set here`);
+  const folder = await docFolderOf(deps, factory, entry.name, declared);
+  if (!folder.ok) return folder;
+  if (folder.value.kind === 'missing') return safetyRefusal(`folder ${entry.name} is missing`, DOC_FOLDER_REMEDY);
+  const { real } = folder.value;
+  const file = await requireDocFile(deps, real, entry.path, DOC_FOLDER_LINK_REMEDY);
+  if (!file.ok) return file;
+  const tokens = await checkDocTokens(deps, real, entry.path, guards, DOC_FOLDER_LINK_REMEDY);
+  return tokens.ok ? ok(join(real, entry.path)) : tokens;
 };
 
 const checkItemTokens = (text: string, guards: GuardValues, again: string | undefined, reason: string): CliResult<void> => {
@@ -787,7 +813,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const checked = checkDecision(input);
       if (!checked.ok) return checked;
       for (const path of checked.value.docs) {
-        const file = await requireDocFile(deps, layout, path);
+        const file = await requireDocFile(deps, layout.home, path);
         if (!file.ok) return file;
       }
       const place = await decisionPlaceOf(deps, layout.home, options.node);
@@ -812,7 +838,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       const path = checkDocPath(input.path, commandLines.requestDoc);
       if (!path.ok) return path;
-      const file = await requireDocFile(deps, layout, path.value);
+      const file = await requireDocFile(deps, layout.home, path.value);
       if (!file.ok) return file;
       const place = await decisionPlaceOf(deps, layout.home, options.node);
       if (!place.ok) return place;
@@ -918,6 +944,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkItemId(input.id);
       if (!valid.ok) return valid;
+      let realPath: string | undefined;
       if (!input.remove) {
         const guards = await nodeGuards();
         const entry = docEntryOf(input.path, guards);
@@ -925,10 +952,14 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         if (entry.value.kind === 'web') {
           const tokens = checkWebDocTokens(entry.value.text, guards);
           if (!tokens.ok) return tokens;
-        } else {
-          const file = await requireDocFile(deps, layout, entry.value.text);
+        } else if (entry.value.kind === 'folder') {
+          const file = await checkFolderDoc(deps, layout.home, options.docFolders ?? {}, entry.value, guards);
           if (!file.ok) return file;
-          const tokens = await checkDocTokens(deps, layout, entry.value.text, guards);
+          realPath = file.value;
+        } else {
+          const file = await requireDocFile(deps, layout.home, entry.value.text);
+          if (!file.ok) return file;
+          const tokens = await checkDocTokens(deps, layout.home, entry.value.text, guards);
           if (!tokens.ok) return tokens;
         }
       }
@@ -937,7 +968,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         edit: (doc) => linkDocIn(doc, input.id, input.path, input.remove),
         resultOf: (doc, changed) => {
           const item = itemIn(doc, input.id);
-          return item.ok ? ok({ item: item.value, changed }) : item;
+          return item.ok ? ok({ item: item.value, changed, ...(realPath === undefined ? {} : { realPath }) }) : item;
         },
       });
     },
