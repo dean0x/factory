@@ -921,6 +921,14 @@ describe('item note and close with a reason', () => {
 });
 
 describe('item close with a result', () => {
+  it('shows both plain close and a close with result flags in the help', async () => {
+    const sink = captureSink();
+    expect(await runCli(['item', '--help'], (await boardNode()).deps, sink)).toBe(0);
+    const help = sink.out.join('');
+    expect(help).toContain('factory item close ID [--reason TEXT] [--home DIR]');
+    expect(help).toContain('[--result KIND] [--ref REF] [--result-version V] [--at TIME] [--text TEXT]');
+  });
+
   const close = (repo: BoardRepo, ...args: string[]) => {
     const sink = captureSink();
     return runCli(['item', '--home', HOME, 'close', 'B-1', ...args], repo.deps, sink).then((code) => ({ code, err: sink.errors.join('') }));
