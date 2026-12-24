@@ -178,7 +178,7 @@ const unreadSiteExceptions: readonly { readonly row: string; readonly path: stri
   { row: 'token-config-values', path: 'src/safety/secrets.ts', symbol: 'looksLikeTokenAt', reason: 'A pure helper of findTokenPaths; checkSecrets reads the value and does not search while the guard is off.' },
   { row: 'task-file-token', path: 'src/commands/node.ts', symbol: 'checkedTask', reason: 'Passes the guard values to checkFileTokens.' },
   { row: 'task-file-token', path: 'src/commands/worker.ts', symbol: 'runNew', reason: 'Passes the guard values to checkFileTokens.' },
-  { row: 'task-file-token', path: 'src/board/local.ts', symbol: 'checkNoteTokens', reason: 'Passes the guard values to checkFileTokens.' },
+  { row: 'task-file-token', path: 'src/board/local.ts', symbol: 'checkItemTokens', reason: 'Passes the guard values to checkFileTokens.' },
   { row: 'child-inbox-ignored', path: 'src/comms/deliver.ts', symbol: 'requireIgnored', reason: 'The check of the ignore rule; deliverToHome reads the value and does not call it while the guard is off.' },
   { row: 'assignment-dot-place', path: 'src/core/place-rule.ts', symbol: 'dotRuleReason', reason: 'The shared place rule, which the board doc check also uses; placeOf reads the value and does not call it while the guard is off.' },
   { row: 'settings-env-program', path: 'src/safety/settings.ts', symbol: 'analyzeSettings', reason: analyzerReason },
@@ -616,6 +616,7 @@ describe('the rows of the registry', () => {
       'merge-quality': ['merge-head-text'],
       'board-edits': [
         'board-flow-stages',
+        'board-result-flow-only',
         'board-owner-gate',
         'board-worker-field',
         'board-former-worker-mark',
@@ -1062,7 +1063,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the split between core rows and recipe rows', () => {
-    expect(guardRowsFor(publishRecipe)).toHaveLength(247);
+    expect(guardRowsFor(publishRecipe)).toHaveLength(248);
     expect(softwareRecipe.guardRows).toHaveLength(106);
   });
 
@@ -1324,7 +1325,7 @@ describe('the rows of the registry', () => {
     expect(row?.applies).toContain(commandLines.itemDoc);
     expect(row?.applies).toContain(commandLines.itemNote);
     expect(row?.applies).toContain(`${commandLines.itemClose} with a reason`);
-    expect(row?.sites).toContainEqual({ path: 'src/board/local.ts', symbol: 'checkNoteTokens' });
+    expect(row?.sites).toContainEqual({ path: 'src/board/local.ts', symbol: 'checkItemTokens' });
   });
 
   it('cites the shared place rule for assignment files', () => {

@@ -1,8 +1,12 @@
 import { z } from 'zod';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { ok } from '../core/result.js';
-import { boardKeys, boardLimits, commandLines, commandText, files, flags, flagText, issueLimits, itemWords, resultKeys, resultLimits } from '../names.js';
-import type { BoardItem, ItemResult } from './contract.js';
+import { isGuardOn } from '../guards/effective.js';
+import type { GuardValues } from '../guards/types.js';
+import { boardKeys, boardLimits, commandLines, commandText, files, flags, flagText, guardIds, issueLimits, itemWords, resultKeys, resultLimits } from '../names.js';
+import type { RecipeBoard } from '../recipes/entry.js';
+import type { BoardItem, ItemResult, ItemResultPatch } from './contract.js';
+import { stageFlowOf } from './stages.js';
 import { storedTimeOf } from './stored-time.js';
 import { visibleLineIssue } from './text.js';
 
@@ -13,7 +17,7 @@ const issueRef = z.string().refine((value) => {
 const issueKey = (ref: string): string => ref.toLowerCase();
 const storedIssues = z.array(issueRef).refine((refs) => new Set(refs.map(issueKey)).size === refs.length);
 
-export const resultKind = z.string().regex(boardLimits.tokenPattern).refine((kind) => visibleLineIssue(kind) === null);
+const resultKind = z.string().regex(boardLimits.tokenPattern).refine((kind) => visibleLineIssue(kind) === null);
 const resultLine = (max: number) => z.string().min(1).max(max).refine((text) => text.trim() !== '' && visibleLineIssue(text) === null);
 const storedResult = z.strictObject({
   [resultKeys.kind]: resultKind,
@@ -23,7 +27,7 @@ const storedResult = z.strictObject({
   [resultKeys.text]: resultLine(resultLimits.maxTextChars).optional(),
 });
 
-export const itemResultOf = (value: unknown): ItemResult | null => {
+const itemResultOf = (value: unknown): ItemResult | null => {
   const parsed = storedResult.safeParse(value);
   return parsed.success ? parsed.data : null;
 };
@@ -79,4 +83,73 @@ export const issuesAfter = (item: BoardItem | undefined, { add, remove }: IssueC
   }
   if (added.length === 0 && kept.length === before.length) return ok(undefined);
   return ok(added.length === 0 && kept.length === 0 ? null : [...kept, ...added]);
+};
+
+const resultTimeOf = (text: string): string | null => {
+  const match = resultLimits.timePattern.exec(text);
+  const whole = match?.[1];
+  if (whole === undefined || match?.[0] !== text) return null;
+  return storedTimeOf(`${whole}.${(match[2] ?? '').padEnd(3, '0')}Z`);
+};
+
+const resultLineIssue = (text: string, max: number): string | null => {
+  if (text.trim() === '') return 'is empty';
+  if (text.length > max) return `is longer than ${max} characters`;
+  return visibleLineIssue(text);
+};
+
+const resultTextParts = [
+  [resultKeys.ref, 'reference', resultLimits.maxRefChars],
+  [resultKeys.version, resultKeys.version, resultLimits.maxVersionChars],
+  [resultKeys.text, resultKeys.text, resultLimits.maxTextChars],
+] as const;
+
+/** Check the supplied parts before the lock. An unlisted kind is not a stage and is allowed. */
+export const checkResultPatch = (board: RecipeBoard, patch: ItemResultPatch, guards: GuardValues): CliResult<ItemResultPatch> => {
+  if (patch.kind !== undefined && !resultKind.safeParse(patch.kind).success) return usageError('the result kind must be a token');
+  for (const [key, name, max] of resultTextParts) {
+    const text = patch[key];
+    if (text === undefined) continue;
+    const issue = resultLineIssue(text, max);
+    if (issue !== null) return usageError(`the result ${name} ${issue}`);
+  }
+  const at = patch.at === undefined ? undefined : resultTimeOf(patch.at);
+  if (at === null) return usageError('the result time must be a UTC time with Z');
+  if (patch.kind !== undefined && isGuardOn(guards, guardIds.boardEdits)) {
+    const flow = stageFlowOf(board, patch.kind);
+    if (flow !== undefined) return usageError(`the result kind ${patch.kind} is set only by the ${flow}`);
+  }
+  return ok(at === undefined ? patch : { ...patch, at });
+};
+
+/** Edit the result from the record read under the lock. Undefined means no change. */
+export const resultAfter = (
+  item: BoardItem, patch: ItemResultPatch, now: string, board: RecipeBoard, guards: GuardValues,
+): CliResult<ItemResult | undefined> => {
+  const before = itemResultOf(item.record[boardKeys.result]);
+  if (before === null && Object.hasOwn(item.record, boardKeys.result)) return unreadableItemData(item.id, boardKeys.result);
+  if (isGuardOn(guards, guardIds.boardEdits)) {
+    const recorded = Object.hasOwn(item.record, boardKeys.mergedPrHead);
+    if (before === null && recorded) return usageError(`the item ${item.id} records a head but has no result`);
+    if (before !== null && (recorded || stageFlowOf(board, before.kind) !== undefined) &&
+        (patch.kind !== undefined || patch.ref !== undefined || patch.at !== undefined)) {
+      return usageError(`the result of ${item.id} takes only ${flagText(flags.resultVersion)} and ${flagText(flags.text)}`);
+    }
+  }
+  const kind = patch.kind ?? before?.kind;
+  if (kind === undefined) return usageError(`the first result needs ${flagText(flags.result)} KIND`);
+  const ref = patch.ref ?? before?.ref;
+  const version = patch.version ?? before?.version;
+  const at = patch.at ?? (before === null ? now : before.at);
+  const text = patch.text ?? before?.text;
+  if (before?.kind === kind && before.ref === ref && before.version === version && before.at === at && before.text === text) {
+    return ok(undefined);
+  }
+  return ok({
+    kind,
+    ...(ref === undefined ? {} : { ref }),
+    ...(version === undefined ? {} : { version }),
+    ...(at === undefined ? {} : { at }),
+    ...(text === undefined ? {} : { text }),
+  });
 };

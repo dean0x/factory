@@ -74,6 +74,14 @@ const boardEditRows: readonly GuardRow[] = [
     harm: false,
     sites: [...at('src/board/stages.ts', 'requireSettableStage'), ...at('src/board/edit.ts', 'checkMove')],
   }),
+  codeRow({
+    id: 'board-result-flow-only',
+    guard: guardIds.boardEdits,
+    name: 'Only a flow sets its result kind. A result from a flow takes only a version and text by hand.',
+    applies: 'Item close with result flags',
+    harm: false,
+    sites: at('src/board/item-data.ts', 'checkResultPatch', 'resultAfter'),
+  }),
   alwaysOnRow({
     id: 'board-owner-gate',
     guard: guardIds.boardEdits,

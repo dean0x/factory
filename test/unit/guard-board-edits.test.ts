@@ -53,6 +53,55 @@ const runOn = async (deps: Deps, words: readonly string[]): Promise<{ readonly c
 /** The docs of the item in the JSON output of an item command. */
 const docsIn = (out: string): unknown => (JSON.parse(out) as { readonly item: { readonly docs: unknown } }).item.docs;
 
+describe('flow-only item results', () => {
+  const close = ['item', 'close', 'B-1'];
+
+  it.each(guardStatesOf(guardIds.boardEdits))('sets a flow-only kind by hand only when the guard is off: %s', async (_state, setup, on) => {
+    const repo = await nodeOf(setup, FOLDER_ORIGINS[0][1]);
+    const result = await runOn(repo.deps, [...close, '--result', 'merged']);
+    expect(result.code, result.err).toBe(on ? 2 : 0);
+    expect(repo.commits).toHaveLength(on ? 0 : 1);
+    if (on) {
+      expect(result.err).toContain('the result kind merged is set only by');
+      expect(repo.textOf('board.json')).toBe(START);
+    } else {
+      expect(repo.textOf('board.json')).toContain('"kind": "merged"');
+    }
+  });
+
+  it.each([['a recorded head', { merged_pr_head: 'abcdef1', result: { kind: 'shipped', ref: '12' } }],
+    ['a flow-only kind', { result: { kind: 'merged', ref: '12' } }]] as const)('allows only version and text on an item with %s', async (_name, stored) => {
+    const board = boardText([itemRecord('B-1', { status: 'done', ...stored })]);
+    const repo = await nodeOf({}, FOLDER_ORIGINS[0][1], board);
+    for (const [flag, value] of [['--result', 'shipped'], ['--ref', '13'], ['--at', '2030-01-01T00:00:00Z']] as const) {
+      const result = await runOn(repo.deps, [...close, flag, value]);
+      expect(result.code).toBe(2);
+      expect(result.err).toContain('takes only --result-version and --text');
+      expect(repo.textOf('board.json')).toBe(board);
+      expect(repo.commits).toEqual([]);
+    }
+    const result = await runOn(repo.deps, [...close, '--result-version', 'v1', '--text', 'Released', '--json']);
+    expect(result.code, result.err).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ item: { result: { ...stored.result, version: 'v1', text: 'Released' } } });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('refuses each result flag on an old recorded item and leaves plain close alone', async () => {
+    const board = boardText([itemRecord('B-1', { status: 'done', merged_pr_head: 'abcdef1' })]);
+    const repo = await nodeOf({}, FOLDER_ORIGINS[0][1], board);
+    for (const [flag, value] of [['--result', 'shipped'], ['--ref', '12'], ['--result-version', 'v1'], ['--at', '2030-01-01T00:00:00Z'], ['--text', 'Released']] as const) {
+      const result = await runOn(repo.deps, [...close, flag, value]);
+      expect(result.code).toBe(2);
+      expect(result.err).toContain('records a head but has no result');
+      expect(repo.textOf('board.json')).toBe(board);
+      expect(repo.commits).toEqual([]);
+    }
+    expect((await runOn(repo.deps, close)).code).toBe(0);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('the guard of board edits', () => {
   describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
     it.each(guardStatesOf(guardIds.boardEdits))('item move to a stage that only a flow sets stops with exit 2 and no commit only while the guard counts as on: %s', async (_state, setup, on) => {

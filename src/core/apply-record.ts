@@ -12,7 +12,7 @@ import { err, ok, type Result } from './result.js';
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const recordSchema = z.strictObject({
   id: z.string().length(2 * applyRecords.idBytes).regex(/^[0-9a-f]+$/),
-  at: z.iso.datetime(),
+  [applyRecords.atKey]: z.iso.datetime(),
   root: absolutePath,
   target: z.literal(`${dirs.coordinator}/${files.claudeMd}`),
   block: z.string().refine((name) => mergeBlockNames.includes(name)),
@@ -28,7 +28,7 @@ const storeSchema = z.strictObject({
 
 type ApplyRecord = Readonly<z.infer<typeof recordSchema>>;
 type ApplyRecordInput = Pick<ApplyRecord, 'block' | 'from' | 'to' | 'baseHash' | 'writtenHash'>;
-type PendingRecord = Omit<ApplyRecord, 'at'>;
+type PendingRecord = Omit<ApplyRecord, typeof applyRecords.atKey>;
 
 export interface PreparedApplyRecord {
   readonly path: string;

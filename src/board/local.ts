@@ -103,6 +103,7 @@ import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, typ
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
 import { requestsOf, type RequestLinkRules } from './requests.js';
+import { checkResultPatch } from './item-data.js';
 import { trackTaskWindows } from './task-windows.js';
 
 /**
@@ -246,8 +247,12 @@ const checkDocTokens = async (deps: Deps, layout: Layout, path: string, guards: 
   return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(commandLines.itemDoc)}" again.`);
 };
 
-const checkItemTokens = (text: string, guards: GuardValues, again: string, reason: string): CliResult<void> =>
-  checkFileTokens(text, guards, `Remove the token from the text. Then run "${again}" again.`, reason);
+const checkItemTokens = (text: string, guards: GuardValues, again: string | undefined, reason: string): CliResult<void> => {
+  const remedy = again === undefined
+    ? `Run "${commandText(commands.item)} ${flagText(flags.help)}" to see the options.`
+    : `Then run "${again}" again.`;
+  return checkFileTokens(text, guards, `Remove the token from the text. ${remedy}`, reason);
+};
 
 const checkIssueTokens = (refs: readonly string[], guards: GuardValues, again: string): CliResult<void> => {
   for (const ref of refs) {
@@ -563,19 +568,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return tokens.ok ? checked : tokens;
   };
 
-  const closePlainItem = (id: string, closed: string): Promise<CliResult<BoardItem>> =>
-    itemWrite(commitMessages.closeItem(id), (doc) => closeItemIn(doc, id, closed), 'task-edit');
-
-  const closeItemWithReason = async (id: string, closed: string, reason: string): Promise<CliResult<BoardItem>> => {
-    const again = `${commandText(commandLines.itemClose)} ${id} ${flagText(flags.reason)} TEXT`;
-    const checked = await checkedNoteText(itemWords.reason, reason, again);
-    if (!checked.ok) return checked;
-    const message = commitMessages.closeItem(id, checked.value);
-    const line = checkMessageLine(message);
-    if (!line.ok) return line;
-    return itemWrite(message, (doc) => closeItemIn(doc, id, closed, { text: checked.value, at: deps.now().toISOString() }), 'task-edit');
-  };
-
   return {
     kind: options.tracker,
 
@@ -726,14 +718,30 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       });
     },
 
-    async closeItem(id, reason) {
+    async closeItem(id, reason, result) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
       const closed = checkClose(setup);
       if (!closed.ok) return closed;
-      return reason === undefined ? closePlainItem(id, closed.value) : closeItemWithReason(id, closed.value, reason);
+      const close = `${commandText(commandLines.itemClose)} ${id}`;
+      const note = reason === undefined ? ok(undefined) : await checkedNoteText(itemWords.reason, reason, `${close} ${flagText(flags.reason)} TEXT`);
+      if (!note.ok) return note;
+      const texts = result === undefined ? [] : Object.values(result).filter((text) => text !== undefined);
+      const guards = texts.length === 0 ? allOn : await nodeGuards();
+      if (texts.length > 0) {
+        const tokens = checkItemTokens(texts.join('\n'), guards, undefined, itemWords.resultToken);
+        if (!tokens.ok) return tokens;
+      }
+      const patch = result === undefined || texts.length === 0 ? ok(undefined) : checkResultPatch(setup.recipe, result, guards);
+      if (!patch.ok) return patch;
+      const message = commitMessages.closeItem(id, patch.value === undefined ? note.value : undefined);
+      const line = checkMessageLine(message);
+      if (!line.ok) return line;
+      return itemWrite(message, (doc) => closeItemIn(doc, id, {
+        closed: closed.value, reason: note.value, result: patch.value, at: deps.now().toISOString(), recipe: setup.recipe, guards,
+      }), 'task-edit');
     },
 
     async listItems(query) {

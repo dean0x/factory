@@ -289,6 +289,8 @@ export const flags = {
   releaseGroup: 'release-group',
   dryRun: 'dry-run',
   result: 'result',
+  resultVersion: 'result-version',
+  at: 'at',
   cancel: 'cancel',
   runner: 'runner',
   overwrite: 'overwrite',
@@ -833,7 +835,10 @@ export const issueLimits = {
 
 export const resultKeys = { kind: 'kind', ref: 'ref', version: 'version', at: 'at', text: 'text' } as const;
 
-export const resultLimits = { maxRefChars: 200, maxVersionChars: 60, maxTextChars: 500 } as const;
+export const resultLimits = {
+  maxRefChars: 200, maxVersionChars: 60, maxTextChars: 500,
+  timePattern: /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,3}))?Z$/,
+} as const;
 
 /**
  * The most track lines that `item list` prints. The output holds at most 20 lines (`MAX_OUTPUT_LINES` in
@@ -865,6 +870,8 @@ export const itemWords = {
   issueRef: 'issue reference',
   issueForm: 'an issue reference must look like "#12", "repo#12" or "owner/repo#12"',
   issueToken: 'the issue reference looks like a token',
+  result: 'item result',
+  resultToken: 'the item result looks like a token',
   track: 'track',
   tracks: 'tracks',
   columns: { id: 'ID', stage: 'STAGE', status: 'STATUS', title: 'TITLE' },
@@ -2614,6 +2621,7 @@ export const mergeLimits = {
 
 export const applyRecords = {
   schema: `${program}.apply-records/v1`,
+  atKey: 'at',
   maxRecords: 200,
   maxBytes: maxFileBytes,
   idBytes: 16,

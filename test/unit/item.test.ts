@@ -469,7 +469,7 @@ describe('item: the words and the flags are checked before the node is read (exi
     ['record with no id', { words: ['record'], ref: '12' }, 'the id of an item'],
     ['record with no reference', { words: ['record', 'B-1'] }, 'needs --ref'],
     ['record with a flag of another subcommand', { words: ['record', 'B-1'], ref: '12', title: 'x' }, '--title is not for'],
-    ['close with the reference flag', { words: ['close', 'B-1'], ref: '12' }, '--ref is not for'],
+    ['list with the reference flag', { words: ['list'], ref: '12' }, '--ref is not for'],
     ['update with the project flag', { words: ['update', 'B-1'], title: 'x', project: 'web' }, '--project is not for'],
     ['unassign with no id', { words: ['unassign'] }, 'the id of an item'],
     ['unassign with a flag of another subcommand', { words: ['unassign', 'B-1'], ref: '12' }, '--ref is not for'],
@@ -917,6 +917,49 @@ describe('item note and close with a reason', () => {
       } });
       expectUntouched(repo, board);
     });
+  });
+});
+
+describe('item close with a result', () => {
+  const close = (repo: BoardRepo, ...args: string[]) => {
+    const sink = captureSink();
+    return runCli(['item', '--home', HOME, 'close', 'B-1', ...args], repo.deps, sink).then((code) => ({ code, err: sink.errors.join('') }));
+  };
+
+  it('stores all result parts and the reason in one commit, then replaces only the version', async () => {
+    const repo = await boardNode({ board: START });
+    const first = await close(repo, '--result', 'shipped', '--ref', 'work-42', '--result-version', 'v1',
+      '--at', '2030-01-01T00:00:00Z', '--text', 'Published docs', '--reason', 'Work is complete');
+    expect(first).toEqual({ code: 0, err: '' });
+    const expected = { kind: 'shipped', ref: 'work-42', version: 'v1', at: '2030-01-01T00:00:00.000Z', text: 'Published docs' };
+    const saved = itemIn(repo, 'B-1');
+    expect(saved).toMatchObject({ status: 'done', result: expected, notes: [{ text: 'Work is complete' }] });
+    expect(Object.keys(z.record(z.string(), z.unknown()).parse(saved['result']))).toEqual(['kind', 'ref', 'version', 'at', 'text']);
+    expect(repo.commits).toEqual([{ message: 'chore: close item B-1', staged: ['board.json'] }]);
+    expect(await close(repo, '--result-version', 'v2')).toEqual({ code: 0, err: '' });
+    expect(itemIn(repo, 'B-1')['result']).toEqual({ ...expected, version: 'v2' });
+    expect(repo.commits).toHaveLength(2);
+  });
+
+  it.each([
+    ['--result', 'two kinds', 'the result kind must be a token'],
+    ['--at', '2030-01-01T00:00:00+00:00', 'the result time must be a UTC time with Z'],
+    ['--text', 'x'.repeat(501), 'the result text is longer than 500 characters'],
+  ])('refuses a bad %s without a write', async (flag, value, message) => {
+    const repo = await boardNode({ board: START });
+    const args = flag === '--result' ? [flag, value] : ['--result', 'shipped', flag, value];
+    const result = await close(repo, ...args);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain(message);
+    expectUntouched(repo, START);
+  });
+
+  it('requires a kind on the first result of a closed item, and still refuses a reason', async () => {
+    const board = boardText([itemRecord('B-1', { status: 'done' })]);
+    const repo = await boardNode({ board });
+    expect(await close(repo, '--result-version', 'v1')).toMatchObject({ code: 2, err: expect.stringContaining('needs --result KIND') });
+    expect(await close(repo, '--reason', 'Work is complete')).toMatchObject({ code: 2, err: expect.stringContaining('is closed already') });
+    expectUntouched(repo, board);
   });
 });
 

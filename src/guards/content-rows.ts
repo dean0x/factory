@@ -191,14 +191,14 @@ const secretRows: readonly GuardRow[] = [
   codeRow({
     id: 'task-file-token',
     guard: guardIds.secrets,
-    name: 'The check refuses a task file, assignment, item doc, note or close reason that looks like a token. The output omits the value.',
-    applies: `${commandLines.nodeSend}, ${commandLines.workerNew} with an assignment, ${commandLines.itemDoc}, ${commandLines.itemNote}, and ${commandLines.itemClose} with a reason`,
+    name: 'The check refuses task, assignment, and item text that looks like a token. The output omits the value.',
+    applies: `${commandLines.nodeSend}, ${commandLines.workerNew} with an assignment, ${commandLines.itemDoc}, ${commandLines.itemNote}, ${commandLines.itemClose} with a reason or result, and issue flags of ${commandLines.itemAdd} and ${commandLines.itemUpdate}`,
     harm: true,
     sites: [
       ...at('src/safety/secrets.ts', 'checkFileTokens'),
       ...at('src/commands/node.ts', 'checkedTask'),
       ...at('src/commands/worker.ts', 'runNew'),
-      ...at('src/board/local.ts', 'checkDocTokens', 'checkNoteTokens'),
+      ...at('src/board/local.ts', 'checkDocTokens', 'checkItemTokens'),
     ],
   }),
   alwaysOnRow({

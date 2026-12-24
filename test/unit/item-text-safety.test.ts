@@ -67,6 +67,40 @@ describe('new issue text', () => {
   });
 });
 
+describe('result text', () => {
+  const token = 'a1b2c3d4e5'.repeat(4);
+
+  it.each(['result', 'ref', 'result-version', 'text'])('checks tokens and hidden characters in --%s', async (flag) => {
+    for (const [text, expected, message] of [
+      [token, 4, 'the item result looks like a token'],
+      ['shipped\u200b', 2, flag === 'result' ? 'the result kind must be a token' : 'holds a character that the screen does not show'],
+    ] as const) {
+      const repo = await boardNode({ board: BOARD });
+      const sink = captureSink();
+      const args = flag === 'result' ? [] : ['--result', 'shipped'];
+      expect(await runCli(['item', '--home', HOME, 'close', 'B-1', ...args, `--${flag}`, text], repo.deps, sink)).toBe(expected);
+      expect(sink.errors.join('')).toContain(message);
+      expect(sink.errors.join('')).not.toContain(text);
+      expect(repo.textOf('board.json')).toBe(BOARD);
+      expect(repo.commits).toEqual([]);
+    }
+  });
+
+  it.each(['result', 'ref', 'result-version', 'at', 'text'])('refuses the owner prefix in --%s with secrets off', async (flag) => {
+    const repo = await boardNode({ board: BOARD });
+    const sample = sampleConfigWithBoard();
+    const owner = { ...sample.core.owner, display: '2030', prefix: '{owner}' };
+    seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...sample, core: { ...sample.core, owner } } });
+    const sink = captureSink();
+    const args = flag === 'result' ? [] : ['--result', 'shipped'];
+    const text = flag === 'at' ? '2030-01-01T00:00:00Z' : '2030-shipped';
+    expect(await runCli(['item', '--home', HOME, 'close', 'B-1', ...args, `--${flag}`, text], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('must not include the owner prefix');
+    expect(repo.textOf('board.json')).toBe(BOARD);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('checkFileTokens', () => {
   const shortHead = 'abcdef0';
   const fullHead = shortHead + '1'.repeat(33);

@@ -716,7 +716,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
         `${commandText(commandLines.itemMove)} ID ${flagText(flags.stage)} ${board.ownerGate.next} ${flagText(flags.since)} STAMP [${flagText(flags.home)} DIR]`,
       ]),
-      `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.result)} KIND] [${flagText(flags.ref)} REF] [${flagText(flags.resultVersion)} V] [${flagText(flags.at)} TIME] [${flagText(flags.text)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRecord)} ID ${flagText(flags.ref)} REF [${flagText(flags.project)} PROJECT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUnassign)} ID [${flagText(flags.home)} DIR]`,
@@ -736,7 +736,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.text]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${itemCommands.add} and ${itemCommands.update}: the text of the item. One line of at most ${boardTextLimits.maxTextChars} characters.`,
+        description: `With ${itemCommands.add} and ${itemCommands.update}: the text of the item. One line of at most ${boardTextLimits.maxTextChars} characters. With ${itemCommands.close}: the text of the result.`,
       },
       [flags.reason]: {
         type: 'string',
@@ -780,8 +780,24 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.ref]: {
         type: 'string',
         placeholder: 'REF',
-        description: recordHelpOf(registry).ref,
+        description: `${recordHelpOf(registry).ref} With ${itemCommands.close}: the reference of the result.`,
       },
+      [flags.result]: {
+        type: 'string',
+        placeholder: 'KIND',
+        description: `With ${itemCommands.close}: the kind of result. The first result needs a kind.`,
+      },
+      [flags.resultVersion]: {
+        type: 'string',
+        placeholder: 'V',
+        description: `With ${itemCommands.close}: the version of the result.`,
+      },
+      [flags.at]: {
+        type: 'string',
+        placeholder: 'TIME',
+        description: `With ${itemCommands.close}: the time of the result in UTC with Z.`,
+      },
+
       [flags.project]: {
         type: 'string',
         placeholder: 'PROJECT',
@@ -852,6 +868,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           all: given.bool(flags.all),
           follow: given.bool(flags.follow),
           ref: given.string(flags.ref),
+          result: given.string(flags.result),
+          resultVersion: given.string(flags.resultVersion),
+          at: given.string(flags.at),
           project: given.string(flags.project),
           reason: given.string(flags.reason),
           after: given.string(flags.after),

@@ -9,6 +9,7 @@ import type {
   ItemPlace,
   ItemQuery,
   ItemRanked,
+  ItemResultPatch,
 } from '../board/contract.js';
 import { checkItemId, checkNoteText, docPathIssue } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
@@ -72,8 +73,11 @@ export interface ItemOptions extends UsageTargetOptions {
   readonly all: boolean;
   /** Draw the list again at each change of the board, until the reader goes. Only `list` takes it. */
   readonly follow: boolean;
-  /** The reference for the record check of the recipe, as typed. Only `record` takes it. */
+  /** The reference for a record check or a close result. */
   readonly ref: string | undefined;
+  readonly result?: string | undefined;
+  readonly resultVersion?: string | undefined;
+  readonly at?: string | undefined;
   /** The id of the project of the record. Only `record` takes it. */
   readonly project: string | undefined;
   /** The reason to close the item. Only `close` takes it. */
@@ -93,7 +97,7 @@ type Action =
   | { readonly kind: typeof itemCommands.add; readonly input: ItemAddInput }
   | { readonly kind: typeof itemCommands.update; readonly id: string; readonly patch: ItemPatch }
   | { readonly kind: typeof itemCommands.move; readonly id: string; readonly move: ItemMove }
-  | { readonly kind: typeof itemCommands.close; readonly id: string; readonly reason: string | undefined }
+  | { readonly kind: typeof itemCommands.close; readonly id: string; readonly reason: string | undefined; readonly result: ItemResultPatch | undefined }
   | { readonly kind: typeof itemCommands.list; readonly query: ItemQuery; readonly follow: boolean; readonly json: boolean }
   | ({ readonly kind: typeof itemCommands.record } & RecordWorkInput)
   | { readonly kind: typeof itemCommands.unassign; readonly id: string }
@@ -110,7 +114,7 @@ const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.field, flags.issue, ...syncFlags],
   [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.field, flags.issue, flags.removeIssue, ...syncFlags],
   [itemCommands.move]: [flags.state, flags.stage, flags.since, ...syncFlags],
-  [itemCommands.close]: [flags.reason, ...syncFlags],
+  [itemCommands.close]: [flags.reason, flags.result, flags.ref, flags.resultVersion, flags.at, flags.text, ...syncFlags],
   [itemCommands.list]: [flags.all, flags.track, flags.follow],
   [itemCommands.record]: [flags.ref, flags.project, ...syncFlags],
   [itemCommands.unassign]: syncFlags,
@@ -138,6 +142,9 @@ const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResu
     [flags.all, options.all],
     [flags.follow, options.follow],
     [flags.ref, options.ref !== undefined],
+    [flags.result, options.result !== undefined],
+    [flags.resultVersion, options.resultVersion !== undefined],
+    [flags.at, options.at !== undefined],
     [flags.project, options.project !== undefined],
     [flags.reason, options.reason !== undefined],
     [flags.after, options.after !== undefined],
@@ -250,7 +257,11 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
     }
     case itemCommands.close: {
       const id = idArgument(subcommand, args);
-      return id.ok ? ok({ kind: subcommand, id: id.value, reason: options.reason }) : id;
+      if (!id.ok) return id;
+      const patch: ItemResultPatch = { ref: options.ref, version: options.resultVersion, at: options.at, text: options.text,
+        ...(options.result === undefined ? {} : { kind: options.result }) };
+      const result = Object.values(patch).some((part) => part !== undefined) ? patch : undefined;
+      return ok({ kind: subcommand, id: id.value, reason: options.reason, result });
     }
     case itemCommands.list: {
       if (args.length > 0) return needsUsage(`${subcommand} takes no argument`);
@@ -483,10 +494,10 @@ const checkOwnerText = (config: FactoryConfig, what: string, texts: readonly str
     ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : ok(undefined);
 };
 
-const checkIssueOwner = async (deps: Deps, board: OpenBoard, refs: readonly string[]): Promise<CliResult<void>> => {
-  if (refs.length === 0) return ok(undefined);
+const checkItemOwner = async (deps: Deps, board: OpenBoard, what: string, texts: readonly string[]): Promise<CliResult<void>> => {
+  if (texts.length === 0) return ok(undefined);
   const local = requireLocalKind(board.config.core.tracker.kind, commands.item, await guardValuesFor(deps, board.home));
-  return local.ok ? checkOwnerText(board.config, itemWords.issueRef, refs) : local;
+  return local.ok ? checkOwnerText(board.config, what, texts) : local;
 };
 
 const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<CliResult<CommandOutput>> => {
@@ -495,13 +506,13 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
   const guards = (): Promise<GuardValues> => guardValuesFor(deps, board.home);
   switch (action.kind) {
     case itemCommands.add: {
-      const owner = await checkIssueOwner(deps, board, action.input.issues ?? []);
+      const owner = await checkItemOwner(deps, board, itemWords.issueRef, action.input.issues ?? []);
       if (!owner.ok) return owner;
       const added = await connector.addItem(action.input);
       return added.ok ? ok(itemAnswer('Added', action.kind, added.value, await guards())) : added;
     }
     case itemCommands.update: {
-      const owner = await checkIssueOwner(deps, board, [...(action.patch.issues ?? []), ...(action.patch.removeIssues ?? [])]);
+      const owner = await checkItemOwner(deps, board, itemWords.issueRef, [...(action.patch.issues ?? []), ...(action.patch.removeIssues ?? [])]);
       if (!owner.ok) return owner;
       const saved = await connector.updateItem(action.id, action.patch);
       return saved.ok ? ok(itemAnswer('Saved', action.kind, saved.value, await guards())) : saved;
@@ -517,7 +528,12 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
         if (!checked.ok) return checked;
         reason = checked.value;
       }
-      const closed = await connector.closeItem(action.id, reason);
+      if (action.result !== undefined) {
+        const texts = Object.values(action.result).filter((text) => text !== undefined);
+        const owner = await checkItemOwner(deps, board, itemWords.result, texts);
+        if (!owner.ok) return owner;
+      }
+      const closed = await connector.closeItem(action.id, reason, action.result);
       return closed.ok ? ok(itemAnswer('Closed', action.kind, closed.value, await guards())) : closed;
     }
     case itemCommands.list: {

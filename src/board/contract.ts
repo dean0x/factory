@@ -72,6 +72,8 @@ export type ItemResult = {
   readonly text?: string | undefined;
 };
 
+export type ItemResultPatch = Partial<ItemResult>;
+
 /** A move sets the state of an item, or its stage. A stage move can carry the exact stored stage time. */
 export type ItemMove = { readonly state: string } | { readonly stage: string; readonly since?: string | undefined };
 
@@ -314,9 +316,10 @@ export interface BoardConnector {
   noteItem(id: string, text: string): Promise<CliResult<ItemNoted>>;
   /**
    * Set the closed state. With a reason, refuse a closed item and add the note in the same commit.
-   * With any guard value, the caller must refuse a reason that contains the configured owner prefix in the original, untrimmed text.
+   * With any guard value, the caller must refuse the configured owner prefix in the reason and all result parts.
+   * A result can also update a closed item. Parts not supplied stay as they are.
    */
-  closeItem(id: string, reason?: string): Promise<CliResult<BoardItem>>;
+  closeItem(id: string, reason?: string, result?: ItemResultPatch): Promise<CliResult<BoardItem>>;
   /** The items in board order: the order of `items` in board.json. */
   listItems(query: ItemQuery): Promise<CliResult<readonly BoardItem[]>>;
   addTrack(input: TrackAddInput): Promise<CliResult<BoardTrack>>;

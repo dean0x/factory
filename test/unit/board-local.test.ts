@@ -656,6 +656,40 @@ describe('the local connector: each write is one state commit of the local files
   });
 });
 
+describe('the local connector: item results', () => {
+  it('uses the clock on a first result, then keeps its time, status and bytes on a repeat', async () => {
+    const repo = await repoWith(boardWith([item('B-1')]));
+    const connector = connectorOf(repo);
+    const added = valueOf(await connector.closeItem('B-1', undefined, { kind: 'shipped' }));
+    expect(added.record['result']).toEqual({ kind: 'shipped', at: '2030-01-02T03:04:05.678Z' });
+    const after = repo.textOf('board.json');
+    const later = connectorOf({ ...repo, deps: { ...repo.deps, now: () => new Date('2030-01-03T00:00:00.000Z') } });
+    expect((await later.closeItem('B-1', undefined, { kind: 'shipped' })).ok).toBe(true);
+    expect(repo.textOf('board.json')).toBe(after);
+    expect(repo.commits).toHaveLength(1);
+    const reopened = await connector.moveItem('B-1', { state: 'open' });
+    expect(reopened.ok).toBe(true);
+    expect(valueOf(await connector.listItems({ all: true }))[0]?.record['result']).toEqual(added.record['result']);
+  });
+
+  it('refuses a change of an unreadable result without changing the item', async () => {
+    const board = boardWith([item('B-1', { result: ['bad result'] })]);
+    const repo = await repoWith(board);
+    const done = await connectorOf(repo).closeItem('B-1', undefined, { kind: 'shipped' });
+    expect(done).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('the "result" of B-1') } });
+    expectUntouched(repo, board);
+  });
+
+  it('does not store a result or close an item when its note list is full', async () => {
+    const notes = Array.from({ length: 30 }, () => ({ text: 'Work started', at: '2030-01-02T00:00:00.000Z' }));
+    const board = boardWith([item('B-1', { notes })]);
+    const repo = await repoWith(board);
+    const done = await connectorOf(repo).closeItem('B-1', 'Work is complete', { kind: 'shipped' });
+    expect(done).toMatchObject({ ok: false, error: { kind: 'usage', message: expect.stringContaining('takes no more') } });
+    expectUntouched(repo, board);
+  });
+});
+
 describe('the local connector: issue edits', () => {
   it('keeps the first form and does not commit a repeat or an absent removal', async () => {
     const board = boardWith([item('B-1', { issues: ['Org/Repo#12'] })]);

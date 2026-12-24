@@ -54,6 +54,7 @@ import type {
   ItemPatch,
   ItemPlace,
   ItemRanked,
+  ItemResultPatch,
   QueueRowInput,
   QueueRowSet,
   RequestClosed,
@@ -67,7 +68,7 @@ import type {
 } from './contract.js';
 import { declaredFields, itemTarget, resolveFields, rowTarget, type FieldInput } from './fields.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
-import { checkIssues, issuesAfter, type IssueChanges } from './item-data.js';
+import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { approvalLinkRemedy, linkOfFields, optionKeysOf, requestTitleOf, type RequestLinkRules } from './requests.js';
 import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
@@ -738,19 +739,31 @@ export const noteItemIn = (doc: BoardDoc, id: string, note: ItemNote): CliResult
   return next.ok ? ok({ top: withItem(doc, id, next.value), value: note }) : next;
 };
 
-/** Set the closed state. If the close adds a note, the item must be open. The value is the id. */
-export const closeItemIn = (doc: BoardDoc, id: string, closed: string, note?: ItemNote): CliResult<Edit<string>> => {
+/** Close the item and apply its note and result in one edit. A note still needs an open item. */
+export const closeItemIn = (doc: BoardDoc, id: string, close: {
+  readonly closed: string;
+  readonly reason: string | undefined;
+  readonly result: ItemResultPatch | undefined;
+  readonly at: string;
+  readonly recipe: RecipeBoard;
+  readonly guards: GuardValues;
+}): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
   const { record, status } = found.value;
-  if (note === undefined) {
-    const next = withKeys(record, [[boardKeys.status, closed]]);
-    return ok({ top: next.changed ? withItem(doc, id, next.record) : null, value: id });
+  const { closed, reason, result, at, recipe, guards } = close;
+  if (reason !== undefined && status === closed) return usageError(`the item ${id} is closed already`, `Run "${noteCommand(id)}" to add a note.`);
+  const noted = reason === undefined ? ok(record)
+    : withNote(record, id, { text: reason, at }, `${commandText(commandLines.itemClose)} ${id} ${flagText(flags.reason)} TEXT`);
+  if (!noted.ok) return noted;
+  const entries: [string, unknown][] = [[boardKeys.status, closed]];
+  if (result !== undefined) {
+    const applied = resultAfter(found.value, result, at, recipe, guards);
+    if (!applied.ok) return applied;
+    if (applied.value !== undefined) entries.push([boardKeys.result, applied.value]);
   }
-  if (status === closed) return usageError(`the item ${id} is closed already`, `Run "${noteCommand(id)}" to add a note.`);
-  const next = withNote(record, id, note, `${commandText(commandLines.itemClose)} ${id} ${flagText(flags.reason)} TEXT`);
-  if (!next.ok) return next;
-  return ok({ top: withItem(doc, id, withKeys(next.value, [[boardKeys.status, closed]]).record), value: id });
+  const next = withKeys(noted.value, entries);
+  return ok({ top: next.changed || noted.value !== record ? withItem(doc, id, next.record) : null, value: id });
 };
 
 /**

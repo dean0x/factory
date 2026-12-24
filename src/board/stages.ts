@@ -21,8 +21,10 @@ export const stagesOf = (board: RecipeBoard): readonly string[] => board.stages 
 /** The stage of a new item: the first of the list, or null when the recipe has no stage list. */
 export const firstStageOf = (board: RecipeBoard): string | null => stagesOf(board)[0] ?? null;
 
-const flowOf = (board: RecipeBoard, stage: string): string | undefined =>
-  board.flowOnly !== undefined && Object.hasOwn(board.flowOnly, stage) ? board.flowOnly[stage] : undefined;
+/** The flow that sets a listed stage, if the recipe names one. */
+export const stageFlowOf = (board: RecipeBoard, stage: string): string | undefined =>
+  stagesOf(board).includes(stage) && board.flowOnly !== undefined && Object.hasOwn(board.flowOnly, stage)
+    ? board.flowOnly[stage] : undefined;
 
 /** A listed stage, else a usage error (exit 2) that lists the stages. A recipe with no stage list is a usage error too. */
 export const requireStage = (board: RecipeBoard, stage: string): CliResult<string> => {
@@ -42,7 +44,7 @@ export const requireStage = (board: RecipeBoard, stage: string): CliResult<strin
 export const requireSettableStage = (board: RecipeBoard, stage: string, guards: GuardValues = allOn): CliResult<string> => {
   const listed = requireStage(board, stage);
   if (!listed.ok) return listed;
-  const flow = flowOf(board, stage);
+  const flow = stageFlowOf(board, stage);
   return flow === undefined || !isGuardOn(guards, guardIds.boardEdits) ? listed : usageError(`the stage ${stage} is set only by the ${flow}`);
 };
 
