@@ -3326,7 +3326,10 @@ describe('the local connector: record a passed check', () => {
     expect(done.changed).toBe(true);
     expect(done.item.status).toBe('done');
     expect(done.item.stage).toBe('merged');
-    expect(itemAfter(repo, 'B-1')).toEqual({ ...workItem({ zeta: 1 }), status: 'done', stage: 'merged', merged_pr_head: PR_HEAD, [boardKeys.stageAt]: at });
+    expect(itemAfter(repo, 'B-1')).toEqual({
+      ...workItem({ zeta: 1 }), status: 'done', stage: 'merged', merged_pr_head: PR_HEAD, [boardKeys.stageAt]: at,
+      result: { kind: 'merged', ref: '12', at: '2030-01-02T03:04:05.678Z' },
+    });
     expect(repo.textOf(fileNames.board)).not.toContain(MERGE_COMMIT);
   });
 
@@ -3382,7 +3385,25 @@ describe('the local connector: record a passed check', () => {
       { name: 'Other', items: ['B-2'] },
       { name: 'Empty', items: [] },
     ]);
-    expect(itemAfter(repo, 'B-1')).toEqual(recorded);
+    expect(itemAfter(repo, 'B-1')).toEqual({ ...recorded, result: { kind: 'merged', ref: '12', at: '2030-01-02T03:04:05.678Z' } });
+  });
+
+  it('does not add a result to an old recorded item when nothing else changes', async () => {
+    const board = boardWith([workItem({ status: 'done', stage: 'merged', merged_pr_head: PR_HEAD })]);
+    const repo = await repoWith(board);
+    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    expect(done.changed).toBe(false);
+    expect(done.item.record).not.toHaveProperty('result');
+    expectUntouched(repo, board);
+  });
+
+  it.each([['readable', { kind: 'shipped', ref: 'older' }], ['unreadable', ['bad result']]] as const)('keeps a %s result when the record changes the board', async (_form, result) => {
+    const saved = workItem({ result });
+    const repo = await repoWith(boardWith([saved]));
+    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    expect(done.changed).toBe(true);
+    expect(itemAfter(repo, 'B-1')['result']).toEqual(result);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
   });
 
   it('exits 1 and writes nothing when the item records another PR head', async () => {

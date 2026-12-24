@@ -826,8 +826,8 @@ export const headConflictIn = (items: readonly Pick<BoardItem, typeof boardKeys.
 
 /**
  * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage, also
- * one that only a flow sets), the closed state and the head of the check (`checked.head`; the rest of the summary goes to the
- * message of the commit only). The id leaves each queue row that lists it. The value is true when the board changes.
+ * one that only a flow sets), the closed state and the head of the check. The id leaves each queue row that lists it.
+ * When the board changes, an item with no result gets the stage, reference and time as its result. A stored result stays as it is.
  *
  * `workerName` is the worker that the check bound to the item (null for none). The item must still hold exactly that worker in the
  * worker field, else the check read another item than the one that is on the board now: exit 1, nothing changes. An item that
@@ -879,7 +879,10 @@ export const recordCheckedIn = (
   const next = withKeys(record, entries);
   const queue = queueWithout(doc, id);
   if (!next.changed && !queue.changed) return ok({ top: null, value: false });
-  const top = withItem(doc, id, next.record);
+  const updated = Object.hasOwn(record, boardKeys.result) ? next.record : {
+    ...next.record, [boardKeys.result]: { kind: checked.stage, ref: checked.ref, at },
+  };
+  const top = withItem(doc, id, updated);
   return ok({ top: queue.changed ? { ...top, [doc.queueKey]: queue.rows } : top, value: true });
 };
 

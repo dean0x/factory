@@ -1344,7 +1344,8 @@ describe('item record with the software recipe: the record of a merge', () => {
   it('prints the document for the JSON flag', async () => {
     const world = await mergeWorld();
     const output = valueOf(await runMerge(world, { json: true }));
-    expect(output.json).toMatchObject({
+    expect(output.json).toEqual({
+      schema: 'factory.item/v1',
       action: 'record',
       id: 'B-1',
       stage: 'merged',
