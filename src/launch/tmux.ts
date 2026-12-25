@@ -87,7 +87,11 @@ const PANE_ID_FORMAT = '#{pane_id}';
 const FIELD_SEPARATOR = '|';
 
 /** The format of one line of the pane list. The worker option is last, because a person or a program can set its value. */
-const PANE_LIST_FORMAT = [PANE_ID_FORMAT, '#{pane_pid}', '#{pane_dead}', `#{${tmuxNames.optionWorker}}`].join(FIELD_SEPARATOR);
+const PANE_FACTS_FORMAT = [PANE_ID_FORMAT, '#{pane_pid}', '#{pane_dead}', ''].join(FIELD_SEPARATOR);
+const PANE_LIST_FORMAT = `${PANE_FACTS_FORMAT}#{${tmuxNames.optionWorker}}`;
+
+/** List every pane on this server. The worker field stays empty. */
+export const allPaneListArgs = (): TmuxArgs => call('list-panes', '-a', '-F', PANE_FACTS_FORMAT);
 
 /** Lists every pane of every window of the session, one line for each pane. `parsePaneList` reads the output. */
 export const paneListArgs = (id: string): TmuxArgs =>

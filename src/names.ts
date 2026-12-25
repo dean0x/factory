@@ -1939,6 +1939,9 @@ export const statuslineTextOf = (percent: number | null): string => `context ${p
 /** The prefix of the status line in a factory session. */
 export const statuslinePrefixOf = (id: string, layer: number): string => `${id} ${keys.node.layer} ${layer}`;
 
+/** The read of the live sessions of the agent program. */
+export const agentSessionList = { subcommand: 'agents', timeoutMs: 2000, maxRows: 256, maxChars: 1024 * 1024 } as const;
+
 const refuseSessionId = (what: string): Result<never, string> => err(`the session name refuses ${what} that is not a slug`);
 
 /**

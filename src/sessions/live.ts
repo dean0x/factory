@@ -1,0 +1,145 @@
+import { isAbsolute } from 'node:path';
+import { z } from 'zod';
+import { failure, usageError, type CliResult } from '../cli/errors.js';
+import type { Deps } from '../core/deps.js';
+import { isMissingHome, locateHomeFolder, type NodeIdReader } from '../core/home.js';
+import { ok } from '../core/result.js';
+import { toolNames } from '../core/tools.js';
+import { allPaneListArgs, parsePaneList, type PaneRow } from '../launch/tmux.js';
+import { agentSessionList, flags, flagText, sessionNames, values, type CommandText } from '../names.js';
+import { parseJsonText } from '../state/load.js';
+
+const pidSchema = z.number().int().positive().max(2_147_483_647);
+const stateSchema = z.enum(['idle', 'busy', 'waiting', 'unknown']);
+const rowSchema = z.object({
+  kind: z.literal('interactive'),
+  pid: pidSchema,
+  cwd: z.string().max(4096).refine((path) => isAbsolute(path) && !path.includes('\0')),
+  sessionId: z.string().min(1).max(128),
+  name: z.string().max(256).nullish(),
+  status: stateSchema.catch('unknown'),
+  waitingFor: z.string().max(1024).nullish().catch(null),
+});
+const listSchema = z.array(z.unknown()).max(agentSessionList.maxRows);
+
+export interface LiveSession {
+  readonly pid: number;
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly name: string | null;
+  readonly state: z.infer<typeof stateSchema>;
+  readonly waitingFor: string | null;
+  readonly paneId: string | null;
+  /** The state from ps, or null when the process is gone. */
+  readonly stat: string | null;
+}
+
+const agent = values.agent;
+const readRows = async (deps: Deps): Promise<CliResult<readonly z.infer<typeof rowSchema>[]>> => {
+  const list = await deps.run(agent, [agentSessionList.subcommand, flagText(flags.json)], { timeoutMs: agentSessionList.timeoutMs });
+  if (!list.ok) return list;
+  const { exitCode, stdout } = list.value;
+  if (exitCode !== 0 || stdout.length > agentSessionList.maxChars) return failure('cannot read the session list');
+  const json = parseJsonText(stdout);
+  const rows = json.ok ? listSchema.safeParse(json.value) : null;
+  if (rows === null || !rows.success) return failure('cannot read the session list');
+  return ok(rows.data.flatMap((value) => {
+    const row = rowSchema.safeParse(value);
+    return row.success ? [row.data] : [];
+  }));
+};
+
+const noTmuxServer = /^(?:no server running\b|error connecting to [^\r\n]+ \((?:No such file or directory|Connection refused)\))/;
+
+const readPaneIds = async (deps: Deps): Promise<CliResult<ReadonlyMap<number, string | null>>> => {
+  const list = await deps.run(toolNames.tmux, allPaneListArgs(), { inheritEnv: true, timeoutMs: agentSessionList.timeoutMs });
+  if (!list.ok) return list.error.message === `cannot run ${toolNames.tmux}: ENOENT` ? ok(new Map()) : list;
+  if (list.value.exitCode !== 0) {
+    return noTmuxServer.test(list.value.stderr) ? ok(new Map()) : failure('cannot read the list of panes');
+  }
+  if (list.value.stdout.length > agentSessionList.maxChars) return failure('cannot read the list of panes');
+  const rows = parsePaneList(list.value.stdout);
+  if (!rows.ok) return failure(`cannot read the list of panes: ${rows.error}`);
+  const panes = new Map<number, string | null>();
+  for (const row of rows.value) addPane(panes, row);
+  return ok(panes);
+};
+
+/** A linked window can list the same pane more than once. Two different panes are not a match. */
+const addPane = (panes: Map<number, string | null>, row: PaneRow): void => {
+  if (row.dead) return;
+  const prior = panes.get(row.pid);
+  panes.set(row.pid, prior === undefined || prior === row.paneId ? row.paneId : null);
+};
+
+interface ProcessRow {
+  readonly parent: number;
+  readonly stat: string;
+}
+
+const processLine = /^([1-9][0-9]{0,9})\s+([0-9]{1,10})\s+([A-Za-z][A-Za-z+<>-]{0,15})$/;
+
+const readProcesses = async (deps: Deps, pids: ReadonlySet<number>): Promise<CliResult<ReadonlyMap<number, ProcessRow>>> => {
+  const args = ['-p', [...pids].join(','), '-o', 'pid=', '-o', 'ppid=', '-o', 'stat='];
+  const list = await deps.run(toolNames.ps, args, { timeoutMs: agentSessionList.timeoutMs });
+  if (!list.ok) return list;
+  const { exitCode, stdout, stderr } = list.value;
+  const rows = new Map<number, ProcessRow>();
+  if (exitCode === 1 && stdout === '' && stderr === '') return ok(rows);
+  if (exitCode !== 0 || stdout.length > agentSessionList.maxChars) return failure('cannot read the session processes');
+  const text = stdout.trim();
+  if (text === '') return ok(rows);
+  for (const line of text.split('\n', pids.size + 1)) {
+    const match = processLine.exec(line.trim());
+    if (match === null) return failure('cannot read the session processes');
+    const [, pidText, parentText, stat = ''] = match;
+    const pid = Number(pidText);
+    if (!pids.has(pid) || rows.has(pid)) return failure('cannot read the session processes');
+    rows.set(pid, { parent: Number(parentText), stat });
+  }
+  return ok(rows);
+};
+
+/** Read the sessions and their pane and process facts. No Factory folder is needed. */
+export const listLiveSessions = async (deps: Deps): Promise<CliResult<readonly LiveSession[]>> => {
+  const read = await readRows(deps);
+  if (!read.ok || read.value.length === 0) return read.ok ? ok([]) : read;
+  const [panes, processes] = await Promise.all([readPaneIds(deps), readProcesses(deps, new Set(read.value.map(({ pid }) => pid)))]);
+  if (!panes.ok) return panes;
+  if (!processes.ok) return processes;
+  return ok(read.value.map((row) => {
+    const process = processes.value.get(row.pid);
+    const direct = panes.value.get(row.pid);
+    const paneId = direct === undefined && process !== undefined ? panes.value.get(process.parent) : direct;
+    return {
+      pid: row.pid, cwd: row.cwd, sessionId: row.sessionId, name: row.name || null,
+      state: row.status, waitingFor: row.status === 'waiting' ? row.waitingFor ?? null : null,
+      stat: process?.stat ?? null, paneId: paneId ?? null,
+    };
+  }));
+};
+
+/** Read the node id for a short worker name. Only an absent implicit home is not an error. */
+export const liveSessionNodeId = async (
+  deps: Deps, home: string | undefined, readNodeId: NodeIdReader, command: CommandText,
+): Promise<CliResult<string | null>> => {
+  const located = await locateHomeFolder(deps, home, readNodeId, command);
+  if (!located.ok) return home === undefined && isMissingHome(located.error) ? ok(null) : located;
+  const identity = await readNodeId(deps, located.value.home);
+  return identity.ok ? ok(identity.value.id) : failure(identity.error);
+};
+
+/** Match a pane id, an exact name, then a short worker name. A match does not authorize keys. */
+export const resolveLiveSession = (
+  sessions: readonly LiveSession[], id: string, nodeId: string | null = null,
+): CliResult<LiveSession> => {
+  let matches = sessions.filter((row) => row.paneId === id);
+  if (matches.length === 0) matches = sessions.filter((row) => row.name === id);
+  if (matches.length === 0 && nodeId !== null) {
+    const name = sessionNames.worker(nodeId, id);
+    if (name.ok) matches = sessions.filter((row) => row.name === name.value);
+  }
+  if (matches.length > 1) return usageError(`more than one session matches: ${matches.map((row) => row.paneId ?? '(no pane)').join(', ')}`);
+  const [match] = matches;
+  return match === undefined ? usageError('no session matches') : ok(match);
+};
