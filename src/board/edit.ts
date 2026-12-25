@@ -1,15 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, removedByDisplay } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
 import { isPlainPath } from '../core/git.js';
-import { dotRuleReason, localConfigReason, type NameCompare, type PlaceRule } from '../core/place-rule.js';
+import { localConfigReason, type NameCompare, type PlaceRule } from '../core/place-rule.js';
 import { projectFolderKey } from '../core/project-path.js';
-import { ok, type Err } from '../core/result.js';
+import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
-import { allOn, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
   boardIds,
@@ -24,7 +22,6 @@ import {
   files,
   flags,
   flagText,
-  guardIds,
   markLimits,
   maxBoardNumber,
   maxEchoChars,
@@ -39,8 +36,6 @@ import {
   roles,
   trackLimits,
   waitingKeys,
-  workerFieldGuard,
-  type CommandText,
 } from '../names.js';
 import type { CheckedRecord, RecipeBoard } from '../recipes/entry.js';
 import type {
@@ -70,13 +65,13 @@ import type {
 } from './contract.js';
 import { checkRequestFields, declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
 import { linkEntryOf, type DocEntry } from './doc-entry.js';
-import type { DocCommand } from './doc-folders.js';
+import type { DocCommand, RequestDocCommand } from './doc-folders.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { boardJsonText } from './json.js';
 import { checkSince, checkUnchangedSince, linkOfFields, requestEntryRemedy, requestLinkRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
-import { checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
+import { firstStageOf, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
 import { storedTimeOf } from './stored-time.js';
 import { holdsBreak, lineIssue, shown, visibleLineIssue } from './text.js';
@@ -221,22 +216,22 @@ export interface ItemChanges {
   readonly clear: readonly string[];
   readonly state: string | undefined;
   readonly stage: string | undefined;
-  /** Defer an empty worker value until the locked read can give the correct remedy. */
-  readonly emptyWorker: Err<CliError> | undefined;
 }
 
 export const hasItemMove = (changes: ItemChanges): boolean => changes.state !== undefined || changes.stage !== undefined;
 
-type CheckItemText = (what: string, text: string) => CliResult<void>;
+/** The text shows as one line with no hidden character, else a usage error (exit 2). */
+export const checkBoardText = (what: string, text: string): CliResult<void> => {
+  const issue = visibleLineIssue(text);
+  return issue === null ? ok(undefined) : usageError(`the ${what} ${issue}`);
+};
 
-const clearKeysOf = (
-  setup: BoardSetup, patch: ItemPatch, inputs: readonly FieldInput[], checkText: CheckItemText,
-): CliResult<readonly string[]> => {
+const clearKeysOf = (setup: BoardSetup, patch: ItemPatch, inputs: readonly FieldInput[]): CliResult<readonly string[]> => {
   const declared = declaredFields(setup.config, itemTarget);
   const core = [boardKeys.epic, boardKeys.track];
   const keys = new Set<string>();
   for (const name of patch.clear ?? []) {
-    const safe = checkText('field name to clear', name);
+    const safe = checkBoardText('field name to clear', name);
     if (!safe.ok) return safe;
     const field = declared.find((entry) => entry.name === name);
     const key = core.find((entry) => entry === name) ?? field?.name;
@@ -252,11 +247,7 @@ const clearKeysOf = (
 };
 
 /** Check the parts of an item update that do not need a board read. */
-export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, checkText: CheckItemText): CliResult<ItemChanges> => {
-  const workerField = setup.config?.worker_field;
-  if (workerField !== undefined && patch.clear?.includes(workerField)) {
-    return usageError(`can not clear the ${roles.worker} field`, workerFieldGuard.remedy(id));
-  }
+export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemChanges> => {
   const title = optionalLineOf('title', patch.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
   const text = optionalLineOf('text', patch.text, boardTextLimits.maxTextChars);
@@ -264,20 +255,17 @@ export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, chec
   const given = itemFieldsOf(setup, patch);
   if (!given.ok) return given;
   const inputs = given.value;
-  const clear = clearKeysOf(setup, patch, inputs, checkText);
+  const clear = clearKeysOf(setup, patch, inputs);
   if (!clear.ok) return clear;
   for (const [what, value] of [[flags.state, patch.state], [flags.stage, patch.stage]] as const) {
     if (value === undefined) continue;
-    const safe = checkText(what, value);
+    const safe = checkBoardText(what, value);
     if (!safe.ok) return safe;
   }
-  const emptied = inputs.filter((input) => input.name === workerField && input.value === '');
-  const held = emptied.length === 1 && inputs.filter((input) => input.name === workerField).length === 1;
-  const fields = resolveFields(setup.config, itemTarget, held ? inputs.filter((input) => !emptied.includes(input)) : inputs, { complete: false });
+  const fields = resolveFields(setup.config, itemTarget, inputs, { complete: false });
   if (!fields.ok) return fields;
   const issues = checkIssues(patch.issues, patch.removeIssues);
   if (!issues.ok) return issues;
-  const refusal = held ? resolveFields(setup.config, itemTarget, emptied, { complete: false }) : undefined;
   return ok({
     issues: issues.value,
     title: title.value,
@@ -289,26 +277,19 @@ export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, chec
     clear: clear.value,
     state: patch.state,
     stage: patch.stage,
-    emptyWorker: refusal === undefined || refusal.ok ? undefined : refusal,
   });
 };
 
-/**
- * A move to a state of the setup, or to a stage that a command may set (a stage that only a flow sets is a usage error while the guard
- * of board edits is on in `guards`). The key is the key of the item that the move sets: its status, or its stage.
- */
-export type CheckedMove =
-  | { readonly key: typeof boardKeys.status; readonly value: string }
-  | { readonly key: typeof boardKeys.stage; readonly value: string; readonly board: RecipeBoard; readonly since?: string | undefined };
+/** A move to a state of the setup, or to a stage of the recipe. The key is the key of the item that the move sets: its status, or its stage. */
+export interface CheckedMove {
+  readonly key: typeof boardKeys.status | typeof boardKeys.stage;
+  readonly value: string;
+}
 
-const isStageMove = (move: ItemMove) => 'stage' in move;
-
-export const hasMovePin = (move: ItemMove): boolean => isStageMove(move) && move.since !== undefined;
-
-export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues = allOn): CliResult<CheckedMove> => {
-  if (isStageMove(move)) {
-    const stage = requireSettableStage(setup.recipe, move.stage, guards);
-    return stage.ok ? ok({ key: boardKeys.stage, value: stage.value, board: setup.recipe, since: move.since }) : stage;
+export const checkMove = (setup: BoardSetup, move: ItemMove): CliResult<CheckedMove> => {
+  if ('stage' in move) {
+    const stage = requireStage(setup.recipe, move.stage);
+    return stage.ok ? ok({ key: boardKeys.stage, value: stage.value }) : stage;
   }
   const state = requireState(setup, move.state);
   return state.ok ? ok({ key: boardKeys.status, value: state.value }) : state;
@@ -316,7 +297,7 @@ export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues
 
 /**
  * The input check of a rank, before the lock: a target id has the form of an item id, and an item does not go after itself. The
- * check of the subject id is the caller's. No guard setting covers these checks.
+ * check of the subject id is the caller's.
  */
 export const checkRankPlace = (id: string, place: ItemPlace): CliResult<ItemPlace> => checkPlaceOf(commands.item, checkItemId, id, place);
 
@@ -518,7 +499,7 @@ export const checkRequestPatch = (patch: RequestPatch): CliResult<CheckedRequest
  * `place` fault is a plain path that the place rule refuses (a security stop, exit 4). The reason is a phrase for a message
  * ("the path ... <reason>"). It holds no more of the path than one part, cut to the width of an echo.
  */
-export interface DocPathIssue {
+interface DocPathIssue {
   readonly kind: 'form' | 'place';
   readonly reason: string;
 }
@@ -526,8 +507,8 @@ export interface DocPathIssue {
 /** The doc place rule compares a name with a fixed name in any letter case, on every platform. */
 const sameDocName: NameCompare = (a, b) => projectFolderKey(a) === projectFolderKey(b);
 
-/** The place rule of a doc path: the names start at the top of the factory folder, with no exception for the orders folder. */
-const docPlaceRule: PlaceRule = { atFactoryTop: true, ordersException: false, sameName: sameDocName };
+/** The place rule of a doc path: the names start at the top of the factory folder. */
+const docPlaceRule: Pick<PlaceRule, 'atFactoryTop' | 'sameName'> = { atFactoryTop: true, sameName: sameDocName };
 
 const plainPathFault = (path: string): string | null => {
   if (path === '') return 'is empty';
@@ -540,46 +521,55 @@ const plainPathFault = (path: string): string | null => {
 /**
  * The one name check of the doc rule, or null for a path that passes. It reads the path text and no file. The write (`checkDocPath`)
  * and every view of a stored path call it, so they agree on each path. The checks run in this order: a plain path with no hidden
- * character, then the place rule. The place rule refuses the local config at the top of the factory folder, in any letter case, and
- * a part that starts with a dot. It has no exception for the orders folder. The dot part of the place rule follows the guard of board
- * edits in `guards`. The plain path check runs with every value, because it keeps a doc inside the factory folder and bounds the text
- * of a path. The refusal of the local config runs with every value too, because that file holds the personal values of the
- * owner and a doc link can show it to a worker.
+ * character, then the place rule. The plain path check keeps a doc inside the factory folder and bounds the text of a path. The place
+ * rule refuses the local config at the top of the factory folder, in any letter case, because that file holds the personal values of
+ * one person and a doc link can show it to a worker.
  */
-export const docPathIssue = (path: string, guards: GuardValues = allOn): DocPathIssue | null => {
+const docPathIssue = (path: string): DocPathIssue | null => {
   const fault = plainPathFault(path);
   if (fault !== null) return { kind: 'form', reason: fault };
-  const names = path.split('/');
-  const place = localConfigReason(names, docPlaceRule) ?? (isGuardOn(guards, guardIds.boardEdits) ? dotRuleReason(names, docPlaceRule) : null);
+  const place = localConfigReason(path.split('/'), docPlaceRule);
   return place === null ? null : { kind: 'place', reason: `is refused: ${displayLine(place, maxEchoChars)}` };
 };
 
-export const checkDocPath = (path: string, again: CommandText, guards: GuardValues = allOn): CliResult<string> => {
-  const issue = docPathIssue(path, guards);
+/**
+ * The name check of a doc of a request: the doc rule, and no part that starts with a dot. factory 0.7.0 reads a request strictly and
+ * refuses such a part, so a stored one would stop each answer to that request there.
+ */
+const requestDocPathIssue = (path: string): DocPathIssue | null => {
+  const issue = docPathIssue(path);
+  if (issue !== null) return issue;
+  return path.split('/').some((part) => part.startsWith('.'))
+    ? { kind: 'form', reason: `has a part that starts with a dot, and a ${requestWords.request} does not take one` }
+    : null;
+};
+
+const checkDocPath = (path: string, command: DocCommand): CliResult<string> => {
+  const issue = command === commandLines.itemDoc ? docPathIssue(path) : requestDocPathIssue(path);
   if (issue === null) return ok(path);
   const message = `the path ${shown(path)} ${issue.reason}`;
   return issue.kind === 'form'
     ? usageError(message)
     : safetyRefusal(
         message,
-        `Link a file whose path has no part that starts with a dot. Do not link the ${files.localConfig} of the ${places.folder}. Then run "${commandText(again)}" again with that file.`,
+        `Do not link the ${files.localConfig} of the ${places.folder}. Run "${commandText(command)}" again with another file.`,
       );
 };
 
 /** Read a typed doc entry without opening a page or a file: a web link, a folder link or a path of the factory folder. */
-export const docEntryOf = (text: string, guards: GuardValues = allOn, command: DocCommand = commandLines.itemDoc): CliResult<DocEntry> => {
+export const docEntryOf = (text: string, command: DocCommand): CliResult<DocEntry> => {
   const link = linkEntryOf(text, command);
   if (link !== null) return link;
-  const path = checkDocPath(text, command, guards);
+  const path = checkDocPath(text, command);
   return path.ok ? ok({ kind: 'factory-path', text }) : path;
 };
 
 /**
  * The form of a doc that a request can hold. A plain factory path passes first, because an old request can hold a file name with a
- * colon, such as `guide:plan.md`. The check reads the text only, with every guard on, so it needs no config and gives one answer.
+ * colon, such as `guide:plan.md`. The check reads the text only, so it needs no config and gives one answer.
  */
-export const checkStoredDoc = (text: string, command: DocCommand): CliResult<DocEntry> =>
-  docPathIssue(text) === null ? ok({ kind: 'factory-path', text }) : docEntryOf(text, allOn, command);
+export const checkStoredDoc = (text: string, command: RequestDocCommand): CliResult<DocEntry> =>
+  requestDocPathIssue(text) === null ? ok({ kind: 'factory-path', text }) : docEntryOf(text, command);
 
 /** A request id of the form `D-n`. The form check comes first, because the id goes into the text of a commit. */
 export const checkRequestId = (id: string): CliResult<string> =>
@@ -723,32 +713,24 @@ export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<E
   return ok({ top: withItems(doc, [...doc.items.map((entry) => entry.record), Object.fromEntries(entries)]), value: id.value });
 };
 
-/**
- * Apply field changes to the record from the locked read. Only unassign removes a worker.
- * With the board guard off, a replacement keeps the mark of the former worker.
- */
+/** Apply field changes to the record from the locked read. A worker that a change replaces or clears stays in the list of former workers. */
 const changeItemFields = (
   doc: BoardDoc,
   item: BoardItem,
   changes: ItemChanges,
   workerField: string | undefined,
-  guards: GuardValues,
 ): CliResult<Stored | null> => {
   const { id, record } = item;
-  const hasWorker = workerField !== undefined && Object.hasOwn(record, workerField);
-  const worker = hasWorker ? record[workerField] : undefined;
-  const replacesWorker = hasWorker && Object.hasOwn(changes.fields, workerField) && changes.fields[workerField] !== worker;
-  if (hasWorker && (replacesWorker || changes.emptyWorker !== undefined) && isGuardOn(guards, guardIds.boardEdits)) {
-    return usageError(workerFieldGuard.message(id), workerFieldGuard.remedy(id));
-  }
-  if (changes.emptyWorker !== undefined) return changes.emptyWorker;
   const parent = checkParentIn(doc, id, changes.parent);
   if (!parent.ok) return parent;
   if (changes.track !== undefined) {
     const track = requireTrack(doc, changes.track);
     if (!track.ok) return track;
   }
-  const marked = replacesWorker && typeof worker === 'string' ? markFormerWorker(record, id, worker, commandLines.itemUpdate) : ok(record);
+  const worker = workerField === undefined ? undefined : record[workerField];
+  const losesWorker = workerField !== undefined &&
+    (changes.clear.includes(workerField) || (Object.hasOwn(changes.fields, workerField) && changes.fields[workerField] !== worker));
+  const marked = losesWorker && typeof worker === 'string' ? markFormerWorker(record, id, worker, commandLines.itemUpdate) : ok(record);
   if (!marked.ok) return marked;
   const entries: [string, unknown][] = [];
   if (changes.title !== undefined) entries.push([boardKeys.title, changes.title]);
@@ -771,29 +753,23 @@ const changeItemFields = (
 };
 
 /** Set one part of a record. Only a stage change sets a new stage time. */
-const moveItemRecord = (item: BoardItem, move: CheckedMove, at: string): CliResult<{
-  readonly record: Stored | null; readonly moved: ItemMoved;
-}> => {
+const moveItemRecord = (item: BoardItem, move: CheckedMove, at: string): { readonly record: Stored | null; readonly moved: ItemMoved } => {
   const { id, status, stage, record } = item;
-  if (move.key === boardKeys.stage) {
-    const gate = checkGateMove(move.board, stage, move.value, move.since, record[boardKeys.stageAt]);
-    if (!gate.ok) return gate;
-  }
   const from = move.key === boardKeys.status ? status : stage;
   const moved: ItemMoved = { id, from, to: move.value, changed: from !== move.value };
-  if (!moved.changed) return ok({ record: null, moved });
+  if (!moved.changed) return { record: null, moved };
   const entries: (readonly [string, unknown])[] = [[move.key, move.value]];
   if (move.key === boardKeys.stage) entries.push([boardKeys.stageAt, at]);
-  return ok({ record: withKeys(record, entries).record, moved });
+  return { record: withKeys(record, entries).record, moved };
 };
 
 /** Apply fields, state and stage to one locked record. A refusal discards all changes. */
 export const changeItemIn = (
-  doc: BoardDoc, id: string, changes: ItemChanges, setup: BoardSetup, at: string, guards: GuardValues = allOn,
+  doc: BoardDoc, id: string, changes: ItemChanges, setup: BoardSetup, at: string,
 ): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const fields = changeItemFields(doc, found.value, changes, setup.config?.worker_field, guards);
+  const fields = changeItemFields(doc, found.value, changes, setup.config?.worker_field);
   if (!fields.ok) return fields;
   const moves: readonly ItemMove[] = [
     ...(changes.state === undefined ? [] : [{ state: changes.state }]),
@@ -801,11 +777,9 @@ export const changeItemIn = (
   ];
   let record = fields.value;
   for (const move of moves) {
-    const checked = checkMove(setup, move, guards);
+    const checked = checkMove(setup, move);
     if (!checked.ok) return checked;
-    const next = moveItemRecord({ ...found.value, record: record ?? found.value.record }, checked.value, at);
-    if (!next.ok) return next;
-    record = next.value.record ?? record;
+    record = moveItemRecord({ ...found.value, record: record ?? found.value.record }, checked.value, at).record ?? record;
   }
   return ok({ top: record === null ? null : withItem(doc, id, record), value: id });
 };
@@ -813,9 +787,7 @@ export const changeItemIn = (
 export const moveItemIn = (doc: BoardDoc, id: string, move: CheckedMove, at: string): CliResult<Edit<ItemMoved>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const next = moveItemRecord(found.value, move, at);
-  if (!next.ok) return next;
-  const { record, moved } = next.value;
+  const { record, moved } = moveItemRecord(found.value, move, at);
   return ok({ top: record === null ? null : withItem(doc, id, record), value: moved });
 };
 
@@ -849,7 +821,7 @@ const rankIndexIn = (doc: BoardDoc, others: readonly BoardItem[], place: ItemPla
 /**
  * The check of a new board order: the same number of items, the same ids, and each record of the new list is the same object as a
  * record of the old list, so no record is rebuilt, changed, lost or doubled. A mismatch is a failure (exit 1), and nothing is
- * written. No guard setting covers this check.
+ * written.
  */
 export const checkSameItems = (
   before: readonly WaitingItem[], after: readonly WaitingItem[], what: string = boardKeys.items, file: string = files.board,
@@ -928,20 +900,18 @@ export const closeItemIn = (doc: BoardDoc, id: string, close: {
   readonly reason: string | undefined;
   readonly result: ItemResultPatch | undefined;
   readonly at: string;
-  readonly recipe: RecipeBoard;
-  readonly guards: GuardValues;
 }): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
   const { record, status } = found.value;
-  const { closed, reason, result, at, recipe, guards } = close;
+  const { closed, reason, result, at } = close;
   if (reason !== undefined && status === closed) return usageError(`the item ${id} is closed already`, `Run "${noteCommand(id)}" to add a note.`);
   const noted = reason === undefined ? ok(record)
     : withNote(record, id, { text: reason, at }, commandLines.itemClose);
   if (!noted.ok) return noted;
   const entries: [string, unknown][] = [[boardKeys.status, closed]];
   if (result !== undefined) {
-    const applied = resultAfter(found.value, result, at, recipe, guards);
+    const applied = resultAfter(found.value, result, at);
     if (!applied.ok) return applied;
     if (applied.value !== undefined) entries.push([boardKeys.result, applied.value]);
   }
@@ -950,8 +920,8 @@ export const closeItemIn = (doc: BoardDoc, id: string, close: {
 };
 
 /**
- * The stage and the closed state that a record sets: the stage of the record check must be in the recipe (also one that only a flow
- * sets), and the setup must name a closed state.
+ * The stage and the closed state that a record sets: the stage of the record check must be in the recipe, and the setup must name
+ * a closed state.
  */
 const checkRecordSetup = (
   setup: BoardSetup,
@@ -995,8 +965,8 @@ export const headConflictOf = ({ id, record }: Pick<BoardItem, typeof boardKeys.
   Object.hasOwn(record, boardKeys.mergedPrHead) && record[boardKeys.mergedPrHead] !== head ? `${id} records another head already` : null;
 
 /**
- * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage, also
- * one that only a flow sets), the closed state and the head of the check. The id leaves each queue row that lists it.
+ * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage), the
+ * closed state and the head of the check. The id leaves each queue row that lists it.
  * When the board changes, an item with no result gets the stage, reference and time as its result. A stored result stays as it is.
  *
  * `workerName` is the worker that the check bound to the item (null for none). The item must still hold exactly that worker in the
@@ -1077,8 +1047,8 @@ const markFormerWorker = (record: Stored, id: string, worker: string, command: s
 /**
  * Take the worker off an item: delete the worker key and add the worker to the list of former workers of the item, once. The state,
  * the stage and every other key stay. A worker field that does not hold text is a usage error (exit 2), and so is a list of former
- * workers that is full and does not name the worker (`markLimits.maxFormerWorkers`): the edit then stops, so the worker field
- * stays guarded. A stored list that is not a list of text is a failure (exit 1). The value is the former worker.
+ * workers that is full and does not name the worker (`markLimits.maxFormerWorkers`): the edit then stops, and the worker
+ * field stays as it is. A stored list that is not a list of text is a failure (exit 1). The value is the former worker.
  */
 export const unassignIn = (doc: BoardDoc, id: string, workerField: string): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);

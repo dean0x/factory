@@ -6,7 +6,7 @@ import type { DecideRequest, DecisionView, RequestState } from './decide.js';
 /**
  * The board connector contract (design 4.10). Every board connector gives these operations, and the contract suite
  * (`test/contract/board-contract.ts`) runs against each one. The `local` connector keeps the board in the files of the state folder.
- * A hosted tracker kind has no connector in this version: the local connector reads the local files for it and refuses every write.
+ * A hosted tracker kind has no connector in this version: the local connector keeps the local files for it.
  *
  * The shared contract holds no read and no write of an answer. The local connector has both operations.
  *
@@ -108,8 +108,8 @@ export type ItemResult = {
 
 export type ItemResultPatch = Partial<ItemResult>;
 
-/** A move sets the state of an item, or its stage. A stage move can carry the exact stored stage time. */
-export type ItemMove = { readonly state: string } | { readonly stage: string; readonly since?: string | undefined };
+/** A move sets the state of an item, or its stage. */
+export type ItemMove = { readonly state: string } | { readonly stage: string };
 
 /** What a move did: the id, the old and the new value of the part that it set, and whether the board changed. */
 export interface ItemMoved {
@@ -408,10 +408,8 @@ export interface DecisionRecorded {
 }
 
 /**
- * The local board: the contract, and the operations for the local files only: the requests, the queue and the decisions. A hosted
- * board maps a request and a queue to the provider (FAC-M3), so these operations are not in the contract
- * suite. Each write of them, and each read of one request, refuses a hosted tracker kind first, as a write of the contract
- * does.
+ * The local board: the contract, and the operations for the local files only: the requests, the queue and the decisions. These
+ * operations are not in the contract suite.
  */
 export interface LocalBoard extends BoardConnector {
   addEpic(input: EpicAddInput): Promise<CliResult<EpicAdded>>;
@@ -453,7 +451,7 @@ export interface LocalBoard extends BoardConnector {
   recordChecked(id: string, checked: CheckedRecord, worker: string | null): Promise<CliResult<ItemRecorded>>;
   /**
    * Take the worker off an item: delete the worker key, keep the state and the stage, and add the former worker to the list of
-   * former workers of the item. This is the only way to remove a worker from an item.
+   * former workers of the item.
    */
   unassignItem(id: string): Promise<CliResult<ItemUnassigned>>;
   /** The rows of the queue, in file order. */
@@ -461,8 +459,8 @@ export interface LocalBoard extends BoardConnector {
   /** Add a row to the queue, change a row, or move it. */
   setQueueRow(input: QueueRowInput): Promise<CliResult<QueueRowSet>>;
   /**
-   * Read an open request for its answer, with no lock. A hosted tracker kind, a number that is unknown or closed, a request that fails
-   * the strict read and a request with no option each stop with an error.
+   * Read an open request for its answer, with no lock. A number that is unknown or closed, a request that fails the strict read and a
+   * request with no option each stop with an error.
    */
   decisionRequest(id: string): Promise<CliResult<DecideRequest>>;
   /** Read one request, open or closed, with no lock and no write. */

@@ -1,8 +1,4 @@
-import { safetyRefusal, type CliResult } from '../cli/errors.js';
-import { ok } from '../core/result.js';
-import { isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
-import { address, guardIds, keys, nodeSendReasons } from '../names.js';
+import { address, keys } from '../names.js';
 
 const TOKEN_PREFIXES: readonly RegExp[] = [
   /sk-ant-[A-Za-z0-9_-]{4,}/,
@@ -26,7 +22,7 @@ const MIN_CHANGE_SHARE = 0.4;
 const isRandomLooking = (run: string): boolean => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run);
 
 /** True when the text holds a known token prefix or a hex run of 40 characters or more. */
-export const hasKnownTokenShape = (text: string): boolean =>
+const hasKnownTokenShape = (text: string): boolean =>
   TOKEN_PREFIXES.some((pattern) => pattern.test(text)) || HEX_RUN.test(text);
 
 /**
@@ -92,10 +88,6 @@ const isRandomPart = (run: string): boolean => {
  */
 export const pathHasToken = (path: string): boolean =>
   hasKnownTokenShape(path) || (path.match(PART_RUN) ?? []).some(isRandomPart);
-
-/** Check a file, a note or a close reason for tokens. The message never repeats the input text. */
-export const checkFileTokens = (text: string, guards: GuardValues, hint: string, reason: string = nodeSendReasons.token): CliResult<void> =>
-  isGuardOn(guards, guardIds.secrets) && textHasToken(text) ? safetyRefusal(reason, hint) : ok(undefined);
 
 const ITEM_INDEX = /^\d+$/;
 

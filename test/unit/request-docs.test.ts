@@ -7,11 +7,10 @@ import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import { runRequest, type RequestOptions } from '../../src/commands/request.js';
 import { ok } from '../../src/core/result.js';
-import { files as fileNames, guardIds } from '../../src/names.js';
+import { files as fileNames } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { boardNode } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { HOME } from '../helpers/guard-fixture.js';
@@ -42,16 +41,14 @@ const BASE: RequestOptions = {
 interface Setup {
   readonly folder?: string | null;
   readonly entry?: Entry;
-  readonly off?: readonly string[];
 }
 
-const nodeWith = async ({ folder = FOLDER, entry = LINKED, off = [] }: Setup = {}): Promise<BoardRepo> => {
+const nodeWith = async ({ folder = FOLDER, entry = LINKED }: Setup = {}): Promise<BoardRepo> => {
   const sample = sampleConfigWithBoard();
   const config = { ...sample, core: { ...sample.core, ...(folder === null ? {} : { doc_folders: { guides: folder } }) } };
-  const made = await boardNode({
+  const repo = await boardNode({
     waiting: waitingText(entry), config, env: { PATH: '/bin', HOME: USER_HOME, XDG_STATE_HOME: '/state' },
   });
-  const repo = { ...made, deps: withChecksOff(made.deps, off) };
   repo.deps.seed(join(HOME, 'docs/plan.md'), '# Plan\n');
   repo.deps.seed(FILE, '# Guide\n');
   return repo;
@@ -141,12 +138,10 @@ describe('the new docs of a request', () => {
     expect((await expectRefusal(repo, act, 2, 'a web address is used twice')).message).not.toContain('example');
   });
 
-  const allOff = [guardIds.boardEdits, guardIds.secrets];
-
   it.each([[HOME], [`${HOME}/docs`], ['/'], [USER_HOME], ['/state/factory'], [`${USER_HOME}/.claude/docs`]])(
-    'refuses the protected folder %s on add and link, also with the checks off', async (folder) => {
-      for (const off of [[], allOff]) for (const [, act] of ACTS) {
-        const repo = await nodeWith({ folder, off });
+    'refuses the protected folder %s on add and link', async (folder) => {
+      for (const [, act] of ACTS) {
+        const repo = await nodeWith({ folder });
         repo.deps.seedDir(folder);
         const error = await expectRefusal(repo, () => act(repo, 'guides:plan.md'), 4, 'folder guides is in a protected place or contains one');
         expect(error.hint).toContain('Run "factory doctor" to check the folder.');
@@ -170,46 +165,31 @@ describe('the new docs of a request', () => {
   });
 
   it.each(ACTS)('%s refuses each bad link text and place', async (_name, act, again) => {
-    for (const off of [[], allOff]) {
-      const repo = await nodeWith({ off });
-      for (const path of ['.private/plan.md', '../plan.md', 'docs/FACTORY.local.yaml']) {
-        const error = await expectRefusal(repo, () => act(repo, `guides:${path}`), 4, 'the doc folder path has a refused part');
-        expect(error.hint).toContain(`Then run "${again} NAME:PATH".`);
-      }
-      await expectRefusal(repo, () => act(repo, 'docs/.private/plan.md'), 4, 'starts with a dot');
-      await expectRefusal(repo, () => act(repo, 'other:plan.md'), 2, 'folder other is not set here');
-      await expectRefusal(repo, () => act(repo, 'guides:none.md'), 2, 'is not a file of doc folder guides');
-      for (const [page, reason] of [
-        ['http://example.test/x', 'must start with https://'], ['https://me@example.test/x', 'must not include a user name'],
-        ['https:/old/plan.md', 'must start with https://'],
-      ] as const) {
-        expect((await expectRefusal(repo, () => act(repo, page), 2, reason)).message).not.toContain('example');
-      }
+    const repo = await nodeWith();
+    for (const path of ['.private/plan.md', '../plan.md', 'docs/FACTORY.local.yaml']) {
+      const error = await expectRefusal(repo, () => act(repo, `guides:${path}`), 4, 'the doc folder path has a refused part');
+      expect(error.hint).toContain(`Then run "${again} NAME:PATH".`);
+    }
+    await expectRefusal(repo, () => act(repo, 'docs/.private/plan.md'), 2, 'starts with a dot');
+    await expectRefusal(repo, () => act(repo, 'other:plan.md'), 2, 'folder other is not set here');
+    await expectRefusal(repo, () => act(repo, 'guides:none.md'), 2, 'is not a file of doc folder guides');
+    for (const [page, reason] of [
+      ['http://example.test/x', 'must start with https://'], ['https://me@example.test/x', 'must not include a user name'],
+      ['https:/old/plan.md', 'must start with https://'],
+    ] as const) {
+      expect((await expectRefusal(repo, () => act(repo, page), 2, reason)).message).not.toContain('example');
     }
     const missing = await nodeWith({ folder: '/exports/none' });
     await expectRefusal(missing, () => act(missing, 'guides:plan.md'), 4, 'folder guides is missing');
   });
 
-  it.each(ACTS)('%s refuses a token in a factory file, in a folder file and in an address, and takes them with the token check off', async (_name, act, again) => {
-    const page = `https://example.test/${FAKE_GITHUB_TOKEN}`;
-    const cases = [
-      ['docs/plan.md', 'token', 'Remove the token from the doc file.'], ['guides:plan.md', 'token', 'Remove the token from the doc file.'],
-      [page, 'the web address looks like a token', `Then run "${again} TEXT" again.`],
-    ] as const;
-    for (const [text, reason, remedy] of cases) {
-      const seeded = async (off: readonly string[]): Promise<BoardRepo> => {
-        const repo = await nodeWith({ entry: ENTRY, off });
-        for (const path of [join(HOME, 'docs/plan.md'), FILE]) repo.deps.seed(path, `Key ${FAKE_GITHUB_TOKEN}\n`);
-        return repo;
-      };
-      const on = await seeded([]);
-      const error = await expectRefusal(on, () => act(on, text), 4, reason);
-      expect(`${error.message} ${error.hint ?? ''}`).not.toContain(FAKE_GITHUB_TOKEN);
-      expect(error.hint).toContain(remedy);
-      expect(error.hint).not.toContain('factory item');
-      const off = await seeded([guardIds.secrets]);
-      expect(valueOf(await act(off, text))).toBeDefined();
-      expect(off.commits).toHaveLength(1);
+  it.each(ACTS)('%s links a file and an address with any text in them', async (_name, act) => {
+    for (const text of ['docs/plan.md', 'guides:plan.md', `https://example.test/${FAKE_GITHUB_TOKEN}`]) {
+      const repo = await nodeWith({ entry: ENTRY });
+      for (const path of [join(HOME, 'docs/plan.md'), FILE]) repo.deps.seed(path, `Key ${FAKE_GITHUB_TOKEN}\n`);
+      valueOf(await act(repo, text));
+      expect(entriesOf(repo).flatMap((entry) => entry['docs'] ?? [])).toEqual([text]);
+      expect(repo.commits).toHaveLength(1);
     }
   });
 

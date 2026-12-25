@@ -33,8 +33,7 @@ export const requestLinkRulesOf = (config: FactoryConfig): RequestLinkRules | un
 
 /**
  * The connector of the board of the node at `home`, for a config that is loaded. `command` is the command that a stop of the
- * connector tells the person to run again. The tracker kind of the config decides whether a write is allowed: only the kind `local`
- * writes.
+ * connector tells the person to run again.
  */
 export const localBoardOf = (
   deps: Deps, home: string, config: FactoryConfig, command: CommandName, afterTaskCommit?: () => Promise<void>,

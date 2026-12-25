@@ -17,7 +17,7 @@ export interface PlaceRule {
 
 /**
  * The reason that the names of a path name the local config at the top of the factory folder, or null. The local config holds
- * the personal values of the owner, so a caller that copies a file for another session refuses it with every guard value.
+ * the personal values of the owner, so a caller that copies a file for another session always refuses it.
  */
 export const localConfigReason = (names: readonly string[], rule: Pick<PlaceRule, 'atFactoryTop' | 'sameName'>): string | null => {
   const [first] = names;

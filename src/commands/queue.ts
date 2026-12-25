@@ -164,7 +164,7 @@ const execute = async (connector: LocalBoard, declared: readonly BoardField[], a
 
 /**
  * `queue`: add, change, move, remove or show rows. Check the words and flags before the node lookup.
- * The connector commits a change once and checks the tracker kind first. `show` reads the local file with no lock.
+ * The connector commits a change once. `show` reads the local file with no lock.
  */
 export const runQueue = async (deps: Deps, options: QueueOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const action = parseAction(options);

@@ -180,10 +180,12 @@ describe('decide read', () => {
     },
   );
 
-  it('refuses a hosted tracker', async () => {
+  it('reads the local files with a hosted tracker', async () => {
     const base = sampleConfigWithBoard();
     const config = { ...base, core: { ...base.core, tracker: { kind: 'jira' as const, items: 'ACME', decisions: 'ACME-DEC', watch_interval: '5m' } } };
-    expect((await run(await nodeOf([], [], { config }))).code).toBe(4);
+    const local = await run(await nodeOf([], [ANSWERED]));
+    expect(local.code).toBe(0);
+    expect(await run(await nodeOf([], [ANSWERED], { config }))).toEqual(local);
   });
 
   it('names no writer, lock or prompt in the read path', () => {

@@ -453,16 +453,16 @@ describe('the state repair command and its home', () => {
     : gitFor({ commit: false })(call);
 
   it.each([
-    { tracker: 'local', here: hosted, there: local, exit: 0, output: 'factory.state-repair/v1' },
-    { tracker: 'github', here: local, there: hosted, exit: 4, output: 'github' },
-  ])('reads the tracker of the folder that --home names: $tracker', async ({ here, there, exit, output }) => {
+    { tracker: 'local', here: hosted, there: local },
+    { tracker: 'github', here: local, there: hosted },
+  ])('works on the folder that --home names, with the tracker $tracker', async ({ here, there }) => {
     const deps = listedNode({ cwd: `${LISTED_HOME}/${dirs.state}`, run }, { config: here });
     seedListedNode(deps, PEER_HOME, { config: { ...there, core: { ...there.core, node: { ...there.core.node, id: 'peer' } } } });
     deps.seedDir(`${PEER_HOME}/${dirs.state}/.git`);
     const before = [...deps.files];
     const sink = captureSink();
-    expect(await runCli(['state', 'repair', '--home', PEER_HOME, '--json'], deps, sink), sink.errors.join('')).toBe(exit);
-    expect(sink.out.join('')).toContain(output);
+    expect(await runCli(['state', 'repair', '--home', PEER_HOME, '--json'], deps, sink), sink.errors.join('')).toBe(0);
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ schema: 'factory.state-repair/v1' });
     expect([...deps.files]).toEqual(before);
   });
 });

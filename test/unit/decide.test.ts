@@ -150,8 +150,10 @@ describe('decide: the state of the request', () => {
     expect(error.hint).toBe('Run "factory request close D-1" to close it.');
   });
 
-  it('stops for a hosted tracker kind', async () => {
-    expect((await stopped({ hosted: true }, {}, 4)).message).toContain('FAC-M3 (provider plugin)');
+  it('records the answer with a hosted tracker kind', async () => {
+    const repo = await nodeOf({ hosted: true });
+    expect((await decide(repo)).ok).toBe(true);
+    expect(repo.commits).toHaveLength(1);
   });
 });
 

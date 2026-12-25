@@ -1,6 +1,5 @@
 import { checkClose, headConflictOf } from '../board/edit.js';
 import { readDecisionLog, readWaiting } from '../board/files.js';
-import { requireLocalKind } from '../board/local.js';
 import { checkInputOf, findWorkItem, recordWork, workerOf } from '../board/record-flow.js';
 import type { RequestLinkRules } from '../board/requests.js';
 import { shown } from '../board/text.js';
@@ -9,7 +8,6 @@ import { syncUsageAfterChange } from '../commands/usage-trigger.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
-import { guardValuesFor } from '../guards/effective.js';
 import { ok } from '../core/result.js';
 import { commandText, files, flags, flagText, roles, type CommandName } from '../names.js';
 import type { RecipeHost, RecipeProject, RecipeRegistry, WorkHost } from '../recipes/index.js';
@@ -101,8 +99,6 @@ export const recipeHostFor = (registry: RecipeRegistry): RecipeHost => {
       const rules = requestLinkRulesOf(config);
       if (rules === undefined) return usageError(`the ${roles.recipe} ${config.entry.id} has no work check`);
       if (access === 'record') {
-        const local = requireLocalKind(config.core.tracker.kind, command, await guardValuesFor(deps));
-        if (!local.ok) return local;
         const closed = checkClose({ recipe: config.entry.board, config: config.core.board });
         if (!closed.ok) return closed;
       }

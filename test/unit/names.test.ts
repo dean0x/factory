@@ -1665,7 +1665,7 @@ describe('the names of node send', () => {
   it('has a fixed reason for each failure, with no placeholder and no line break', () => {
     const reasons = Object.values(nodeSendReasons);
     expect(Object.keys(nodeSendReasons).sort()).toEqual(
-      ['controlChars', 'full', 'io', 'mismatch', 'notAnswering', 'notChild', 'notIgnored', 'removeFailed', 'token', 'unsafe'].sort(),
+      ['controlChars', 'full', 'io', 'mismatch', 'notAnswering', 'notChild', 'notIgnored', 'removeFailed', 'unsafe'].sort(),
     );
     for (const reason of reasons) {
       expect(reason.trim()).toBe(reason);

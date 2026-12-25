@@ -11,7 +11,6 @@ import { recipes } from '../../src/recipes/index.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -334,13 +333,6 @@ describe('request update: the checks of new text', () => {
     ['field label', (text) => ({ fields: [`${text}=Web`] })],
     ['field text', (text) => ({ fields: [`Scope=${text}`] })],
   ];
-  const KEY_PART = ['option key', (text: string): Partial<RequestOptions> => ({ options: [`${text}=Yes`] })] as const;
-
-  it.each([...PARTS, KEY_PART])('stops a token in the %s with exit 4 and does not repeat it', async (part, change) => {
-    const repo = await nodeWith();
-    const error = await expectRefusal(repo, () => update(repo, change(FAKE_GITHUB_TOKEN)), 4, `the ${part} looks like a token`);
-    expect(JSON.stringify(error)).not.toContain(FAKE_GITHUB_TOKEN);
-  });
 
   it.each(PARTS)('refuses a hidden character in the %s with exit 2', async (part, change) => {
     const repo = await nodeWith();

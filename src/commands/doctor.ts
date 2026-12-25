@@ -938,7 +938,7 @@ const storedDocFaults = async (
     if (name === undefined || faults.has(name)) continue;
     const root = roots.get(name);
     if (root === null) continue;
-    const entry = docEntryOf(text);
+    const entry = docEntryOf(text, commandLines.itemDoc);
     if (!entry.ok || entry.value.kind !== 'folder') {
       if (root !== undefined) faults.set(name, check(id, 'fail', `folder ${name} has a refused doc path`));
       continue;

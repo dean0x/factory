@@ -663,9 +663,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.id)} ID] [${flagText(flags.state)} STATE] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.state)} STATE] [${flagText(flags.stage)} STAGE] [${flagText(flags.clear)} NAME]... [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemMove)} ID ${flagText(flags.state)} STATE|${flagText(flags.stage)} STAGE [${flagText(flags.home)} DIR]`,
-      ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
-        `${commandText(commandLines.itemMove)} ID ${flagText(flags.stage)} ${board.ownerGate.next} ${flagText(flags.since)} STAMP [${flagText(flags.home)} DIR]`,
-      ]),
       `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.result)} KIND] [${flagText(flags.ref)} REF] [${flagText(flags.resultVersion)} V] [${flagText(flags.at)} TIME] [${flagText(flags.text)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
@@ -787,15 +784,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'STAGE',
         description:
-          `With ${itemCommands.move} and ${itemCommands.update}: set the stage of the item. The ${roles.recipe} lists the stages. ` +
-          `A stage that only a flow sets is refused. Use ${itemCommands.move} for the ${roles.owner} gate move.`,
-      },
-      [flags.since]: {
-        type: 'string',
-        placeholder: 'STAMP',
-        description:
-          `With ${itemCommands.move}: the exact stored stage time for the ${roles.owner} gate move. ` +
-          `Run outside a ${places.session}. This relays an ${roles.owner} move and does not prove it.`,
+          `With ${itemCommands.move} and ${itemCommands.update}: set the stage of the item. The ${roles.recipe} lists the stages.`,
       },
       [flags.after]: {
         type: 'string',
@@ -842,7 +831,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           fields: given.strings(flags.field),
           state: given.string(flags.state),
           stage: given.string(flags.stage),
-          since: given.string(flags.since),
           all: given.bool(flags.all),
           follow: given.bool(flags.follow),
           ref: given.string(flags.ref),
@@ -988,7 +976,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         description:
           `With ${requestCommands.add}: link a doc, not its text. Repeat at most ${boardTextLimits.maxRequestDocs} times with no repeated doc. ` +
           `Use a relative path inside the ${program} folder, NAME:PATH for a file of a folder in ${keys.root.docFolders}, or an https address. ` +
-          `Use no dot part, no link and no ${files.localConfig}. The token check reads each file. ` +
+          `Use no dot part, no link and no ${files.localConfig}. ` +
           `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID DOC. A repeated ${requestCommands.doc} action makes no commit.`,
       },
       [flags.remove]: {

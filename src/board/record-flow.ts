@@ -4,7 +4,6 @@ import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { guardValuesFor } from '../guards/effective.js';
 import {
   boardKeys, commandLines, commands, commandText, files, flags, flagText,
   itemCommands, requestWords, roles, workLookupReasons,
@@ -14,7 +13,6 @@ import { branchOf, readWorkerRecord, type WorkerRecord } from '../workers/regist
 import type { BoardItem, ItemRecorded, LocalBoard } from './contract.js';
 import { checkItemId, formerWorkersOf } from './edit.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
-import { requireLocalKind } from './local.js';
 import { requestLinkRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { shown } from './text.js';
 
@@ -221,7 +219,7 @@ export const checkInputOf = async (
 /**
  * `item record`: the record check of the recipe of the node runs, and only a result that passed is written. A recipe with no record
  * check makes this a usage error (exit 2) with no write. The reference is checked first, so a bad one is a usage error before the item
- * is read and before the check reaches the network. The local checks come next (the item id, the tracker kind, the item, the project).
+ * is read and before the check reaches the network. The local checks come next (the item id, the item, the project).
  * The write checks the stage, the closed state and the worker under the lock.
  */
 export const recordWork = async (
@@ -241,8 +239,6 @@ export const recordWork = async (
   if (!ref.ok) return ref;
   const valid = checkItemId(action.id);
   if (!valid.ok) return valid;
-  const local = requireLocalKind(config.core.tracker.kind, commands.item, await guardValuesFor(deps));
-  if (!local.ok) return local;
   const items = await connector.listItems({ all: true });
   if (!items.ok) return items;
   const item = items.value.find((candidate) => candidate.id === action.id);

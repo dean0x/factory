@@ -613,15 +613,15 @@ it('says that it can not list the answers of a decision log that it can not read
   expect(result.out).toContain('decision-log.json can not be read, so its answers are not in this list.');
 });
 
-it('refuses a valid hosted tracker before it makes a copy', async () => {
+it('restores the board of a node with a hosted tracker', async () => {
   const config = join(box.node, 'factory.yaml');
   const original = await readFile(config, 'utf8');
   await writeFile(config, original.replace(/(tracker:\n +kind:) local/, '$1 github\n  items: acme/web\n  decisions: acme/web'));
+  expect(await readFile(config, 'utf8')).toContain('kind: github');
+  const before = await text(BOARD);
   await put(BOARD, BOARD_EDIT);
-  const before = await snapshot();
-  const result = await repair(true);
-  expect(result).toMatchObject({ code: 4, err: expect.stringContaining('github') });
-  expect(await snapshot()).toEqual(before);
+  expect(await repair(true)).toMatchObject({ code: 0, out: expect.stringContaining(BOARD) });
+  expect(await text(BOARD)).toBe(before);
 });
 
 it('refuses more than 16 MiB of repair text without changing the files or the index', async () => {

@@ -901,9 +901,7 @@ describe('the item and track commands in the command line', () => {
     const result = await run(['item', '--help']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('factory item move ID --state STATE|--stage STAGE [--home DIR]');
-    expect(result.out).toContain('factory item move ID --stage plan-approved --since STAMP [--home DIR]');
-    expect(result.out).toMatch(/--since STAMP\s+With move: the exact stored stage time for the owner gate move\./);
-    expect(result.out).toContain('Run outside a factory session. This relays an owner move and does not prove it.');
+    expect(result.out).not.toContain('--since');
     expect(result.out).toContain('factory item list [--all] [--track ID] [--epic TEXT] [--parent ID] [--follow] [--home DIR]');
     expect(result.out).toMatch(/--follow\s+With list: draw the list again at each change of the board, until the terminal goes/);
     expect(result.out).toMatch(/--field NAME=VALUE\s+With add and update: set a field of the owner on the item/);
@@ -1056,7 +1054,7 @@ describe('the item and track commands in the command line', () => {
     expect(repo.commits).toHaveLength(3);
   });
 
-  it('exits 2 for item doc with a missing path, and exits 4 for a path with a dot part', async () => {
+  it('exits 2 for item doc with a missing path, and links a path with a dot part', async () => {
     const repo = await boardNode({ board: boardText([itemRecord('B-1')], []) });
     repo.deps.seed(join(BOARD_HOME, 'docs/.hidden/x.md'), 'x');
     const runBoard = async (argv: readonly string[]) => {
@@ -1065,10 +1063,9 @@ describe('the item and track commands in the command line', () => {
       return { code, err: sink.errors.join('') };
     };
     expect((await runBoard(['item', 'doc', 'B-1'])).code).toBe(2);
-    const refused = await runBoard(['item', 'doc', 'B-1', 'docs/.hidden/x.md']);
-    expect(refused.code).toBe(4);
-    expect(refused.err).toContain('docs/.hidden/x.md');
     expect(repo.commits).toEqual([]);
+    expect(await runBoard(['item', 'doc', 'B-1', 'docs/.hidden/x.md'])).toEqual({ code: 0, err: '' });
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('runs item list --follow from the command line: a stdout that is not a terminal gets one frame, and the loop ends', async () => {

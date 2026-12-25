@@ -129,7 +129,7 @@ const execute = async (connector: LocalBoard, action: Action): Promise<CliResult
 
 /**
  * `track`: add, change, remove or list tracks. Check the words and flags before the node lookup.
- * The connector commits a change once and checks the tracker kind first.
+ * The connector commits a change once.
  */
 export const runTrack = async (deps: Deps, options: TrackOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const action = parseAction(options);

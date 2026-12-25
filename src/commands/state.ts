@@ -1,12 +1,11 @@
 import { failure, usageError, type CliResult } from '../cli/errors.js';
-import { requireLocalKind } from '../board/local.js';
 import { findLostAnswers } from '../board/repair-answers.js';
 import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { isFileMode, requireGitAccepts, stateBlobTextOf, stateHeadOf, stateIndexEntryAt, type IndexEntry } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { namedItems, shownPath } from '../core/root-paths.js';
-import { guardOn, guardValuesFor } from '../guards/effective.js';
+import { guardOn } from '../guards/effective.js';
 import {
   commands,
   commandLines,
@@ -200,10 +199,7 @@ const lostAnswerLines = (answers: LostAnswers): OutLine[] => {
 const runRepair = async (deps: Deps, options: StateOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const opened = await openNodeConfig(deps, options.home, registry, commands.state);
   if (!opened.ok) return opened;
-  const { home, config } = opened.value;
-  const local = requireLocalKind(config.core.tracker.kind, commands.state, await guardValuesFor(deps));
-  if (!local.ok) return local;
-  const layout = layoutOf(home);
+  const layout = layoutOf(opened.value.home);
   const schema = schemaIds.stateRepair;
   if (options.undo !== true) {
     const listed = await listRepair(deps, layout, findLostAnswers);

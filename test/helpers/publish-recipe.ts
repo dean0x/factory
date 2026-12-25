@@ -51,13 +51,12 @@ const publishRoles: RecipeRoles = {
 };
 
 /**
- * The board data of the publishing recipe. It has its own queue key, its own stages and a flow name that differs from the
- * flow names of the software recipe, so a test can prove that the core prints the flow name of the recipe.
+ * The board data of the publishing recipe. It has its own queue key and its own stages, so a test can prove that the core reads them
+ * from the recipe.
  */
 export const publishBoard: RecipeBoard = {
   queueKey: 'proofs',
   stages: ['draft', 'proof', 'approved', 'printed'],
-  flowOnly: { printed: 'press flow' },
 };
 
 export const publishRecipe: RecipeEntry = {

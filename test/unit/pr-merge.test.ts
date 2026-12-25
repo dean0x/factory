@@ -407,13 +407,10 @@ describe('pr merge on the board of a factory', () => {
     expect(world.meterCalls[0]?.options).toMatchObject({ input: '{"windows":[],"open":[]}', timeoutMs: 10_000 });
   });
 
-  it('checks the tracker before any external read', async () => {
+  it('merges and records with a hosted tracker kind', async () => {
     const world = await nodeWorld({ hosted: true });
-    const result = await world.run();
-    expect(result.code).toBe(4);
-    expect(result.err).toContain('The github board is not in this version');
-    expect(result.err).toContain('Set the tracker kind to local');
-    expect(world.ghCalls).toEqual([]);
+    expect(await world.run()).toEqual({ code: 0, out: `MERGED AND RECORDED\n${cleanLine}\n`, err: '' });
+    expect(world.commits).toHaveLength(1);
   });
 
   it('requires a closed state before any external read', async () => {

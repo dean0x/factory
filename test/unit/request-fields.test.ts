@@ -10,7 +10,6 @@ import { files as fileNames } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { boardNode } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 
@@ -123,18 +122,16 @@ describe('the own fields of a request', () => {
     expect(valid.commits).toHaveLength(1);
   });
 
-  it('counts 200 characters and refuses a break, a hidden character and a token in a text field', async () => {
+  it('counts 200 characters and refuses a break and a hidden character in a text field', async () => {
     for (const [, act] of ACTS) {
       const repo = await nodeWith();
       valueOf(await act(repo, ['risk=low', `remark=${'x y '.repeat(50)}`.trimEnd().padEnd('remark='.length + 200, 'z')]));
       expect(repo.commits).toHaveLength(1);
       for (const [text, exit, reason] of [
         ['two\nlines', 2, 'line break'], ['end\n', 2, 'line break'], [`a${String.fromCodePoint(0x200b)}b`, 2, 'does not show'],
-        [FAKE_GITHUB_TOKEN, 4, 'looks like a token'],
       ] as const) {
         const other = await nodeWith();
-        const error = await expectRefusal(other, () => act(other, ['risk=low', `remark=${text}`]), exit, reason);
-        expect(JSON.stringify(error)).not.toContain(FAKE_GITHUB_TOKEN);
+        await expectRefusal(other, () => act(other, ['risk=low', `remark=${text}`]), exit, reason);
       }
     }
   });

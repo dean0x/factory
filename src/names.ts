@@ -885,10 +885,7 @@ export const itemWords = {
   items: 'items',
   note: 'note',
   reason: 'reason',
-  noteToken: 'the note or close reason looks like a token',
   issueForm: 'an issue reference must look like "#12", "repo#12" or "owner/repo#12"',
-  issueToken: 'the issue reference looks like a token',
-  resultToken: 'the item result looks like a token',
   track: 'track',
   tracks: 'tracks',
   columns: { id: 'ID', stage: 'STAGE', status: 'STATUS', title: 'TITLE' },
@@ -1156,13 +1153,6 @@ export const boardTextLimits = {
 export const queueLimits = { maxRows: 30, maxRowItems: 30, positionPattern: /^[1-9][0-9]{0,2}$/ } as const;
 
 /**
- * The stop of a board write with a hosted tracker kind. The provider holds the truth of a hosted board, and the local board is a
- * cache of it, so a write goes to the provider first. This version has no provider, so the write stops before the lock, with one line.
- */
-export const hostedBoardLine = (kind: string): string =>
-  `The ${kind} board is not in this version. Hosted boards come in FAC-M3 (provider plugin).`;
-
-/**
  * The names that an owner field can not take: the keys that an item, a queue row, a track or a decision record already
  * holds, and the track and stage keys. A field never replaces a key that the core owns, and never replaces a key that
  * a decision holds.
@@ -1198,15 +1188,6 @@ export const reservedFieldNames: readonly string[] = [
 
 /** The most workers that the list of former workers of one item (`boardKeys.unassignedFrom`) holds. */
 export const markLimits = { maxFormerWorkers: 30 } as const;
-
-/**
- * The refusal of a change of the worker field of an item that already names a worker: the message names the item, and the remedy
- * names the one command that takes a worker off an item.
- */
-export const workerFieldGuard = {
-  message: (id: string): string => `the worker field of ${id} holds a worker`,
-  remedy: (id: string): string => `Run "${commandText(commandLines.itemUnassign)} ${id}" first.`,
-} as const;
 
 /** The time limit of one run of `gh`, in milliseconds. */
 export const ghTimeoutMs = 10_000;
@@ -2421,7 +2402,6 @@ export const messageFile = { separator: '-', suffix: '.md', randomBytes: 4 } as 
 export const nodeSendReasons = {
   notChild: `the id is not a child of this ${roles.node}`,
   controlChars: 'the task text has a control character or a hidden character',
-  token: 'the task text looks like a token',
   notAnswering: 'the child does not answer',
   mismatch: 'the child shows another id or another layer than the config lists',
   unsafe: 'a folder or a file of the child is a link, has another owner, or can be written by a group or by other users',

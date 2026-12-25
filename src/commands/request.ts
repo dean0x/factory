@@ -227,7 +227,7 @@ const parsePatch = (options: RequestOptions): CliResult<RequestPatch> => {
 
 const PLACE_FLAGS = `${flagText(flags.after)}, ${flagText(flags.first)} and ${flagText(flags.last)}`;
 
-/** The one place of a rank. The connector checks the id of the target after the check of the tracker kind. */
+/** The one place of a rank. The connector checks the id of the target. */
 const parsePlace = (options: RequestOptions): CliResult<ItemPlace> => {
   const places: readonly ItemPlace[] = [
     ...(options.after === undefined ? [] : [{ after: options.after }]),
@@ -450,7 +450,7 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
  * action changes only the order. The words and flags are checked first (exit 2).
  * Then the node is found and the connector runs the action.
  * Each write is one state commit through the connector. A repeated doc link, a remove of a doc that is not there, an update with the stored values and a rank to the same
- * place make none. The connector refuses hosted tracker writes.
+ * place make none.
  * The number of a new request or of a logged decision is one more than the highest number in the waiting file
  * and in the decision log, found under the lock.
  */

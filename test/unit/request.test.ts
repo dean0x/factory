@@ -1109,7 +1109,8 @@ describe('request doc', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['FACTORY.LOCAL.YAML', '.hidden/plan.md'])('gives the correct retry hint for refused path %s on add and link', async (path) => {
+  it('gives the correct retry hint for the local config on add and link', async () => {
+    const path = 'FACTORY.LOCAL.YAML';
     const repo = await OPEN();
     const before = filesOf(repo);
     const results = [
@@ -1119,7 +1120,7 @@ describe('request doc', () => {
     for (const [command, result] of results) {
       const error = errorOf(result);
       expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.hint).toBe(`Link a file whose path has no part that starts with a dot. Do not link the factory.local.yaml of the factory folder. Then run "${command}" again with that file.`);
+      expect(error.hint).toBe(`Do not link the factory.local.yaml of the factory folder. Run "${command}" again with another file.`);
     }
     expect(filesOf(repo)).toEqual(before);
     expect(repo.commits).toEqual([]);
@@ -1127,7 +1128,7 @@ describe('request doc', () => {
 
   it.each([
     ['docs/missing.md', 'usage'], ['../outside.md', 'usage'],
-    ['FACTORY.LOCAL.YAML', 'safety'], ['.hidden/plan.md', 'safety'],
+    ['FACTORY.LOCAL.YAML', 'safety'], ['.hidden/plan.md', 'usage'],
   ])('uses the doc path rule for %s on add and link', async (path, kind) => {
     const repo = await OPEN();
     const before = filesOf(repo);
@@ -1191,7 +1192,9 @@ describe('request with a hosted tracker kind', () => {
   const hosted = async (): Promise<BoardRepo> => {
     const base = sampleConfigWithBoard();
     const config = { ...base, core: { ...base.core, tracker: { kind: 'jira' as const, items: 'ACME', decisions: 'ACME-DEC', watch_interval: '5m' } } };
-    return boardNode({ config, waiting: waitingText([entry('D-1')]), board: boardText() });
+    const repo = await boardNode({ config, waiting: waitingText([entry('D-1'), entry('D-2')]), board: boardText() });
+    repo.deps.seed(join(HOME, 'docs/plan.md'), '# Plan\n');
+    return repo;
   };
 
   it.each([
@@ -1202,15 +1205,11 @@ describe('request with a hosted tracker kind', () => {
     ['log', LOG],
     ['update', { words: ['update', 'D-1'], title: 'New' }],
     ['rank', { words: ['rank', 'D-1'], last: true }],
-  ] as const)('refuses request %s with exit 4 and writes nothing, and request list still works', async (_name, overrides) => {
+  ] as const)('writes the local files for request %s in one commit', async (_name, overrides) => {
     const repo = await hosted();
-    const before = filesOf(repo);
-    const error = errorOf(await run(repo, overrides));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('FAC-M3 (provider plugin)');
-    expect(filesOf(repo)).toEqual(before);
-    expect(repo.commits).toEqual([]);
-    expect(linesOf(await run(repo, { words: ['list'] }))[0]).toBe('1 open request.');
+    valueOf(await run(repo, overrides));
+    expect(repo.commits).toHaveLength(1);
+    expect((await run(repo, { words: ['list'] })).ok).toBe(true);
   });
 });
 
