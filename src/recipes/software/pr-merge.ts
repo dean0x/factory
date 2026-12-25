@@ -35,6 +35,7 @@ interface MergeArgs {
   /** The pin of the user, or undefined for the head that the read gives. */
   readonly head: string | undefined;
   readonly admin: boolean;
+  readonly json: boolean;
   readonly home: string | undefined;
   readonly project: string | undefined;
 }
@@ -48,7 +49,10 @@ const parseMerge = (words: readonly string[], given: Given): CliResult<MergeArgs
   if (head !== undefined && !mergeCheck.shaPattern.test(head)) {
     return usageError(`${flagText(prFlags.head)}: must be a full commit id of 40 lowercase hex digits`, USAGE_HINT);
   }
-  return ok({ number: number.value, head, admin: given.bool(prFlags.admin), home: given.string(flags.home), project: given.string(flags.project) });
+  return ok({
+    number: number.value, head, admin: given.bool(prFlags.admin), json: given.bool(flags.json),
+    home: given.string(flags.home), project: given.string(flags.project),
+  });
 };
 
 const eventOf = (target: ConfirmedMerge, item: string, at: string): EventFileInput => ({
@@ -93,16 +97,16 @@ interface MergeReport {
   readonly target: MergeTarget;
   readonly item: string;
   readonly state: readonly string[];
-  /** The state lines that did not go to the terminal before the merge. */
-  readonly unshown: readonly string[];
+  readonly project: string;
   /** The error of the merge call, or null for a call that ended well. */
   readonly callError: string | null;
 }
 
 /** Keep the post-write verdict first, even when the outbox stops the command. */
-const outputOf = ({ target, item, state, unshown, callError }: MergeReport, outcome: MergeOutcome): CommandOutput => {
+const outputOf = ({ target, item, state, project, callError }: MergeReport, outcome: MergeOutcome): CommandOutput => {
   const verdict = prMergeWords[outcome.kind];
-  const recordCommand = `"${commandText(commandLines.itemRecord)} ${item} ${flagText(flags.ref)} ${target.number}"`;
+  // An item without a worker record needs an explicit project. A PR number alone can name another repo's PR.
+  const recordCommand = `"${commandText(commandLines.itemRecord)} ${item} ${flagText(flags.ref)} ${target.number} ${flagText(flags.project)} ${project}"`;
   const failedCall = callError === null ? [] : [callError];
   const fields = { item, state, ...(callError === null ? {} : { error: callError }) };
   switch (outcome.kind) {
@@ -111,11 +115,12 @@ const outputOf = ({ target, item, state, unshown, callError }: MergeReport, outc
       const { event } = outcome;
       const stop = event.kind === 'stop' ? { stop: event.line, remedy: event.remedy } : null;
       return mergeOutput(target, outcome.kind, stop === null ? 0 : exitCodeOf.safety,
-        [verdict, ...(stop === null ? [] : [stop.stop, stop.remedy]), ...unshown], { ...fields, event: event.kind, ...stop },
+        [verdict, ...(stop === null ? [] : [stop.stop, stop.remedy])], { ...fields, event: event.kind, ...stop },
         event.kind === 'warning' ? [prMergeWords.eventWarning] : []);
     }
     case 'merged-not-recorded':
-      return mergeOutput(target, outcome.kind, outcome.stop ? exitCodeOf.safety : exitCodeOf.failure, [verdict, `Run ${recordCommand}.`], fields);
+      return mergeOutput(target, outcome.kind, outcome.stop ? exitCodeOf.safety : exitCodeOf.failure,
+        [verdict, `If GitHub merged ${target.head}, run ${recordCommand}.`], fields);
     case 'head-moved':
       return mergeOutput(target, outcome.kind, exitCodeOf['not-ready'], [verdict, checkReasons.headMoved, ...failedCall, checkRemedies.head],
         { ...fields, currentHead: outcome.head });
@@ -141,21 +146,27 @@ const finishMerge = async (deps: Deps, work: WorkHost, args: MergeArgs, read: Me
   const { pr, project, state } = read;
   const item = read.item.id;
   const target = { repo: read.repo, number: args.number, head: pr.headRefOid };
+  const report = { target, item, state, project: project.id, callError: null };
   if (read.merged) {
     const outcome = await recordMerge(deps, work, { ...target, mergeCommit: pr.mergeCommit?.oid ?? null }, item, project.id);
-    return ok(outputOf({ target, item, state, unshown: [], callError: null }, outcome));
+    return ok(outputOf(report, outcome));
   }
   const method = mergeMethodOf(project);
   if (method === undefined) return failure('The project merge method is invalid.', checkRemedies.node);
-  if (!read.clean) for (const line of state) deps.warn(line);
+  // Show the head before the call, even if the call fails. JSON keeps stdout for the result document.
+  if (!read.clean) {
+    for (const line of state) deps.warn(line);
+  } else if (!args.json) {
+    const shown = await deps.writeStdout(`${state.join('\n')}\n`);
+    if (!shown.ok) return shown;
+  }
   // A call that fails can still have merged the PR. Only a read at the pin decides.
   const called = await runMerge(deps, { ...target, method, admin: args.admin });
   if (!called.ok && called.error.kind === 'usage') return called;
-  const report = { target, item, state, unshown: read.clean ? state : [], callError: called.ok ? null : called.error.message };
   const confirmed = await confirmMerged(deps, target);
-  if (confirmed.kind !== 'merged') return ok(outputOf(report, confirmed));
+  if (confirmed.kind !== 'merged') return ok(outputOf({ ...report, callError: called.ok ? null : called.error.message }, confirmed));
   const outcome = await recordMerge(deps, work, { ...target, mergeCommit: confirmed.mergeCommit }, item, project.id);
-  return ok(outputOf({ ...report, callError: null }, outcome));
+  return ok(outputOf(report, outcome));
 };
 
 /** Read the PR, show its state, merge the head that the read gave, and record the merge on the board. */

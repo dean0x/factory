@@ -61,6 +61,7 @@ interface Setup {
   readonly merge?: RunHandler;
   readonly confirm?: RunHandler;
   readonly read?: RunHandler;
+  readonly showFails?: boolean;
 }
 
 const setup = (options: Setup = {}) => {
@@ -87,9 +88,11 @@ const setup = (options: Setup = {}) => {
     return mark('view', options.read?.(call) ?? exited(0, JSON.stringify({ ...openPr, ...options.view })));
   } });
   const command: Command = prCommandFor(host);
-  const run = (flags: Readonly<Record<string, string | boolean>> = args, words: readonly string[] = ['merge', ref]) => command.run(givenOf(words, flags), deps);
+  const run = (flags: Readonly<Record<string, string | boolean>> = args, words: readonly string[] = ['merge', ref]) => command.run(givenOf(words, flags), {
+    ...deps, writeStdout: options.showFails ? async () => failure('cannot write the state') : deps.writeStdout,
+  });
   const check = () => checkCommandFor(host).run(givenOf([ref], args), deps);
-  return { run, check, calls, log, ghCalls: deps.calls, warned: deps.warned };
+  return { run, check, calls, log, ghCalls: deps.calls, warned: deps.warned, written: deps.written };
 };
 
 const output = async (run: ReturnType<typeof setup>['run'], flags?: Readonly<Record<string, string | boolean>>) => {
@@ -103,7 +106,7 @@ const beforeMerge = ['open', 'project', 'view', 'compare', 'find', 'facts'];
 const eventName = `merge-${ref}-${head}.json`;
 const stateLine = (checks: string) => `PR ${ref} at ${head}: ${checks}.`;
 const cleanLine = stateLine('1 check passed');
-const recordCommand = `"factory item record ${item} --ref ${ref}"`;
+const recordCommand = `"factory item record ${item} --ref ${ref} --project web"`;
 
 describe('pr merge', () => {
   it.each([head.slice(0, 7), head.toUpperCase(), ''])('refuses the head pin %j before any work', async (pin) => {
@@ -128,10 +131,24 @@ describe('pr merge', () => {
     expect(world.ghCalls).toEqual([]);
   });
 
-  it('reads the state and the item, merges the head and records the merge', async () => {
+  it('does not merge if the state line fails to print', async () => {
+    const world = setup({ showFails: true });
+    expect(await world.run()).toEqual(failure('cannot write the state'));
+    expect(world.log).toEqual(beforeMerge);
+  });
+
+  it('keeps stdout for the JSON result', async () => {
     const world = setup();
+    expect(await output(world.run, { json: true })).toMatchObject({ exitCode: 0, json: { state: [cleanLine] } });
+    expect(world.written).toEqual([]);
+  });
+
+  it('shows the head before the merge call, then records the merge', async () => {
+    const seen: string[] = [];
+    const world = setup({ merge: () => { seen.push(...world.written); return exited(0); } });
     const result = await output(world.run);
-    expect(result).toMatchObject({ exitCode: 0, text: `MERGED AND RECORDED\n${cleanLine}\n` });
+    expect(result).toMatchObject({ exitCode: 0, text: 'MERGED AND RECORDED\n' });
+    expect(seen).toEqual([`${cleanLine}\n`]);
     expect(result.json).toEqual({ schema: 'factory.pr-merge/v1', result: 'merged', pr, head, item, state: [cleanLine], event: 'done' });
     expect(world.warned).toEqual([]);
     expect(world.log).toEqual([...beforeMerge, 'merge', 'confirm', 'record', 'event']);
@@ -222,7 +239,7 @@ describe('pr merge', () => {
 
   const checkState = 'Check the PR state before any new merge call.';
   it.each([
-    ['timeout', () => failure('time limit'), () => confirmationOf(mergedPr), 0, 1, ['MERGED AND RECORDED', cleanLine], undefined],
+    ['timeout', () => failure('time limit'), () => confirmationOf(mergedPr), 0, 1, ['MERGED AND RECORDED'], undefined],
     ['no start', () => missingProgram('gh'), () => confirmationOf(openPr), 1, 3,
       ['NOT MERGED', 'gh could not complete the merge call: cannot run gh: ENOENT', checkState], 'gh could not complete the merge call: cannot run gh: ENOENT'],
     ['non-zero', () => exited(1, privateText, ghError), () => confirmationOf(openPr), 1, 3, ['NOT MERGED', ghErrorLine, checkState], ghErrorLine],
@@ -251,7 +268,7 @@ describe('pr merge', () => {
   ])('keeps exit $exitCode and the record remedy when the record refuses', async ({ record, exitCode }) => {
     const world = setup({ work: { record: async () => record } });
     expect(await output(world.run)).toMatchObject({
-      exitCode, text: `MERGED NOT RECORDED\nRun "factory item record ${item} --ref ${ref}".\n`,
+      exitCode, text: `MERGED NOT RECORDED\nIf GitHub merged ${head}, run ${recordCommand}.\n`,
     });
     expect(world.calls.map(([step]) => step)).toEqual(['project', 'find', 'facts', 'record']);
   });
@@ -329,7 +346,7 @@ describe('pr merge', () => {
     const merge = await output(world.run);
     expect(merge.exitCode).toBe(0);
     const checkText = check.value.lines.map(({ text }) => `${text}\n`).join('');
-    const tokens = tokensOf(checkText + merge.text);
+    const tokens = tokensOf(checkText + world.written.join('') + merge.text);
     const { budget, measured } = budgetRow(1);
     expect(tokens).toBeLessThan(budget);
     expect(tokens).toBe(measured);
@@ -376,6 +393,7 @@ const nodeWorld = async ({ hosted = false, noClosedState = false, recordHead = h
     const sink = captureSink();
     const code = await runCli(['pr', 'merge', ref, '--head', head, '--home', HOME, ...flags], {
       ...(meter?.runtime ?? deps), warn: (message) => { sink.errors.push(`${message}\n`); },
+      writeStdout: async (text) => { sink.out.push(text); return ok(undefined); },
     }, sink);
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
@@ -385,7 +403,7 @@ const nodeWorld = async ({ hosted = false, noClosedState = false, recordHead = h
 describe('pr merge on the board of a factory', () => {
   it('merges and records in the session of a worker, with no request on the board', async () => {
     const world = await nodeWorld();
-    expect(await world.run()).toEqual({ code: 0, out: `MERGED AND RECORDED\n${cleanLine}\n`, err: '' });
+    expect(await world.run()).toEqual({ code: 0, out: `${cleanLine}\nMERGED AND RECORDED\n`, err: '' });
     expect(world.merges()).toHaveLength(1);
     expect(world.commits).toHaveLength(1);
   });
@@ -409,7 +427,7 @@ describe('pr merge on the board of a factory', () => {
 
   it('merges and records with a hosted tracker kind', async () => {
     const world = await nodeWorld({ hosted: true });
-    expect(await world.run()).toEqual({ code: 0, out: `MERGED AND RECORDED\n${cleanLine}\n`, err: '' });
+    expect(await world.run()).toEqual({ code: 0, out: `${cleanLine}\nMERGED AND RECORDED\n`, err: '' });
     expect(world.commits).toHaveLength(1);
   });
 
@@ -424,7 +442,7 @@ describe('pr merge on the board of a factory', () => {
 
   it('records nothing if the final read no longer matches the pin', async () => {
     const world = await nodeWorld({ recordHead: 'c'.repeat(40) });
-    expect(await world.run()).toEqual({ code: 1, out: `MERGED NOT RECORDED\nRun ${recordCommand}.\n`, err: '' });
+    expect(await world.run()).toEqual({ code: 1, out: `${cleanLine}\nMERGED NOT RECORDED\nIf GitHub merged ${head}, run ${recordCommand}.\n`, err: '' });
     expect(world.merges()).toHaveLength(1);
     expect(world.commits).toHaveLength(0);
     expect([...world.files.keys()].filter((file) => file.endsWith(eventName))).toEqual([]);
