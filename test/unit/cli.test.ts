@@ -401,7 +401,7 @@ describe('the folder of a factory in the help text', () => {
 
   it('names the proposed folder of --yes with the plain word', async () => {
     const result = await run(['init', '--help']);
-    expect(result.out).toContain('Use the proposed factory folder.');
+    expect(result.out).toContain('Use the proposed factory folder, and register a factory folder that is there already.');
   });
 });
 
@@ -644,7 +644,8 @@ describe('the reset, watch and self commands in the command line', () => {
   it('shows the assignment flag in the usage of worker new and in the flag list of worker', async () => {
     const result = await run(['worker', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory worker new ID --project PROJECT [--assignment FILE] [--home DIR] [--yes]');
+    expect(result.out).toContain('factory worker new ID --project PROJECT [--assignment FILE] [--home DIR]\n');
+    expect(result.out).toMatch(/--yes\s+No effect\./);
     expect(result.out).toMatch(/--assignment FILE\s+With new: copy the text of FILE/);
     expect(result.out).toContain('.factory/orders/');
   });
@@ -664,11 +665,11 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(flag).toContain('Files: profile-format (.factory/decision-profile/README-format.md), roadmaps-readme (.factory/roadmaps/README.md).');
   });
 
-  it('says in the help of upgrade that the yes flag agrees to the new hook events of the work copies and of the coordinator', async () => {
+  it('says in the help of upgrade that the yes flag agrees only to the registration of a factory folder', async () => {
     const result = await run(['upgrade', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toMatch(/--yes\s+Agree with no question to two changes: the registration of a factory folder/);
-    expect(result.out).toContain('the new hook events in the Claude Code settings of the work copies and of the coordinator');
+    expect(result.out).toMatch(/--yes\s+Agree with no question to the registration of a factory folder/);
+    expect(result.out).not.toContain('Claude Code settings');
   });
 
   it.each([
