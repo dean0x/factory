@@ -1276,31 +1276,36 @@ describe('docs of the owner store record and decide', () => {
   /** A line that names a log row of the decision log with `by: owner` and does not say that the row is a display copy. */
   const namesRowWithoutLabel = (line: string): boolean =>
     (line.includes('decision-log.json') || line.includes('log row')) && line.includes('`by: owner`') && !line.includes('display cop');
-  const KNOWN_LIMIT_16 =
-    'The review desk page only reads. A page answer is a board event: it shows and wakes, and it records nothing. Only `factory decide` records a decision.';
+  const PAGE_ANSWER =
+    'The review desk page only reads. A page answer is a board event: it shows and wakes, and it records nothing. `factory decide` and `factory request close --decision` record a decision.';
 
-  it.each([
-    ['README', part(readme, '### Read a decision', '\n### ')],
-    ['design', part(design, '**Read a decision.**', '\n\n**Board accounts.**')],
-  ])('%s documents the read form and its exit codes', (_file, section) => {
+  it('README documents the read form and its exit codes', () => {
+    const section = part(readme, '### Read a decision', '\n### ');
+    expect(section).toContain('`factory decide read <D-n> [--json] [--home DIR]`');
+    expect(lineStarting(section, '| 0 |')).toContain('The request is closed.');
+    expect(lineStarting(section, '| 1 |')).toContain('The request is open');
+    expect(lineStarting(section, '| 2 |')).toContain('an unknown id');
+  });
+
+  it('design documents the read form and its exit codes', () => {
+    const section = part(design, '**Read a decision.**', '\n\n**Board accounts.**');
     expect(section).toContain('`factory decide read <D-n> [--json] [--home DIR]`');
     for (const code of [0, 1, 2, 4]) expect(section).toContain(`exit code ${code}`);
     expect(section).toContain('no owner proof');
   });
 
-  it('README names decide, and says it refuses inside Claude Code, so the owner runs it in an own terminal window and not as a paste', () => {
+  it('README names the answer form of decide with its flags, and says that it asks no question', () => {
     const section = part(readme, '### Answer a decision', '\n### ');
-    expect(section).toContain('`factory decide <D-n> <option> [--note TEXT] [--home DIR]`');
-    expect(section).toContain('refuses with exit code 4 inside a Claude Code session (`CLAUDECODE` is set)');
-    expect(section).toContain('Run it in your own terminal window.');
-    expect(section).toContain('Do not paste it into a Claude Code session as a `!` command.');
+    expect(section).toContain('`factory decide <D-n> <option> [--made-by NAME] [--note TEXT] [--since TIME] [--home DIR]`');
+    expect(section).toContain('It records the answer at once and asks no question.');
+    expect(section).toContain('You can run it in a terminal window and in a session.');
   });
 
-  it('README says that the owner store record is the only proof, and the log row and the profile record are display copies', () => {
+  it('README names what an answer writes, and says that a request has one answer', () => {
     const section = part(readme, '### Answer a decision', '\n### ');
-    expect(section).toContain('The record in the owner store is the only proof.');
-    expect(section).toContain('The log row and the profile record are display copies.');
-    expect(section).toContain('`request add` and `request close` exit with code 1 when the owner decision file cannot be read.');
+    expect(section).toContain('It writes one row in `decision-log.json`, one profile record');
+    expect(section).toContain('`--made-by NAME` stores the name in the key `given_by` of the log row.');
+    expect(section).toContain('A request has one answer. `decide` on a closed request exits with code 2 and changes nothing.');
   });
 
   it('README keeps no sentence that puts decide in a later milestone or a page answer in the owner store', () => {
@@ -1395,8 +1400,8 @@ describe('docs of the owner store record and decide', () => {
     expect(hosted).toContain('the owner store record is the proof');
   });
 
-  it('README holds the exact text of known limit 16', () => {
-    expect(part(readme, '### Answer a decision', '\n### ')).toContain(KNOWN_LIMIT_16);
+  it('README says which commands record a decision, and that a page answer records nothing', () => {
+    expect(part(readme, '### Answer a decision', '\n### ')).toContain(PAGE_ANSWER);
   });
 
   it('npm run check:docs passes on the docs of the repo', () => {
