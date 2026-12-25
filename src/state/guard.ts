@@ -668,7 +668,7 @@ export const guardPlanOf = async (deps: Deps, stateDir: string, command: Command
   const found = await guardOffOf(deps, stateDir);
   // Only a hook that is not on asks for the guard value, so the plan of a hook that is on reads no value.
   if (!found.ok || found.value !== null) {
-    if (!(await guardOn(deps, guardIds.deleteGuard, dirname(stateDir)))) return ok({ action: 'current' });
+    if (!(await guardOn(deps, guardIds.deleteGuard))) return ok({ action: 'current' });
   }
   if (!found.ok) return found;
   if (found.value === null) return ok({ action: 'current' });
@@ -741,7 +741,7 @@ export const guardPlanWarnings = (plan: GuardPlan, showNames = true): readonly s
 export const guardWarning = async (deps: Deps, stateDir: string): Promise<string | null> => {
   const found = await guardOffOf(deps, stateDir);
   if (!found.ok || found.value !== null) {
-    if (!(await guardOn(deps, guardIds.deleteGuard, dirname(stateDir)))) return null;
+    if (!(await guardOn(deps, guardIds.deleteGuard))) return null;
   }
   if (!found.ok) return `The delete guard of ${dirs.state} is not checked: ${found.error.message}`;
   return found.value === null ? null : `The delete guard of ${dirs.state} is off: ${found.value.why}. ${found.value.remedy}`;
@@ -755,7 +755,7 @@ export const guardWarning = async (deps: Deps, stateDir: string): Promise<string
 export const requireGuardOn = async (deps: Deps, stateDir: string): Promise<CliResult<void>> => {
   const state = await guardStateOf(deps, stateDir);
   if (!state.ok || !state.value.on) {
-    if (!(await guardOn(deps, guardIds.deleteGuard, dirname(stateDir)))) return ok(undefined);
+    if (!(await guardOn(deps, guardIds.deleteGuard))) return ok(undefined);
   }
   if (!state.ok) return state;
   return state.value.on ? ok(undefined) : safetyRefusal(`the delete guard of ${dirs.state} is off: ${state.value.why}`, state.value.remedy);

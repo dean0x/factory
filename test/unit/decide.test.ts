@@ -17,7 +17,6 @@ import {
   dirs,
   env,
   files as fileNames,
-  guardIds,
   maxEchoChars,
   maxFileBytes,
   privateFile,
@@ -33,7 +32,6 @@ import { boardNode, boardText } from '../helpers/board-node.js';
 import { WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
 import { FOLDER_ORIGINS, exited, registerRoot } from '../helpers/fake-deps.js';
 import { HOME, HOOK } from '../helpers/guard-fixture.js';
-import { GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
 import { sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -937,11 +935,10 @@ describe('decide: a failure after the store write says what is saved', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('decide with the guard owner-go in %s', (_folder, origin) => {
-  /** The board node on a node whose local file holds each guard of the setup off, with the owner record unless it has none. */
-  const guardedNodeOf = async (guards: GuardedSetup, setup: Setup = {}): Promise<BoardRepo> => {
-    const off = guards.off ?? [];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
+describe.each(FOLDER_ORIGINS)('decide in %s: a request that changed or has an answer', (_folder, origin) => {
+  /** The board node with this origin in the factory list. */
+  const originNodeOf = async (setup: Setup = {}): Promise<BoardRepo> => {
+    const config = sampleConfigWithBoard();
     const repo = await boardNode({
       config,
       board: boardText(),
@@ -951,7 +948,6 @@ describe.each(FOLDER_ORIGINS)('decide with the guard owner-go in %s', (_folder, 
     repo.deps.seedDir(PROFILE_DIR);
     if (setup.store !== undefined) repo.deps.seed(STORE_PATH, setup.store);
     registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-    if (guards.record !== false) repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
     return repo;
   };
 
@@ -962,10 +958,8 @@ describe.each(FOLDER_ORIGINS)('decide with the guard owner-go in %s', (_folder, 
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
-  const OFF: GuardedSetup = { off: [guardIds.ownerGo] };
-
-  it.each(guardStatesOf(guardIds.ownerGo))('leaves a changed request open and records no answer: %s', async (_state, setup) => {
-    const repo = await guardedNodeOf(setup);
+  it('leaves a changed request open and records no answer', async () => {
+    const repo = await originNodeOf();
     const terminal = atTerminal(repo, () => {
       repo.deps.seed(WAITING_PATH, waitingOf(CHANGED_ENTRY));
       return ok('y');
@@ -978,8 +972,8 @@ describe.each(FOLDER_ORIGINS)('decide with the guard owner-go in %s', (_folder, 
     expect(repo.deps.files.get(WAITING_PATH)).toBe(waitingOf(CHANGED_ENTRY));
   });
 
-  it('still refuses an answer with exit 1 while the owner store holds an answer for another text of the request, and asks nothing', async () => {
-    const repo = await guardedNodeOf(OFF, { store: storeOf(storedRecord({ hash: requestHashOf(textOf(CHANGED_ENTRY)) })) });
+  it('refuses an answer with exit 1 while the owner store holds an answer for another text of the request, and asks nothing', async () => {
+    const repo = await originNodeOf({ store: storeOf(storedRecord({ hash: requestHashOf(textOf(CHANGED_ENTRY)) })) });
     const before = new Map(repo.deps.files);
     const terminal = atTerminal(repo);
     const result = await decideLine(terminal.deps);
@@ -988,8 +982,8 @@ describe.each(FOLDER_ORIGINS)('decide with the guard owner-go in %s', (_folder, 
     expectNothingDone(repo, before, terminal);
   });
 
-  it('still refuses a second answer with exit 1 for a request that the owner answered, and asks nothing', async () => {
-    const repo = await guardedNodeOf(OFF, { waiting: waitingOf(), decisionLog: logOf(answerRow()), store: storeOf(storedRecord()) });
+  it('refuses a second answer with exit 1 for a request that the owner answered, and asks nothing', async () => {
+    const repo = await originNodeOf({ waiting: waitingOf(), decisionLog: logOf(answerRow()), store: storeOf(storedRecord()) });
     const before = new Map(repo.deps.files);
     const terminal = atTerminal(repo);
     const result = await decideLine(terminal.deps);

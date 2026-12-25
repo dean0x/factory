@@ -39,16 +39,12 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, env, files, guardConfigWords, guardDoctorWords, guardIds, guardRecords, instructionFiles, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
-import { blockInputOf, blockTemplatesFor, workerFileTemplatesFor } from '../../src/templates/index.js';
-import { composeRoleText } from '../../src/workers/role-text.js';
-import type { GuardValues } from '../../src/guards/types.js';
+import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, files, guardKeys, instructionFiles, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { inspectState } from '../../src/state/load.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { requireOwnHooks } from '../../src/workers/session-checks.js';
-import { expectShortOutput } from '../helpers/short-output.js';
 import { layer1Blocks, layer2Blocks } from '../helpers/blocks.js';
 import { createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
@@ -57,7 +53,6 @@ import { OWN_SETTINGS_TEXT, seedAcceptedSetup, seedOwnHooks, seedUnacceptedSetup
 import { checkChildren, inspectConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { tmuxHandler, type TmuxFixture } from '../helpers/tmux-fake.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
-import { GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { ACCEPTANCES, acceptFiles } from '../helpers/setup-acceptance.js';
 
@@ -140,228 +135,74 @@ const doctor = async (deps: FakeDeps) => {
   return result.value;
 };
 
-describe('doctor: shared guard state', () => {
-  const STORE = `/state/factory/${files.guardRecords}`;
-  const guards: GuardValues = { [guardIds.installRules]: 'off', [guardIds.resumeRoutines]: 'off', 'approval-merge': 'off' };
-  const withGuards = (values: GuardValues): FactoryConfig => {
-    const config = sampleConfig();
-    return { ...config, core: { ...config.core, guards: values } };
-  };
-  const seedBlocks = (deps: FakeDeps, config: FactoryConfig): void => {
-    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }));
-    for (const target of ['claudeFile', 'workerFile'] as const) {
-      const blocks = templates.filter((template) => template.target === target).map((template) => {
-        const rendered = renderBlock(template);
-        if (!rendered.ok) throw new Error(rendered.error.message);
-        return rendered.value;
-      });
-      deps.seed(target === 'claudeFile' ? CLAUDE_MD : layoutOf(HOME).workerMd, blocks.join('\n\n'));
-    }
-  };
+describe('doctor: the own file Edit rules', () => {
+  const rulesCheck = async (deps: FakeDeps): Promise<CheckResult | undefined> =>
+    ((await doctor(deps)).json['checks'] as CheckResult[]).find((entry) => entry.id === checkIds.ownRules);
 
-  it('reads the guard store once for the blocks and the delivered worker text', async () => {
-    const deps = makeDeps();
-    const config = withGuards(guards);
-    writeConfig(deps, config);
-    seedBlocks(deps, config);
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: config.core.node.id, root: HOME, prefix: null,
-      values: Object.fromEntries(Object.entries(guards).map(([id, value]) => [id, { value, at: '2030-01-02T03:04:05.678Z' }])),
-    }] }));
-    const counted = countReadsOf(deps, STORE);
-    const result = await runDoctor(counted.deps, { home: HOME });
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    const size = composeRoleText(workerFileTemplatesFor(config, null)).length;
-    expect(result.value.json).toMatchObject({ checks: expect.arrayContaining([
-      expect.objectContaining({ id: checkIds.blocks, level: 'ok' }),
-      expect.objectContaining({ id: checkIds.roleDelivery, level: 'ok', text: expect.stringContaining(`role text ${size} of`) }),
-    ]) });
-    expect(counted.count()).toBe(1);
-  });
-
-  const guardCheck = async (deps: FakeDeps) => {
-    const output = await doctor(deps);
-    const checks = (output.json['checks'] as CheckResult[]).filter((entry) => entry.id === checkIds.guards);
-    expect(checks).toHaveLength(1);
-    expectShortOutput(`${output.lines[0]?.text ?? ''}\n${checks[0]?.text ?? ''}`);
-    return checks[0];
-  };
-
-  it.each([false, true])('gives one remedy for all unmatched off values, with a prior on record: %s', async (prior) => {
+  it('passes on a fresh node whose settings file holds every rule', async () => {
     const deps = await initialized();
-    if (prior) deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, prefix: null,
-      values: { 'install-rules': { value: 'on', at: deps.now().toISOString() } },
-    }] }));
-    const found = await guardCheck(deps);
-    expect(found).toMatchObject({ level: 'warn' });
-    expect(found?.text).toContain('30 off values do not take effect. Run "factory guard set --all off" to turn the guards off.');
-    expect(found?.text.match(/factory guard set --all off/g) ?? []).toHaveLength(1);
-    expect(found?.text).not.toMatch(/unmatched [a-z]+-/);
-    expect(found?.text).toContain('0 off; 0 with H');
-  });
-
-  it('reports zero off guards and the no-key notice at the ok level', async () => {
-    const deps = await initialized();
-    writeConfig(deps, sampleConfig());
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: {},
-      prefix: { hash: sha256Hex(sampleConfig().core.owner.prefix), at: '2030-01-02T03:04:05.678Z' },
-    }] }));
-    const found = await guardCheck(deps);
-    expect(found).toMatchObject({ level: 'ok', text: expect.stringContaining('0 off; 0 with H') });
-    expect(found?.text).toContain('No guards key: every guard is on.');
-  });
-
-  it('reports off counts, direct proxies and the record time in json', async () => {
-    const deps = await initialized();
-    const config = sampleConfig();
-    writeConfig(deps, { ...config, core: { ...config.core, guards: { 'approval-merge': 'off' },
-      proxies: [{ id: 'relay', base_url: 'http://localhost:8080', health: '/', on_fail: 'direct' }] } });
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME,
-      prefix: { hash: sha256Hex(config.core.owner.prefix), at: '2030-01-02T03:04:05.678Z' },
-      values: { 'approval-merge': { value: 'off', at: '2030-01-02T03:04:05.678Z' } },
-    }] }));
-    const found = await guardCheck(deps);
-    expect(found).toMatchObject({ level: 'ok', since: { 'approval-merge': '2030-01-02T03:04:05.678Z' } });
-    expect(found?.text).toContain('1 off; 1 with H');
-    expect(found?.text).toContain('direct proxy relay');
-    expect(found?.text).not.toContain('No guards key');
-  });
-
-  it.each(['local-off', 'record-off'] as const)('names the remedy for an unmatched value: %s', async (direction) => {
-    const deps = await initialized();
-    const config = withGuards({ 'install-rules': direction === 'local-off' ? 'off' : 'on' });
-    writeConfig(deps, config);
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, prefix: null,
-      values: { 'install-rules': { value: direction === 'local-off' ? 'on' : 'off', at: '2030-01-02T03:04:05.678Z' } },
-    }] }));
-    const found = await guardCheck(deps);
-    expect(found?.level).toBe('warn');
-    expect(found?.text).toContain('unmatched install-rules');
-    expect(found?.text).toContain('factory guard set install-rules on');
-    expect(found?.text).toContain('factory guard confirm');
-  });
-
-  it.each(['local', 'shared'] as const)('warns for a key of a fixed guard in the %s file and keeps the guard on', async (file) => {
-    const deps = await initialized();
-    const config = sampleConfig();
-    const id = guardIds.cloneRules;
-    writeConfig(deps, { ...config, core: { ...config.core, ...(file === 'local' ? { guards: { [id]: 'off' } } : { shared_guards: { [id]: 'on' } }) } });
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: { [id]: { value: 'off', at: '2030-01-02T03:04:05.678Z' } },
-      prefix: { hash: sha256Hex(config.core.owner.prefix), at: '2030-01-02T03:04:05.678Z' },
-    }] }));
-    const found = await guardCheck(deps);
-    expect(found?.level).toBe('warn');
-    expect(found?.text).toContain('0 off; 0 with H');
-    expect(found?.text).toContain(file === 'local'
-      ? guardConfigWords.fixedKey(files.localConfig, 'guards', id)
-      : guardConfigWords.fixedKey(files.config, 'shared_guards', id));
-    expect(found?.text).not.toContain('not settable');
+    const deny = await ownDenyRulesOf(deps, HOME, `${HOME}/coordinator`);
+    if (!deny.ok) throw new Error(deny.error.message);
+    deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: deny.value.rules } }));
+    expect(await rulesCheck(deps)).toEqual({ id: 'own-rules', level: 'ok', text: 'Each session folder has the own file Edit rules.' });
   });
 
   it('warns when only the setup acceptance rule is absent', async () => {
     const deps = await initialized();
-    const file = `${HOME}/coordinator/.claude/settings.local.json`;
     const deny = await ownDenyRulesOf(deps, HOME, `${HOME}/coordinator`);
     if (!deny.ok) throw new Error(deny.error.message);
     const rules = deny.value.rules.filter((rule) => rule !== 'Edit(//state/factory/setup-acceptances.json)');
-    deps.seed(file, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: rules } }));
-    expect((await guardCheck(deps))?.text).toContain('Own file Edit rules are incomplete.');
+    deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: rules } }));
+    expect(await rulesCheck(deps)).toMatchObject({ level: 'warn', text: 'Own file Edit rules are incomplete. Run "factory upgrade" to add the own file Edit rules.' });
   });
 
   it('names every path with no exact rule', async () => {
     const deps = await initialized({ env: { XDG_STATE_HOME: '/state/[local]' } });
     const deny = await ownDenyRulesOf(deps, HOME, `${HOME}/coordinator`);
     if (!deny.ok) throw new Error(deny.error.message);
-    const found = await guardCheck(deps);
+    const found = await rulesCheck(deps);
     expect(found?.level).toBe('warn');
     expect(deny.value.skipped.length).toBeGreaterThan(0);
     for (const path of deny.value.skipped) expect(found?.text).toContain(path);
   });
+});
 
-  it.each([[899, 'ok'], [900, 'warn'], [999, 'warn'], [1000, 'fail']] as const)(
-    'reports %s guard records at the %s level with the reset step', async (count, level) => {
+describe('doctor: the keys and the store of an earlier version', () => {
+  const STORE = `/state/factory/${files.guardRecords}`;
+  const checksOf = async (deps: FakeDeps): Promise<readonly CheckResult[]> => (await doctor(deps)).json['checks'] as CheckResult[];
+  const withOldKeys = (value: unknown): FactoryConfig => ({
+    ...sampleConfig(),
+    ignored: { shared: [{ path: [guardKeys.shared], value }], local: [{ path: [guardKeys.local], value }] },
+  });
+
+  it.each([['known ids', { 'install-rules': 'off' }], ['content that no version wrote', { 'no-such-guard': 7 }], ['null', null]])(
+    'gives one warning for both keys and no failure, with %s', async (_name, value) => {
       const deps = await initialized();
-      const config = sampleConfig();
-      writeConfig(deps, config);
-      const records = Array.from({ length: count }, (_, index) => ({
-        node: index === 0 ? 'demo' : `node-${index}`, root: index === 0 ? HOME : `/old/node-${index}`, values: {},
-        prefix: { hash: sha256Hex(config.core.owner.prefix), at: '2030-01-02T03:04:05.678Z' },
-      }));
-      const text = JSON.stringify({ schema: guardRecords.schema, records });
-      deps.seed(STORE, text);
-      const found = await guardCheck(deps);
-      expect(found?.level).toBe(level);
-      expect(found?.text).toContain(`The guard store holds ${count} of 1000 records.`);
-      if (level !== 'ok') {
-        expect(found?.text).toContain(level === 'fail' ? 'at its record cap' : 'near its record cap');
-        expect(found?.text).toContain(STORE);
-        expect(found?.text).toContain('move the file away');
-        expect(found?.text).toContain('every guard on');
-        expect(found?.text).toContain('prefix records of every node');
-      }
-      expect(deps.files.get(STORE)).toBe(text);
+      writeConfig(deps, sampleConfig());
+      const plain = await checksOf(deps);
+      writeConfig(deps, withOldKeys(value));
+      const found = await checksOf(deps);
+      expect(found.filter((entry) => entry.id === checkIds.ignoredKeys)).toEqual([{ id: 'ignored-keys', level: 'warn',
+        text: 'The keys guards in factory.local.yaml and shared_guards in factory.yaml have no effect now. You can delete them.' }]);
+      expect(found.filter((entry) => entry.id !== checkIds.ignoredKeys)).toEqual(plain);
     },
   );
 
-  it.each([HOME, '/alias-state'])(
-    'gives the state-folder step for a store place at %s', async (stateHome) => {
-      const deps = await initialized({ links: { '/alias-state': HOME } });
-      const changed = { ...deps, env: { ...deps.env, [env.stateHome]: stateHome } };
-      registerRoot(changed, HOME, 'demo', [], 'own');
-      const found = await guardCheck(changed);
-      expect(found?.level).toBe('fail');
-      expect(found?.text).toContain('Set XDG_STATE_HOME to another absolute folder');
-      expect(found?.text).not.toContain('move the file away');
-    },
-  );
-
-  it('fails on a store fault and states the recovery effect', async () => {
-    const deps = await initialized();
-    deps.seed(STORE, 'invalid');
-    const found = await guardCheck(deps);
-    expect(found?.level).toBe('fail');
-    expect(found?.text).toContain(STORE);
-    expect(found?.text).toContain('30 off values do not take effect.');
-    expect(found?.text).not.toContain('factory guard set --all off');
-    expect(found?.text).toContain('move the file away');
-    expect(found?.text).toContain('every guard on');
-    expect(found?.text).toContain('prefix records of every node');
+  it('gives no line about the keys when no file holds one', async () => {
+    expect((await checksOf(await initialized())).filter((entry) => entry.id === checkIds.ignoredKeys)).toEqual([]);
   });
 
-  it('fails when the owner prefix differs from its record', async () => {
+  it.each([
+    ['a record with another prefix', JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: {}, prefix: { hash: 'a'.repeat(64), at: '2030-01-02T03:04:05.678Z' } }] })],
+    ['a file that is not JSON', 'invalid'],
+  ])('gives the same checks as without the store, and does not read it, with %s', async (_name, store) => {
     const deps = await initialized();
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: 'demo', root: HOME, values: {},
-      prefix: { hash: sha256Hex(sampleConfig().core.owner.prefix), at: '2030-01-02T03:04:05.678Z' },
-    }] }));
-    const config = sampleConfig();
-    writeConfig(deps, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: `${config.core.owner.prefix} Extra` } } });
-    expect(await guardCheck(deps)).toMatchObject({ level: 'fail', text: expect.stringContaining('owner prefix differs') });
-  });
-
-  it('reads the guard store once even with all guards on', async () => {
-    const deps = await initialized();
-    deps.seed(STORE, JSON.stringify({ schema: 1, records: [] }));
-    const counted = countReadsOf(deps, STORE);
-    expect((await runDoctor(counted.deps, { home: HOME })).ok).toBe(true);
-    expect(counted.count()).toBe(1);
-  });
-
-  it('checks both texts when the guard store cannot be read', async () => {
-    const deps = makeDeps();
-    const config = withGuards(guards);
-    writeConfig(deps, config);
-    seedBlocks(deps, config);
-    deps.seed(STORE, 'invalid');
+    const plain = await checksOf(deps);
+    deps.seed(STORE, store);
     const counted = countReadsOf(deps, STORE);
     const result = await runDoctor(counted.deps, { home: HOME });
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    const size = composeRoleText(workerFileTemplatesFor(config, null)).length;
-    expect(result.value.json).toMatchObject({ checks: expect.arrayContaining([
-      expect.objectContaining({ id: checkIds.blocks, level: 'ok' }),
-      expect.objectContaining({ id: checkIds.roleDelivery, level: 'ok', text: expect.stringContaining(`role text ${size} of`) }),
-    ]) });
-    expect(counted.count()).toBe(1);
+    expect(result.ok && result.value.json['checks']).toEqual(plain);
+    expect(counted.count()).toBe(0);
   });
 });
 
@@ -569,11 +410,11 @@ describe('doctor: blocks', () => {
     });
   });
 
-  it('warns when the markers of the file are broken', async () => {
+  it('fails when the markers of the file are broken, because start stops there', async () => {
     const deps = await initialized();
     deps.files.set(CLAUDE_MD, '<!-- factory:begin x v1 sha256=zz -->\n');
     const broken = checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks));
-    expect(broken.level).toBe('warn');
+    expect(broken.level).toBe('fail');
     expect(broken.text).toContain('coordinator (malformed');
     expect(broken.text).toContain('context (malformed');
   });
@@ -990,27 +831,18 @@ describe('doctor: proxies', () => {
     expect(result?.text).toContain('on_fail is direct');
   });
 
-  const proxyStates = guardStatesOf(guardIds.proxy).flatMap(([state, setup, on]) =>
-    (['stop', 'direct'] as const).map((onFail) => [state, onFail, setup, on] as const));
-  it.each(proxyStates)('names what a launch does with a proxy that is down while the proxy guard is %s and on_fail is %s', async (_state, onFail, setup, on) => {
+  it.each(['stop', 'direct'] as const)('names what a launch does with a proxy that is down while on_fail is %s', async (onFail) => {
     const deps = await initialized({ git: { committed: [`${HOME}/.factory`] } });
     deps.seedDir(`${HOME}/.factory/.git`);
-    const off = setup.off ?? [];
-    const proxied = withGuardsOff(withProxies(onFail), off);
+    const proxied = withProxies(onFail);
     writeConfig(deps, { ...proxied, recipe: { ...proxied.recipe, projects: [] } });
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(proxied.core.node.id, HOME, off, deps.now()));
     const found = ((await doctor(deps)).json['checks'] as CheckResult[]).find((entry) => entry.id === 'proxy:local');
     expect(deps.fetched).toEqual(['http://127.0.0.1:8787/v1/health']);
-    if (!on) {
-      expect(found).toMatchObject({ level: 'warn', text: expect.stringContaining(guardDoctorWords.proxyOff) });
-      expect(guardDoctorWords.proxyOff).toBe('The guard proxy is off, so sessions start with this proxy and no health check.');
-    } else if (onFail === 'direct') {
+    if (onFail === 'direct') {
       expect(found).toMatchObject({ level: 'warn', text: expect.stringContaining('on_fail is direct: sessions start without it.') });
     } else {
       expect(found).toMatchObject({ level: 'fail', text: expect.stringContaining('Start the proxy') });
     }
-    if (on) expect(found?.text).not.toContain(guardDoctorWords.proxyOff);
-    else expect(found?.text).not.toContain('without it');
   });
 
   it('keeps separate results in text and JSON when two proxy ids use one address', async () => {
@@ -2130,19 +1962,6 @@ describe('doctor: the delete guard of the state repository', () => {
     expect(output.failed).toBe(false);
   });
 
-  it.each(guardStatesOf(guardIds.deleteGuard))('says that the check did not run only while the delete guard counts as off: %s', async (_state, setup, on) => {
-    const deps = await initialized({ git: GUARD_ON });
-    deps.files.set(HOOK, '#!/bin/sh\nexit 0\n');
-    const off = setup.off ?? [];
-    const config = withGuardsOff(sampleConfig(), off);
-    writeConfig(deps, config);
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, deps.now()));
-    const found = (await doctor(deps)).json['checks'] as CheckResult[];
-    expect(found.find((entry) => entry.id === checkIds.stateGuard)).toMatchObject(on
-      ? { level: 'warn', text: expect.stringContaining('The delete guard of .factory is off') }
-      : { level: 'ok', text: guardDoctorWords.notChecked(guardIds.deleteGuard) });
-  });
-
   it('names the cause and the step by hand, and not factory upgrade, when the .git entry of the state folder is a link', async () => {
     const deps = await initialized({ git: GUARD_ON });
     const linked: Deps = {
@@ -2285,19 +2104,6 @@ describe('doctor: the lessons file of the coordinator', () => {
     expect(await checkLessons(deps, HOME)).toMatchObject({ id: 'lessons', level: 'ok' });
   });
 
-  it('still fails a file past its limits while the guard work-conduct is off, because the limits bound the standing instructions', async () => {
-    const deps = await initialized();
-    const config = sampleConfig();
-    writeConfig(deps, { ...config, core: { ...config.core, guards: { [guardIds.workConduct]: 'off' } } });
-    deps.seed(`/state/factory/${files.guardRecords}`, JSON.stringify({ schema: 1, records: [{ node: config.core.node.id, root: HOME, prefix: null,
-      values: { [guardIds.workConduct]: { value: 'off', at: '2030-01-02T03:04:05.678Z' } },
-    }] }));
-    deps.files.set(LESSONS, entries(lessonLimits.maxEntries + 1));
-    const checks = (await doctor(deps)).json['checks'] as CheckResult[];
-    expect(checks.find((entry) => entry.id === checkIds.guards)?.text).toContain('1 off');
-    expect(checks.find((entry) => entry.id === checkIds.lessons)).toMatchObject({ level: 'fail' });
-  });
-
   it('passes for a file with 40 entries, and counts the lines that start with Rule: only', async () => {
     const deps = await initialized();
     deps.files.set(LESSONS, entries(lessonLimits.maxEntries));
@@ -2406,7 +2212,7 @@ describe('doctor: projects that the factory can not share', () => {
   const configWith = (projects: readonly Record<string, unknown>[], sources: Record<string, string> = {}): FactoryConfig => {
     const sample = sampleConfig();
     return {
-      entry: sample.entry,
+      ...sample,
       core: { ...sample.core, sources },
       recipe: { ...sample.recipe, projects: projects as unknown as FactoryConfig['recipe']['projects'] },
     };
@@ -2639,7 +2445,6 @@ describe('doctor: the command', () => {
     const ids = (output.json['checks'] as CheckResult[]).map((result) => result.id);
     expect(ids).toEqual([
       'config',
-      'guards',
       'config-version',
       'local-file',
       'state',
@@ -2651,6 +2456,7 @@ describe('doctor: the command', () => {
       'packets',
       'setup-text',
       'role-delivery',
+      'own-rules',
       'roles',
       'tracker',
       'idle-compaction',
@@ -2673,7 +2479,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('33 ok, 1 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('34 ok, 0 warnings, 0 failures');
   });
 
   it.each([
@@ -3406,7 +3212,6 @@ describe('doctor: the packets of kept edits', () => {
   const APPLY = `Write the draft that the packet names, then run "factory packet apply ${NAME}" in a terminal window outside a factory session.`;
   const UPGRADE = 'Run "factory upgrade".';
   /** A guard whose value changes no line of the coordinator block. */
-  const QUIET_GUARD = guardIds.folderTrust;
 
   const textOf = (deps: FakeDeps, path = CLAUDE_MD): string => {
     const text = deps.files.get(path);
@@ -3434,8 +3239,6 @@ describe('doctor: the packets of kept edits', () => {
     const config = await configOf(deps);
     seedConfig(deps, HOME, { ...config, core: { ...config.core, ...change(config.core) } });
   };
-  const putRecord = (deps: FakeDeps, off: readonly string[] = []): void =>
-    deps.seed(GUARD_STORE, guardStoreText('demo', HOME, off, deps.now()));
 
   /** Each real run needs its own time, because the time names its backup folder. */
   const clock = { runs: 0 };
@@ -3448,9 +3251,8 @@ describe('doctor: the packets of kept edits', () => {
   };
 
   /** A node whose edited coordinator block has a packet that `upgrade` wrote. */
-  const packetNode = async (record = false) => {
+  const packetNode = async () => {
     const deps = await initialized({ git: { ...GUARD_ON, repos: { [HOME]: {} }, saves: { [layout.stateDir]: { files: {} } } } });
-    if (record) putRecord(deps);
     const packageBody = blockOf(deps).body;
     writeBody(deps, `${packageBody}\n${OWNER_LINE}`, sha256Hex(OLD_TEXT));
     const [packet] = await upgradePackets(deps, false);
@@ -3503,7 +3305,6 @@ describe('doctor: the packets of kept edits', () => {
 
   interface Change {
     readonly name: string;
-    readonly record?: boolean;
     readonly act?: (deps: FakeDeps, packageBody: string) => void | Promise<void>;
     readonly action: 'open' | 'replace' | 'close';
   }
@@ -3513,19 +3314,18 @@ describe('doctor: the packets of kept edits', () => {
       act: (deps) => changeCore(deps, ({ owner }) => ({ owner: { ...owner, prefix: 'Note for {owner}' } })) },
     { name: 'a config value alone', action: 'replace',
       act: (deps) => changeCore(deps, ({ session }) => ({ session: { ...session, idle_compaction: !session.idle_compaction } })) },
-    { name: 'a guard record that is added', action: 'replace', act: (deps) => putRecord(deps) },
-    { name: 'a guard record that is removed', action: 'replace', record: true, act: (deps) => { deps.files.delete(GUARD_STORE); } },
-    { name: 'a guard value', action: 'replace', record: true, act: async (deps) => {
-      seedConfig(deps, HOME, withGuardsOff(await configOf(deps), [QUIET_GUARD]));
-      putRecord(deps, [QUIET_GUARD]);
+    { name: 'a store of an earlier version', action: 'open', act: (deps) => { deps.seed(`/state/factory/${files.guardRecords}`, 'not json'); } },
+    { name: 'an old key in the local file', action: 'open', act: (deps) => {
+      const local = `${HOME}/${files.localConfig}`;
+      deps.seed(local, `${deps.files.get(local) ?? ''}\n${guardKeys.local}: {install-rules: off}\n`);
     } },
     { name: 'the owner text', action: 'replace', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(OWNER_LINE, 'Another note.')); } },
     { name: 'the package text put back with its marker', action: 'close', act: (deps, body) => writeBody(deps, body) },
     { name: 'owner text with the marker of the current package text', action: 'close', act: (deps, body) => writeBody(deps, `${body}\n${OWNER_LINE}`, sha256Hex(body)) },
   ];
 
-  it.each(changes)('gives the same result as upgrade after $name', async ({ record, act, action }) => {
-    const { deps, packageBody, newHash } = await packetNode(record);
+  it.each(changes)('gives the same result as upgrade after $name', async ({ act, action }) => {
+    const { deps, packageBody, newHash } = await packetNode();
     await act?.(deps, packageBody);
     const state = action === 'open' ? 'open' : 'stale';
 
@@ -3571,21 +3371,14 @@ describe('doctor: the packets of kept edits', () => {
   });
 
   describe('when the current inputs cannot be proved', () => {
-    const recordPrefix = (deps: FakeDeps, text: string): void => {
-      const store = JSON.parse(guardStoreText('demo', HOME, [], deps.now())) as { records: Record<string, unknown>[] };
-      const prefix = { hash: sha256Hex(text), at: deps.now().toISOString() };
-      deps.seed(GUARD_STORE, JSON.stringify({ ...store, records: store.records.map((entry) => ({ ...entry, prefix })) }));
-    };
     const withLinkAt = (deps: FakeDeps, link: string): FakeDeps => ({ ...deps, fs: { ...deps.fs,
       lstat: async (path) => path === link ? ok('link') : deps.fs.lstat(path) } });
-    it.each<{ readonly name: string; readonly record?: boolean; readonly act: (deps: FakeDeps) => FakeDeps | void }>([
-      { name: 'the config is not valid, so there is no guard state', act: (deps) => { deps.files.set(`${HOME}/factory.yaml`, 'schema: 2\n'); } },
-      { name: 'the guard store cannot be read', act: (deps) => { deps.seed(GUARD_STORE, 'not json'); } },
-      { name: 'the prefix record names another prefix', record: true, act: (deps) => recordPrefix(deps, 'Another prefix') },
+    it.each<{ readonly name: string; readonly act: (deps: FakeDeps) => FakeDeps | void }>([
+      { name: 'the config is not valid', act: (deps) => { deps.files.set(`${HOME}/factory.yaml`, 'schema: 2\n'); } },
       { name: 'a marker line is broken', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(`<!-- factory:end ${NAME} -->`, '')); } },
       { name: 'the backup folder is a link', act: (deps) => withLinkAt(deps, layout.backupsDir) },
-    ])('calls the packet unknown and never open where upgrade stops: $name', async ({ record, act }) => {
-      const { deps: before, id } = await packetNode(record);
+    ])('calls the packet unknown and never open where upgrade stops: $name', async ({ act }) => {
+      const { deps: before, id } = await packetNode();
       expect((await findingOf(before, checkIds.packets)).packets).toEqual([{ block: NAME, id, state: 'open' }]);
       const deps = act(before) ?? before;
       await expect(upgradePackets(deps, true)).rejects.toThrow();
@@ -3623,20 +3416,6 @@ describe('doctor: the packets of kept edits', () => {
       await expect(upgradePackets(deps, false)).rejects.toThrow(`cannot use ${layout.mergeClosingDir}`);
       expect(textOf(deps)).toBe(before);
       expect(deps.files.has(PACKET)).toBe(false);
-    });
-
-    it('calls the packet stale only after the owner confirms a changed prefix, as upgrade does', async () => {
-      const { deps: node } = await packetNode(true);
-      recordPrefix(node, (await configOf(node)).core.owner.prefix);
-      const [opened] = await upgradePackets(node, true);
-      expect(opened).toMatchObject({ action: 'open' });
-      const prefix = 'Note for {owner}';
-      await changeCore(node, ({ owner }) => ({ owner: { ...owner, prefix } }));
-      await expect(upgradePackets(node, true)).rejects.toThrow('prefix differs from its record');
-      expect(await findingOf(node, checkIds.packets)).toMatchObject({ packets: [{ block: NAME, state: 'unknown' }] });
-      recordPrefix(node, prefix);
-      expect(await findingOf(node, checkIds.packets)).toMatchObject({ packets: [{ block: NAME, state: 'stale' }] });
-      expect(await upgradePackets(node, true)).toEqual([expect.objectContaining({ action: 'replace' })]);
     });
 
     it('names the folder that fails its check, with its remedy', async () => {

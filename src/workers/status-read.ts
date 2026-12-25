@@ -108,7 +108,7 @@ export const readStatus = async (deps: Deps, request: StatusRequest): Promise<Cl
     now: deps.now(),
     idleAfterMinutes,
     limits: config.core.limits,
-    guards: await guardValuesFor(deps, home),
+    guards: await guardValuesFor(deps),
   });
   const invalid = records.value.invalid.map(
     (item) => `cannot use the folder ${displayLine(item.name)} of the ${roles.worker}s: ${item.reason}`,

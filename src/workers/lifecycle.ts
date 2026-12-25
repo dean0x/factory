@@ -126,7 +126,7 @@ const checkWorker = async (
   const resume = record === undefined ? ok(null) : resumeIdOf(id, seen.value);
   if (!resume.ok) return resume;
   // While pane safety is off, the stop of each worker makes its own checks: the bind, the case of the session and the signal.
-  if (pane !== null && (await guardOn(deps, guardIds.paneSafety, home))) {
+  if (pane !== null && (await guardOn(deps, guardIds.paneSafety))) {
     const other = requireOtherPane(deps, id, pane, again);
     if (!other.ok) return other;
     const known = requireStopCase(id, seen.value, pane);

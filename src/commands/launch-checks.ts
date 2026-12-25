@@ -1,29 +1,25 @@
 import { relative } from 'node:path';
-import { sha256Hex } from '../blocks/managed.js';
 import { inspectBlocks, malformedStep } from '../blocks/status.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { loadConfig, settleLocalMode } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import type { GuardReadState } from '../core/guard-records.js';
-import { guardReadOf } from '../core/guard-source.js';
 import { warnInstructionFiles } from '../core/instruction-files.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { shellWord } from '../core/shell-word.js';
 import { isTmuxNewEnough, MIN_TMUX, onPath, tmuxVersionOf, toolNames } from '../core/tools.js';
-import { isGuardOn } from '../guards/effective.js';
+import { guardValuesFor } from '../guards/effective.js';
+import type { GuardValues } from '../guards/types.js';
 import { requireSession } from '../launch/tmux-run.js';
 import {
   blockNames,
   capitalize,
   commands,
-  commandLines,
   commandText,
   dirs,
   flags,
   flagText,
-  guardIds,
   mergeBlockNames,
   overwriteCommand,
   program,
@@ -64,27 +60,6 @@ export const toolProblems = async (deps: Deps, readVersion: boolean): Promise<re
   }
   if (!(await onPath(deps, toolNames.claude))) problems.push(`${toolNames.claude} is not on PATH`);
   return problems;
-};
-
-/** A fault in the prefix store is exit 4 with the doctor remedy, for every guard value. */
-export const prefixStoreFault = (guards: GuardReadState): CliResult<void> => {
-  if (guards.fault === null) return ok(undefined);
-  const hint = `Run "${commandText(commands.doctor)}" to check the guard store.`;
-  return safetyRefusal(guards.fault, guards.remedy === null ? hint : `${hint} ${guards.remedy}`);
-};
-
-/**
- * A launch uses only the prefix whose exact text the owner confirmed. A store fault stops every launch: with a fault every guard is
- * on. While the guard of the safety block is off, a prefix that differs from its record is no stop. The value is true only when this
- * call compared the prefix with a record.
- */
-export const requireConfirmedPrefix = (config: FactoryConfig, guards: GuardReadState): CliResult<boolean> => {
-  const store = prefixStoreFault(guards);
-  if (!store.ok) return store;
-  if (!isGuardOn(guards.values, guardIds.safetyBlock) || guards.prefix === null) return ok(false);
-  return guards.prefix.hash === sha256Hex(config.core.owner.prefix)
-    ? ok(true)
-    : safetyRefusal(`the ${roles.owner} prefix differs from its record`, `Run "${commandText(commandLines.guardConfirm)}" to confirm the ${roles.owner} prefix.`);
 };
 
 /** The coordinator starts in its folder. Without the folder, tmux would start the session in another one. */
@@ -172,14 +147,12 @@ const RENDERED_BY_START =
  * date gives a warning, and `start` or a `reboot` outside the session renders it.
  */
 export const requireLaunchReady = async (
-  deps: Deps, home: string, config: FactoryConfig, guards: GuardReadState,
+  deps: Deps, home: string, config: FactoryConfig,
 ): Promise<CliResult<readonly string[]>> => {
   const scan = await scanRoot(deps, home, config);
   for (const notice of rootNotices(scan)) deps.warn(notice);
   const clean = requireRootClean(scan);
   if (!clean.ok) return clean;
-  const confirmed = requireConfirmedPrefix(config, guards);
-  if (!confirmed.ok) return confirmed;
   const notes = await renderRoleBlocks(deps, home, config, true, RENDERED_BY_START);
   if (!notes.ok) return notes;
   const problems = await toolProblems(deps, true);
@@ -195,9 +168,7 @@ export const requireLaunchReady = async (
 /** The config of a factory folder that passed the checks before a launch, and the notes of the local file. */
 export interface Prepared {
   readonly config: FactoryConfig;
-  readonly guards: GuardReadState;
-  /** The deps for every later step of the launch: they give each site the guard values of `guards`, from the one read of the checks. */
-  readonly deps: Deps;
+  readonly guards: GuardValues;
   /** Notes for a launch that does not render the blocks. A render supplies its own notices. */
   readonly launchNotes: readonly string[];
   readonly notes: readonly string[];
@@ -208,19 +179,17 @@ export interface Prepared {
  * config, the local mode, the root and the tools (exit 4, and nothing changes). A command that has no session to check yet
  * (`reboot` with no session) uses this one, and `prepareLaunch` adds the session check.
  */
-export const prepareRoot = async (base: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<Prepared>> => {
+export const prepareRoot = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<Prepared>> => {
   // The warning about instruction files comes before any change or launch, and it never stops the command.
-  await warnInstructionFiles(base, home);
-  const loaded = await loadConfig(base, home, registry);
+  await warnInstructionFiles(deps, home);
+  const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const config = loaded.value;
-  const notes = await settleLocalMode(base, home, true);
+  const notes = await settleLocalMode(deps, home, true);
   if (!notes.ok) return notes;
-  // One read of the guard values serves the checks, the role text and every later step of the launch.
-  const { deps, state: guards } = await guardReadOf(base, home, config, 'always');
-  const ready = await requireLaunchReady(deps, home, config, guards);
+  const ready = await requireLaunchReady(deps, home, config);
   if (!ready.ok) return ready;
-  return ok({ config, guards, deps, launchNotes: ready.value, notes: notes.value });
+  return ok({ config, guards: await guardValuesFor(deps), launchNotes: ready.value, notes: notes.value });
 };
 
 /**

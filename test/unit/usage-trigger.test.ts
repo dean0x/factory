@@ -8,8 +8,7 @@ import { LAYOUT } from '../helpers/board-repo.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
 import { exited, type FakeDeps } from '../helpers/fake-deps.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
-import { sampleConfigWithBoard } from '../helpers/sample-config.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { captureSink } from '../helpers/sink.js';
 import { tokenmeterRun, tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
 import { meterTag, withUsageMeter } from '../helpers/usage-meter.js';
@@ -36,12 +35,9 @@ describe('usage sync after board edits', () => {
     { action: 'close', args: ['item', 'close', 'B-1'], fields: {}, open: [] },
     { action: 'record', args: ['item', 'record', 'B-1', '--ref', '12', '--project', 'web'], fields: {}, open: [] },
   ])('sends the committed source once after $action, outside the state lock', async ({ args, fields, open, action }) => {
-    const off = [guardIds.ownerGo];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
-    const repo = await boardNode({ board: boardText([itemRecord('B-1', fields)]), config });
-    repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, home, off, repo.deps.now()));
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', fields)]) });
     const atSync: { readonly commits: number; readonly locked: boolean }[] = [];
-    const meter = withUsageMeter(inPane(repo.deps, '%0'), home, () => {
+    const meter = withUsageMeter(inPane(withChecksOff(repo.deps, [guardIds.ownerGo]), '%0'), home, () => {
       atSync.push({ commits: repo.commits.length, locked: repo.deps.files.has(lockPath) });
       return tokenmeterSyncRun();
     });

@@ -5,7 +5,7 @@ import type { RecordedWork, WorkItemLookup, WorkItemQuery } from '../board/recor
 import type { CliResult } from '../cli/errors.js';
 import type { Command } from '../cli/table.js';
 import type { Deps } from '../core/deps.js';
-import type { GuardDefinition, GuardRow, GuardValues } from '../guards/types.js';
+import type { GuardValues } from '../guards/types.js';
 import { boardKeys, keys, values, type CommandName, type flags } from '../names.js';
 import type { EventFileInput, EventWrite } from '../report/event-file.js';
 import type { BlockInput, BlockTemplate } from '../templates/types.js';
@@ -16,13 +16,10 @@ export type ApprovalMode = (typeof values.approvalModes)[number];
 /** The mode of each approval point, by point id. A point that the map does not name is `owner`. */
 export type ApprovalModes = Readonly<Record<string, ApprovalMode>>;
 
-/**
- * A step of the work that needs an approval, as a recipe names it. `guard` names a guard of the recipe.
- */
+/** A step of the work that needs an approval, as a recipe names it. */
 export interface ApprovalPoint {
   readonly id: string;
   readonly label: string;
-  readonly guard: string;
 }
 
 /**
@@ -121,7 +118,7 @@ export interface RecordCheckInput {
    * matches no work, so a check refuses with it.
    */
   readonly branches: readonly string[] | undefined;
-  /** The guard values of the node, from the full load. The check reads the value of its own guard here. Absent: every guard on. */
+  /** The guard values of the node. The check reads the value of its own guard here. Absent: every guard on. */
   readonly guards?: GuardValues;
 }
 
@@ -215,9 +212,6 @@ export interface RecipeHost {
  * - `recordCheck` is the check that `item record` runs. A recipe with none makes that command a usage error.
  * - `commands` gives the rows that the recipe adds to the command table, from the host object. A row whose name a core row or an
  *   earlier row already has is dropped, so a recipe can not replace a command.
- * - `guards` lists the guards that the recipe adds to the guards of the core. Their ids live in the files of the recipe.
- * - `guardRows` lists the rows of the guard registry that cite a file of the recipe, for a guard of the core or of the recipe. A
- *   row of the core registry cites no file of a recipe.
  */
 export interface RecipeEntry {
   readonly id: string;
@@ -232,8 +226,6 @@ export interface RecipeEntry {
   readonly board: RecipeBoard;
   readonly recordCheck?: RecordCheck | undefined;
   readonly commands?: ((host: RecipeHost) => readonly Command[]) | undefined;
-  readonly guards: readonly GuardDefinition[];
-  readonly guardRows: readonly GuardRow[];
 }
 
 /** The key of the queue in `board.json`: the key of the recipe, or the default of the core when the recipe gives none. */

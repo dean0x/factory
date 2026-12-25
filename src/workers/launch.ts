@@ -238,7 +238,7 @@ const instructionWarnings = async (
   workerId: string,
   workCopy: string,
 ): Promise<readonly string[]> => {
-  if (!(await guardOn(deps, guardIds.folderTrust, home))) return [];
+  if (!(await guardOn(deps, guardIds.folderTrust))) return [];
   const scan = await scanInstructionFiles(deps, dirname(workCopy), layoutOf(home).workCopiesDir);
   return [
     ...(scan.found.length === 0

@@ -12,7 +12,7 @@ import { locateHome } from '../../src/core/home.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { commands, env, guardIds, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
+import { commands, env, guardKeys, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
@@ -36,10 +36,6 @@ import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-f
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { acceptSetupText } from '../helpers/setup-acceptance.js';
-import type { GuardValues } from '../../src/guards/types.js';
-import {
-  GUARD_STORE, guardStatesOf, guardStoreText, OFF_GUARD, OTHER_NODE_ID, withGuardsOff, type GuardedSetup,
-} from '../helpers/guarded-node.js';
 import { ownSettingsWithRules } from '../helpers/role-delivery.js';
 
 const ROOT = '/w/node';
@@ -536,89 +532,82 @@ describe('init: the mode of the local file on a registered root', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('init: the guard of approval delegation on a registered root in %s', (_title, origin) => {
-  it.each(guardStatesOf(guardIds.approvalDelegation))('sets a delegation with the yes flag only while the guard is off, with the guard %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
+describe.each(FOLDER_ORIGINS)('init: a delegation on a registered root in %s', (_title, origin) => {
+  it('refuses a delegation with the yes flag', async () => {
     const { deps } = existing({ origin });
-    seedConfig(deps, ROOT, withGuardsOff(configOf({}), off));
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, off, deps.now()));
+    seedConfig(deps, ROOT, configOf({}));
     const sink = captureSink();
     const code = await runCli(['init', '--home', ROOT, '--yes', '--approval', 'merge=delegated'], deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 2 : 0);
-    expect(sink.errors.join('').includes('--yes cannot set the approval point merge to delegated')).toBe(on);
+    expect(code, sink.errors.join('')).toBe(2);
+    expect(sink.errors.join('').includes('--yes cannot set the approval point merge to delegated')).toBe(true);
     expect(recordsOf(deps)).toEqual([]);
-    if (!on) expect(sink.out.join('')).toContain('Approval points: merge delegated, release owner.');
   });
 
-  it.each(guardStatesOf(guardIds.approvalDelegation))('sets a delegation with no terminal window only while the guard is off, with the guard %s', async (_state, setup, on) => {
-    const off = setup.off ?? [];
+  it('refuses a delegation with no terminal window', async () => {
     const { deps } = existing({ origin });
-    seedConfig(deps, ROOT, withGuardsOff(configOf({}), off));
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, off, deps.now()));
+    seedConfig(deps, ROOT, configOf({}));
     const sink = captureSink();
     const code = await runCli(['init', '--home', ROOT, '--approval', 'merge=delegated', '--approval', 'release=owner'], deps, sink);
-    expect(code, sink.errors.join('')).toBe(on ? 4 : 0);
-    expect(sink.errors.join('').includes('the approval point merge cannot be delegated: an approval record needs a terminal window')).toBe(on);
+    expect(code, sink.errors.join('')).toBe(4);
+    expect(sink.errors.join('').includes('the approval point merge cannot be delegated: an approval record needs a terminal window')).toBe(true);
     expect(recordsOf(deps)).toEqual([]);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('init: the guard of git safety on a registered root in %s', (_title, origin) => {
-  /** Init of the root with the guard in one state, through the command line: the exit code and the error text. */
-  const initWith = async (setup: GuardedSetup, made: Existing, gitFolder = false): Promise<{ readonly code: number; readonly errors: string; readonly deps: FakeDeps }> => {
-    const off = setup.off ?? [];
+describe.each(FOLDER_ORIGINS)('init: the git config and the state folder of a registered root in %s', (_title, origin) => {
+  /** Init of the root through the command line: the exit code and the error text. */
+  const initWith = async (made: Existing, gitFolder = false): Promise<{ readonly code: number; readonly errors: string; readonly deps: FakeDeps }> => {
     const { deps } = existing({ origin, ...made });
     if (gitFolder) deps.seedDir(`${STATE}/.git`);
-    seedConfig(deps, ROOT, withGuardsOff(configOf({}), off));
-    if (setup.record !== false) deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, off, deps.now()));
+    seedConfig(deps, ROOT, configOf({}));
     const sink = captureSink();
     const code = await runCli(['init', '--home', ROOT, '--yes'], deps, sink);
     return { code, errors: sink.errors.join(''), deps };
   };
 
-  it.each(guardStatesOf(guardIds.gitSafety))('writes the delete guard into a state repo whose git config names a program only while the guard is off: %s', async (_state, setup, on) => {
-    const { code, errors } = await initWith(setup, { fixture: { configList: { [STATE]: 'local\0filter.lfs.clean\ngit-lfs clean\0' } } }, true);
-    expect(code, errors).toBe(on ? 4 : 0);
-    expect(errors.includes('filter.lfs.clean')).toBe(on);
+  it('writes no delete guard into a state repo whose git config names a program', async () => {
+    const { code, errors } = await initWith({ fixture: { configList: { [STATE]: 'local\0filter.lfs.clean\ngit-lfs clean\0' } } }, true);
+    expect(code, errors).toBe(4);
+    expect(errors.includes('filter.lfs.clean')).toBe(true);
   });
 
-  it.each(guardStatesOf(guardIds.gitSafety))('keeps the stop for a state folder with no marker that is not the top of its own work tree with the guard %s, because the folder is no node yet', async (_state, setup) => {
-    const { code, errors, deps } = await initWith(setup, { state: 'no-marker', stateRepo: false });
+  it('keeps the stop for a state folder with no marker that is not the top of its own work tree because the folder is no node yet', async () => {
+    const { code, errors, deps } = await initWith({ state: 'no-marker', stateRepo: false });
     expect(code, errors).toBe(4);
     expect(errors).toContain('is not the top folder of a git work tree of its own');
     expect(deps.files.has(MARKER)).toBe(false);
   });
 });
 
-describe.each(FOLDER_ORIGINS)('init: the guard values of a state folder that is made again on a listed root in %s', (_title, origin) => {
-  const WORKER_FILE = `${STATE}/roles/worker.md`;
+describe.each(FOLDER_ORIGINS)('init: the keys and the store of an earlier version on a listed root in %s', (_title, origin) => {
+  const STORE = '/state/factory/guard-records.json';
 
-  // The first read of the shared config decides that the folder is a node, so this test needs no read fault: init accepts an entry
-  // with another node id and lists the folder again, and only the proof of the guard values must find the other id. The marker
-  // holds only block versions, so the worker file of the state folder is where the guard values show.
-  it('writes the worker file of every guard on when the factory list names another node id at the guard read', async () => {
-    const plain = existing({ state: 'absent', origin });
-    const plainSink = captureSink();
-    expect(await runCli(['init', '--home', ROOT, '--yes'], plain.deps, plainSink), plainSink.errors.join('')).toBe(0);
-    const allOnWorker = plain.deps.files.get(WORKER_FILE);
-    expect(allOnWorker).toBeDefined();
-    const { deps } = existing({ state: 'absent', origin, entry: OTHER_NODE_ID });
-    seedConfig(deps, ROOT, withGuardsOff(configOf({}), [OFF_GUARD]));
-    deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, [OFF_GUARD], deps.now()));
-    const sink = captureSink();
-    expect(await runCli(['init', '--home', ROOT, '--yes'], deps, sink), sink.errors.join('')).toBe(0);
-    expect(deps.files.get(WORKER_FILE)).toBe(allOnWorker);
-  });
-
-  it('keeps local guard values and the store byte for byte on a second init', async () => {
+  it.each([
+    ['known ids', { 'install-rules': 'off', 'approval-delegation': 'off' }],
+    ['unknown ids and wrong values', { 'no-such-guard': 7 }],
+    ['a list', ['off']],
+  ])('keeps both config files and the store byte for byte on a second init, with %s', async (_name, value) => {
     const { deps } = existing({ state: 'absent', origin });
-    seedConfig(deps, ROOT, withGuardsOff(configOf({}), [OFF_GUARD]));
-    deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, [OFF_GUARD], deps.now()));
-    const before = [deps.files.get(LOCAL), deps.files.get(GUARD_STORE)];
+    const config = configOf({});
+    seedConfig(deps, ROOT, { ...config, ignored: { shared: [{ path: [guardKeys.shared], value }], local: [{ path: [guardKeys.local], value }] } });
+    deps.seed(STORE, 'not json');
+    const files = [LOCAL, `${ROOT}/factory.yaml`, STORE];
+    const before = files.map((file) => deps.files.get(file));
+    expect(before[0]).toContain(`${guardKeys.local}:`);
     const sink = captureSink();
     expect(await runCli(['init', '--home', ROOT, '--yes'], { ...deps, ...terminal }, sink), sink.errors.join('')).toBe(0);
-    expect([deps.files.get(LOCAL), deps.files.get(GUARD_STORE)]).toEqual(before);
-    expect(deps.atomicWrites).not.toContain(GUARD_STORE);
+    expect(files.map((file) => deps.files.get(file))).toEqual(before);
+  });
+
+  it('keeps the old key of the local file when init sets the approval points', async () => {
+    const { deps } = existing({ origin }, { ...terminal, prompt: person({ accept: 'n' }) });
+    const old = 'guards:\n  install-rules: off # my choice\n';
+    deps.seed(LOCAL, `${deps.files.get(LOCAL) ?? ''}${old}`);
+    const before = deps.files.get(LOCAL);
+    const result = await runInit(deps, options({ approval: ['merge=delegated'] }));
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(deps.files.get(LOCAL)).not.toBe(before);
+    expect(deps.files.get(LOCAL)).toContain(old);
   });
 });
 
@@ -888,17 +877,6 @@ describe('init: a moved root, with no entry in the factory list', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('requires a second run for approval with a matching guard record but no list entry', async () => {
-    const { deps } = moved({}, { ...terminal, prompt: person() });
-    const off = [guardIds.approvalDelegation];
-    seedConfig(deps, ROOT, withGuardsOff(configOf({}), off));
-    deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, off, deps.now()));
-    const sink = captureSink();
-    const code = await runCli(['init', '--home', ROOT, '--approval', 'merge=delegated'], deps, sink);
-    expect(code, sink.errors.join('')).toBe(2);
-    expect(sink.errors.join('')).toContain('the points are set in a second run');
-  });
-
   it('refuses the approval flag, because the points are set in a second run', async () => {
     const { deps } = moved({}, terminal);
     const before = snapshot(deps);
@@ -1057,10 +1035,9 @@ describe('init: an entry with another node id', () => {
 });
 
 describe('init: a root with no state folder', () => {
-  it('restores the worker file and leaves the guard files unchanged', async () => {
+  it('restores the worker file and leaves the local file and the old store unchanged', async () => {
     const { deps } = existing({ state: 'absent' });
-    const guards: GuardValues = { 'install-rules': 'off' };
-    deps.seed(LOCAL, `${deps.files.get(LOCAL) ?? ''}\nguards: ${JSON.stringify(guards)}\n`);
+    deps.seed(LOCAL, `${deps.files.get(LOCAL) ?? ''}\nguards: {install-rules: off}\n`);
     const local = deps.files.get(LOCAL);
     const store = '/state/factory/guard-records.json';
     const record = JSON.stringify({ schema: 1, records: [{ node: 'demo', root: ROOT, prefix: null,
@@ -1575,22 +1552,6 @@ describe('init: the delete guard of a state repo that exists', () => {
     expect(deps.files.get(`${GUARD}/late`)).toBe('new entry');
     expect(deps.files.get(`${GUARD}/old`)).toBe('old entry');
     expect(deps.atomicWrites.filter((file) => HOOKS.includes(file))).toEqual([]);
-    expect(setting(log)).toEqual([]);
-  });
-
-  it('leaves changed hooks and extra files alone without a warning when the guard is off', async () => {
-    const { deps, log } = existing({ state: 'valid', fixture: { hooksPath: { [STATE]: GUARD } } });
-    const off = [guardIds.deleteGuard];
-    seedConfig(deps, ROOT, withGuardsOff(configOf({}), off));
-    deps.seed(GUARD_STORE, guardStoreText('demo', ROOT, off, deps.now()));
-    repo(deps);
-    deps.seed(HOOK, 'owner hook');
-    deps.seed(`${GUARD}/extra`, 'extra file');
-    const sink = captureSink();
-    expect(await runCli(['init', '--home', ROOT, '--yes'], deps, sink), sink.errors.join('')).toBe(0);
-    expect(sink.errors.join('')).not.toContain('delete guard');
-    expect(deps.files.get(HOOK)).toBe('owner hook');
-    expect(deps.files.get(`${GUARD}/extra`)).toBe('extra file');
     expect(setting(log)).toEqual([]);
   });
 

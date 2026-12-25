@@ -22,8 +22,8 @@ import {
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
-import { commandLines, commands, guardIds, guardValues, hookNames, hookSessions, maxFileBytes, ownHookCommand } from '../../src/names.js';
+import { commandLines, commands, guardIds, hookNames, hookSessions, maxFileBytes, ownHookCommand } from '../../src/names.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { createFakeDeps, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
 
 const FOLDER = '/h/factory/coordinator';
@@ -83,10 +83,7 @@ const makeDeps = ({ tty = false, answer = 'y', inSession = false, home = USER_HO
   return deps;
 };
 
-const withoutConsentGuard = (deps: FakeDeps): FakeDeps => ({
-  ...deps,
-  guards: guardSourceOf({ home: FOLDER, values: { [guardIds.settingsWrite]: guardValues.off }, state: null }),
-});
+const withoutConsentCheck = (deps: FakeDeps): FakeDeps => withChecksOff(deps, [guardIds.settingsWrite]);
 
 /** The same deps, with each call that changes the file system logged as `write:<call>` and each warning as `warn`. */
 const logged = <T extends Deps>(deps: T, log: string[]): T => ({
@@ -802,8 +799,8 @@ describe('hook settings: the check before the first write of a command', () => {
   it.each([
     { name: 'the precheck', run: requireHookConsent },
     { name: 'the writer', run: ensureHookSettings },
-  ])('$name refuses the yes flag inside a factory session with exit 2, even with the consent guard off', async ({ run }) => {
-    const deps = withoutConsentGuard(makeDeps({ inSession: true }));
+  ])('$name refuses the yes flag inside a factory session with exit 2, also without the consent check', async ({ run }) => {
+    const deps = withoutConsentCheck(makeDeps({ inSession: true }));
     const before = snapshot(deps);
     expect(await run(deps, request({ yes: true }))).toMatchObject({
       ok: false,
@@ -1055,8 +1052,8 @@ describe('hook settings: no file system call on the user Claude folder', () => {
     expect(calls).toEqual([]);
   });
 
-  it('refuses a .claude folder that is a link to the user Claude folder with the guard off, before a read or write', async () => {
-    const deps = withoutConsentGuard(createFakeDeps({ links: { [CLAUDE]: `${USER_HOME}/.claude` }, env: { HOME: USER_HOME } }));
+  it('refuses a .claude folder that is a link to the user Claude folder, also without the consent check, before a read or write', async () => {
+    const deps = withoutConsentCheck(createFakeDeps({ links: { [CLAUDE]: `${USER_HOME}/.claude` }, env: { HOME: USER_HOME } }));
     deps.seed(FILE, '{}');
     const calls: Call[] = [];
     const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
@@ -1065,8 +1062,8 @@ describe('hook settings: no file system call on the user Claude folder', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(`${CLAUDE} is a link`) } });
   });
 
-  it('refuses a linked settings file in the precheck with the guard off, before a read', async () => {
-    const deps = withoutConsentGuard(createFakeDeps({ links: { [FILE]: '/other/settings.json' }, env: { HOME: USER_HOME } }));
+  it('refuses a linked settings file in the precheck, also without the consent check, before a read', async () => {
+    const deps = withoutConsentCheck(createFakeDeps({ links: { [FILE]: '/other/settings.json' }, env: { HOME: USER_HOME } }));
     deps.seed(FILE, '{}');
     const calls: Call[] = [];
     const watched = withFsWatch(deps, (method, path) => calls.push({ method, path }));
@@ -1085,7 +1082,7 @@ describe('hook settings: no file system call on the user Claude folder', () => {
     });
     deps.seedDir('/via/proj');
     const calls: Call[] = [];
-    const watched = withFsWatch(on ? deps : withoutConsentGuard(deps), (method, path) => calls.push({ method, path }));
+    const watched = withFsWatch(on ? deps : withoutConsentCheck(deps), (method, path) => calls.push({ method, path }));
     const result = await ensureHookSettings(watched, request({ folder: '/via/proj', yes: true }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('settings folder of Claude Code') } });
     expect(calls.length).toBeGreaterThan(0);

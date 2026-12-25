@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { sha256Hex } from '../blocks/managed.js';
 import type { DiffLine } from '../blocks/merge-text.js';
 import type { FactoryConfig } from '../config/schema.js';
-import type { GuardReadState } from '../core/guard-records.js';
 import { canonicalRequestText } from '../core/request-hash.js';
 import { ok, type Result } from '../core/result.js';
 import { commandText, dirs, files, mergeBlockNames, mergeLimits, packetApplyOf } from '../names.js';
@@ -77,12 +76,11 @@ export const maxPacketBytes = 30 * mergeLimits.maxBytes + 128 * mergeLimits.maxL
 export const inputHashOf = (
   config: FactoryConfig,
   modes: ApprovalModes,
-  guards: Pick<GuardReadState, 'values' | 'record'>,
 ): Result<string, string> => {
   const { owner: { prefix, ...owner }, ...core } = config.core;
   const text = canonicalRequestText({
     core: { ...core, owner }, recipe: config.recipe, prefixDigest: sha256Hex(prefix),
-    modes, guards: guards.values, guardRecord: guards.record,
+    modes,
   });
   return text.ok ? ok(sha256Hex(text.value)) : text;
 };

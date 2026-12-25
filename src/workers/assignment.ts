@@ -111,7 +111,7 @@ const placeOf = async (
     );
   const tops = await topsOf(deps, request.home);
   if (!tops.ok) return tops;
-  const dotRule = await guardOn(deps, guardIds.taskFiles, request.home);
+  const dotRule = await guardOn(deps, guardIds.taskFiles);
   for (const top of tops.value) {
     if (!isSameOrInside(comparable(deps, top.real), comparable(deps, real))) continue;
     const names = await namesBelow(deps, top, source, refuseLink);

@@ -4,13 +4,12 @@ import { displayLine } from '../cli/output.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { guardReadOf } from '../core/guard-source.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { ok } from '../core/result.js';
 import { guardValuesFor, isGuardOn } from '../guards/effective.js';
 import {
-  boardKeys, commandLines, commands, commandText, files, flags, flagText, guardIds, guardValues,
-  itemCommands, requestWords, roles, values, workLookupReasons,
+  boardKeys, commandLines, commands, commandText, files, flags, flagText, guardIds,
+  itemCommands, requestWords, roles, workLookupReasons,
 } from '../names.js';
 import type { ApprovalMode, CheckedRecord, RecordCheck, RecordCheckInput } from '../recipes/entry.js';
 import { branchOf, readWorkerRecord, type WorkerRecord } from '../workers/registry.js';
@@ -161,12 +160,9 @@ export interface RecordBoard extends RecordContext {
   readonly connector: Pick<LocalBoard, 'listItems' | 'checkApproval' | 'recordChecked'>;
 }
 
-/** An off guard gives the record point the same rules as delegated mode. The delegation check acts on the same guard read. */
+/** The mode of the record point. */
 export const recordApprovalMode = async (deps: Deps, { home, config }: RecordContext, point: string): Promise<ApprovalMode | undefined> => {
-  const guard = config.entry.approvalPoints.find((entry) => entry.id === point)?.guard;
-  const read = await guardReadOf(deps, home, config, 'when-off');
-  if (guard !== undefined && read.state.values[guard] === guardValues.off) return values.approvalModes[1];
-  const modes = await effectiveModes(read.deps, home, config);
+  const modes = await effectiveModes(deps, home, config);
   return modes[point];
 };
 
@@ -273,7 +269,7 @@ export const recordWork = async (
   if (!ref.ok) return ref;
   const valid = checkItemId(action.id);
   if (!valid.ok) return valid;
-  const guards = await guardValuesFor(deps, board.home);
+  const guards = await guardValuesFor(deps);
   const local = requireLocalKind(config.core.tracker.kind, commands.item, guards);
   if (!local.ok) return local;
   const ready = checkRecordSetup({ recipe: config.entry.board, config: config.core.board }, hook.stage);

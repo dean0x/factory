@@ -46,7 +46,8 @@ const approvalQuestions = (deps: FakeDeps): string[] => deps.prompts.filter((que
 
 /** A person at a terminal window who types the answers in the list, one for each question, and says no to the hook settings. */
 const make = (answers: readonly string[] = ['', ''], fixture: GitFixture = {}): FakeDeps => {
-  const git = gitHandler({ gh: 'some-login', saves: { [`${HOME}/.factory`]: { files: {} } }, ...fixture });
+  const git = gitHandler({ gh: 'some-login', saves: { [`${HOME}/.factory`]: { files: {} } },
+    hooksPath: { [`${HOME}/.factory`]: `${HOME}/.factory/.git/factory-guard` }, ...fixture });
   const tmux = tmuxHandler();
   const queue = [...answers];
   const deps = createFakeDeps({
@@ -198,6 +199,7 @@ describe('the fixture recipe: a project with an id and a path', () => {
   const projectConfig = () => {
     const base = sampleConfig();
     return {
+      ...base,
       entry: publishRecipe,
       core: { ...base.core, approval: { publish: 'owner', send: 'owner' } as const, sources: {} },
       recipe: { id: PUBLISHING, variant: 'plain', projects: [{ id: 'book', path: 'book' }] },

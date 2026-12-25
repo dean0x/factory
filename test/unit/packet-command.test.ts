@@ -9,7 +9,7 @@ import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoCommit } from '../../src/core/git.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, commands, env, guardIds, guardRecords, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
+import { blockNames, commands, env, guardIds, guardKeys, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { saveState } from '../../src/state/save.js';
@@ -17,8 +17,8 @@ import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { applyPacketSchema, maxPacketBytes, mergePacketOf, mergePacketSchema, type PacketBinding } from '../../src/upgrade/packet-data.js';
 import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
 import { createFakeDeps, exited, registerRoot, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { seedConfig } from '../helpers/sample-config.js';
@@ -70,8 +70,6 @@ const apply = async (deps: Deps, words: readonly string[] = command) => {
 };
 
 interface PacketFixture {
-  readonly record?: boolean;
-  readonly off?: readonly string[];
   readonly rename?: boolean;
   readonly controlInOwner?: boolean;
   readonly ownerExtra?: string;
@@ -80,19 +78,14 @@ interface PacketFixture {
   readonly links?: Readonly<Record<string, string>>;
 }
 
-const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', noStateChange, links }: PacketFixture = {}) => {
+const packetNode = async ({ rename, controlInOwner, ownerExtra = '', beforeBlock = '', noStateChange, links }: PacketFixture = {}) => {
   const git = gitFixture();
   const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler, links: links ?? {},
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
   valueOf(await runInit(deps, { home, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner',
     ownerGithub: undefined, projects: [], recipe: undefined, approval: [] }));
   const original = valueOf(await loadConfig(deps, home));
-  if (record === true || off.length > 0) deps.seed(GUARD_STORE, guardStoreText('demo', home, off, deps.now()));
-  else if (record === false) deps.files.delete(GUARD_STORE);
-  if (off.length > 0 || rename) {
-    const config = withGuardsOff(original, off);
-    seedConfig(deps, home, rename ? { ...config, core: { ...config.core, node: { ...config.core.node, layer: 2 } } } : config);
-  }
+  if (rename) seedConfig(deps, home, { ...original, core: { ...original.core, node: { ...original.core.node, layer: 2 } } });
   const text = read(deps, layout.claudeMd);
   const before = findBlock(text);
   const edit = controlInOwner ? `${ownerLine}\u001b` : ownerLine;
@@ -157,8 +150,6 @@ const changePrefix = async (deps: FakeDeps) => {
   seedConfig(deps, home, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: 'Note for {owner}' } } });
 };
 
-const changeGuard = (deps: FakeDeps) => deps.seed(GUARD_STORE, guardStoreText('demo', home, [], deps.now()));
-
 const replaceOnRename = (f: Fixture, path: string): Deps => ({ ...f.deps, fs: { ...f.deps.fs,
   rename: async (from, to) => {
     if (from === path) f.deps.seed(path, read(f.deps, path));
@@ -177,15 +168,14 @@ describe('packet apply', () => {
   });
 
   it.each([
-    ['no off guard, from the command line', [], 'cli'],
-    ['an off guard, from the command line', [guardIds.taskFiles], 'cli'],
-    ['an off guard, from a direct call', [guardIds.taskFiles], 'direct'],
-  ] as const)('applies a new packet with no second upgrade when the upgrade also migrates the config (%s)', async (_label, off, route) => {
+    ['from the command line', false, 'cli'],
+    ['from the command line, with an old key in the config', true, 'cli'],
+    ['from a direct call', false, 'direct'],
+  ] as const)('applies a new packet with no second upgrade when the upgrade also migrates the config (%s)', async (_label, oldKey, route) => {
     const git = gitFixture({ 'roadmaps/README.md': OLD_ROADMAPS_README });
     const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
       stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
-    seedSchema1Node(deps, home, { ...schema1Doc(), guards: Object.fromEntries(off.map((id) => [id, 'off'])) });
-    deps.seed(GUARD_STORE, guardStoreText('demo', home, off, deps.now()));
+    seedSchema1Node(deps, home, { ...schema1Doc(), ...(oldKey ? { [guardKeys.local]: { 'task-files': 'off' } } : {}) });
     const oldFile = schema1Paths(home).claude;
     const before = findBlock(read(deps, oldFile));
     const edited = valueOf(renderBlock({ ...before, body: `${before.body}\n${ownerLine}` }, sha256Hex(oldBase)));
@@ -258,8 +248,9 @@ describe('packet apply', () => {
     expect(deps.files).toEqual(files);
   });
 
-  it('checks the session, terminal and answer with both guards off', async () => {
-    const { deps } = await packetNode({ off: [guardIds.sessionChecks, guardIds.setupText] });
+  it('checks the session, terminal and answer also without the session and setup text checks', async () => {
+    const { deps: node } = await packetNode();
+    const deps = withChecksOff(node, [guardIds.sessionChecks, guardIds.setupText]);
     const inside = { ...deps, env: { ...deps.env, [env.session]: 'yes' } };
     expect(await apply(inside)).toMatchObject({ exit: 4, err: expect.stringContaining('outside') });
     expect(await apply({ ...deps, stdinIsTTY: false })).toMatchObject({ exit: 4, err: expect.stringContaining('terminal') });
@@ -301,27 +292,21 @@ describe('packet apply', () => {
     expect(findBlock(read(deps, layout.claudeMd))).toMatchObject({ body: draft, sha: packet.binding.newHash });
   });
 
-  it.each(['guard values', 'node config', 'owner body', 'owner prefix', 'guard record added', 'guard record removed'])(
+  it.each(['node config', 'owner body', 'owner prefix'])(
     'refuses a stale packet after a change to %s', async (part) => {
-      const f = await packetNode({ record: part === 'guard record removed' });
+      const f = await packetNode();
       const { deps } = f;
       const config = valueOf(await loadConfig(deps, home));
-      if (part === 'guard values') {
-        seedConfig(deps, home, withGuardsOff(config, [guardIds.taskFiles]));
-        deps.seed(GUARD_STORE, guardStoreText('demo', home, [guardIds.taskFiles], deps.now()));
-      }
       if (part === 'node config') seedConfig(deps, home, { ...config, core: { ...config.core, session: { ...config.core.session,
         idle_compaction: !config.core.session.idle_compaction } } });
       if (part === 'owner body') deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine));
       if (part === 'owner prefix') await changePrefix(deps);
-      if (part === 'guard record added') changeGuard(deps);
-      if (part === 'guard record removed') deps.files.delete(GUARD_STORE);
       const result = await stopped(deps);
       expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('stale') });
       expect(result.err).toContain('factory upgrade');
       expect(deps.prompts).toEqual([]);
-      if (part !== 'node config' && part !== 'guard record added') return;
-      // These two changes leave the rendered text as it was. Only the hash of the inputs differs.
+      if (part !== 'node config') return;
+      // This change leaves the rendered text as it was. Only the hash of the inputs differs.
       deps.advance(1_000);
       valueOf(await upgrade(deps));
       const { binding } = mergePacketSchema.parse(JSON.parse(read(deps, f.packetPath)));
@@ -563,15 +548,13 @@ describe('packet apply', () => {
     expect(await stopped(deps, decline)).toMatchObject({ exit: 0, out: expect.stringContaining('Nothing changed.') });
   });
 
-  describe.each([false, true])('with setup-text guard off: %s', (off) => {
-    it.each(['<!-- factory:begin bad v1 sha=0 -->', '\u0000', '\u200b'])('refuses non-body text %j', async (extra) => {
-      const { deps, draftPath, draft } = await packetNode({ off: off ? [guardIds.setupText] : [] });
-      deps.seed(draftPath, `${draft}\n${extra}`);
-      const result = await stopped(deps);
-      expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('factory packet apply coordinator') });
-      expect(result.err).toContain('is not plain body text');
-      expect(deps.prompts).toEqual([]);
-    });
+  it.each(['<!-- factory:begin bad v1 sha=0 -->', '\u0000', '\u200b'])('refuses non-body text %j', async (extra) => {
+    const { deps, draftPath, draft } = await packetNode();
+    deps.seed(draftPath, `${draft}\n${extra}`);
+    const result = await stopped(deps);
+    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('factory packet apply coordinator') });
+    expect(result.err).toContain('is not plain body text');
+    expect(deps.prompts).toEqual([]);
   });
 
   it.each([blockNames.setup, blockNames.worker, 'safety', 'unknown'])('refuses the target %s with a usage error', async (block) => {
@@ -579,7 +562,7 @@ describe('packet apply', () => {
     expect(await stopped(deps, deps, ['packet', 'apply', block])).toMatchObject({ exit: 2, err: expect.stringContaining('packet target') });
   });
 
-  it.each(['file', 'config', 'guards'])('checks the %s again under the lock after yes', async (part) => {
+  it.each(['file', 'config'])('checks the %s again under the lock after yes', async (part) => {
     const { deps } = await packetNode();
     // Another run holds the lock at the yes. It changes one input and only then lets the lock go.
     deps.seed(lock, 'held');
@@ -592,7 +575,6 @@ describe('packet apply', () => {
         deps.files.delete(lock);
         if (part === 'file') deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine));
         if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
-        if (part === 'guards') changeGuard(deps);
         files = new Map(deps.files);
       }
       waited = true;
@@ -613,7 +595,7 @@ describe('packet apply', () => {
   });
 
   it('saves only apply metadata after the packet closes and before the state commit', async () => {
-    const { deps, packet, packetPath, draftPath, draft } = await packetNode({ record: true });
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode();
     const source = { ...deps, run: (...args: Parameters<Deps['run']>) => {
       if (withoutStateWords(args[1]).includes('update-ref')) {
         expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
@@ -876,17 +858,11 @@ describe('packet apply', () => {
 
   it.each([
     ['the question fails', 'the terminal closed'],
-    ['the prefix differs from its record', 'prefix differs from its record'],
     ['the state repository is not ready', 'git has no user.name and user.email'],
     ['the block backup cannot be written', 'disk full'],
     ['HEAD cannot be read', 'cannot read the last commit'],
   ])('keeps the owner file, the packet and the draft when %s', async (stop, reason) => {
     const { deps, packetPath, draftPath, draft } = await packetNode();
-    if (stop.startsWith('the prefix')) {
-      const at = deps.now().toISOString();
-      deps.seed(GUARD_STORE, JSON.stringify({ schema: guardRecords.schema,
-        records: [{ node: 'demo', root: home, prefix: { hash: sha256Hex('Another prefix'), at }, values: {} }] }));
-    }
     const kept = [layout.claudeMd, layout.nodeJson, packetPath, draftPath];
     const before = kept.map((path) => read(deps, path));
     const isBackup = (path: string) => path.startsWith(`${layout.backupsDir}/`) && path.endsWith('.md');
@@ -1005,9 +981,7 @@ describe('packet apply', () => {
   it('refuses the old draft after upgrade replaces the packet', async () => {
     const { deps, packet: original, packetPath, draftPath, draft } = await packetNode();
     deps.advance(1_000);
-    const config = valueOf(await loadConfig(deps, home));
-    seedConfig(deps, home, withGuardsOff(config, [guardIds.taskFiles]));
-    deps.seed(GUARD_STORE, guardStoreText('demo', home, [guardIds.taskFiles], deps.now()));
+    await changePrefix(deps);
     valueOf(await upgrade(deps));
     const packet = mergePacketSchema.parse(JSON.parse(read(deps, packetPath)));
     expect(packet.id).not.toBe(original.id);
@@ -1042,7 +1016,7 @@ describe('packet apply', () => {
     ['a stale packet', 'stale', ({ deps }) => { deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine)); }],
     ['a failed write', 'disk full', ({ deps }) => withFailingWrites(deps, (path) => path === layout.claudeMd)],
   ])('keeps the text and the names of the owner out of the JSON after %s', async (_name, reason, act) => {
-    const f = await packetNode({ record: true });
+    const f = await packetNode();
     const source = act(f) ?? f.deps;
     const ownerFile = read(f.deps, layout.claudeMd);
     const result = await apply(source, [...command, '--json']);
@@ -1058,40 +1032,18 @@ describe('packet apply', () => {
   const changesText = 'the staged changes, node.json changes and program keys of the state repo';
 
   it.each([
-    { state: 'with each guard on', fixture: { record: true }, prefix: true,
-      ran: ['owner-prefix', 'state-repo', 'state-changes'],
-      texts: ['the owner prefix', repoText, changesText], off: [] },
-    { state: 'with no prefix record', fixture: { record: true }, prefix: false,
-      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText], off: [] },
-    { state: 'with the safety guard off', fixture: { off: [guardIds.safetyBlock] }, prefix: true,
-      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText],
-      off: [{ guard: 'safety-block', checks: ['owner-prefix'], text: 'the owner prefix' }] },
-    { state: 'with the safety guard off and no prefix record', fixture: { off: [guardIds.safetyBlock] }, prefix: false,
-      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText], off: [] },
-    { state: 'with the Git guard off', fixture: { off: [guardIds.gitSafety] }, prefix: true,
-      ran: ['owner-prefix', 'state-repo'], texts: ['the owner prefix', repoText],
-      off: [{ guard: 'git-safety', checks: ['state-changes'], text: changesText }] },
-    { state: 'with the Git guard off and no commit', fixture: { off: [guardIds.gitSafety], noStateChange: true }, prefix: true,
-      ran: ['owner-prefix'], texts: ['the owner prefix'], off: [] },
-  ])('names the checks that ran and the checks that a guard turned off $state', async ({ fixture, prefix, ran, texts, off }) => {
+    { state: 'with a commit', fixture: {}, ran: ['state-repo', 'state-changes'], texts: [repoText, changesText] },
+    { state: 'with no commit', fixture: { noStateChange: true }, ran: [], texts: [] },
+  ])('names the checks that ran $state', async ({ fixture, ran, texts }) => {
     const applied = async (words: readonly string[]) => {
-      const { deps } = await packetNode(fixture);
-      const store = JSON.parse(read(deps, GUARD_STORE));
-      const config = valueOf(await loadConfig(deps, home));
-      const recorded = prefix ? { hash: sha256Hex(config.core.owner.prefix), at: deps.now().toISOString() } : null;
-      deps.seed(GUARD_STORE, JSON.stringify({ ...store, records: [{ ...store.records[0], prefix: recorded }] }));
-      const result = await apply(deps, words);
+      const result = await apply((await packetNode(fixture)).deps, words);
       expect(result.exit, result.err).toBe(0);
       return result.out;
     };
-    const lines = (await applied(command)).split('\n').filter((line) => /apply (checked|did not check)/.test(line));
-    expect(lines).toEqual([
+    expect((await applied(command)).split('\n').filter((line) => line.startsWith('This apply checked'))).toEqual([
       `This apply checked: ${[alwaysText, ...texts].join(', ')}.`,
-      ...off.map(({ guard, text }) => `The guard ${guard} is off, so this apply did not check: ${text}.`),
     ]);
-    expect(JSON.parse(await applied([...command, '--json'])).checks).toEqual({
-      ran: [...alwaysChecked, ...ran], off: off.map(({ guard, checks }) => ({ guard, checks })),
-    });
+    expect(JSON.parse(await applied([...command, '--json'])).checks).toEqual({ ran: [...alwaysChecked, ...ran] });
   });
 
   it('writes the bound rename in the file and drops the old name in state', async () => {

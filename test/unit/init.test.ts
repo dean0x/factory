@@ -1,23 +1,21 @@
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import { applyInit, recordInitGuards, stateFilesOf, type InitOptions } from '../../src/commands/init.js';
+import { applyInit, stateFilesOf, type InitOptions } from '../../src/commands/init.js';
 import { collectSetup, decideAcceptance } from '../../src/commands/init-received.js';
 import { declinedHookText, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
-import { readGuardState, readGuardStore } from '../../src/core/guard-records.js';
-import { guardsFor } from '../../src/guards/registry.js';
-import { expectShortOutput } from '../helpers/short-output.js';
 import { ok } from '../../src/core/result.js';
 import { acceptanceState, manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
 import { stripScript } from '../../src/launch/argv.js';
-import { blockNames, commands, env, files as fileNames, guardIds, guardRecordWords, homeTrustWords, hookNames, maxFileBytes, setupAcceptance, stateGuard, values } from '../../src/names.js';
+import { blockNames, commands, env, files as fileNames, guardKeys, homeTrustWords, hookNames, maxFileBytes, setupAcceptance, stateGuard, values } from '../../src/names.js';
 import { SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { loadState } from '../../src/state/load.js';
@@ -38,9 +36,8 @@ import {
   type FakeOptions,
 } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
-import { GUARD_STORE, GUARDED_HOME, guardStoreText, initGuardRecords, withGuardsOff } from '../helpers/guarded-node.js';
 import { oldWordsIn } from '../helpers/old-words.js';
-import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
+import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
@@ -113,259 +110,29 @@ const homeQuestions = (deps: FakeDeps): string[] => deps.prompts.filter(isOtherQ
 /** The questions of the approval points that deps asked. */
 const approvalQuestions = (deps: FakeDeps): string[] => deps.prompts.filter((question) => question.startsWith(APPROVAL_QUESTION));
 
-describe('init in an own folder: the owner prefix record', () => {
+describe('init in an own folder: the keys and the store of an earlier version', () => {
   const store = `/state/factory/${fileNames.guardRecords}`;
-  const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
 
-  const acceptHooks = { ...terminal, prompt: (text: string) => ok(text.startsWith(HOOK_QUESTION) ? 'y' : '') };
-  const settings = `${HOME}/coordinator/.claude/settings.local.json`;
-
-  const expectNoGuardIds = (output: string, guards: ReturnType<typeof guardsFor>): void => {
-    for (const { id, fixed } of guards) {
-      if (!fixed) expect(output).not.toMatch(new RegExp(`\\b${id}\\b`));
-    }
-  };
-
-  it.each([false, true])('saves hook settings before it writes the first guard record, with yes set to %s', async (yes) => {
-    const { deps } = setup({}, acceptHooks);
-    const hookAtStoreWrite: boolean[] = [];
-    const result = await runInit(withFsWatch(deps, (method, path) => {
-      if (method === 'writeTextAtomicCore' && path === store) hookAtStoreWrite.push(deps.files.has(settings));
-    }), options({ yes }));
-    expect(hookAtStoreWrite).toEqual([true]);
-    expect(result.ok).toBe(true);
-    const config = await loadConfig(deps, HOME);
-    if (!config.ok || !result.ok) throw new Error('init did not make a node');
-    const guards = guardsFor(config.value.entry).filter((guard) => !guard.fixed);
-    const at = deps.now().toISOString();
-    expect(await readGuardStore(deps, store)).toEqual(ok([{
-      node: 'node', root: HOME, values: Object.fromEntries(guards.map(({ id }) => [id, { value: 'off', at }])),
-      prefix: { hash: createHash('sha256').update(config.value.core.owner.prefix, 'utf8').digest('hex'), at },
-    }]));
-    expect(deps.files.has(settings)).toBe(true);
-    expect(deps.atomicWrites.slice(-2)).toEqual([store, `${HOME}/.factory/state/home-trust-done`]);
-    expect(config.value.core.guards).toEqual(Object.fromEntries(guards.map(({ id }) => [id, 'off'])));
-    expect(config.value.core.shared_guards).toEqual({});
-    const local = deps.files.get(`${HOME}/factory.local.yaml`) ?? '';
-    expect(local).toContain('  admin-merge: "off"    # H: ');
-    for (const guard of guards) {
-      expect(local).toContain(`  ${guard.id}: "off"    # ${guard.harm ? 'H: ' : ''}${guard.keepsSafe}`);
-    }
-    const lines = result.value.lines.map((line) => line.text);
-    expect(lines.filter((line) => line.startsWith('Guards:'))).toEqual([
-      'Guards: 30 off; 28 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.',
-    ]);
-    expectNoGuardIds([...lines, ...result.value.warnings, ...deps.warned].join('\n'), guards);
-    expectShortOutput(lines.join('\n'));
+  it('writes neither the keys nor the store, and names no command for them', async () => {
+    const { deps } = setup({}, { stdinIsTTY: true, stdoutIsTTY: true, prompt: (text) => ok(text.startsWith(HOOK_QUESTION) ? 'y' : '') });
+    const sink = captureSink();
+    expect(await runCli(['init', '--home', HOME, '--owner-name', 'Test Owner', '--yes'], deps, sink)).toBe(0);
+    const shared = parse(deps.files.get(`${HOME}/factory.yaml`) ?? '') as Record<string, unknown>;
+    const local = parse(deps.files.get(`${HOME}/factory.local.yaml`) ?? '') as Record<string, unknown>;
+    expect([shared, local].flatMap((file) => Object.values(guardKeys).filter((key) => key in file))).toEqual([]);
+    expect(deps.files.has(store)).toBe(false);
+    expect([...sink.out, ...sink.errors, ...deps.warned].join('\n')).not.toMatch(/guard (?:list|set|confirm)/);
   });
 
-  it('clears only the matching record before the hook settings and writes its replacement after them', async () => {
-    const { deps } = setup({}, acceptHooks);
-    const records = initGuardRecords('node', HOME, deps.now());
-    deps.seed(store, JSON.stringify({ schema: 1, records }));
-    const hookAtStoreWrite: boolean[] = [];
-    const result = await runInit(withFsWatch(deps, (method, path) => {
-      if (method === 'writeTextAtomicCore' && path === store) hookAtStoreWrite.push(deps.files.has(settings));
-    }), options());
-    expect(result.ok, messageOf(result)).toBe(true);
-    expect(hookAtStoreWrite).toEqual([false, true]);
-    expect(await readGuardStore(deps, store)).toEqual(ok([records[0], records[2], expect.objectContaining({
-      node: 'node', root: HOME, prefix: expect.objectContaining({ hash: expect.stringMatching(/^[a-f0-9]{64}$/) }),
-    })]));
-  });
-
-  it('leaves records of other nodes and folders unchanged without an owner channel', async () => {
+  it.each([
+    ['a store that holds a record of the folder', JSON.stringify({ schema: 1, records: [{ node: 'node', root: HOME, prefix: null, values: {} }] })],
+    ['a store that is not JSON', '{'],
+  ])('makes the folder and leaves the file as it is with %s', async (_name, before) => {
     const { deps } = setup();
-    const [otherNode, , otherFolder] = initGuardRecords('node', HOME, deps.now());
-    const before = JSON.stringify({ schema: 1, records: [otherNode, otherFolder] }, null, 2);
     deps.seed(store, before);
     const result = await runInit(deps, options());
     expect(result.ok, messageOf(result)).toBe(true);
     expect(deps.files.get(store)).toBe(before);
-  });
-
-  it.each([
-    { env: { ...ENV, [env.session]: 'node' }, ...terminal },
-    { env: { ...ENV, [env.claudeCode]: '1' }, ...terminal },
-    { stdinIsTTY: false, stdoutIsTTY: true },
-    { stdinIsTTY: true, stdoutIsTTY: false },
-  ])('keeps the files and names guard confirm without an owner channel: %j', async (channel) => {
-    const { deps } = setup({}, channel);
-    deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify(OWN_SETTINGS_WITH_DENY));
-    const seen: string[] = [];
-    const result = await runInit(withFsWatch(deps, (method, path) => {
-      if (path === store && /^(write|remove|rename)/.test(method)) seen.push(`${method} ${path}`);
-    }), options());
-    if (!result.ok) throw new Error(result.error.message);
-    expect(seen).toEqual([]);
-    expect(deps.files.has(store)).toBe(false);
-    expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(true);
-    const guards = await expectUnrecordedGuards(deps);
-    const { lines, warnings } = result.value;
-    expect(warnings.filter((text) => text.includes('factory guard confirm'))).toHaveLength(1);
-    expect(warnings.filter((text) => text.includes('factory guard set --all off'))).toHaveLength(1);
-    const shown = [...lines.map((line) => line.text), ...warnings].join('\n');
-    expectNoGuardIds([shown, ...deps.warned].join('\n'), guards);
-    expectShortOutput(shown);
-  });
-
-  const expectUnrecordedGuards = async (deps: Deps): Promise<ReturnType<typeof guardsFor>> => {
-    const config = await loadConfig(deps, HOME);
-    if (!config.ok) throw new Error(config.error.message);
-    const guards = guardsFor(config.value.entry);
-    expect(config.value.core.guards).toEqual(Object.fromEntries(guards.filter(({ fixed }) => !fixed).map(({ id }) => [id, 'off'])));
-    expect((await readGuardState(deps, HOME, config.value, 'always')).values)
-      .toEqual(Object.fromEntries(guards.map(({ id }) => [id, 'on'])));
-    return guards;
-  };
-
-  it.each([false, true])('keeps the files and guards on after a failed final write, with an earlier record: %s', async (earlier) => {
-    const { deps } = setup({ repos: { '/w/web': { origin: 'https://github.com/acme/web.git' } } }, terminal);
-    deps.seedDir('/w/web');
-    const guards = guardsFor(sampleConfig().entry).filter(({ fixed }) => !fixed).map(({ id }) => id);
-    if (earlier) deps.seed(store, guardStoreText('node', HOME, guards, deps.now()));
-    const used: Deps = {
-      ...deps,
-      run: async (command, args, runOptions) => {
-        const result = await deps.run(command, args, runOptions);
-        if (command === 'git' && args[0] === 'clone' && result.ok && result.value.exitCode === 0) deps.seedDir(`${HOME}/web`);
-        return result;
-      },
-      fs: { ...deps.fs, writeTextAtomicCore: async (...args) =>
-        args[0] === store && deps.files.has(`${HOME}/factory.local.yaml`) ? failure('disk full') : deps.fs.writeTextAtomic(...args),
-      },
-    };
-    const sink = captureSink();
-    const code = await runCli(['init', '--home', HOME, '--owner-name', 'Test Owner', '--project', '/w/web', '--yes'], used, sink);
-    expect(code).toBe(1);
-    expect(sink.errors.join('')).toContain('factory guard confirm');
-    for (const file of ['factory.yaml', 'factory.local.yaml', '.factory/node.json', 'coordinator/CLAUDE.md']) {
-      expect(deps.files.has(`${HOME}/${file}`)).toBe(true);
-    }
-    expect(deps.dirs.has(`${HOME}/web`)).toBe(true);
-    expect(deps.files.has(INDEX)).toBe(true);
-    await expectUnrecordedGuards(deps);
-    expect(await readGuardStore(deps, store)).toEqual(ok([]));
-  });
-
-  it('keeps the written files and names guard confirm when the init prefix has a hidden character', async () => {
-    const { deps } = setup({}, terminal);
-    const plan = await planInit(deps, options());
-    expect(plan.ok).toBe(true);
-    if (!plan.ok) return;
-    const config = plan.value.config;
-    const prefix = config.core.owner.prefix + String.fromCodePoint(0x200b);
-    const hidden = { ...plan.value,
-      config: { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix } } },
-      localConfigText: plan.value.localConfigText.replace(JSON.stringify(config.core.owner.prefix), JSON.stringify(prefix)),
-    };
-    expect((await applyInit(deps, hidden)).ok).toBe(true);
-    const result = await recordInitGuards(deps, hidden);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(messageOf(result)).toContain('factory guard confirm');
-    expect(messageOf(result)).toContain('owner.prefix');
-    expect(deps.files.get(`${HOME}/factory.local.yaml`)).toBe(hidden.localConfigText);
-    expect(deps.files.get(`${HOME}/factory.yaml`)).toBe(hidden.configText);
-    expect(deps.files.has(store)).toBe(false);
-  });
-
-  const project = '/w/web';
-  const source = { repos: { [project]: { origin: 'https://github.com/acme/web.git' } } };
-
-  it.each(['off value', 'prefix'] as const)('refuses a matching %s after an unrelated record before any clone', async (part) => {
-    const { deps, log } = setup(source);
-    deps.seedDir(project);
-    const [otherNode, prior, otherFolder] = initGuardRecords('node', HOME, deps.now());
-    const matching = part === 'off value' ? prior : { ...prior, values: {}, prefix: { hash: 'a'.repeat(64), at: deps.now().toISOString() } };
-    const before = JSON.stringify({ schema: 1, records: [otherNode, matching, otherFolder] });
-    deps.seed(store, before);
-    const sink = captureSink();
-    const code = await runCli(['init', '--home', HOME, '--owner-name', 'Test Owner', '--project', project, '--yes'], deps, sink);
-    expect(code).toBe(1);
-    expect(sink.errors.join('')).toBe('error: A guard record already exists for this node and folder.\n' +
-      'Run "factory init" again in a terminal window outside a session to replace the record.\n');
-    expect(log.clones()).toEqual([]);
-    expect(deps.files.get(store)).toBe(before);
-    expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(false);
-    expect(deps.files.has(`${HOME}/factory.local.yaml`)).toBe(false);
-  });
-
-  it.each([false, true])('stops before a clone or file change on an unreadable store, with owner channel %s', async (owner) => {
-    const { deps, log } = setup(source, { stdinIsTTY: owner, stdoutIsTTY: owner });
-    deps.seedDir(project);
-    const before = guardStoreText('node', HOME, [guardIds.installRules], deps.now());
-    deps.seed(store, before);
-    const used: Deps = { ...deps, fs: { ...deps.fs, openCheckedCore: (path, request) =>
-      path === store ? Promise.resolve(failure('cannot open the store')) : deps.fs.openChecked(path, request),
-    } };
-    const sink = captureSink();
-    const state = snapshot(deps);
-    const args = ['init', '--home', HOME, '--owner-name', 'Test Owner', '--yes', '--project', project];
-    expect(await runCli(args, used, sink)).toBe(1);
-    expect(sink.errors.join('')).toContain('cannot open the store');
-    expect(sink.errors.join('')).toContain('Run "factory doctor"');
-    expect(log.clones()).toEqual([]);
-    expect(snapshot(deps)).toBe(state);
-  });
-
-  it('stops before a clone or file change when removal of the earlier record fails', async () => {
-    const { deps, log } = setup(source, terminal);
-    deps.seedDir(project);
-    deps.seed(store, guardStoreText('node', HOME, [guardIds.installRules], deps.now()));
-    const before = snapshot(deps);
-    const used: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomicCore: async (...args) =>
-      args[0] === store ? failure('disk full') : deps.fs.writeTextAtomic(...args),
-    } };
-    const sink = captureSink();
-    const args = ['init', '--home', HOME, '--owner-name', 'Test Owner', '--yes', '--project', project];
-    expect(await runCli(args, used, sink)).toBe(1);
-    expect(sink.errors.join('')).toContain('disk full');
-    expect(sink.errors.join('')).toContain('Run "factory doctor"');
-    expect(log.clones()).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops before clones when the clear leaves the store lock', async () => {
-    const { deps, log } = setup(source, terminal);
-    deps.seedDir(project);
-    deps.seed(store, guardStoreText('node', HOME, [guardIds.installRules], deps.now()));
-    const used = withFailingRemoves(deps, (path) => path === `${store}.lock`);
-    const sink = captureSink();
-    const args = ['init', '--home', HOME, '--owner-name', 'Test Owner', '--yes', '--project', project];
-    expect(await runCli(args, used, sink)).toBe(1);
-    expect(sink.errors.join('')).toBe('error: The earlier guard record was removed, but the guard store lock remains.\nRun "factory doctor".\n');
-    expect(log.clones()).toEqual([]);
-    expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(false);
-    expect(await readGuardStore(deps, store)).toEqual(ok([]));
-    expect(deps.files.has(`${store}.lock`)).toBe(true);
-  });
-
-  it('keeps the completed node record when a second init reaches the clear', async () => {
-    const { deps } = setup({}, terminal);
-    deps.seed(store, guardStoreText('node', HOME, [guardIds.installRules], deps.now()));
-    let completedRecord: string | undefined;
-    const second: Deps = { ...deps, fs: { ...deps.fs, writeTextExclusive: async (path, text, mode) => {
-      if (path === `${store}.lock` && completedRecord === undefined) {
-        expect((await runInit(deps, options())).ok).toBe(true);
-        completedRecord = deps.files.get(store);
-      }
-      return deps.fs.writeTextExclusive(path, text, mode);
-    } } };
-    const result = await runInit(second, options());
-    expect(completedRecord).toBeDefined();
-    expect(deps.files.get(store)).toBe(completedRecord);
-    expect(messageOf(result)).toContain('factory.yaml already exists');
-    expect(messageOf(result)).toContain('factory doctor');
-  });
-
-  it('exits zero and prints the warning when the prefix record is saved but its lock stays', async () => {
-    const { deps } = setup({}, terminal);
-    const sink = captureSink();
-    const code = await runCli(['init', '--home', HOME, '--owner-name', 'Test Owner', '--yes'],
-      withFailingRemoves(deps, (path) => path === `${store}.lock`), sink);
-    expect(code).toBe(0);
-    expect(sink.errors.join('')).toContain(`warning: ${guardRecordWords.lockLeft}\n`);
-    expect(deps.files.has(store)).toBe(true);
   });
 });
 
@@ -3412,23 +3179,19 @@ describe('init: the root .gitignore and the setup text', () => {
     expect(deps.files.get(BACKUP.replace(`${HOME}/.factory/`, `${KEPT}/`))).toBe(ORIGINAL);
   });
 
-  it.each(['hook settings', 'guard record'])('names the backup but not the owner line after a failed %s step', async (step) => {
+  it('names the backup but not the owner line after a failed hook settings step', async () => {
     const deps = withOldShareList({ stdinIsTTY: true, stdoutIsTTY: true });
     const settings = `${HOME}/coordinator/.claude/settings.local.json`;
-    const cause = step === 'hook settings' ? 'Cannot save hook settings.' : 'Cannot save the record';
+    const cause = 'Cannot save hook settings.';
     const fs = {
       ...deps.fs,
       writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) =>
-        step === 'hook settings' && args[0].startsWith(`${settings}.tmp-`) ? failure(cause) : deps.fs.writeTextExclusive(...args),
-      writeTextAtomicCore: async (...args: Parameters<Deps['fs']['writeTextAtomic']>) =>
-        step === 'guard record' && args[0] === GUARD_STORE ? failure(cause) : deps.fs.writeTextAtomic(...args),
+        args[0].startsWith(`${settings}.tmp-`) ? failure(cause) : deps.fs.writeTextExclusive(...args),
     };
 
     const result = await runInit({ ...deps, fs }, options({ json: true }));
 
-    const message = step === 'hook settings' ? cause
-      : `The files stay, but the guard record could not be written: The guard store cannot be changed: ${cause}. Run "factory doctor".`;
-    expect(result).toMatchObject({ ok: false, error: { message: `${message} ${DROP_WARNING}` } });
+    expect(result).toMatchObject({ ok: false, error: { message: `${cause} ${DROP_WARNING}` } });
     expect(JSON.stringify(result)).not.toContain(DROPPED);
     expect(deps.files.get(BACKUP)).toBe(ORIGINAL);
   });
@@ -3620,42 +3383,6 @@ describe('init: the setup texts and the link rule', () => {
     expect(log.clones()).toEqual([]);
     expect(snapshot(deps)).toBe(before);
     expect(deps.files.has(INDEX)).toBe(false);
-  });
-
-  it('checks and replaces the record at the real path of a new home below a linked parent', async () => {
-    const home = '/w/linked/node';
-    const realHome = '/w/real/node';
-    const links = { [dirname(home)]: dirname(realHome) };
-    // The fake file system keeps files at the written path. Git reports the real path of its git folder.
-    const gitDirs = { [`${home}/.factory.tmp-4242`]: `${realHome}/.factory.tmp-4242/.git` };
-    const { deps } = setup({ gitDirs }, { links, prompt: answerHome('y') });
-    // Seed both paths so the fake stat finds the parent through the link.
-    deps.seedDir(dirname(realHome));
-    deps.seedDir(dirname(home));
-    const before = guardStoreText('node', realHome, [guardIds.installRules], deps.now());
-    deps.seed(GUARD_STORE, before);
-
-    const refused = await runInit(deps, options({ home }));
-    expect(refused).toMatchObject({ ok: false, error: {
-      message: 'A guard record already exists for this node and folder.',
-      hint: 'Run "factory init" again in a terminal window outside a session to replace the record.',
-    } });
-    expect(await deps.fs.lstat(home)).toEqual(ok(null));
-    expect(deps.files.get(GUARD_STORE)).toBe(before);
-
-    const owner = { ...deps, stdinIsTTY: true, stdoutIsTTY: true, fs: { ...deps.fs, rename: async (from: string, to: string) => {
-      if (to === `${home}/.factory`) deps.seedDir(`${realHome}/.factory/locks`);
-      return deps.fs.rename(from, to);
-    } } };
-    const result = await runInit(owner, asking({ home }));
-    expect(result.ok, messageOf(result)).toBe(true);
-    const config = await loadConfig(deps, home);
-    if (!config.ok) throw new Error(config.error.message);
-    const prefix = { hash: createHash('sha256').update(config.value.core.owner.prefix, 'utf8').digest('hex'), at: deps.now().toISOString() };
-    expect(await readGuardStore(deps, GUARD_STORE)).toEqual(ok([expect.objectContaining({ node: 'node', root: realHome, prefix })]));
-    expect(await readGuardState(deps, home, config.value, 'always')).toMatchObject({
-      record: true, prefix, fault: null, proof: null, values: { [guardIds.installRules]: 'off' },
-    });
   });
 });
 
@@ -4013,32 +3740,6 @@ describe('init: the approval points', () => {
   });
 });
 
-describe('init: the guard values of a new folder', () => {
-  /** A node that the factory list holds, with the guard of approval delegation off and the matching owner record. */
-  const seedGuardedNode = (deps: FakeDeps): void => {
-    const node = sampleConfig();
-    const off = [guardIds.approvalDelegation];
-    seedConfig(deps, GUARDED_HOME, withGuardsOff(node, off));
-    registerRoot(deps, GUARDED_HOME, node.core.node.id);
-    deps.seed(GUARD_STORE, guardStoreText(node.core.node.id, GUARDED_HOME, off, deps.now()));
-  };
-
-  it.each([
-    ['the home flag of the new folder, run in the node', ['--home', HOME], { cwd: GUARDED_HOME }],
-    ['no home flag, while FACTORY_HOME names the node', [], { cwd: HOME, env: { ...ENV, [env.home]: GUARDED_HOME } }],
-    ['no home flag, in a new folder inside the node', [], { cwd: `${GUARDED_HOME}/new` }],
-  ])('keeps every guard on for a folder that is not a node yet, with %s', async (_name, words, extra: FakeOptions) => {
-    const { deps } = setup({}, extra);
-    seedGuardedNode(deps);
-    deps.seedDir(extra.cwd ?? HOME);
-    const sink = captureSink();
-    const argv = ['init', ...words, '--yes', '--owner-name', 'Test Owner', '--approval', 'merge=delegated'];
-    expect(await runCli(argv, deps, sink)).toBe(2);
-    expect(sink.errors.join('')).toContain('--yes cannot set the approval point merge to delegated');
-    expect([...deps.files.keys()].filter((path) => path.endsWith(fileNames.config))).toEqual([`${GUARDED_HOME}/${fileNames.config}`]);
-  });
-});
-
 describe('init: the first acceptance of the setup text on a new root', () => {
   const ACCEPTANCES = '/state/factory/setup-acceptances.json';
   const [COORDINATOR, WORKER] = setupAcceptance.setupTextFiles;
@@ -4198,13 +3899,6 @@ describe('init: the first acceptance of the setup text on a new root', () => {
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
     expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    expect.soft(linesOf(result)).toContain(
-      'Guards: 29 off; 27 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.',
-    );
-    expect.soft(await loadConfig(deps, HOME)).toMatchObject({ ok: true, value: { core: { guards: { 'setup-text': 'on' }, shared_guards: {} } } });
-    const store = await readGuardStore(deps, GUARD_STORE);
-    expect(store.ok && store.value).toHaveLength(1);
-    expect.soft(store.ok && store.value[0]?.values).not.toHaveProperty('setup-text');
 
     const original = deps.files.get(file) ?? '';
     const blocks = parseBlocks(original);
@@ -4532,7 +4226,7 @@ describe('init: the hook settings of the coordinator on a new root', () => {
       expect([...deps.files.keys()].filter((path) => path.includes('settings.local.json'))).toEqual([]);
     });
 
-    it('keeps the hook remedy and explains the guard record when the file changes while the question waits', async () => {
+    it('keeps the hook remedy when the file changes while the question waits', async () => {
       const { deps } = setup({}, { ...terminal, prompt: answering('y') });
       const saved = JSON.stringify({ model: 'opus', ...ownSettingsEntries });
       const changing: FakeDeps = {
@@ -4546,11 +4240,8 @@ describe('init: the hook settings of the coordinator on a new root', () => {
       expect(code).toBe(1);
       expect(shown).toContain(`error: cannot write ${FILE}: it changed while the question waited`);
       expect(shown.split('\n')).toContain(
-        'Check the file. Then run "factory init" again. Every guard stays on. ' +
-        'Run "factory guard confirm" in your terminal window to confirm the owner prefix. ' +
-        'Optional: Run "factory guard set --all off" to turn the guards off.',
+        'Check the file. Then run "factory init" again.',
       );
-      expect(deps.files.has(GUARD_STORE)).toBe(false);
       expectNodeKept(deps);
       expect(deps.files.get(FILE)).toBe(saved);
     });

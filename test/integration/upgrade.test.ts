@@ -7,10 +7,9 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
 import { boardKeys, defaultOwnerPrefix, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
-import { guardStoreText } from '../helpers/guarded-node.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { oldWordsIn } from '../helpers/old-words.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, placesInStateRepo, PREFIX_RECORD_NOTICE, withoutHookNotice, type Sandbox } from './harness.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, placesInStateRepo, withoutHookNotice, type Sandbox } from './harness.js';
 
 let box: Sandbox;
 
@@ -449,7 +448,7 @@ describe('factory upgrade (built binary)', () => {
     await symlink(real, linked);
     const home = join(linked, 'factory');
     const init = await box.run(['init', '--yes', '--home', home, '--name', 'demo', '--owner-name', 'Test Owner']);
-    expect({ code: init.code, stderr: withoutHookNotice(init.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(home) + PREFIX_RECORD_NOTICE });
+    expect({ code: init.code, stderr: withoutHookNotice(init.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(home) });
     const upgrade = await box.run(['upgrade', '--home', home]);
     expect(upgrade.code).toBe(0);
     expect(upgrade.stdout).toContain('Nothing to upgrade.');
@@ -861,9 +860,8 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
 
   const profilePath = 'decision-profile/README-format.md';
   it.each([
-    ['open', false], ['open', true], ['ignored', true], ['absent', true], ['staged', false], ['staged', true], ['staged only', true],
-    ['skip-worktree', true], ['assume-unchanged', true], ['core.bare', false], ['core.worktree', false],
-  ] as const)('stops a template update for %s (git-safety off: %s)', async (fault, off) => {
+    'open', 'ignored', 'absent', 'staged', 'staged only', 'skip-worktree', 'assume-unchanged', 'core.bare', 'core.worktree',
+  ] as const)('stops a template update for %s', async (fault) => {
     await initNode();
     const state = join(box.node, '.factory');
     const path = join(state, profilePath);
@@ -877,11 +875,6 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
       await writeFile(join(state, '.gitignore'), `${await box.read(join(state, '.gitignore'))}\n/${profilePath}\n`);
     }
     await commitAll(state, 'Set up the older marker');
-    if (off) {
-      const local = join(box.node, 'factory.local.yaml');
-      await writeFile(local, (await box.read(local)).replace('git-safety: on', 'git-safety: off'));
-      await writeFile(join(box.env['HOME'] ?? '', '.local/state/factory/guard-records.json'), guardStoreText('demo', await realpath(box.node), ['git-safety'], new Date()));
-    }
     const upgrade = (...args: string[]) => box.run(['upgrade', '--home', box.node, ...args]);
     const old = await box.read(join(FIXTURE, '.factory', profilePath));
     const flags = fault === 'absent' ? ['--overwrite', 'profile-format'] : [];
@@ -907,8 +900,8 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
       expect(result.stderr).toContain('an index mark in .factory hides the edits');
       return;
     }
-    const dirtyMessage = fault === 'staged' ? 'has staged changes' : 'has changes in files';
-    expect(result.stderr).toContain(off ? 'has uncommitted changes' : dirtyMessage);
+    const messages = { staged: 'has staged changes', 'staged only': 'has staged changes', ignored: 'has uncommitted changes' } as const;
+    expect(result.stderr).toContain(fault in messages ? messages[fault as keyof typeof messages] : 'has changes in files');
     const command = result.stderr.match(/"(git -C [^"\n]+)"/)?.[1] ?? '';
     expect(command).toContain(state);
     expect(command.endsWith(`-- ${profilePath}`)).toBe(true);

@@ -566,7 +566,7 @@ export const declinedHookText = (declined: DeclinedOutcome, command: CommandText
  * entry for a new folder before `init` ends, so the values of that folder are not known yet.
  */
 const consentGuards = async (deps: Deps, request: HookConsentRequest): Promise<GuardValues> =>
-  request.command === commands.init ? allOn : guardValuesFor(deps, request.home);
+  request.command === commands.init ? allOn : guardValuesFor(deps);
 
 /**
  * The yes flag is a consent outside a factory session. Inside one it counts only for a work copy with no settings file, or while
@@ -617,7 +617,7 @@ const askConsent = async (
   guards: GuardValues,
 ): Promise<CliResult<'accepted' | 'declined' | 'no-terminal'>> => {
   const route = consentRoute(deps, request, fileExists, guards);
-  if (route !== 'refused-yes' && !(await guardOn(deps, guardIds.settingsWrite, request.home))) {
+  if (route !== 'refused-yes' && !(await guardOn(deps, guardIds.settingsWrite))) {
     deps.warn(shown);
     return ok('accepted');
   }
@@ -731,7 +731,7 @@ const planAfterConsent = async (deps: Deps, request: HookConsentRequest, seen: P
   const now = await planChange(deps, request);
   if (!now.ok) return now;
   if (now.value.text === seen.text || isDeepStrictEqual(now.value.change.lines, seen.change.lines)) return now;
-  if (!(await guardOn(deps, guardIds.settingsWrite, request.home))) return now;
+  if (!(await guardOn(deps, guardIds.settingsWrite))) return now;
   return failure(`cannot write ${seen.target.file}: it changed while the question waited`, `Check the file. ${again(request.command)}`);
 };
 
@@ -814,6 +814,6 @@ export const requireHookConsent = async (
   const guards = await consentGuards(deps, request);
   const route = consentRoute(deps, request, text !== null, guards);
   if (route === 'flag' || route === 'ask-terminal') return ok(undefined);
-  if (route === 'no-terminal' && !(await guardOn(deps, guardIds.settingsWrite, request.home))) return ok(undefined);
+  if (route === 'no-terminal' && !(await guardOn(deps, guardIds.settingsWrite))) return ok(undefined);
   return usageError(shownChange(target.file, change.lines), noConsentRemedy(deps, request, text !== null, guards));
 };

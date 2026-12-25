@@ -138,7 +138,7 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
       board = moved.value.text;
     }
     const kept = await lostIdsCheck(deps, stateDir, ready.oldEntries.get(BOARD) ?? null, board, command);
-    if (!kept.ok && await guardOn(deps, guardIds.deleteGuard, dirname(stateDir))) return kept;
+    if (!kept.ok && await guardOn(deps, guardIds.deleteGuard)) return kept;
   }
   const indexFile = join(stateDir, dirs.locks, 'save-index');
   const clean = async (): Promise<CliResult<void>> => {

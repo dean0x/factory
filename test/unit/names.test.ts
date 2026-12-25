@@ -22,19 +22,10 @@ import {
   files,
   flags,
   ghTimeoutMs,
-  guardCommands,
   guardIds,
-  guardKinds,
-  guardListWords,
-  guardRecords,
-  guardSetWords,
-  guardConfirmWords,
-  guardRecordWords,
-  guardStartWords,
-  guardDoctorWords,
   guardDenyWords,
+  guardKeys,
   guardValues,
-  harmMark,
   heavyLock,
   hookNames,
   instructionFiles,
@@ -2018,61 +2009,9 @@ describe('the names of the guards', () => {
     expect(ids.filter((id) => taken.has(id))).toEqual([]);
   });
 
-  it('names the guard command, its three subcommands and the family flag', () => {
-    expect(commands.guard).toBe('guard');
-    expect(guardCommands).toEqual({ list: 'list', set: 'set', confirm: 'confirm' });
-    expect(commandLines.guardList).toBe('guard list');
-    expect(commandLines.guardSet).toBe('guard set');
-    expect(commandLines.guardConfirm).toBe('guard confirm');
-    expect(flags.family).toBe('family');
-  });
-
-  it('names the kinds, the values, the harm mark, the schema id of the list and the term', () => {
-    expect(guardKinds).toEqual({ code: 'code', text: 'text' });
+  it('names the values, the ignored config keys and the own file rules', () => {
     expect(guardValues).toEqual({ on: 'on', off: 'off' });
-    expect(harmMark).toBe('H');
-    expect(schemaIds.guardList).toBe(`${program}.guard-list/v1`);
-    expect(terms).toContain('guard');
-  });
-
-  it('names the guard store with its own schema, keys and fixed limits', () => {
-    expect(files.guardRecords).toBe('guard-records.json');
-    expect(guardRecords).toEqual({
-      schema: 1,
-      keys: { schema: 'schema', records: 'records', node: 'node', root: 'root', id: 'id', value: 'value', values: 'values', prefix: 'prefix', hash: 'hash', at: 'at' },
-      maxRecords: 1_000,
-      warnRecords: 900,
-      maxBytes: maxFileBytes,
-    });
-    expect(maxFileBytes).toBe(1_048_576);
-    expect(checkIds.guards).toBe('guards');
-    expect(schemaIds.guardSet).toBe(`${program}.guard-set/v1`);
-    expect(schemaIds.guardConfirm).toBe(`${program}.guard-confirm/v1`);
-  });
-
-  it('names the list command for an unknown guard id', () => {
-    expect(guardSetWords.unknownId('old-id')).toBe('Unknown guard "old-id". Run "factory guard list".');
-    expect(guardSetWords.summary).toBe('Set guards in the local file.');
-    expect(guardConfirmWords.summary).toBe('Confirm the owner prefix for this folder.');
-  });
-
-  it('gives the guard channel four separate refusals and its own remedy', () => {
-    expect(guardRecordWords).toMatchObject({
-      sessionRefused: 'A factory session cannot write a guard record.',
-      claudeRefused: 'A Claude Code session cannot write a guard record.',
-      inputRequired: 'A guard record needs terminal input.',
-      outputRequired: 'A guard record needs terminal output.',
-      channelRemedy: 'Run the guard command in your terminal window, outside a session.',
-    });
-    expect(guardRecordWords.unreadable).toBe('The guard store cannot be read.');
-    expect(guardRecordWords.unreadableRemedy).toBe(
-      'move the file away to turn every guard on and remove the prefix records of every node',
-    );
-  });
-
-  it('names the guard summary, doctor notice and own file rules by their effects', () => {
-    expect(guardStartWords).toMatchObject({ prefix: 'Guards:', noPrefixRecord: 'owner prefix has no record' });
-    expect(guardDoctorWords.noKey).toBe('No guards key: every guard is on.');
+    expect(guardKeys).toEqual({ local: 'guards', shared: 'shared_guards' });
     expect(guardDenyWords).toMatchObject({
       edit: 'Edit',
       missing: 'Own file Edit rules are incomplete.',
@@ -2080,24 +2019,10 @@ describe('the names of the guards', () => {
     });
   });
 
-  it('names the off count, harm count, proxies, unmatched ids and prefix mismatch', () => {
-    expect(guardStartWords.off(2)).toBe('2 off');
-    expect(guardStartWords.harm(1)).toBe('1 with H');
-    expect(guardStartWords.directProxy('session.proxy')).toBe('direct proxy session.proxy');
-    expect(guardStartWords.unmatched('sample-guard')).toBe('unmatched sample-guard');
-    expect(guardStartWords.prefixMismatch).toBe('owner prefix differs from its record');
-  });
-
   it('keeps the guard store file name in names only', () => {
     const path = join(SRC, 'sample.ts');
     expect(violationsInText("const a = 'guard-records.json';", path)).toContain(
       'sample.ts: "guard-records.json" holds the name guard-records.json',
     );
-  });
-
-  it('words the more line and the count line of the list', () => {
-    expect(guardListWords.moreLine(15)).toBe('and 15 more: run with --all or --json');
-    expect(guardListWords.countLine(3, 32, 2)).toBe('3 of 32 guards are off. 2 of them have the mark H.');
-    expect(guardListWords.unknown).toBe('unknown');
   });
 });

@@ -1,11 +1,8 @@
-import { sha256Hex } from '../blocks/managed.js';
 import { failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput } from '../cli/output.js';
-import { prefixStoreFault } from '../commands/launch-checks.js';
 import { relayLineOf, typeRelayLine } from '../comms/typing.js';
 import { isSlug } from '../config/primitives.js';
 import type { Deps } from '../core/deps.js';
-import { guardReadOf } from '../core/guard-source.js';
 import { ok } from '../core/result.js';
 import { guardValuesFor, isGuardOn } from '../guards/effective.js';
 import {
@@ -92,16 +89,6 @@ const requireOwnerRecord = async (readDecision: ReadDecision, id: string): Promi
   }
 };
 
-const requireRelayPrefix = async (deps: Deps, { home, config }: WorkerTarget): Promise<CliResult<string>> => {
-  const { state } = await guardReadOf(deps, home, config, 'always');
-  const store = prefixStoreFault(state);
-  if (!store.ok) return store;
-  if (state.prefix === null) return safetyRefusal(relayWords.missingPrefix, relayWords.confirmPrefix());
-  const { prefix } = config.core.owner;
-  if (state.prefix.hash !== sha256Hex(prefix)) return safetyRefusal(relayWords.differentPrefix, relayWords.confirmPrefix());
-  return ok(prefix);
-};
-
 const requireNotCommandKind = (kind: OwnerRecord['requestKind'], id: string): CliResult<void> =>
   kind === requestKinds.command ? safetyRefusal(relayWords.commandKind, relayWords.ownerCommand(id)) : ok(undefined);
 
@@ -152,19 +139,17 @@ export const relayWorker = async (deps: Deps, request: RelayRequest, readDecisio
   const again = `${commandLines.workerRelay} ${workerId} ${tail}`;
   const caller = await requireNodeCaller(deps, home, config, again);
   if (!caller.ok) return caller;
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const worker = await requireRecord(deps, home, workerId, commandText(commandLines.workerRelay), tail);
   if (!worker.ok) return worker;
   const record = await requireOwnerRecord(readDecision, id);
   if (!record.ok) return record;
-  const prefix = await requireRelayPrefix(deps, request);
-  if (!prefix.ok) return prefix;
   const kind = requireNotCommandKind(record.value.requestKind, id);
   if (!kind.ok) return kind;
   const denied = await requireNoDenial(deps, home, record.value);
   if (!denied.ok) return denied;
   const { at, option } = record.value;
-  const parts = { template: prefix.value, display: config.core.owner.display, node: config.core.node.id, at, id, option };
+  const parts = { template: config.core.owner.prefix, display: config.core.owner.display, node: config.core.node.id, at, id, option };
   const line = relayLineOf(parts);
   if (!line.ok) return line;
   const checked = await checkRelayPane(deps, request, worker.value, again);

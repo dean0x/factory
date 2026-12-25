@@ -2,9 +2,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RunOutput } from '../../src/core/deps.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
 import { paneListArgs } from '../../src/launch/tmux.js';
-import { guardIds, guardValues, refreshRunPath, refreshText, refreshWait, type HookEvent } from '../../src/names.js';
+import { guardIds, refreshRunPath, refreshText, refreshWait, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import {
@@ -12,6 +11,7 @@ import {
 } from '../../src/workers/refresh-record.js';
 import { actCoordinator, actWorker, pollOnce, refreshExitCode, runRefresh } from '../../src/workers/refresh-run.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
 import { ownSettingsWithRules, seedOwnHooks, seedUnacceptedSetup, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
@@ -348,11 +348,9 @@ describe('refresh runner', () => {
     expect(lab.deps.terminated).toEqual([]);
   });
 
-  it.each([guardValues.on, guardValues.off])('chooses the same targets and enforces idle with every guard %s', async (guard) => {
+  it.each([{ off: [] }, { off: Object.values(guardIds) }])('chooses the same targets and enforces idle without the checks $off', async ({ off }) => {
     const lab = await make({ events: { alpha: 'PreToolUse', beta: 'Stop' } });
-    const deps = { ...lab.deps, guards: guardSourceOf({
-      home: HOME, state: null, values: Object.fromEntries(Object.values(guardIds).map((id) => [id, guard])),
-    }) };
+    const deps = withChecksOff(lab.deps, off);
     const workerPane = lab.log.panes().find(({ pid }) => pid === WORKER_PID + 1);
     expect(workerPane).toBeDefined();
     const record = value(await runRefresh({ ...deps, env: { ...deps.env, TMUX_PANE: workerPane?.id } }, lab.request));
@@ -484,13 +482,12 @@ describe('refresh runner', () => {
     expect(lab.deps.warned).toEqual([]);
   });
 
-  it('requires the busy hook even when the setup text guard is off', async () => {
+  it('requires the busy hook also without the setup text check', async () => {
     const lab = await make();
     const settings = ownSettingsWithRules(HOME, COPY);
     const { UserPromptSubmit: _, ...hooks } = settings.hooks;
     lab.deps.seed(settingsFileOf(COPY), JSON.stringify({ ...settings, hooks }));
-    const guards = guardSourceOf({ home: HOME, state: null, values: { [guardIds.setupText]: guardValues.off } });
-    const record = value(await runRefresh({ ...lab.deps, guards }, lab.request));
+    const record = value(await runRefresh(withChecksOff(lab.deps, [guardIds.setupText]), lab.request));
     expectFault(record, 'alpha', 'lack the events: UserPromptSubmit', 'factory upgrade');
     expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
   });

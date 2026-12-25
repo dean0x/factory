@@ -534,7 +534,7 @@ const runSend = async (
   }
   const session = sessionNames.coordinator(id);
   if (!session.ok) return failure(session.error);
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
 
   const text = await readAssignment(deps, { home, path: options.file, again: sendAgain(id) });
   if (!text.ok) return text;

@@ -231,7 +231,7 @@ export const claimActiveMachine = async (deps: Deps, home: string): Promise<CliR
     deps.warn(notMarkedBy(id.error));
     return ok({ claimed: false, other: null });
   }
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const claimed = await withStateLock(deps, layout, (checkLock) => claimLocked(deps, home, layout, id.value, guards, checkLock));
   if (claimed.ok || hasCode(claimed.error, gitConfigUnreadable)) return claimed;
   deps.warn(notMarkedBy(claimed.error));

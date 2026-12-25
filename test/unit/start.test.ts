@@ -19,7 +19,6 @@ import {
 import { guardHookText } from '../../src/state/guard.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
-import { readGuardState } from '../../src/core/guard-records.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
@@ -54,7 +53,7 @@ const BOARD_WORDS = [...FAKE_PROGRAM_ARGV, 'item', 'list', '--follow', '--home',
 const CLAUDE_FILE = '/w/node/coordinator/CLAUDE.md';
 const SETTINGS_FILE = '/w/node/coordinator/.claude/settings.local.json';
 /** The settings file as the writer of the hook settings leaves it. */
-const OWN_SETTINGS = `${JSON.stringify(ownSettingsEntries, null, 2)}\n`;
+const OWN_SETTINGS = `${JSON.stringify(ownSettingsWithRules(HOME, COORDINATOR), null, 2)}\n`;
 const STATE_DIR = '/w/node/.factory';
 const GIT_DIR = '/w/node/.factory/.git';
 const GUARD_DIR = `${GIT_DIR}/${stateGuard.folder}`;
@@ -387,7 +386,7 @@ describe('start:a new session', () => {
   it('prints how to attach, and says in JSON that it started and did not attach', async () => {
     const { deps } = make();
     const output = await succeeded(deps);
-    expect(output.lines.filter((line) => !line.text.startsWith('Guards:')).at(-1)?.text).toBe('Session demo runs. Attach with: tmux attach -t demo');
+    expect(output.lines.at(-1)?.text).toBe('Session demo runs. Attach with: tmux attach -t demo');
     expect(output.json).toEqual({
       schema: 'factory.start/v1',
       session: 'demo',
@@ -642,7 +641,7 @@ describe('start:attach', () => {
     expect(deps.attached).toEqual([{ command: 'tmux', args: ['attach', '-t', '=demo'], cwd: undefined }]);
     expect(tmux.commands().some((line) => line.startsWith('switch-client'))).toBe(false);
     expect(output.json).toMatchObject({ started: true, attached: true });
-    expect(output.lines.filter((line) => !line.text.startsWith('Guards:')).at(-1)?.text).toBe('Left the session demo. It still runs.');
+    expect(output.lines.at(-1)?.text).toBe('Left the session demo. It still runs.');
   });
 
   it('switches the tmux client when it runs inside tmux', async () => {
@@ -651,7 +650,7 @@ describe('start:attach', () => {
     expect(deps.attached).toEqual([]);
     expect(tmux.commands().at(-1)).toBe('switch-client -t =demo');
     expect(output.json).toMatchObject({ attached: true });
-    expect(output.lines.filter((line) => !line.text.startsWith('Guards:')).at(-1)?.text).toBe('Switched to the session demo.');
+    expect(output.lines.at(-1)?.text).toBe('Switched to the session demo.');
   });
 
   it('only prints when the output is not a terminal, also when the input is one', async () => {
@@ -720,7 +719,7 @@ describe('start:a session that runs already', () => {
   it('says that the coordinator has ended also when nobody types, and still prints how to attach', async () => {
     const { deps } = make({ tmux: { sessions: { demo: HOME }, endedCoordinators: ['demo'] } });
     const output = await succeeded(deps);
-    expect(output.lines.filter((line) => !line.text.startsWith('Guards:')).at(-1)?.text).toBe('Session demo runs. Attach with: tmux attach -t demo');
+    expect(output.lines.at(-1)?.text).toBe('Session demo runs. Attach with: tmux attach -t demo');
     expect(output.lines.some((line) => line.level === 'warn')).toBe(true);
     expectShortOutput(plainText(output));
   });
@@ -741,7 +740,7 @@ describe('start:a session that runs already', () => {
   it('prints how to attach when nobody types', async () => {
     const { deps } = make({ tmux: { sessions: { demo: HOME } } });
     const output = await succeeded(deps);
-    expect(output.lines.filter((line) => !line.text.startsWith('Guards:'))).toEqual([{ level: 'text', text: 'Session demo runs. Attach with: tmux attach -t demo' }]);
+    expect(output.lines).toEqual([{ level: 'text', text: 'Session demo runs. Attach with: tmux attach -t demo' }]);
     expectShortOutput(plainText(output));
   });
 
@@ -1001,7 +1000,7 @@ describe('start:--dry-run', () => {
   it('shows the attach call as the last call', async () => {
     const { deps } = make({ tty: true });
     const output = await succeeded(deps, { dryRun: true });
-    expect(output.lines.filter((line) => !line.text.startsWith('Guards:')).at(-1)?.text).toBe('  tmux attach -t =demo');
+    expect(output.lines.at(-1)?.text).toBe('  tmux attach -t =demo');
     expect(deps.attached).toEqual([]);
   });
 
@@ -1310,7 +1309,7 @@ describe('start:the hook settings of the coordinator', () => {
     it.each([false, true])('uses the config value %s for reboot consent and the write', async (idle) => {
       const config = configFor(idle);
       const { deps } = make({ config, hookSettings: oldText, tty: true, prompt: () => ok('y') });
-      expect(await renderStartFiles(deps, HOME, config, commands.reboot, await readGuardState(deps, HOME, config, 'when-off'))).toEqual(ok(undefined));
+      expect(await renderStartFiles(deps, HOME, config, commands.reboot)).toEqual(ok(undefined));
       expect(deps.prompts).toEqual([
         `This changes the settings of Claude Code in ${SETTINGS_FILE}:\n` +
         `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml)\nWrite this change? [y/N] `,
@@ -1357,7 +1356,7 @@ describe('start:the hook settings of the coordinator', () => {
     it('lets reboot continue without a settings write and prints one remedy line with no terminal', async () => {
       const { deps } = make({ hookSettings: oldText });
       const before = new Map(deps.files);
-      expect(await renderStartFiles(deps, HOME, sampleConfig(), commands.reboot, await readGuardState(deps, HOME, sampleConfig(), 'when-off'))).toEqual(ok(undefined));
+      expect(await renderStartFiles(deps, HOME, sampleConfig(), commands.reboot)).toEqual(ok(undefined));
       expect(new Map(deps.files)).toEqual(before);
       expect(deps.prompts).toEqual([]);
       expect(deps.warned).toEqual([skipNotice]);
@@ -1366,7 +1365,7 @@ describe('start:the hook settings of the coordinator', () => {
     it('stops reboot with exit 2 for hook lines without a terminal and writes nothing', async () => {
       const { deps } = make(noFile);
       const before = new Map(deps.files);
-      const result = await renderStartFiles(deps, HOME, sampleConfig(), commands.reboot, await readGuardState(deps, HOME, sampleConfig(), 'when-off'));
+      const result = await renderStartFiles(deps, HOME, sampleConfig(), commands.reboot);
       expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
       if (!result.ok) expect(result.error.message).toContain('factory hook Stop');
       expect(new Map(deps.files)).toEqual(before);
@@ -2360,6 +2359,22 @@ describe('start:instruction files at the root and above it', () => {
     expect(result.ok).toBe(false);
     expect(deps.warned).toHaveLength(1);
     expect(tmux.calls).toEqual([]);
+  });
+});
+
+describe('start:the own file Edit rules', () => {
+  const LINE = 'Own file Edit rules are incomplete. Run "factory upgrade" to add the own file Edit rules.';
+
+  it.each([true, false])('names the gap in one line, and still starts (dry run: %s)', async (dryRun) => {
+    const { deps } = make({ hookSettings: JSON.stringify(ownSettingsEntries) });
+    const output = await succeeded(deps, { dryRun });
+    expect(output.lines.filter((line) => line.text === LINE)).toEqual([{ level: 'text', text: LINE }]);
+  });
+
+  it.each([true, false])('says nothing when the settings hold every rule (dry run: %s)', async (dryRun) => {
+    const { deps } = make();
+    const output = await succeeded(deps, { dryRun });
+    expect(output.lines.map((line) => line.text)).not.toContain(LINE);
   });
 });
 

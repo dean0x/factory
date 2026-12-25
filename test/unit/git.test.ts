@@ -49,9 +49,9 @@ import {
   withoutUserinfo,
   workTreeRootOf,
 } from '../../src/core/git.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
 import { commands, commandText, trackedFiles } from '../../src/names.js';
 import { boardAtHead } from '../../src/state/head-board.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import {
   FILE_MONITOR_OFF_WORD,
@@ -826,14 +826,13 @@ describe('git: a state repo whose local config names a program', () => {
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringMatching(/hook\.b\.command.*filter\.a\.clean/) } });
   });
 
-  it('permits a command key with the Git guard off, except for the strict check', async () => {
+  it('permits a command key without the save check, except for the strict check', async () => {
     const { handler } = gitHandler({
       repos: { [STATE_DIR]: {} }, configList: { [STATE_DIR]: listOf(['command', 'hook.x.command', 'example']) },
     });
-    const guards = guardSourceOf({ home: '/w/node', values: { 'git-safety': 'off' }, state: null });
     const base = createFakeDeps({ cwd: WS, run: handler });
     base.seedDir(`${STATE_DIR}/.git`);
-    const deps = { ...base, guards };
+    const deps = withChecksOff(base, ['git-safety']);
     expect(await requireStateRepoReady(deps, STATE_DIR, [], 'the upgrade', commands.upgrade)).toMatchObject({ ok: true });
     expect(await requireCleanStatePath(deps, STATE_DIR, '.gitignore', commands.upgrade)).toMatchObject({
       ok: false, error: { kind: 'safety', message: expect.stringContaining('hook.x.command') },

@@ -40,8 +40,6 @@ import type { Deps, LinkInfo } from '../../src/core/deps.js';
 import type { DecisionInput, DecisionWrite } from '../../src/core/owner-record.js';
 import { canonicalRequestText, requestHashOf } from '../../src/core/request-hash.js';
 import { ok } from '../../src/core/result.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
-import { guardsFor } from '../../src/guards/registry.js';
 import {
   boardKeys,
   boardTextLimits,
@@ -54,7 +52,6 @@ import {
   files as fileNames,
   flags,
   guardIds,
-  guardValues,
   maxBoardNumber,
   maxEchoChars,
   markLimits,
@@ -69,10 +66,11 @@ import {
 } from '../../src/names.js';
 import type { CheckedRecord } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
-import { softwareRecipe } from '../../src/recipes/software/entry.js';
+import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
 import { softwareRecordCheck } from '../../src/recipes/software/record.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { describeBoardContract } from '../contract/board-contract.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { APPROVAL_ID, APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
 import { boardRepo, type BoardRepo } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, withFailingWrites, withFsWatch } from '../helpers/fake-deps.js';
@@ -961,15 +959,7 @@ describe('the local connector: item notes', () => {
     expectUntouched(repo, board);
   });
 
-  it.each(['note', 'close'] as const)('allows a full commit id in %s when the secrets guard is off', async (action) => {
-    const repo = await repoWith(boardWith([item('B-1')]));
-    const guards = guardSourceOf({ home: HOME, values: { [guardIds.secrets]: guardValues.off }, state: null });
-    const result = await writeNote(connectorOf({ ...repo, deps: { ...repo.deps, guards } }), action, fullCommitId);
-    expect(result.ok).toBe(true);
-    expect(itemAfter(repo, 'B-1')[boardKeys.notes]).toEqual([{ text: fullCommitId, at: repo.deps.now().toISOString() }]);
-  });
-
-  it.each(['note', 'close'] as const)('allows a short commit id in %s when the secrets guard is on', async (action) => {
+  it.each(['note', 'close'] as const)('allows a short commit id in %s ', async (action) => {
     const repo = await repoWith(boardWith([item('B-1')]));
     const text = fullCommitId.slice(0, 7);
     const result = await writeNote(connectorOf(repo), action, text);
@@ -3364,8 +3354,7 @@ describe('the local connector: read approval proof', () => {
   const proofBoard = async (rows: readonly Record<string, unknown>[], records: readonly typeof record[]) => {
     const repo = await boardRepo({ board, decisionLog: logOf(...rows), env: PERSON_ENV });
     repo.deps.seed(DECISIONS_PATH, jsonOf({ schema: 1, records }));
-    const guards = guardSourceOf({ home: HOME, values: { [guardIds.ownerGo]: guardValues.off }, state: null });
-    return { repo, connector: connectorOf({ ...repo, deps: { ...repo.deps, guards } }, { requestLinkRules: RECORD_RULES }) };
+    return { repo, connector: connectorOf({ ...repo, deps: withChecksOff(repo.deps, [guardIds.ownerGo]) }, { requestLinkRules: RECORD_RULES }) };
   };
   const localRecord = { ...record, root: HOME };
   const otherRecord = { ...localRecord, root: '/other/node' };
@@ -4000,11 +3989,10 @@ describe('the local connector: close a request with a relayed answer', () => {
 });
 
 describe.each([
-  { mode: 'on', values: {} },
-  { mode: 'off', values: Object.fromEntries(guardsFor(softwareRecipe).map(({ id }) => [id, guardValues.off])) },
-])('the local connector: the owner gate with guards $mode', ({ mode, values }) => {
-  const withGuardValues = (repo: BoardRepo): LocalBoard =>
-    connectorOf({ ...repo, deps: { ...repo.deps, guards: guardSourceOf({ home: HOME, values, state: null }) } });
+  { name: 'with every check', ids: [] },
+  { name: 'without the other checks', ids: [...Object.values(guardIds), ...Object.values(softwareGuardIds)] },
+])('the local connector: the owner gate $name', ({ ids }) => {
+  const gated = (repo: BoardRepo): LocalBoard => connectorOf({ ...repo, deps: withChecksOff(repo.deps, ids) });
 
   it.each([
     ['plan-review', 'ticket', 'held at plan-review'],
@@ -4017,7 +4005,7 @@ describe.each([
     ['planning', 'building', 'can not skip plan-review'],
     ['planning', 'review', 'can not skip plan-review'],
     ['planning', 'fixes', 'can not skip plan-review'],
-    ...(mode === 'off' ? [
+    ...(ids.length > 0 ? [
       ['plan-review', 'merged', 'held at plan-review'],
       ['plan-review', 'released', 'held at plan-review'],
       ['planning', 'merged', 'can not skip plan-review'],
@@ -4026,7 +4014,7 @@ describe.each([
   ])('refuses a stage move from %s to %s without a commit', async (from, to, reason) => {
     const board = boardWith([item('B-1', { stage: from, [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
     const repo = await repoWith(board);
-    const result = await withGuardValues(repo).moveItem('B-1', { stage: to });
+    const result = await gated(repo).moveItem('B-1', { stage: to });
     expect(result).toMatchObject({ ok: false, error: {
       kind: 'safety',
       message: expect.stringContaining(reason),
@@ -4038,7 +4026,7 @@ describe.each([
   it('refuses an unpinned move to plan-approved if the item has no stage', async () => {
     const board = boardWith([item('B-1', { [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
     const repo = await repoWith(board);
-    const result = await withGuardValues(repo).moveItem('B-1', { stage: 'plan-approved' });
+    const result = await gated(repo).moveItem('B-1', { stage: 'plan-approved' });
     expect(result).toMatchObject({ ok: false, error: {
       message: 'an item can move to plan-approved only from plan-review',
       hint: `First move it to plan-review with "factory item move <id> --stage plan-review". Then wait for the owner's move.`,
@@ -4050,7 +4038,7 @@ describe.each([
   it('refuses to record a passed check for an item at plan review', async () => {
     const board = boardWith([workItem({ stage: 'plan-review', [boardKeys.stageAt]: '2030-01-01T00:00:00.000Z' })]);
     const repo = await repoWith(board);
-    const result = await withGuardValues(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK);
+    const result = await gated(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK);
     expect(result).toMatchObject({ ok: false, error: {
       kind: 'safety',
       message: expect.stringContaining('held at plan-review'),

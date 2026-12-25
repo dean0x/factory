@@ -302,7 +302,7 @@ export const delegationReport = async (deps: Deps, root: string, config: Factory
   const points = config.entry.approvalPoints;
   const asked = points.filter((point) => config.core.approval[point.id] === DELEGATED_MODE);
   if (asked.length === 0) return { modes: ownerModes(points), active: [], unmatched: [] };
-  if (!(await guardOn(deps, guardIds.approvalDelegation, root))) {
+  if (!(await guardOn(deps, guardIds.approvalDelegation))) {
     const modes = Object.fromEntries(points.map((point) => [point.id, asked.includes(point) ? DELEGATED_MODE : OWNER_MODE]));
     return { modes, active: [], unmatched: [] };
   }

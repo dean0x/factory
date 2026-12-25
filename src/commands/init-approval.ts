@@ -78,12 +78,10 @@ const parseFlags = (texts: readonly string[], points: readonly ApprovalPoint[]):
  * choice stops the command before the first clone and before any write. A `delegated` choice with `--yes` is a usage
  * error (exit 2). A `delegated` choice that the owner record writer would refuse is a stop (exit 4): no terminal window,
  * or a factory session. A point that no flag names has its mode in `base`: `owner` for a new factory, the current mode
- * for a factory that is there already. With the guard of approval delegation off for the node in
- * `home`, a `delegated` value needs no record, so neither stop runs.
+ * for a factory that is there already.
  */
 export const approvalsFromFlags = async (
   deps: Deps,
-  home: string,
   yes: boolean,
   points: readonly ApprovalPoint[],
   texts: readonly string[],
@@ -92,7 +90,7 @@ export const approvalsFromFlags = async (
   const given = parseFlags(texts, points);
   if (!given.ok) return given;
   const asked = points.find((point) => given.value.get(point.id) === DELEGATED_MODE);
-  if (asked !== undefined && (await guardOn(deps, guardIds.approvalDelegation, home))) {
+  if (asked !== undefined && (await guardOn(deps, guardIds.approvalDelegation))) {
     if (yes) {
       return usageError(
         `${flagText(flags.yes)} cannot set the approval point ${asked.id} to ${DELEGATED_MODE}`,
@@ -180,7 +178,7 @@ export const recordApprovals = async (
   for (const point of points) {
     const mode = choice.modes[point.id] ?? OWNER_MODE;
     counted[point.id] = OWNER_MODE;
-    if (mode === DELEGATED_MODE && !(await guardOn(deps, guardIds.approvalDelegation, root))) {
+    if (mode === DELEGATED_MODE && !(await guardOn(deps, guardIds.approvalDelegation))) {
       counted[point.id] = mode;
       continue;
     }

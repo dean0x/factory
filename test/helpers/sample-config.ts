@@ -8,8 +8,6 @@ import { parseConfig } from './package-registry.js';
 
 export const sampleConfig = (): FactoryConfig => ({
   core: {
-    guards: {},
-    shared_guards: {},
     node: { id: 'demo', layer: 1 },
     owner: {
       display: 'Test Owner',
@@ -55,6 +53,7 @@ export const sampleConfig = (): FactoryConfig => ({
     ],
   },
   entry: recipes[0],
+  ignored: { shared: [], local: [] },
 });
 
 /** The `board` block of a setup that declares its states and its owner fields. The sample config has no board block. */

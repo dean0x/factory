@@ -109,7 +109,7 @@ const freeStopsInSession = (guards: GuardValues): boolean =>
  * stays.
  */
 const requireOutsideSession = async (deps: Deps, home: string | null, again: string): Promise<CliResult<void>> =>
-  inFactorySession(deps) && (home === null || freeStopsInSession(await guardValuesFor(deps, home)))
+  inFactorySession(deps) && (home === null || freeStopsInSession(await guardValuesFor(deps)))
     ? safetyRefusal(
         `${flagText(flags.yes)} gives no consent inside a ${places.session}, so ${commands.dismiss} frees nothing`,
         `Run "${commandText(again)}" in a terminal window outside a ${places.session}.`,
@@ -322,7 +322,7 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   const home = located.value.home;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const ready = await readyOf(deps, workItems, { home, config: loaded.value, id, again }, guards);
   if (!ready.ok) return ready;
   const { facts, entry, inspected } = ready.value;
@@ -570,7 +570,7 @@ const dismissAskOwner = async (
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return stopAsk(loaded.error);
   const config = loaded.value;
-  const local = requireLocalKind(config.core.tracker.kind, commands.dismiss, await guardValuesFor(deps, home));
+  const local = requireLocalKind(config.core.tracker.kind, commands.dismiss, await guardValuesFor(deps));
   if (!local.ok) return stopAsk(local.error);
   const caller = await requireCoordinatorCaller(deps, home, config, again);
   if (!caller.ok) return stopAsk(caller.error);
@@ -670,7 +670,7 @@ const dismissClosed = async (
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const config = loaded.value;
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   if (!isGuardOn(guards, guardIds.dismiss)) return freeUnproved(deps, workItems, { home, config, id, again }, guards);
   const decider = await checkCoordinatorCaller(deps, home, config, again);
   if (!decider.ok) return decider;
@@ -1001,7 +1001,7 @@ const dismissIdle = async (deps: Deps, options: DismissOptions, registry: Recipe
   const home = located.value.home;
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const facts = await factsOf(deps, workItems, home, loaded.value, IDLE_LINE);
   if (!facts.ok) return facts;
   const idle = listableOf(facts.value.entries);

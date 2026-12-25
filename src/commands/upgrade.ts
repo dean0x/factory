@@ -11,20 +11,17 @@ import {
 import { exitCodeFor, exitCodeOf, failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { agreeWithLister, agreeWithOwner, requireTreeOutsideSession, trustTreeTarget } from '../comms/tree-target.js';
-import { ACCEPT_ANSWER, withGuards, type Deps } from '../core/deps.js';
+import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import { ignoredKeysLine } from '../config/ignored.js';
 import { ownerSchema, type CoreConfig, type FactoryConfig } from '../config/schema.js';
 import { GIT_ENTRY, requireStateConfigSafe, requireStateRepoCommit } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
-import { plannedGuardState, recordExactRoot, type GuardReadState } from '../core/guard-records.js';
-import { guardReadOf, guardSourceFor, type GuardRead } from '../core/guard-source.js';
-import { requireConfirmedPrefix } from './launch-checks.js';
 import { isRecord } from '../migrate/inspect.js';
-import { allGuardsOn, guardSourceOf } from '../guards/effective.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
@@ -40,9 +37,6 @@ import {
   dirs,
   flags,
   flagText,
-  guardDoctorWords,
-  guardKeys,
-  guardRecordWords,
   homeIndex,
   keys,
   localFileModes,
@@ -314,40 +308,6 @@ const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPl
   return ok(text === null ? null : { path: plan.filePath, text, expected: again.value.original });
 };
 
-interface UpgradeGuardRead {
-  readonly read: GuardRead;
-  /** The lines of a guard record that the run wrote again with the exact letter case of the factory folder, or none. */
-  readonly lines: readonly OutLine[];
-  /** The cause of a letter case write that failed, or null when the run wrote the record, had nothing to write, or tried no write. */
-  readonly cause: string | null;
-}
-
-/**
- * The one guard read of the upgrade. When the only record of the node names the factory folder in other letter case, a real run
- * writes it again with the exact root (`recordExactRoot`) and reads the values again, so the off values of the record count. A dry
- * run, a refusal of the owner channel, a stored root of another folder and a failed write keep the read and its stop. A failed
- * write also keeps its cause for that stop. The write comes before the prefix gate, because that gate stops the run on the letter
- * case fault.
- */
-const upgradeGuardRead = async (deps: Deps, home: string, config: FactoryConfig, dryRun: boolean): Promise<UpgradeGuardRead> => {
-  const read = await guardReadOf(deps, home, config, 'always');
-  if (dryRun || read.state.proof !== null || read.state.fault !== guardRecordWords.caseMismatch) return { read, lines: [], cause: null };
-  const rewritten = await recordExactRoot(deps, { root: home, node: config.core.node.id });
-  if (!rewritten.ok) return { read, lines: [], cause: rewritten.error.message };
-  if (rewritten.value === null) return { read, lines: [], cause: null };
-  const { warning } = rewritten.value;
-  return {
-    // Deps with no read of the command line read the store again, with the proof of an off value.
-    read: await guardReadOf(withGuards(deps, allGuardsOn), home, config, 'always'),
-    lines: [{ level: 'ok', text: guardRecordWords.caseRewritten }, ...(warning === null ? [] : [{ level: 'warn' as const, text: warning }])],
-    cause: null,
-  };
-};
-
-/** The stop of the prefix gate, with the cause of a failed letter case write when the run tried one. The kind and the remedy stay. */
-const withWriteCause = (stop: CliError, cause: string | null): CliResult<never> =>
-  err(cause === null ? stop : { ...stop, message: `${stop.message} ${guardRecordWords.caseNotRewritten(cause)}` });
-
 const NO_SETUP_TEXTS: SetupTexts = { coordinator: null, worker: null };
 
 /** The warnings of the setup accept step. */
@@ -360,7 +320,7 @@ interface PlannedSetup {
   readonly accept: () => Promise<CliResult<AcceptedSetup>>;
 }
 
-/** Read the setup once. Defer consent and its write until the prefix gate passes, with the same checked bytes. */
+/** Read the setup once. Defer consent and its write until the plans of the files pass, with the same checked bytes. */
 const plannedSetupTexts = async (
   deps: Deps,
   home: string,
@@ -386,7 +346,7 @@ const plannedSetupTexts = async (
 };
 
 const upgradeAt = async (
-  base: Deps,
+  deps: Deps,
   options: UpgradeOptions,
   registry: RecipeRegistry,
   upgrade: UpgradeSpec,
@@ -394,42 +354,37 @@ const upgradeAt = async (
   onOpenEdit?: (notice: string) => void,
 ): Promise<CliResult<UpgradeOutput>> => {
   if (unregistered) {
-    const consent = await requireRegistrationConsent(base, home, options, registry);
+    const consent = await requireRegistrationConsent(deps, home, options, registry);
     if (!consent.ok) return consent;
   }
   const tree = options.tree === true;
-  const origin = await originBeforeRun(base, home, unregistered);
+  const origin = await originBeforeRun(deps, home, unregistered);
   const layout = layoutOf(home);
   // The link rule comes first, also in a dry run: no read or write below goes through a link.
-  const plain = await requireNoRootLinks(base, layout);
+  const plain = await requireNoRootLinks(deps, layout);
   if (!plain.ok) return plain;
-  const setupPlan = await plannedSetupTexts(base, home, unregistered, options, registry);
+  const setupPlan = await plannedSetupTexts(deps, home, unregistered, options, registry);
   if (!setupPlan.ok) return setupPlan;
 
-  const config = await planFile(base, layout.configFile, upgrade.config);
+  const config = await planFile(deps, layout.configFile, upgrade.config);
   if (!config.ok) return config;
-  const local = await planLocal(base, layout, config.value, upgrade);
+  const local = await planLocal(deps, layout, config.value, upgrade);
   if (!local.ok) return local;
-  const state = await planFile(base, layout.nodeJson, upgrade.state);
+  const state = await planFile(deps, layout.nodeJson, upgrade.state);
   if (!state.ok) return state;
-  const stateFiles = await planFiles(base, layout, state.value, upgrade.files);
+  const stateFiles = await planFiles(deps, layout, state.value, upgrade.files);
   if (!stateFiles.ok) return stateFiles;
-  const rootMoved = await planRootMoves(base, layout, upgrade.rootMoves);
+  const rootMoved = await planRootMoves(deps, layout, upgrade.rootMoves);
   if (!rootMoved.ok) return rootMoved;
   // The moves outside the state folder come first. A block file is read at its old place until the move is done.
   const files: FilesPlan = { moves: [...rootMoved.value, ...stateFiles.value.moves] };
-  const root = await planRoot(base, layout);
+  const root = await planRoot(deps, layout);
   if (!root.ok) return root;
-  const stateGitignore = await planStateGitignore(base, layout);
+  const stateGitignore = await planStateGitignore(deps, layout);
   if (!stateGitignore.ok) return stateGitignore;
   const blockSet = planBlockSet(config.value, local.value, upgrade, setupPlan.value.texts);
   if (!blockSet.ok) return blockSet;
   const { config: parsed } = blockSet.value;
-  // One read of the guard values serves the prefix gate and every later step of the run. An off value counts only from the config on
-  // disk that loads now, never from the config after the migrations. The gate comes before the acceptance writes.
-  const { read: { deps, state: guards }, lines: recordLines, cause } = await upgradeGuardRead(base, home, parsed, options.dryRun);
-  const confirmed = requireConfirmedPrefix(parsed, guards);
-  if (!confirmed.ok) return withWriteCause(confirmed.error, cause);
   const setup = await setupPlan.value.accept();
   if (!setup.ok) return setup;
   const modeNotes = await settleLocalMode(deps, home, !options.dryRun);
@@ -472,29 +427,23 @@ const upgradeAt = async (
   const localText = localFileText(config.value, local.value, upgrade);
   if (!localText.ok) return localText;
   const rewritesConfig = configText.value !== null || localText.value !== null;
-  const packetInputsFor = async (current: FactoryConfig, state: GuardReadState, from: Deps): Promise<PacketInputs | null> => {
-    const hash = inputHashOf(current, await effectiveModes(from, home, current), state);
-    return hash.ok && requireConfirmedPrefix(current, state).ok
+  const packetInputsFor = async (current: FactoryConfig): Promise<PacketInputs | null> => {
+    const hash = inputHashOf(current, await effectiveModes(deps, home, current));
+    return hash.ok
       ? { hash: hash.value, ownerPrefix: current.core.owner.prefix, templates: blockSet.value.templates } : null;
   };
-  // `packet apply` reads the files that this run leaves. When the run rewrites the config, a packet uses the new config and its off
-  // guards. Every other step of the run keeps the guard values that it read first.
+  // `packet apply` reads the files that this run leaves. When the run rewrites the config, a packet uses the new config.
   const readPacketInputs = async (): Promise<PacketInputs | null> => {
-    if (!rewritesConfig) {
-      const { state: fresh } = await guardReadOf(withGuards(deps, allGuardsOn), home, parsed, 'always');
-      return packetInputsFor(parsed, fresh, deps);
-    }
+    if (!rewritesConfig) return packetInputsFor(parsed);
     const shared = configText.value?.text ?? config.value.text;
     const own = localText.value?.text ?? (local.value.kind === 'create' ? null : local.value.text);
     if (shared === null || own === null) return null;
     const next = parseConfigTexts(shared, own, registry);
-    if (!next.ok) return null;
-    const planned = await plannedGuardState(deps, home, next.value);
-    return packetInputsFor(next.value, planned, withGuards(deps, guardSourceOf({ home, values: planned.values, state: planned })));
+    return next.ok ? packetInputsFor(next.value) : null;
   };
   const planPacketInputs = async (): Promise<PacketInputs | null> => {
     if (tree || !blockPlans.some(({ action }) => action === 'skip-edited')) return null;
-    return rewritesConfig ? readPacketInputs() : packetInputsFor(parsed, guards, deps);
+    return readPacketInputs();
   };
   const packetInputs = await planPacketInputs();
   const blocks = await planMerges(deps, layout, blockPlans, packetInputs, tree);
@@ -535,7 +484,7 @@ const upgradeAt = async (
     root.value.repo ||
     changes.length > 0 || retired.length > 0 || stopped.value.length > 0 || fileChanges.length > 0 || packetChanges.length > 0;
   // The guard is written inside the git folder, so it is no change of the saved state: it needs no backup and no commit.
-  const otherChanges = stateChanges || hooks.value.length > 0 || recordLines.length > 0 || (tree && modeNotes.value.length > 0);
+  const otherChanges = stateChanges || hooks.value.length > 0 || (tree && modeNotes.value.length > 0);
   const changed = otherChanges || guard.value.action === 'install';
 
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
@@ -551,38 +500,20 @@ const upgradeAt = async (
     level: 'warn',
     text: `${file}: ${configValueWarning}${backupPath === undefined ? '' : ` The backup is in ${backupPath}.`}`,
   }));
-  let localNotices: readonly string[] = [];
-  if (localText.value !== null && upgrade.local.notices !== undefined) {
-    const raw = local.value.kind === 'create'
-      ? migratedFile(config.value, upgrade.config)
-      : migratedFile(local.value, upgrade.local);
-    if (!raw.ok) return raw;
-    localNotices = upgrade.local.notices(local.value.kind === 'create' ? upgrade.localPartOf(raw.value) : raw.value);
-  }
-  let configNotices: readonly string[] = [];
-  if (configText.value !== null && upgrade.config.notices !== undefined) {
-    const raw = migratedFile(config.value, upgrade.config);
-    if (!raw.ok) return raw;
-    configNotices = upgrade.config.notices(raw.value);
-  }
-
   // A role text above the cap is a warning only: the run writes its files, and a worker refuses the text until it is shorter.
   const roleSizeWarning = roleTextSizeWarning(blockSet.value.templates, commandText(commands.upgrade));
   const roleSizeWarnings = roleSizeWarning === null ? [] : [roleSizeWarning];
 
-  const guardRaw = local.value.kind === 'create' ? config.value.raw : local.value.raw;
-  const noGuardKey = isRecord(guardRaw) && !Object.hasOwn(guardRaw, guardKeys.local);
+  const ignored = ignoredKeysLine(parsed.ignored);
   const stoppedPaths = stopped.value.map(({ path }) => relative(home, path)).join(', ');
   const lines: OutLine[] = [
-    ...(options.dryRun && noGuardKey ? [{ level: 'ok' as const, text: guardDoctorWords.noKey }] : []),
-    ...recordLines,
     ...planLines(config.value, local.value, state.value, files, templatePlans, stateGitignore.value, boardKey.value,
       guard.value, root.value, blocks, upgrade, !tree, options.dryRun),
     ...retiredBlockLines(retired),
     ...(stoppedPaths === '' ? [] : [{ level: 'text' as const, text: `commit the files of an upgrade that stopped: ${stoppedPaths}` }]),
     ...(options.dryRun ? dryPacketLines(packetChanges) : []),
     ...resumeLines(changes),
-    ...[...localNotices, ...configNotices].map((text): OutLine => ({ level: 'ok', text })),
+    ...(ignored === null ? [] : [{ level: 'text' as const, text: ignored }]),
     ...modeNotes.value.map((text): OutLine => ({ level: 'warn', text })),
     ...setup.value.warnings.map((text): OutLine => ({ level: 'warn', text })),
     ...roleSizeWarnings.map((text): OutLine => ({ level: 'warn', text })),
@@ -1086,12 +1017,11 @@ const upgradeNode = async (
     }
   }
 
-  const guards = guardSourceFor(deps, home, registry, commands.upgrade, { tree: true, checkedRealHome: true });
   const notices: OutLine[] = [];
   const nodeDeps = withoutTreePrompt(deps, (text) => {
     for (const line of text.split('\n')) notices.push({ level: 'warn', text: line });
   });
-  const upgraded = await upgradeAt(withGuards(nodeDeps, guards), options, registry, upgrade, located,
+  const upgraded = await upgradeAt(nodeDeps, options, registry, upgrade, located,
     (text) => notices.push({ level: 'warn', text, fullWidth: true }));
   if (!upgraded.ok) return err({ ...upgradeFault(upgraded.error), lines: notices });
   const { exitCode } = upgraded.value;
@@ -1145,12 +1075,12 @@ const runTreeUpgrade = async (
 };
 
 export const runUpgrade = async (
-  base: Deps,
+  deps: Deps,
   options: UpgradeOptions,
   registry: RecipeRegistry,
   upgrade: UpgradeSpec = specFor(registry),
 ): Promise<CliResult<CommandOutput>> => {
-  if (options.tree === true) return runTreeUpgrade(base, options, registry, upgrade);
-  const located = await upgradeHome(base, options.home, registry, false);
-  return located.ok ? upgradeAt(base, options, registry, upgrade, located.value) : located;
+  if (options.tree === true) return runTreeUpgrade(deps, options, registry, upgrade);
+  const located = await upgradeHome(deps, options.home, registry, false);
+  return located.ok ? upgradeAt(deps, options, registry, upgrade, located.value) : located;
 };

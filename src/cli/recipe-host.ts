@@ -8,9 +8,9 @@ import { localBoardOf, openNodeConfig, requestLinkRulesOf, type OpenBoard } from
 import { syncUsageAfterChange } from '../commands/usage-trigger.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
-import { guardReadOf } from '../core/guard-source.js';
 import { locateHomeFolder } from '../core/home.js';
 import { effectiveModes } from '../core/owner-record.js';
+import { guardValuesFor } from '../guards/effective.js';
 import { ok } from '../core/result.js';
 import type { GuardValues } from '../guards/types.js';
 import { commandText, files, flags, flagText, roles, type CommandName } from '../names.js';
@@ -123,17 +123,17 @@ export const recipeHostFor = (registry: RecipeRegistry): RecipeHost => {
       const { home, config } = opened.value;
       const rules = requestLinkRulesOf(config);
       if (rules === undefined) return usageError(`the ${roles.recipe} ${config.entry.id} has no work check`);
-      const read = await guardReadOf(deps, home, config, 'when-off');
+      const guards = await guardValuesFor(deps);
       if (access === 'record') {
-        const local = requireLocalKind(config.core.tracker.kind, command, read.state.values);
+        const local = requireLocalKind(config.core.tracker.kind, command, guards);
         if (!local.ok) return local;
         const closed = checkClose({ recipe: config.entry.board, config: config.core.board });
         if (!closed.ok) return closed;
       }
       const target = access === 'record' ? resolveUsageTarget() : undefined;
-      const afterTaskCommit = target?.ok ? () => syncUsageAfterChange(read.deps, home, config, target.value) : undefined;
-      const board = { home, config, connector: localBoardOf(read.deps, home, config, command, afterTaskCommit) };
-      return ok(workHostOf(read.deps, board, rules, read.state.values, command));
+      const afterTaskCommit = target?.ok ? () => syncUsageAfterChange(deps, home, config, target.value) : undefined;
+      const board = { home, config, connector: localBoardOf(deps, home, config, command, afterTaskCommit) };
+      return ok(workHostOf(deps, board, rules, guards, command));
     },
   };
 };

@@ -222,7 +222,7 @@ export const requireOwnHooks = async (deps: Deps, request: SettingsRequest, even
 
 /** Only a worker takes its role text from the hook. The coordinator has its own reset checks. */
 export const requireWorkerHooks = async (deps: Deps, request: SettingsRequest): Promise<CliResult<void>> =>
-  requireOwnHooks(deps, request, await guardOn(deps, guardIds.setupText, request.home));
+  requireOwnHooks(deps, request, await guardOn(deps, guardIds.setupText));
 
 export interface RoleDeliveryRequest {
   /** The node home, the root of the config repo: an absolute path. */
@@ -269,7 +269,7 @@ export const requireRoleDelivery = async (deps: Deps, request: RoleDeliveryReque
  * setup and role text is off, the age is not checked.
  */
 export const requireSettingsOlderThan = async (deps: Deps, request: SettingsAgeRequest): Promise<CliResult<void>> => {
-  if (!(await guardOn(deps, guardIds.setupText, request.home))) return ok(undefined);
+  if (!(await guardOn(deps, guardIds.setupText))) return ok(undefined);
   const { file } = settingsPartsOf(request.folder);
   const info = await deps.fs.statInfo(file.path);
   if (!info.ok) return info;

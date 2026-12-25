@@ -10,7 +10,7 @@ import { captureSink } from '../helpers/sink.js';
 import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
 import { expectShortOutput } from '../helpers/short-output.js';
 import { runInTerminal, scriptGate, type Exchange } from './fake-terminal.js';
-import { DIST, FAKE_AGENT_VERSION, homeTrustWarning, makeSandbox, removeOpenSandboxes, PREFIX_RECORD_NOTICE, withoutHookNotice, type Sandbox } from './harness.js';
+import { DIST, FAKE_AGENT_VERSION, homeTrustWarning, makeSandbox, removeOpenSandboxes, withoutHookNotice, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 const gate = scriptGate();
@@ -100,7 +100,7 @@ describe('factory init (built binary)', () => {
     expect((await box.git(state, ['check-ignore', '--', 'state/home-trust-done'])).code).toBe(0);
   });
 
-  it.skipIf(gate !== 'run')('writes ten guard records and leaves the approval store free for ten later decisions', async () => {
+  it.skipIf(gate !== 'run')('records a delegated approval for each of ten nodes', async () => {
     const nodes = Array.from({ length: 10 }, (_, index) => `demo-${index}`);
     const store = join(box.root, 'home', '.local', 'state', 'factory');
     for (const node of nodes) {
@@ -112,16 +112,9 @@ describe('factory init (built binary)', () => {
       expectShortOutput(output.replaceAll(await realpath(home), '<node folder>'));
       const blocks = parseBlocks(await box.read(join(home, 'coordinator', 'CLAUDE.md')));
       expect(blocks.ok && blocks.value.every((block) => verifyBlock(block) === 'intact')).toBe(true);
-      expect(result.screen).toContain('factory guard set <id> on');
-      const saved = JSON.parse(await box.read(join(store, 'guard-records.json'))) as { records: { node: string }[] };
-      expect(saved.records.at(-1)?.node).toBe(node);
     }
-    const guards = JSON.parse(await box.read(join(store, 'guard-records.json'))) as { records: { node: string }[] };
-    expect(guards.records.map(({ node }) => node)).toEqual(nodes);
     for (const node of nodes) {
       const home = ['--home', join(box.root, node)];
-      const enabled = await runInTerminal(box, [process.execPath, DIST, 'guard', 'set', 'approval-delegation', 'on', ...home]);
-      expect(enabled.code, enabled.screen).toBe(0);
       const later = await runInTerminal(box, [process.execPath, DIST, 'init', ...home, '--approval', 'merge=delegated', '--approval', 'release=owner']);
       expect(later.code, later.screen).toBe(0);
     }
@@ -322,7 +315,7 @@ describe('factory init (built binary)', () => {
 
   it('makes the root a git repo of its own with a first commit of the three shared paths, and doctor exits 0', async () => {
     const result = await box.run(initArgs());
-    expect({ code: result.code, stderr: withoutHookNotice(result.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) + PREFIX_RECORD_NOTICE });
+    expect({ code: result.code, stderr: withoutHookNotice(result.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(box.node) });
     expect((await box.git(box.node, ['rev-parse', '--is-inside-work-tree', '--show-prefix'])).stdout).toBe('true\n\n');
     expect((await box.git(box.node, ['log', '--format=%s'])).stdout.trim()).toBe('chore: initialize the config repo');
     const tracked = await box.git(box.node, ['ls-files']);
@@ -686,7 +679,6 @@ describe('factory init: the home rules (built binary)', () => {
     expect(result.code).toBe(0);
     expect(existsSync(join(folder, 'factory.yaml'))).toBe(true);
     expect(existsSync(join(folder, 'factory.local.yaml'))).toBe(true);
-    expect(result.stderr).toContain('Every guard stays on. Run "factory guard set --all off" to turn the guards off.');
   });
 
   it('accepts a home inside a git work tree: the root is a git repo of its own', async () => {
@@ -811,7 +803,7 @@ describe('factory init: a received factory (built binary)', () => {
     const received = await receivedFactory();
     const shared = await box.read(join(received, 'factory.yaml'));
     const result = await box.run(['init', '--yes'], { cwd: received, env: second() });
-    expect([result.code, withoutHookNotice(result.stderr)]).toEqual([0, PREFIX_RECORD_NOTICE]);
+    expect([result.code, withoutHookNotice(result.stderr)]).toEqual([0, '']);
     expect(result.stdout).toContain('Registered the received node "demo"');
     expect(await box.read(join(received, 'factory.yaml'))).toBe(shared);
     expect((await box.git(received, ['status', '--porcelain', '-uall'])).stdout).toBe('');

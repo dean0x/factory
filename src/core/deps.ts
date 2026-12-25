@@ -127,9 +127,6 @@ export interface Fs {
    * exist is `absent`. A failure to open the file or to look at the handle is a failure; a failure of the read is `unreadable`.
    */
   openChecked(path: string, request: CheckedOpenRequest): Promise<CliResult<CheckedOpen>>;
-  /** Always-on file cores for the record path. An adapter without these methods cannot use the guard store. */
-  openCheckedCore?: Fs['openChecked'] | undefined;
-  writeTextAtomicCore?: Fs['writeTextAtomic'] | undefined;
   /** Set the permission bits of a file or a folder that exists. */
   chmod(path: string, mode: number): Promise<CliResult<void>>;
   /** The path with every link resolved. The path must exist. */
@@ -334,12 +331,7 @@ export interface Deps {
   /** The id of the user that runs this process, or null on a platform that has no user ids. */
   readonly uid: number | null;
   /**
-   * The effective guard values of this command line and the node home that they belong to. `runCli` gives each command that finds
-   * its home with the home flag, and the hook route, its own pre-read. Every other command, and every test deps, has every guard on.
-   * A code site reads a value with `guardOn`.
+   * The guard values that the checks read. Every guard is on. A code site reads a value with `guardOn`.
    */
   readonly guards: GuardSource;
 }
-
-/** A copy of the deps with this guard source. */
-export const withGuards = <T extends Deps>(deps: T, guards: GuardSource): T => ({ ...deps, guards });

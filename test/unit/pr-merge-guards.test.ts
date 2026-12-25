@@ -11,9 +11,9 @@ import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/regis
 import { APPROVAL_LINK, approvalAnswer, approvalRelay } from '../helpers/approval-go.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { LAYOUT } from '../helpers/board-repo.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { exited, type RunCall } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { guardStoreText, GUARD_STORE, withGuardsOff } from '../helpers/guarded-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
@@ -66,12 +66,11 @@ const setup = async ({
   const base = noClosedState ? { ...sample, core: { ...sample.core, board: { ...sample.core.board, closed: undefined } } } : sample;
   const approval = delegated ? { ...base.core.approval, [point]: 'delegated' as const } : base.core.approval;
   const tracker = hosted ? { kind: 'github', items: 'acme/items', decisions: 'acme/decisions', watch_interval: '5m' } as const : base.core.tracker;
-  const config = withGuardsOff({ ...base, core: { ...base.core, approval, tracker } }, off);
+  const config = { ...base, core: { ...base.core, approval, tracker } };
   const { row, record } = approvalAnswer();
   const proofRows = { owner: [row], relay: [approvalRelay()] };
   const rows = proof === undefined ? [] : proofRows[proof];
   const repo = await boardNode({ config, board: boardText([itemRecord(item, { lane: worker })]), decisionLog: JSON.stringify({ rows }) });
-  if (off.length > 0) repo.deps.seed(GUARD_STORE, guardStoreText(node, HOME, off, repo.deps.now()));
   if (proof === 'owner') repo.deps.seed(`/state/${program}/${files.ownerDecisions}`, JSON.stringify({ schema: 1, records: [record] }));
   const terminal = { ...repo.deps, stdinIsTTY: true, stdoutIsTTY: true };
   if (delegated) expect(await recordDelegation(terminal, { root: HOME, node, point, mode: 'delegated' })).toMatchObject({ ok: true });
@@ -82,7 +81,7 @@ const setup = async ({
   const tmux = tmuxHandler({ sessions: { [node]: HOME }, coordinatorCommands: { [node]: launch.value } });
   const gh = ghForMerge(recordHead);
   const deps = {
-    ...repo.deps, env: { ...repo.deps.env, ...caller }, stdinIsTTY: true, stdoutIsTTY: true,
+    ...withChecksOff(repo.deps, off), env: { ...repo.deps.env, ...caller }, stdinIsTTY: true, stdoutIsTTY: true,
     run: async (name, args, options) => {
       const call = { command: name, args, cwd: options?.cwd };
       if (name === 'gh') return gh.run(call);

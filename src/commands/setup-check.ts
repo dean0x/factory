@@ -101,7 +101,7 @@ export const checkSetupSet = async (
   if (!read.ok) return unusable(read.error, FIRST_REMEDY);
   const { entries, hash } = read.value.collected.manifest;
   if (entries.length === 0) return { kind: 'empty' };
-  if (!(await guardOn(deps, guardIds.setupText, home))) return { kind: 'accepted', setup: read.value };
+  if (!(await guardOn(deps, guardIds.setupText))) return { kind: 'accepted', setup: read.value };
   const state = await acceptanceState(deps, { root: home, node, hash });
   if (!state.ok) return unusable(state.error, STORE_REMEDY);
   const accepted = state.value;
@@ -163,7 +163,7 @@ const ownSetOf = async (deps: Deps, home: string): Promise<CliResult<readonly st
 const trackedSetOfRoot = async (deps: Deps, home: string): Promise<CliResult<readonly string[]>> => {
   const root = await workTreeRootOf(deps, home);
   if (!root.ok || !root.value) {
-    if (root.ok && !(await guardOn(deps, guardIds.folderTrust, home))) return ok([]);
+    if (root.ok && !(await guardOn(deps, guardIds.folderTrust))) return ok([]);
     const stop = notListedStop(home);
     return safetyRefusal(stop.text, stop.remedy);
   }

@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { guardOf } from '../../src/guards/build.js';
 import { slug } from '../../src/config/primitives.js';
 import type { ApprovalPoint, RecipeBoard, RecipeEntry, RecipeRegistry, RecipeRoles } from '../../src/recipes/entry.js';
 import { blockNames, keys, layers, values } from '../../src/names.js';
@@ -15,12 +14,10 @@ export const publishApprovalPoints: readonly ApprovalPoint[] = [
   {
     id: 'publish',
     label: 'publish a book',
-    guard: 'book-approval',
   },
   {
     id: 'send',
     label: 'send a letter to readers',
-    guard: 'letter-approval',
   },
 ];
 
@@ -74,8 +71,6 @@ export const publishRecipe: RecipeEntry = {
   initProjectKeys: [],
   roles: publishRoles,
   board: publishBoard,
-  guards: publishApprovalPoints.map((point) => guardOf(point.guard, point.label, point.label)),
-  guardRows: [],
 };
 
 /** The registry of a package that holds the publishing recipe only. */

@@ -146,6 +146,6 @@ export const instructionFileWarnings = (scan: InstructionFileScan): readonly str
  * stops the command.
  */
 export const warnInstructionFiles = async (deps: Deps, root: string): Promise<void> => {
-  if (!(await guardOn(deps, guardIds.folderTrust, root))) return;
+  if (!(await guardOn(deps, guardIds.folderTrust))) return;
   for (const line of instructionFileWarnings(await scanInstructionFiles(deps, root))) deps.warn(line);
 };

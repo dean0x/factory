@@ -342,7 +342,7 @@ export const resetWorker = async (deps: Deps, request: ResetRequest): Promise<Cl
   const again = resetLine(workerId, kind);
   const caller = await requireCoordinatorCaller(deps, home, config, again);
   if (!caller.ok) return caller;
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const checked = await checkWorker(deps, request, again, guards);
   if (!checked.ok) return checked;
   const { pane, sessionId, resumeAgeMs, name } = checked.value;

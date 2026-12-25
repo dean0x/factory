@@ -15,7 +15,6 @@ import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { boardKeys, boardTextLimits, dismissWords, files, guardIds, hookNames, requestDeciders, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
-import { installGuard } from '../../src/state/guard.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { withStateLock } from '../../src/state/state-lock.js';
 import { fetchClone, freeWorker, inboxFilesIn, planDismiss, unpushedReasons, type DismissPlan, type FreeRequest } from '../../src/workers/dismiss.js';
@@ -28,7 +27,7 @@ import { EMPTY_LOG, EMPTY_WAITING } from '../helpers/board-repo.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { FOLDER_ORIGINS, createFakeDeps, registerRoot, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
-import { GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { COORDINATOR_PANE, HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
@@ -2339,26 +2338,21 @@ describe('dismiss ID --closed: the in-session free of a finished worker', () => 
   });
 });
 
-describe('the guards of dismiss', () => {
+describe('the checks of dismiss', () => {
   const alpha = copyOf('alpha');
   const BOARD_FILE = join(layoutOf(HOME).stateDir, files.board);
   const DECISION_LOG = join(layoutOf(HOME).stateDir, files.decisionLog);
-  /** A piece of the line that names the checks that the guard turned off. */
-  const UNCHECKED = 'did not check that the worker can end now';
-  const OFF: GuardedSetup = { off: [guardIds.dismiss] };
   /** The caller is the coordinator pane of the node: the env of its pane, and the start command that `start` gives it. */
   const AS_COORDINATOR: Partial<Setup> = {
     tmux: { coordinatorCommands: { [NODE]: coordinatorWordsOf(HOME, NODE) } },
     env: { TMUX_PANE: COORDINATOR_PANE, FACTORY_SESSION: NODE },
   };
 
-  /** The worker alpha on a node whose local file holds each guard of `guards` off, with the owner record unless it has none. */
-  const guardedMake = async (guards: GuardedSetup, origin: string, setup: Setup = {}): Promise<Made> => {
-    const off = guards.off ?? [];
-    const config = withGuardsOff(setup.config ?? sampleConfig(), off);
+  /** The worker alpha on a node with this origin in the factory list. */
+  const originMake = async (origin: string, setup: Setup = {}): Promise<Made> => {
+    const config = setup.config ?? sampleConfig();
     const made = await make({ workers: [{ id: 'alpha' }], ...setup, config });
     registerRoot(made.deps, HOME, config.core.node.id, [], origin);
-    if (guards.record !== false) made.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, made.deps.now()));
     return made;
   };
 
@@ -2371,24 +2365,17 @@ describe('the guards of dismiss', () => {
 
   const isFreed = async (made: Made): Promise<boolean> => (await recordState(made, 'alpha')) === 'absent';
 
-  describe.each(FOLDER_ORIGINS)('the dismiss guard in %s', (_folder, origin) => {
+  describe.each(FOLDER_ORIGINS)('the checks of a free in %s', (_folder, origin) => {
     it('dismiss ID --closed keeps a former worker if its item is still open', async () => {
       const { stateDir } = layoutOf(HOME);
-      const board = boardText([itemRecord('B-1', { lane: 'alpha' }), itemRecord('B-2', { status: 'done', lane: 'alpha' })]);
-      const made = await guardedMake({ off: [guardIds.boardEdits] }, origin, {
+      const board = boardText([itemRecord('B-1', { lane: 'beta', [boardKeys.unassignedFrom]: ['alpha'] }), itemRecord('B-2', { status: 'done', lane: 'alpha' })]);
+      const made = await originMake(origin, {
         config: sampleConfigWithBoard(), ...AS_COORDINATOR,
         git: { saves: { [stateDir]: { files: { [files.board]: board } } } },
       });
-      made.deps.seedDir(join(stateDir, '.git'));
-      expect(await installGuard(made.deps, stateDir, stateDir)).toMatchObject({ ok: true });
       made.deps.seed(BOARD_FILE, board);
       made.deps.seed(join(stateDir, files.waiting), EMPTY_WAITING);
       made.deps.seed(DECISION_LOG, EMPTY_LOG);
-      const update = captureSink();
-      const code = await runCli(['item', 'update', 'B-1', '--field', 'lane=beta', '--home', HOME], made.deps, update);
-      expect(code, update.errors.join('')).toBe(0);
-      expect(made.deps.files.get(BOARD_FILE)).toContain('"lane": "beta"');
-
       const result = await runOn(made, ['alpha', '--closed']);
       expect(result.err).toContain('frees nothing: the open items B-1 carry the unassign mark of the worker alpha');
       expect(result.code).toBe(4);
@@ -2396,49 +2383,46 @@ describe('the guards of dismiss', () => {
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it.each(guardStatesOf(guardIds.dismiss))('dismiss ID --yes frees a worker whose branch is not on the remote only while the guard counts as off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { git: { remotes: { [cloneOf('web')]: { copies: {} } } } });
+    it('dismiss ID --yes keeps a worker whose branch is not on the remote', async () => {
+      const made = await originMake(origin, { git: { remotes: { [cloneOf('web')]: { copies: {} } } } });
       const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.err).toBe(on ? 1 : 0);
-      expect(await isFreed(made)).toBe(!on);
-      expect(result.out.includes(UNCHECKED)).toBe(!on);
+      expect(result.code, result.err).toBe(1);
+      expect(await isFreed(made)).toBe(false);
     });
 
-    it.each(guardStatesOf(guardIds.dismiss))('dismiss ID --yes frees a worker that has open work only while the guard counts as off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { config: sampleConfigWithBoard() });
+    it('dismiss ID --yes keeps a worker that has open work', async () => {
+      const made = await originMake(origin, { config: sampleConfigWithBoard() });
       made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'doing', lane: 'alpha' })]));
       const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.err).toBe(on ? 1 : 0);
-      expect(await isFreed(made)).toBe(!on);
+      expect(result.code, result.err).toBe(1);
+      expect(await isFreed(made)).toBe(false);
     });
 
-    it.each(guardStatesOf(guardIds.dismiss))('the dry run lists ignored files with each guard value: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
+    it('the dry run lists ignored files', async () => {
+      const made = await originMake(origin, { git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
       const result = await runOn(made, ['alpha']);
       expect(result.code, result.err).toBe(0);
       expect(result.out).toContain('The removal deletes 1 ignored file: cache/a.log.');
-      expect(result.out.includes(UNCHECKED)).toBe(!on);
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it.each(guardStatesOf(guardIds.dismiss))('dismiss --idle lists the ignored count with each guard value: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { config: sampleConfigWithBoard(), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
+    it('dismiss --idle lists the ignored count', async () => {
+      const made = await originMake(origin, { config: sampleConfigWithBoard(), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
       made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]));
       const result = await runOn(made, ['--idle', '--json']);
       expect(result.code, result.err).toBe(0);
       const json = JSON.parse(result.out) as { readonly workers: readonly unknown[] };
-      expect(json.workers).toEqual([expect.objectContaining({ id: 'alpha', pushed: on ? true : null, ignoredCount: 1 })]);
+      expect(json.workers).toEqual([expect.objectContaining({ id: 'alpha', pushed: true, ignoredCount: 1 })]);
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it.each(guardStatesOf(guardIds.dismiss))('dismiss ID --closed frees a worker that no closed item names, and logs no decision, only while the guard counts as off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { config: sampleConfigWithBoard(), ...AS_COORDINATOR });
+    it('dismiss ID --closed keeps a worker that no closed item names, and logs no decision', async () => {
+      const made = await originMake(origin, { config: sampleConfigWithBoard(), ...AS_COORDINATOR });
       made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'beta' })]));
       const result = await runOn(made, ['alpha', '--closed']);
-      expect(result.code, result.err).toBe(on ? 4 : 0);
-      expect(await isFreed(made)).toBe(!on);
+      expect(result.code, result.err).toBe(4);
+      expect(await isFreed(made)).toBe(false);
       expect(made.deps.files.has(DECISION_LOG)).toBe(false);
-      expect(result.out.includes('logged no decision')).toBe(!on);
     });
   });
 
@@ -2452,32 +2436,9 @@ describe('the guards of dismiss', () => {
     ...(mode === '--idle' ? { terminal: { answer: 'alpha' } } : {}),
   });
 
-  describe.each(FOLDER_ORIGINS)('the dismiss guard in %s, with the guard off and a matching record', (_folder, origin) => {
-    it('dismiss ID still runs the dry run first: with no yes flag it ends nothing and removes nothing', async () => {
-      const made = await guardedMake(OFF, origin);
-      const result = await runOn(made, ['alpha']);
-      expect(result.code, result.err).toBe(0);
-      expect(result.out).toContain(`Would remove the work copy ${alpha}`);
-      await expectNothingChanged(made, ['alpha']);
-    });
-
-    it('dismiss ID --yes still removes a work copy only with the plain git command and keeps the branch, so git keeps a copy with a changed file', async () => {
-      const made = await guardedMake(OFF, origin, {
-        git: { status: { [alpha]: ' M src/changed.ts\0' }, worktreeRemoveFails: { [cloneOf('web')]: 'fatal: contains modified or untracked files' } },
-      });
-      const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.out).toBe(1);
-      expect(result.err).toContain('contains modified or untracked files');
-      expect(result.err).not.toContain('--force');
-      expect(result.err).toContain('Check the work copy and its remote branch');
-      expect(result.err).not.toContain('its work is pushed');
-      expect(removals(made)).toEqual([`worktree remove -- ${alpha}`]);
-      expect(made.git.commands().filter((command) => /^branch -[dD]\b/.test(command))).toEqual([]);
-      expect(await recordState(made, 'alpha')).toBe('valid');
-    });
-
-    it.each(['--yes', '--closed', '--idle'])('lists the ignored files that a free deletes with %s', async (mode) => {
-      const made = await guardedMake(OFF, origin, {
+  describe.each(FOLDER_ORIGINS)('the files that a free deletes in %s', (_folder, origin) => {
+    it.each(['--yes', '--idle'])('lists the ignored files that a free deletes with %s', async (mode) => {
+      const made = await originMake(origin, {
         ...freeModeSetup(mode), git: { ignoredFiles: { [alpha]: ['cache/a.log'] } },
       });
       seedClosedItem(made);
@@ -2488,7 +2449,7 @@ describe('the guards of dismiss', () => {
     });
 
     it.each(['dry run', '--yes', '--closed', '--idle'])('stops on a fault of the ignored file list with %s', async (mode) => {
-      const made = await guardedMake(OFF, origin, {
+      const made = await originMake(origin, {
         ...freeModeSetup(mode), git: { ignoredReadFails: { [alpha]: 'fatal: unable to read the index' } },
       });
       seedClosedItem(made);
@@ -2498,22 +2459,8 @@ describe('the guards of dismiss', () => {
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it('dismiss --idle tells the owner to check the work copy and remote branch after git refuses removal', async () => {
-      const made = await guardedMake(OFF, origin, {
-        ...freeModeSetup('--idle'), git: { worktreeRemoveFails: { [cloneOf('web')]: 'fatal: contains modified or untracked files' } },
-      });
-      seedClosedItem(made);
-      const result = await runOn(made, ['--idle']);
-      expect(result.code).toBe(1);
-      expect(result.err).toContain('contains modified or untracked files');
-      expect(result.err).toContain('Check the work copy and its remote branch');
-      expect(result.err).not.toContain('its work is pushed');
-      expect(removals(made)).toEqual([`worktree remove -- ${alpha}`]);
-      expect(await recordState(made, 'alpha')).toBe('valid');
-    });
-
-    it('dismiss ID --yes still stops with exit 4 for a record whose work copy is outside the work copies folder, and nothing changes', async () => {
-      const made = await guardedMake(OFF, origin);
+    it('dismiss ID --yes stops with exit 4 for a record whose work copy is outside the work copies folder, and nothing changes', async () => {
+      const made = await originMake(origin);
       const file = workerPathsOf(HOME, 'alpha').recordFile;
       made.deps.seed(file, (made.deps.files.get(file) ?? '').replace(alpha, '/elsewhere/alpha'));
       const result = await runOn(made, ['alpha', '--yes']);
@@ -2522,8 +2469,8 @@ describe('the guards of dismiss', () => {
       await expectNothingChanged(made, []);
     });
 
-    it('dismiss ID --closed --ask-owner still needs a closed item: the request frees nothing and opens no request without one', async () => {
-      const made = await guardedMake(OFF, origin, { config: sampleConfigWithBoard(), ...AS_COORDINATOR });
+    it('dismiss ID --closed --ask-owner needs a closed item: the request frees nothing and opens no request without one', async () => {
+      const made = await originMake(origin, { config: sampleConfigWithBoard(), ...AS_COORDINATOR });
       made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'beta' })]));
       const result = await runOn(made, ['alpha', '--closed', '--ask-owner']);
       expect(result.code, result.out).toBe(1);
@@ -2534,45 +2481,31 @@ describe('the guards of dismiss', () => {
 
   /** The env of a factory session that is not the coordinator pane. */
   const IN_SESSION: Partial<Setup> = { env: { FACTORY_SESSION: NODE } };
-  const SESSION_OFF: GuardedSetup = { off: [guardIds.sessionChecks] };
+  /** The caller rule of a free in a session. It hides the bounds of the piped input. */
+  const SESSION_CHECKS = [guardIds.sessionChecks];
   /** The board of alpha: its one item is closed, so the idle list holds alpha. */
   const seedClosedItem = (made: Made): void => made.deps.seed(BOARD_FILE, boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]));
-  /**
-   * The three states of the session-checks guard on a node whose local file also sets the dismiss guard off. A free in a session
-   * with no closed item needs both guards off, so only the state with the matching record lets it go.
-   */
-  const sessionStatesWithDismissOff = guardStatesOf(guardIds.sessionChecks).map(
-    ([state, setup, on]) => [state, { ...setup, off: [...(setup.off ?? []), guardIds.dismiss] }, on] as const,
-  );
 
-  describe.each(FOLDER_ORIGINS)('the session-checks guard in %s', (_folder, origin) => {
-    it.each(sessionStatesWithDismissOff)('dismiss ID --yes in a factory session frees the worker only while the guard counts as off, with the dismiss guard off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, IN_SESSION);
-      const result = await runOn(made, ['alpha', '--yes']);
-      expect(result.code, result.err).toBe(on ? 4 : 0);
-      expect(await isFreed(made)).toBe(!on);
-      expect(result.err.includes('gives no consent inside a factory session')).toBe(on);
-    });
-
-    it.each(sessionStatesWithDismissOff)('dismiss --idle in a factory session asks for the pick and frees the pick only while the guard counts as off, with the dismiss guard off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { ...IN_SESSION, config: sampleConfigWithBoard(), terminal: { answer: 'alpha' } });
-      seedClosedItem(made);
-      const result = await runOn(made, ['--idle']);
-      expect(result.code, result.err).toBe(on ? 4 : 0);
-      expect(made.deps.prompts).toHaveLength(on ? 0 : 1);
-      expect(await isFreed(made)).toBe(!on);
-    });
-
-    it('dismiss ID --yes in a factory session still stops with exit 4 while the dismiss guard is on, so a free there keeps the closed item as proof', async () => {
-      const made = await guardedMake(SESSION_OFF, origin, IN_SESSION);
+  describe.each(FOLDER_ORIGINS)('a free in a factory session, in %s', (_folder, origin) => {
+    it('dismiss ID --yes in a factory session frees nothing', async () => {
+      const made = await originMake(origin, IN_SESSION);
       const result = await runOn(made, ['alpha', '--yes']);
       expect(result.code, result.err).toBe(4);
-      expect(result.err).toContain('gives no consent inside a factory session');
-      await expectNothingChanged(made, ['alpha']);
+      expect(await isFreed(made)).toBe(false);
+      expect(result.err.includes('gives no consent inside a factory session')).toBe(true);
+    });
+
+    it('dismiss --idle in a factory session asks nothing and frees nothing', async () => {
+      const made = await originMake(origin, { ...IN_SESSION, config: sampleConfigWithBoard(), terminal: { answer: 'alpha' } });
+      seedClosedItem(made);
+      const result = await runOn(made, ['--idle']);
+      expect(result.code, result.err).toBe(4);
+      expect(made.deps.prompts).toHaveLength(0);
+      expect(await isFreed(made)).toBe(false);
     });
 
     it('refuses a closed free from a worker pane when the decision row would name the coordinator', async () => {
-      const made = await guardedMake(SESSION_OFF, origin, {
+      const made = await originMake(origin, {
         ...AS_COORDINATOR, env: { ...AS_COORDINATOR.env, TMUX_PANE: '%99' }, config: sampleConfigWithBoard(),
       });
       seedClosedItem(made);
@@ -2583,34 +2516,25 @@ describe('the guards of dismiss', () => {
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it('dismiss --idle in a factory session still stops the pick with exit 4 while the dismiss guard is on, and asks nothing', async () => {
-      const made = await guardedMake(SESSION_OFF, origin, { ...IN_SESSION, config: sampleConfigWithBoard(), terminal: { answer: 'alpha' } });
-      seedClosedItem(made);
-      const result = await runOn(made, ['--idle']);
-      expect(result.code, result.err).toBe(4);
-      expect(made.deps.prompts).toHaveLength(0);
-      await expectNothingChanged(made, ['alpha']);
-    });
-
-    it.each(guardStatesOf(guardIds.sessionChecks))('dismiss --idle with no terminal window takes the pick of a script only while the guard counts as off: %s', async (_state, setup, on) => {
-      const made = await guardedMake(setup, origin, { config: sampleConfigWithBoard(), piped: 'alpha\nzeta\n' });
+    it('dismiss --idle with no terminal window shows the list and does not take the pick of a script', async () => {
+      const made = await originMake(origin, { config: sampleConfigWithBoard(), piped: 'alpha\nzeta\n' });
       seedClosedItem(made);
       const result = await runOn(made, ['--idle']);
       expect(result.code, result.err).toBe(0);
       expect(made.deps.prompts).toHaveLength(0);
-      expect(await isFreed(made)).toBe(!on);
+      expect(await isFreed(made)).toBe(false);
     });
   });
 
   it('dismiss --idle shows the list, then stops at the time limit when the input stays open with no bytes', async () => {
-    const made = await guardedMake(SESSION_OFF, FOLDER_ORIGINS[0][1], { config: sampleConfigWithBoard() });
+    const made = await originMake(FOLDER_ORIGINS[0][1], { config: sampleConfigWithBoard() });
     seedClosedItem(made);
     const input = new PassThrough();
     const stdin = process.stdin;
     Object.defineProperty(process, 'stdin', { value: input, configurable: true });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { readStdin, prompt } = createNodeDeps();
-    const run = runOn({ ...made, deps: { ...made.deps, readStdin, prompt } }, ['--idle']);
+    const run = runOn({ ...made, deps: withChecksOff({ ...made.deps, readStdin, prompt }, SESSION_CHECKS) }, ['--idle']);
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(made.deps.written.join('')).toMatch(/IGNORED[^\n]*\nalpha\s+web/);
@@ -2633,29 +2557,23 @@ describe('the guards of dismiss', () => {
     ['empty', '', 'no answer was given'],
     ['over the byte cap', `alpha\n${'é'.repeat(100)}`, 'larger than 200 bytes'],
   ])('dismiss --idle keeps the worker when piped input is %s', async (_case, piped, message) => {
-    const made = await guardedMake(SESSION_OFF, FOLDER_ORIGINS[0][1], { config: sampleConfigWithBoard(), piped });
+    const made = await originMake(FOLDER_ORIGINS[0][1], { config: sampleConfigWithBoard(), piped });
     seedClosedItem(made);
-    const result = await runOn(made, ['--idle']);
+    const result = await runOn({ ...made, deps: withChecksOff(made.deps, SESSION_CHECKS) }, ['--idle']);
     expect(result.code).toBe(1);
     expect(result.err).toContain(message);
     await expectNothingChanged(made, ['alpha']);
   });
 
-  /** Both guards that keep a free out of a session are off, with the matching record. */
-  const SESSION_AND_DISMISS_OFF: GuardedSetup = { off: [guardIds.sessionChecks, guardIds.dismiss] };
-
-  describe.each([
-    { context: 'outside a session with every guard on', guards: {}, caller: {} },
-    { context: 'in a session with both guards off', guards: SESSION_AND_DISMISS_OFF, caller: IN_SESSION },
-  ])('the idle pick $context', ({ guards, caller }) => {
+  describe('the idle pick', () => {
     const origin = FOLDER_ORIGINS[0][1];
 
     it('keeps a worker that joins the idle list after the owner sees it', async () => {
       const both = (status: string) => boardText([
         itemRecord('B-1', { status: 'done', lane: 'alpha' }), itemRecord('B-2', { status, lane: 'beta' }),
       ]);
-      const made = await guardedMake(guards, origin, {
-        ...caller, workers: [{ id: 'alpha' }, { id: 'beta' }], config: sampleConfigWithBoard(), terminal: { answer: 'beta' },
+      const made = await originMake(origin, {
+        workers: [{ id: 'alpha' }, { id: 'beta' }], config: sampleConfigWithBoard(), terminal: { answer: 'beta' },
         atPrompt: (current) => current.deps.seed(BOARD_FILE, both('done')),
       });
       made.deps.seed(BOARD_FILE, both('doing'));
@@ -2669,8 +2587,8 @@ describe('the guards of dismiss', () => {
       const nextCopy = copyOf('alpha', 'api');
       const nextAdmin = adminOf('alpha', 'api');
       const record = workerPathsOf(HOME, 'alpha').recordFile;
-      const made = await guardedMake(guards, origin, {
-        ...caller, config: withProject(sampleConfigWithBoard(), 'api'), terminal: { answer: 'alpha' },
+      const made = await originMake(origin, {
+        config: withProject(sampleConfigWithBoard(), 'api'), terminal: { answer: 'alpha' },
         git: pushedGit(HOME, [{ id: 'alpha' }, { id: 'alpha', project: 'api' }]),
         atPrompt: ({ deps }) => deps.seed(record, (deps.files.get(record) ?? '').replace(alpha, nextCopy).replace('"web"', '"api"')),
       });
@@ -2686,9 +2604,9 @@ describe('the guards of dismiss', () => {
     });
   });
 
-  describe.each(FOLDER_ORIGINS)('the session-checks guard in %s, with the guard off and a matching record', (_folder, origin) => {
-    it('dismiss --idle still frees only a worker of the idle list: a pick that is not listed frees nothing', async () => {
-      const made = await guardedMake(SESSION_AND_DISMISS_OFF, origin, { ...IN_SESSION, config: sampleConfigWithBoard(), terminal: { answer: 'alpha zeta' } });
+  describe.each(FOLDER_ORIGINS)('the pick of dismiss --idle in %s', (_folder, origin) => {
+    it('dismiss --idle frees only a worker of the idle list: a pick that is not listed frees nothing', async () => {
+      const made = await originMake(origin, { config: sampleConfigWithBoard(), terminal: { answer: 'alpha zeta' } });
       seedClosedItem(made);
       const result = await runOn(made, ['--idle']);
       expect(result.code, result.out).toBe(1);
@@ -2696,9 +2614,8 @@ describe('the guards of dismiss', () => {
       await expectNothingChanged(made, ['alpha']);
     });
 
-    it('dismiss --idle still reads and checks each pick again after the answer: a worker that turns busy while the owner types is not freed', async () => {
-      const made = await guardedMake(SESSION_AND_DISMISS_OFF, origin, {
-        ...IN_SESSION,
+    it('dismiss --idle reads and checks each pick again after the answer: a worker that turns busy while the owner types is not freed', async () => {
+      const made = await originMake(origin, {
         config: sampleConfigWithBoard(),
         terminal: { answer: 'alpha' },
         atPrompt: (current) => current.turnBusy('alpha'),

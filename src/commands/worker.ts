@@ -360,7 +360,7 @@ const makeWorker = async (
 };
 
 const runNew = async (
-  base: Deps,
+  deps: Deps,
   options: WorkerOptions,
   args: readonly string[],
   registry: RecipeRegistry,
@@ -377,13 +377,12 @@ const runNew = async (
     );
   }
 
-  const located = await locateNode(base, options, registry);
+  const located = await locateNode(deps, options, registry);
   if (!located.ok) return located;
   const home = located.value;
-  const prepared = await prepareLaunch(base, home, registry, commandText(commandLines.workerNew));
+  const prepared = await prepareLaunch(deps, home, registry, commandText(commandLines.workerNew));
   if (!prepared.ok) return prepared;
-  // Every later step acts on the guard values of the launch checks.
-  const { config, notes, deps } = prepared.value;
+  const { config, guards, notes } = prepared.value;
 
   const plan = await planNew(deps, home, config, id, options.project);
   if (!plan.ok) return plan;
@@ -392,7 +391,7 @@ const runNew = async (
   const assignment = options.assignment === undefined ? ok(null) : await readAssignment(deps, { home, path: options.assignment, again });
   if (!assignment.ok) return assignment;
   if (assignment.value !== null) {
-    const tokens = checkFileTokens(assignment.value, prepared.value.guards.values, `Remove the token from the assignment file. Then run "${commandText(again)}" again.`);
+    const tokens = checkFileTokens(assignment.value, guards, `Remove the token from the assignment file. Then run "${commandText(again)}" again.`);
     if (!tokens.ok) return tokens;
   }
   // Every refusal about the settings comes before the first write. The new branch starts at the last commit of the clone, so the
@@ -401,14 +400,14 @@ const runNew = async (
   const tracked = await requireCleanTrackedSettings(deps, home, plan.value.clone, plan.value.workCopy);
   if (!tracked.ok) return tracked;
   // A role text that no session could get stops the command here, so that no work copy, no branch and no record are made for it.
-  const role = await requireRoleText(deps, { home, config, guards: prepared.value.guards.values, retry: newLine(id, options.project) });
+  const role = await requireRoleText(deps, { home, config, guards, retry: newLine(id, options.project) });
   if (!role.ok) return role;
   const request = await hookRequestOf(deps, home, plan.value.workCopy, options.yes, config.core.session.idle_compaction);
   if (!request.ok) return request;
   const consent = await requireHookConsent(deps, request.value, tracked.value.localText);
   if (!consent.ok) return consent;
 
-  const made = await makeWorker(deps, home, config, plan.value, request.value, assignment.value, prepared.value.guards.values);
+  const made = await makeWorker(deps, home, config, plan.value, request.value, assignment.value, guards);
   if (!made.ok) return made;
   await syncUsageAfterChange(deps, home, config, target);
   const { workCopy, branch, project } = plan.value;
@@ -422,7 +421,7 @@ const runNew = async (
         homeTrustWords.remedy(home, config.core.session.agent),
       ].join(' ')),
       ...(copy === null ? [] : [text(`Copied the assignment to ${relative(home, copy)}.`)]),
-      ...(copy === null || isGuardOn(prepared.value.guards.values, guardIds.taskFiles) ? [] : [UNPLACED_LINE]),
+      ...(copy === null || isGuardOn(guards, guardIds.taskFiles) ? [] : [UNPLACED_LINE]),
     ],
     json: {
       schema: schemaIds.workerNew,
@@ -578,7 +577,7 @@ const requireNoLivePane = (panes: readonly BoundPane[], id: string): CliResult<v
  *    settings files of the work copy).
  */
 const runResume = async (
-  base: Deps,
+  deps: Deps,
   options: WorkerOptions,
   args: readonly string[],
   registry: RecipeRegistry,
@@ -587,13 +586,12 @@ const runResume = async (
   if (args.length !== 1 || id === undefined) {
     return needsUsage(`${workerCommands.resume} takes one argument: the id of the ${roles.worker}`);
   }
-  const located = await locateNode(base, options, registry);
+  const located = await locateNode(deps, options, registry);
   if (!located.ok) return located;
   const home = located.value;
-  const prepared = await prepareLaunch(base, home, registry, commandText(resumeLine(id)));
+  const prepared = await prepareLaunch(deps, home, registry, commandText(resumeLine(id)));
   if (!prepared.ok) return prepared;
-  // Every later step acts on the guard values of the launch checks.
-  const { config, notes, deps } = prepared.value;
+  const { config, guards, notes } = prepared.value;
 
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerResume));
   if (!record.ok) return record;
@@ -604,7 +602,7 @@ const runResume = async (
     again: resumeLine(id),
   });
   if (!panes.ok) return panes;
-  const running = isGuardOn(prepared.value.guards.values, guardIds.paneSafety) ? requireNoLivePane(panes.value.live, id) : ok(undefined);
+  const running = isGuardOn(guards, guardIds.paneSafety) ? requireNoLivePane(panes.value.live, id) : ok(undefined);
   if (!running.ok) return running;
   const chosen = await chooseSession(deps, home, id, panes.value.live);
   if (!chosen.ok) return chosen;
@@ -615,7 +613,7 @@ const runResume = async (
     workerId: id,
     workCopy: record.value.workCopy,
     retry: resumeLine(id),
-    guards: prepared.value.guards.values,
+    guards,
     deadPanes: panes.value.dead,
     ...(chosen.value.kind === 'resume' ? { resumeId: chosen.value.sessionId } : {}),
   });

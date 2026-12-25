@@ -4,7 +4,7 @@ import { chmod, mkdir, readFile, realpath, rm, stat, symlink, unlink, writeFile 
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
@@ -636,7 +636,7 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     await symlink(real, linked);
     const home = join(linked, 'factory');
     const init = await box.run(['init', '--yes', '--home', home, '--name', 'demo', '--owner-name', 'Test Owner'], { env: tmuxEnv });
-    expect({ code: init.code, stderr: withoutHookNotice(init.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(home) + PREFIX_RECORD_NOTICE });
+    expect({ code: init.code, stderr: withoutHookNotice(init.stderr) }).toEqual({ code: 0, stderr: homeTrustWarning(home) });
 
     const byFlag = await box.run(['start', '--dry-run', '--home', home], { env: tmuxEnv });
     expect({ code: byFlag.code, stderr: byFlag.stderr }).toEqual({ code: 0, stderr: '' });

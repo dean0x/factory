@@ -231,7 +231,7 @@ const endProcess = async (deps: Deps, row: BoundPane, way: StopWay, workerId: st
 export const stopWorker = async (deps: Deps, request: StopRequest): Promise<CliResult<StopOutcome>> => {
   const { home, session, workerId, panes: listed } = request;
   const again = stopWords(workerId);
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const panes = await readWorkerPanes(deps, { home, session, workerId, again, ...(listed === undefined ? {} : { panes: listed }) });
   if (!panes.ok) return panes;
   const { live, dead } = panes.value;

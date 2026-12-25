@@ -35,7 +35,6 @@ const SENTENCES: Readonly<Record<(typeof terms)[number], string>> = {
     'A session reset wipes or shortens the memory of a session between two phases. A saved handoff keeps the state.',
   queue: 'A queue is the order of the finished work that waits for an approval point, first item first.',
   check: 'A check looks at one piece of finished work. It says READY or NOT READY, with the reasons.',
-  guard: 'A guard is a group of code checks and rule texts that keep one thing safe. The guard list shows each guard.',
   packet:
     'A packet holds your edit of a block and the new text that `{{upgradeCommand}}` cannot combine with it. ' +
     '`packet apply` reviews your draft.',

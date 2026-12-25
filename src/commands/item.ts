@@ -491,7 +491,7 @@ const unassign = async (deps: Deps, board: OpenBoard, id: string): Promise<CliRe
   const { item, worker } = freed.value;
   return ok(
     answer(`Took ${displayLine(worker)} off ${displayLine(item.id)}: ${titleText(item)}`, {
-      ...itemJson(itemCommands.unassign, item, await guardValuesFor(deps, board.home)),
+      ...itemJson(itemCommands.unassign, item, await guardValuesFor(deps)),
       worker,
     }),
   );
@@ -506,7 +506,7 @@ const noteTextFor = async (
 ): Promise<CliResult<string>> => {
   const valid = checkItemId(id);
   if (!valid.ok) return valid;
-  const guards = await guardValuesFor(deps, board.home);
+  const guards = await guardValuesFor(deps);
   const local = requireLocalKind(board.config.core.tracker.kind, commands.item, guards);
   if (!local.ok) return local;
   const checked = checkNoteText(what, text);
@@ -523,14 +523,14 @@ const checkOwnerText = (config: FactoryConfig, what: string, texts: readonly str
 
 const checkItemOwner = async (deps: Deps, board: OpenBoard, what: string, texts: readonly string[]): Promise<CliResult<void>> => {
   if (texts.length === 0) return ok(undefined);
-  const local = requireLocalKind(board.config.core.tracker.kind, commands.item, await guardValuesFor(deps, board.home));
+  const local = requireLocalKind(board.config.core.tracker.kind, commands.item, await guardValuesFor(deps));
   return local.ok ? checkOwnerText(board.config, what, texts) : local;
 };
 
 const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<CliResult<CommandOutput>> => {
   const { connector, config } = board;
   /** The guard values of the node, for the doc view of an item in the output. */
-  const guards = (): Promise<GuardValues> => guardValuesFor(deps, board.home);
+  const guards = (): Promise<GuardValues> => guardValuesFor(deps);
   switch (action.kind) {
     case itemCommands.add: {
       const owner = await checkItemOwner(deps, board, itemWords.issueRef, action.input.issues ?? []);

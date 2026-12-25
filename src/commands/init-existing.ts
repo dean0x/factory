@@ -10,8 +10,6 @@ import { hasStateIdentity, requireGitAccepts, requireStateConfigSafe, requireSta
 import { entryProblemOf, markerReadOf, reasonOf, rootRefusalOf } from '../core/home.js';
 import { originOfHome, recordNode } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
-import { guardReadOf } from '../core/guard-source.js';
-import type { GuardValues } from '../guards/types.js';
 import { err, ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
@@ -111,7 +109,6 @@ type Repair =
 interface Checked {
   readonly root: ReceivedRoot;
   readonly config: FactoryConfig;
-  readonly guards: GuardValues;
   readonly standing: Standing;
   readonly repair: Repair;
   /** A new state folder gets its guard from `makeStateFolder`. */
@@ -224,7 +221,6 @@ const checkExisting = async (
   return ok({
     root: root.value,
     config: config.value,
-    guards: (await guardReadOf(deps, home, config.value, 'when-off')).state.values,
     standing: standing.value,
     repair: repair.value,
     guard: guard.value,
@@ -286,7 +282,6 @@ const approvalsOf = async (
   checked: Checked,
 ): Promise<CliResult<ApprovalChoice>> => {
   const { config, points, standing } = checked;
-  const home = checked.root.layout.home;
   const current = { modes: config.core.approval, set: [] };
   if (standing.registration !== 'registered') {
     if (options.approval.length === 0) return ok(current);
@@ -295,7 +290,7 @@ const approvalsOf = async (
       `Run "${commandText(commands.init)}" again without ${flagText(flags.approval)}, then once more with it.`,
     );
   }
-  const flagged = await approvalsFromFlags(deps, home, options.yes, points, options.approval, config.core.approval);
+  const flagged = await approvalsFromFlags(deps, options.yes, points, options.approval, config.core.approval);
   return flagged.ok ? askApprovals(deps, options.yes, points, flagged.value) : flagged;
 };
 

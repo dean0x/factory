@@ -6,10 +6,10 @@ import { createNodeDeps } from '../../src/core/node-deps.js';
 import type { Deps } from '../../src/core/deps.js';
 import { hasStateIdentity, requireStateRepoReady } from '../../src/core/git.js';
 import { landSave, prepareSave, saveState, undoSave, writeSave, type SaveJournal } from '../../src/state/save.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
-import { commands, stateLock } from '../../src/names.js';
+import { commands, guardIds, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 
@@ -102,7 +102,7 @@ it('makes no commit and preserves a staged file when no path is named', async ()
   await writeFile(join(stateDir, 'note'), 'owner\n');
   await git('add', 'note');
   const head = await git('rev-parse', 'HEAD');
-  const checked = get(await ready([], noGuards()));
+  const checked = get(await ready([], withoutSaveChecks()));
   expect(await saveState(deps, { stateDir, ready: checked, files: [], message: 'save notes', command: commands.upgrade }))
     .toMatchObject({ kind: 'saved', committed: false });
   expect(await git('rev-parse', 'HEAD')).toBe(head);
@@ -155,7 +155,7 @@ it.each([
   for (const words of setup) await git(...words.map((word) => word.replace('ID', id)));
   const state = async () => [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage'), await readdir(stateDir)];
   const before = await state();
-  for (const target of [deps, noGuards()]) {
+  for (const target of [deps, withoutSaveChecks()]) {
     const result = await ready(['board.json'], target);
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('Board.json (expected: board.json)') } });
     const hint = result.ok ? '' : result.error.hint ?? '';
@@ -199,7 +199,7 @@ it.each([
   expect(await git('status', '--porcelain')).toBe('');
   const state = async () => [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage'), await git('ls-files', '-v')];
   const before = await state();
-  for (const target of [deps, noGuards()]) {
+  for (const target of [deps, withoutSaveChecks()]) {
     const result = await ready(['note'], target);
     expect(result).toMatchObject({ ok: false, error: {
       kind: 'failure', message: 'an index mark in .factory hides the edits of these files: note', hint: expect.stringContaining(CHECK_FIRST),
@@ -817,14 +817,12 @@ it.each([['LF under a line-end rule', '100644'], ['executable', '100755'], ['lin
   },
 );
 
-const noGuards = (): Deps => ({ ...deps, guards: guardSourceOf({
-  home: box.root, values: { 'git-safety': 'off', 'delete-guard': 'off' }, state: null,
-}) });
+const withoutSaveChecks = (): Deps => withChecksOff(deps, [guardIds.gitSafety, guardIds.deleteGuard]);
 
-it('allows lost item IDs with the delete guard off but still refuses oversize text', async () => {
+it('allows lost item IDs without the delete check but still refuses oversize text', async () => {
   const old = '{"items":[{"id":"keep"}]}\n', next = '{"items":[]}\n';
   await init([file('board.json', old)]);
-  const target = noGuards();
+  const target = withoutSaveChecks();
   expect(await saveState(target, await inputFor([file('board.json', old, 'x'.repeat(1024 * 1024 + 1))], target)))
     .toMatchObject({ kind: 'refused', error: { message: expect.stringContaining('larger than') } });
   expect(await saveState(target, await inputFor([file('board.json', old, next)], target))).toMatchObject({ kind: 'saved' });

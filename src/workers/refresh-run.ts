@@ -147,7 +147,7 @@ export const actWorker = async (
   const record = await requireRecord(quiet, home, id, commandText(resumeLine(id)));
   if (!record.ok) return fault(record.error);
   const workerPanes = panes.filter(({ worker }) => worker === id);
-  const guards = await guardValuesFor(quiet, home);
+  const guards = await guardValuesFor(quiet);
   const checked = await checkTargets(quiet, { home, config, session, guards, again: AGAIN, panes: workerPanes, launches: [record.value] });
   if (!checked.ok) return fault(checked.error);
   // Refresh needs every state event, even if another launch can omit some hooks.
@@ -311,7 +311,7 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   const { coordinatorDir } = layoutOf(home);
   const hooks = await requireOwnHooks(quiet, { home, folder: coordinatorDir, then: AGAIN });
   if (!hooks.ok) return fault(hooks.error);
-  const guards = await guardValuesFor(quiet, home);
+  const guards = await guardValuesFor(quiet);
   const proxy = await chooseProxy(quiet, config, sessionProxyWish(config, AGAIN), undefined, guards);
   if (!proxy.ok) return fault(proxy.error);
   const launchDeps = { ...quiet, env: { ...quiet.env, [env.path]: path.value } };

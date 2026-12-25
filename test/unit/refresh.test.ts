@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import type { CliResult } from '../../src/cli/errors.js';
-import { guardIds, hookNames, refreshRunPath, refreshWait, type HookEvent } from '../../src/names.js';
+import { hookNames, refreshRunPath, refreshWait, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { claimRefreshRun, readRefreshRun, scheduleRefreshRun, updateRefreshRun } from '../../src/workers/refresh-record.js';
@@ -10,7 +10,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import { FOLDER_ORIGINS, createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
-import { guardStatesOf, seedGuardedHome, type GuardedSetup } from '../helpers/guarded-node.js';
+import { seedListedNode } from '../helpers/listed-node.js';
 import { ownSettingsWithRules, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -41,7 +41,6 @@ interface Setup {
   readonly terminal?: boolean;
   readonly workerEvent?: HookEvent;
   readonly prefix?: string;
-  readonly guards?: GuardedSetup;
 }
 
 const make = async (origin: 'own' | 'received', setup: Setup = {}) => {
@@ -83,7 +82,7 @@ const make = async (origin: 'own' | 'received', setup: Setup = {}) => {
   const config = {
     ...sample, core: { ...sample.core, owner: { display: 'factory', prefix: setup.prefix ?? sample.core.owner.prefix } },
   };
-  seedGuardedHome(deps, HOME, { off: [], ...setup.guards, origin, config });
+  seedListedNode(deps, HOME, { origin, config });
   for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
   deps.seedDir(join(FILES.stateDir, '.git'));
   deps.seedDir(join(HOME, 'web'));
@@ -360,21 +359,21 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
     await refuse(lab, 4, 'coordinator ended', 'start');
   });
 
-  it.each(guardStatesOf(guardIds.paneSafety))('checks the coordinator hooks with pane safety %s', async (_state, guards) => {
-    const lab = await make(origin, { guards });
+  it('checks the coordinator hooks', async () => {
+    const lab = await make(origin);
     const { hooks, ...settings } = ownSettingsWithRules(HOME, FILES.coordinatorDir);
     const { [hookNames.events[0]]: _, ...remaining } = hooks;
     lab.deps.seed(SETTINGS, JSON.stringify({ ...settings, hooks: remaining }));
     await refuse(lab, 4, `lack the events: ${hookNames.events[0]}`, 'upgrade');
   });
 
-  it.each(guardStatesOf(guardIds.safetyBlock))('checks the continue text with safety block %s', async (_state, guards) => {
-    const lab = await make(origin, { prefix: '{owner}: this session was restarted', guards });
+  it('refuses a continue text with the owner prefix', async () => {
+    const lab = await make(origin, { prefix: '{owner}: this session was restarted' });
     await refuse(lab, 4, 'continue text contains the owner prefix', 'refresh');
   });
 
-  it.each(guardStatesOf(guardIds.paneSafety))('keeps the gate and targets with pane safety %s', async (_state, guards) => {
-    const lab = await make(origin, { guards, workerEvent: 'Notification' });
+  it('keeps the gate and the targets', async () => {
+    const lab = await make(origin, { workerEvent: 'Notification' });
     const result = await lab.run('--dry-run');
     expect(result.code, result.err).toBe(0);
     expect(result.out).toContain('worker alpha: pane %10; waits; resume id owned');

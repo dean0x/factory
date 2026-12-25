@@ -91,17 +91,12 @@ const CHANGING: readonly BlockAction[] = ['update', 'render', 'replace', blockMe
 
 export const isChange = (plan: BlockPlan): boolean => CHANGING.includes(plan.action);
 
-/**
- * The plan of one versioned file. A current file that holds a value that its finisher removes (a notice of `file.notices`) is
- * written again: the plan migrates it to its own version with no step.
- */
+/** The plan of one versioned file. */
 export const planFile = async (deps: Deps, path: string, file: UpgradeFile): Promise<CliResult<FilePlan>> => {
   const { state, text } = await readFileState(deps, path, file.parse, file.spec);
   switch (state.kind) {
     case 'valid':
-      return ok((file.notices?.(state.raw) ?? []).length === 0
-        ? { kind: 'current', version: state.version, raw: state.raw, text }
-        : { kind: 'migrate', from: state.version, to: state.version, steps: [], raw: state.raw, text });
+      return ok({ kind: 'current', version: state.version, raw: state.raw, text });
     case 'older': {
       const steps = planMigrations(state.version, file.spec.supported, file.migrations);
       if (!steps.ok) return failure(`${file.spec.file}: ${steps.error.message}`);
@@ -537,7 +532,6 @@ export const planLines = (
 ): OutLine[] => {
   const currentLine = (file: UpgradeFile, version: number): OutLine =>
     ({ level: 'ok', text: `${file.spec.file}: ${file.spec.key} ${version} is current` });
-  // A plan with no step keeps the version: the notice of the finisher names what changes.
   const fileLine = (plan: LocalPlan, file: UpgradeFile): OutLine => {
     switch (plan.kind) {
       case 'current':

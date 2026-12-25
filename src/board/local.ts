@@ -321,8 +321,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   const { queueKey } = options;
   const setup: BoardSetup = { recipe: options.recipe, config: options.config };
 
-  /** The guard values of the node of this board, from the one guard read of the command. */
-  const nodeGuards = (): Promise<GuardValues> => guardValuesFor(deps, layout.home);
+  /** The guard values of the node of this board. */
+  const nodeGuards = (): Promise<GuardValues> => guardValuesFor(deps);
 
   /**
    * The first step of every write: a hosted kind stops here, before the input check, the lock and any board file call. Only a hosted

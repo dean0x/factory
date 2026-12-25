@@ -7,9 +7,10 @@ import { recipeHostFor } from '../../src/cli/recipe-host.js';
 import { runCli } from '../../src/cli/run.js';
 import { renderConfig } from '../../src/config/render.js';
 import { indexPathOf, recordHome } from '../../src/core/home-index.js';
+import type { FactoryConfig } from '../../src/config/schema.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { decisionPlaceOf, putDecision, recordDelegation } from '../../src/core/owner-record.js';
-import { approvalOptions, boardKeys, commands, env, eventFile, files, guardIds, guardValues, program } from '../../src/names.js';
+import { approvalOptions, boardKeys, commands, env, eventFile, files, guardIds, guardValues } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { mergeCheck } from '../../src/recipes/software/github-pr.js';
 import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
@@ -20,8 +21,8 @@ import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
 import { APPROVAL_ID, APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { createFakeDeps, exited, type RunHandler } from '../helpers/fake-deps.js';
-import { guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { fakeWorkHost } from '../helpers/work-host.js';
@@ -63,7 +64,7 @@ const setup = async ({ off = [], delegated = false, outputTTY = true, runGh, rea
   const state = join(folder, 'user-state');
   const layout = layoutOf(home);
   const calls = createFakeDeps(runGh === undefined ? {} : { run: runGh });
-  const nodeDeps = createNodeDeps();
+  const nodeDeps = withChecksOff(createNodeDeps(), off);
   const deps = {
     ...nodeDeps, cwd: home, env: { [env.stateHome]: state }, stdinIsTTY: true, stdoutIsTTY: outputTTY,
     programArgv: realGit ? [process.execPath, resolve('dist/factory.js')] : nodeDeps.programArgv,
@@ -75,7 +76,7 @@ const setup = async ({ off = [], delegated = false, outputTTY = true, runGh, rea
   };
   const sample = sampleConfigWithBoard();
   const node = sample.core.node.id;
-  const config = withGuardsOff(delegated ? { ...sample, core: { ...sample.core, approval: { ...sample.core.approval, [point]: 'delegated' } } } : sample, off);
+  const config: FactoryConfig = delegated ? { ...sample, core: { ...sample.core, approval: { ...sample.core.approval, [point]: 'delegated' } } } : sample;
   const texts = renderConfig(config);
   const writeState = (file: string, text: string) => writeFile(join(layout.stateDir, file), text);
   const writeWaiting = (...items: readonly unknown[]) => writeState(files.waiting, JSON.stringify({ intro: '', groups: [], items }));
@@ -91,7 +92,6 @@ const setup = async ({ off = [], delegated = false, outputTTY = true, runGh, rea
   const index = valueOf(await indexPathOf(deps));
   if (index === null) throw new Error('expected a factory list path');
   expect(await recordHome(deps, index, { home, id: node, projects: [] })).toMatchObject({ ok: true });
-  if (off.length > 0) await writeFile(join(state, program, files.guardRecords), guardStoreText(node, home, off, deps.now()), { mode: 0o600 });
   if (delegated) valueOf(await recordDelegation(deps, { root: home, node, point, mode: 'delegated' }));
   const putAnswer = async (answer = approvalAnswer(), mismatch = false) => {
     const { row, record } = answer;
@@ -265,15 +265,15 @@ it.each(['check', 'pr merge'] as const)('uses one config snapshot for %s', async
     if (path === layout.localConfigFile) localReads += 1;
     if (path !== layout.configFile) return text;
     sharedReads += 1;
-    // The full load and the guard pre-read each read the local file once.
-    if (!text.ok || localReads < 2) return text;
+    // The full load reads the local file once.
+    if (!text.ok || localReads < 1) return text;
     return { ok: true, value: text.value.replace('github.com/acme/web.git', 'github.com/acme/other.git') };
   };
   const args = [...command.split(' '), ref, '--head', head, '--home', world.home];
   const sink = captureSink();
   const code = await runCli(args, { ...world.deps, fs: { ...fs, readTextLimited } }, sink);
   expect({ repo: world.gh()[0]?.args.slice(2, 4), sharedReads, localReads }).toEqual({
-    repo: ['--repo', 'github.com/acme/web'], sharedReads: 4, localReads: 2,
+    repo: ['--repo', 'github.com/acme/web'], sharedReads: 2, localReads: 1,
   });
   expect(code).toBe(0);
   expect(sink.out.join('')).toMatch(merge ? /^MERGED AND RECORDED\n/ : /^READY\n/);

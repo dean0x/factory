@@ -232,7 +232,7 @@ export const checkCoordinatorCaller = async (
 export const requireCoordinatorCaller = async (
   deps: Deps, home: string, config: FactoryConfig, again: string,
 ): Promise<CliResult<CoordinatorPane | null>> =>
-  (await guardOn(deps, guardIds.sessionChecks, home)) ? checkCoordinatorCaller(deps, home, config, again) : ok(null);
+  (await guardOn(deps, guardIds.sessionChecks)) ? checkCoordinatorCaller(deps, home, config, again) : ok(null);
 
 /** Require the coordinator pane in a session, or an owner terminal outside it. This is a mistake guard, not proof of identity. */
 export const requireNodeCaller = async (deps: Deps, home: string, config: FactoryConfig, again: string): Promise<CliResult<void>> => {

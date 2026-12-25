@@ -155,7 +155,7 @@ export const selfReset = async (deps: Deps, request: SelfResetRequest): Promise<
   const nodeId = config.core.node.id;
   const caller = await requireTargetPane(deps, request);
   if (!caller.ok) return caller;
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const checked = isGuardOn(guards, guardIds.paneSafety);
   if (checked) {
     const hooks = await requireCoordinatorHooks(deps, home);

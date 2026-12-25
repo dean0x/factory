@@ -4,7 +4,6 @@ import { softwareApprovalPoints } from './approval.js';
 import { softwareBoard } from './board.js';
 import { checkCommandFor } from './check.js';
 import { softwareRecipeSchema } from './config.js';
-import { softwareGuardRows, softwareGuards } from './guards.js';
 import { prCommandFor } from './pr-command.js';
 import { softwareRecordCheck } from './record.js';
 import { softwareRoles } from './recipe.js';
@@ -15,7 +14,7 @@ import {
   softwareWordList,
 } from './words.js';
 
-/** The software recipe: its block parser, its approval points, its words, its roles, its board, its record check, its commands and its guards. */
+/** The software recipe: its block parser, its approval points, its words, its roles, its board, its record check and its commands. */
 export const softwareRecipe: RecipeEntry = {
   id: values.recipes[0],
   schema: softwareRecipeSchema,
@@ -29,6 +28,4 @@ export const softwareRecipe: RecipeEntry = {
   board: softwareBoard,
   recordCheck: softwareRecordCheck,
   commands: (host) => [prCommandFor(host), checkCommandFor(host)],
-  guards: softwareGuards,
-  guardRows: softwareGuardRows,
 };

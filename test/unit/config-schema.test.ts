@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { durationMinutes, isSlug, slugify } from '../../src/config/primitives.js';
 import { parseYamlText } from '../../src/config/load.js';
+import { ignoredKeysLine } from '../../src/config/ignored.js';
 import { renderConfig } from '../../src/config/render.js';
 import {
-  CONFIG_SCHEMA_VERSION, fixedGuardKeyWarnings, localConfigSchema, localOf, mergeConfig, mixConfigValue, sharedOf, splitConfigValue,
+  CONFIG_SCHEMA_VERSION, localConfigSchema, mergeConfig, mixConfigValue, splitConfigValue,
 } from '../../src/config/schema.js';
-import { guardsFor } from '../../src/guards/registry.js';
 import { describeIssues } from '../../src/core/zod.js';
-import { boardKeys, boardLimits, files, guardConfigWords, guardIds, reservedFieldNames, values } from '../../src/names.js';
+import { boardKeys, boardLimits, files, guardKeys, reservedFieldNames, values } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { parseProxyUrl } from '../../src/safety/proxy.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
@@ -94,147 +94,82 @@ describe('doc folder config', () => {
   });
 });
 
-describe('guard config values', () => {
-  const guards = guardsFor(recipes[0]);
-  const known = guards.filter((guard) => !guard.fixed).map((guard) => guard.id);
+describe('the config keys that have no effect', () => {
+  const CONTENTS: readonly (readonly [string, unknown])[] = [
+    ['known ids', { 'install-rules': 'off', 'clone-rules': 'on' }],
+    ['an unknown id', { 'no-such-guard': 'off' }],
+    ['a wrong value', { 'install-rules': 3 }],
+    ['a list', ['off', { a: 1 }]],
+    ['a text', 'off'],
+    ['null', null],
+  ];
 
-  it('renders the local guard facts as comments without a change to the values', () => {
-    const sample = sampleConfig();
-    const desired = Object.fromEntries(known.map((id) => [id, 'off' as const]));
-    const { local } = renderConfig({ ...sample, core: { ...sample.core, guards: desired } });
-    for (const { id, fixed, harm, keepsSafe } of guards) {
-      if (!fixed) expect(local).toContain(`  ${id}: "off"    # ${harm ? 'H: ' : ''}${keepsSafe}`);
-      else expect(local).not.toContain(`  ${id}:`);
-    }
-    expect(parseYamlText(local)).toMatchObject({ ok: true, value: { guards: desired } });
-  });
-
-  it('loads files with no guard keys as empty maps', () => {
+  it.each(CONTENTS)('loads both files with %s, as if the keys were not there', (_name, value) => {
     const { shared, local } = sampleFiles();
-    delete shared['shared_guards'];
-    delete local['guards'];
-    const parsed = parseConfig(shared, local);
-    expect(parsed.success && parsed.data.core.guards).toEqual({});
-    expect(parsed.success && parsed.data.core.shared_guards).toEqual({});
-    expect(guards.every((guard) => guard.whenMissing === 'on')).toBe(true);
+    const plain = parseConfig(shared, local);
+    const parsed = parseConfig({ ...shared, [guardKeys.shared]: value }, { ...local, [guardKeys.local]: value });
+    if (!plain.success || !parsed.success) throw new Error('the config does not load');
+    expect(parsed.data).toEqual({ ...plain.data, ignored: parsed.data.ignored });
+    expect(parsed.data.ignored).toEqual({ shared: [{ path: [guardKeys.shared], value }], local: [{ path: [guardKeys.local], value }] });
   });
 
-  it.each([guardIds.cloneRules, guardIds.hookRuntime, guardIds.launchCommands])('loads a local and a shared key of the fixed guard %s and gives one warning for each key', (id) => {
+  it.each(CONTENTS)('keeps %s through a render of both files, so an earlier version still reads them', (_name, value) => {
     const { shared, local } = sampleFiles();
-    for (const [parsed, file, key] of [
-      [parseConfig(shared, { ...local, guards: { [id]: 'on' } }), files.localConfig, 'guards'],
-      [parseConfig(shared, { ...local, guards: { [id]: 'off' } }), files.localConfig, 'guards'],
-      [parseConfig({ ...shared, shared_guards: { [id]: 'on' } }, local), files.config, 'shared_guards'],
-    ] as const) {
-      expect(parsed.success).toBe(true);
-      if (!parsed.success) continue;
-      expect(fixedGuardKeyWarnings(parsed.data)).toEqual([guardConfigWords.fixedKey(file, key, id)]);
-    }
-    expect(guardConfigWords.fixedKey(files.localConfig, 'guards', id)).toBe(
-      `factory.local.yaml: guards.${id}: ${id} is a fixed guard with no setting, so factory ignores the value. Run "factory upgrade" to remove the key.`,
-    );
-    expect(fixedGuardKeyWarnings(parsedOf(sampleObject()))).toEqual([]);
+    const parsed = parseConfig({ ...shared, [guardKeys.shared]: value }, { ...local, [guardKeys.local]: value });
+    if (!parsed.success) throw new Error('the config does not load');
+    const texts = renderConfig(parsed.data);
+    const [sharedText, localText] = [parseYamlText(texts.shared), parseYamlText(texts.local)];
+    expect(sharedText).toMatchObject({ ok: true, value: { [guardKeys.shared]: value } });
+    expect(localText).toMatchObject({ ok: true, value: { [guardKeys.local]: value } });
+    expect(sharedText.ok && localText.ok && parseConfig(sharedText.value, localText.value)).toEqual({ success: true, data: parsed.data });
   });
 
-  it.each(['on', 'off'] as const)('accepts local %s for every guard that is not fixed', (value) => {
+  it('does not refuse one of the keys in the file of the other', () => {
     const { shared, local } = sampleFiles();
-    const values = Object.fromEntries(known.map((id) => [id, value]));
-    const parsed = parseConfig(shared, { ...local, guards: values });
-    expect(parsed.success && parsed.data.core.guards).toEqual(values);
+    expect(parseConfig({ ...shared, [guardKeys.local]: {} }, { ...local, [guardKeys.shared]: {} }).success).toBe(true);
   });
 
-  it('accepts shared on for every guard that is not fixed', () => {
-    const values = Object.fromEntries(known.map((id) => [id, 'on']));
-    const parsed = sharedConfigSchema.safeParse({ ...sampleFiles().shared, shared_guards: values });
-    expect(parsed.success && parsed.data.core.shared_guards).toEqual(values);
+  it('writes neither key for a config that holds none', () => {
+    const texts = renderConfig(sampleConfig());
+    for (const text of [texts.shared, texts.local]) expect(text).not.toMatch(/guards/);
   });
 
-  it.each(['not-a-guard', 'retired-fixture-guard'])('refuses local and shared id %s with the list command', (id) => {
+  it('puts each key into its file through split and mix', () => {
+    const raw = { ...sampleObject(), [guardKeys.local]: { a: 'off' }, [guardKeys.shared]: { b: 'on' } };
+    const { shared, local } = splitConfigValue(raw);
+    expect(shared).toMatchObject({ [guardKeys.shared]: { b: 'on' } });
+    expect(shared).not.toHaveProperty(guardKeys.local);
+    expect(local).toMatchObject({ [guardKeys.local]: { a: 'off' } });
+    expect(mixConfigValue(shared, local)).toEqual(raw);
+  });
+
+  it('names only the keys and the files that are there, in one line', () => {
+    const local = { path: [guardKeys.local], value: null } as const;
+    const shared = { path: [guardKeys.shared], value: null } as const;
+    expect(ignoredKeysLine({ shared: [], local: [] })).toBeNull();
+    expect(ignoredKeysLine({ shared: [], local: [local] })).toBe('The key guards in factory.local.yaml has no effect now. You can delete it.');
+    expect(ignoredKeysLine({ shared: [shared], local: [] })).toBe('The key shared_guards in factory.yaml has no effect now. You can delete it.');
+    expect(ignoredKeysLine({ shared: [shared], local: [local] }))
+      .toBe('The keys guards in factory.local.yaml and shared_guards in factory.yaml have no effect now. You can delete them.');
+  });
+});
+
+describe('the local keys in the shared file', () => {
+  it('refuses each local key and names it', () => {
     const { shared, local } = sampleFiles();
-    for (const parsed of [
-      parseConfig(shared, { ...local, guards: { [id]: 'off' } }),
-      parseConfig({ ...shared, shared_guards: { [id]: 'on' } }, local),
-      parseConfig({ ...shared, shared_guards: { [id]: 'off' } }, local),
-    ]) {
-      expect(parsed.success).toBe(false);
-      if (parsed.success) continue;
-      expect(describeIssues(parsed.error)).toContain(id);
-      expect(describeIssues(parsed.error)).toContain('factory guard list');
-    }
-  });
-
-  it('refuses shared off with the guard id and the on-only message', () => {
-    const id = known[0] ?? '';
-    const parsed = sharedConfigSchema.safeParse({ ...sampleFiles().shared, shared_guards: { [id]: 'off' } });
-    expect(parsed.success).toBe(false);
-    if (parsed.success) return;
-    expect(describeIssues(parsed.error)).toContain(id);
-    expect(describeIssues(parsed.error)).toContain('factory.yaml can only turn a guard on');
-  });
-
-  it.each(['on', 'off'] as const)('refuses each local key in the shared file with local guard value %s', (value) => {
-    const { shared, local } = sampleFiles();
-    const entries = [
-      ...Object.entries(local).filter(([key]) => key !== 'schema' && key !== 'session' && key !== 'guards'),
-      ['guards', { [known[0] ?? '']: value }],
+    const entries: readonly (readonly [string, unknown])[] = [
+      ...Object.entries(local).filter(([key]) => key !== 'schema' && key !== 'session'),
       ['session', { ...shared['session'], proxy: 'none' }],
       ['session', { ...shared['session'], statusline: null }],
       ['state', { remote: null }],
     ];
     for (const [key, data] of entries) {
-      const parsed = parseConfig({ ...shared, [String(key)]: data }, { ...local, guards: { [known[0] ?? '']: value } });
-      expect(parsed.success).toBe(false);
+      const parsed = parseConfig({ ...shared, [key]: data }, local);
+      expect(parsed.success, key).toBe(false);
       if (parsed.success) continue;
       expect(parsed.file).toBe(files.config);
       expect(describeIssues(parsed.error)).toContain('is a local key');
-      if (key === 'guards') {
-        expect(describeIssues(parsed.error)).toContain(known[0]);
-        expect(describeIssues(parsed.error)).toContain('factory guard list');
-      }
     }
-    const badMode = parseConfig(
-      { ...shared, session: { ...shared['session'], permission_mode: 'default' } },
-      { ...local, guards: { [known[0] ?? '']: value } },
-    );
-    expect(badMode.success).toBe(false);
-  });
-
-  it('renders only the saved guard values with one comment per guard', () => {
-    const sample = sampleConfig();
-    const saved = { 'install-rules': 'off', 'resume-routines': 'on' } as const;
-    const sharedSaved = { 'approval-merge': 'on' } as const;
-    const config = { ...sample, core: { ...sample.core, guards: saved, shared_guards: sharedSaved } };
-    const rendered = renderConfig(config);
-    const shared = parseYamlText(rendered.shared);
-    const local = parseYamlText(rendered.local);
-    expect(shared.ok && local.ok && parseConfig(shared.value, local.value)).toMatchObject({ success: true, data: config });
-    for (const id of Object.keys(saved)) expect(rendered.local).toMatch(new RegExp(`  ${id}: [^\\n]+ +# `));
-    expect(rendered.shared).toMatch(/  approval-merge: [^\n]+ +# /);
-    expect(local.ok && local.value).toHaveProperty('guards', saved);
-    expect(shared.ok && shared.value).toHaveProperty('shared_guards', sharedSaved);
-  });
-
-  it('writes no guard value for empty parsed maps', () => {
-    const rendered = renderConfig(sampleConfig());
-    const shared = parseYamlText(rendered.shared);
-    const local = parseYamlText(rendered.local);
-    expect(shared.ok && shared.value).not.toHaveProperty('shared_guards');
-    expect(local.ok && local.value).not.toHaveProperty('guards');
-  });
-
-  it('keeps both guard maps through split, mix and parsed projections', () => {
-    const raw = sampleObject();
-    raw['guards'] = Object.fromEntries(known.map((id, index) => [id, index % 2 === 0 ? 'on' : 'off']));
-    raw['shared_guards'] = Object.fromEntries(known.map((id) => [id, 'on']));
-    const { shared, local } = splitConfigValue(raw);
-    expect(mixConfigValue(shared, local)).toEqual(raw);
-    const parsed = parseConfig(shared, local);
-    expect(parsed.success).toBe(true);
-    if (!parsed.success) return;
-    expect(localOf(parsed.data).guards).toEqual(raw['guards']);
-    expect(sharedOf(parsed.data).core.shared_guards).toEqual(raw['shared_guards']);
-    expect(sharedOf(parsed.data).core).not.toHaveProperty('guards');
-    expect(localOf(parsed.data)).not.toHaveProperty('shared_guards');
   });
 });
 
@@ -1028,16 +963,6 @@ describe('the board block', () => {
     expect(message).toEqual(expect.stringContaining('Rename the field'));
   });
 
-  it('refuses a reserved name as the name of a field also when the local file holds the board edits guard off', () => {
-    for (const name of reservedFieldNames) {
-      const message = check((raw) => {
-        raw['board'] = sampleBoard();
-        raw['board'].fields[1].name = name;
-        raw['guards'] = { [guardIds.boardEdits]: 'off' };
-      });
-      expect(message, name).toContain('board.fields.1.name:');
-    }
-  });
 
   it('refuses the keys of a merge record, of an unassign mark and of the stage time as the name of a field, and says to rename the field', () => {
     for (const name of [
@@ -1139,7 +1064,7 @@ describe('the shared file and the local file (design 4.4)', () => {
 
   it('keeps the tracker, the project list, the session way of working and the limits in the shared file', () => {
     const raw = sampleFiles().shared;
-    expect(Object.keys(raw).sort()).toEqual(['limits', 'node', 'recipe', 'schema', 'session', 'shared_guards', 'tracker']);
+    expect(Object.keys(raw).sort()).toEqual(['limits', 'node', 'recipe', 'schema', 'session', 'tracker']);
     expect(Object.keys(raw['session']).sort()).toEqual(['agent', 'effort', 'idle_compaction', 'model', 'permission_mode']);
     expect(Object.keys(raw['limits'])).toContain('idle_after');
     expect(

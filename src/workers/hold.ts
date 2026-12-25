@@ -80,7 +80,7 @@ const clearHold = async (deps: Deps, home: string, id: string): Promise<CliResul
   const paths = workerPathsOf(home, id);
   const file = await deps.fs.lstat(paths.holdFile);
   if (!file.ok) return file;
-  if (file.value === 'link' && (await guardOn(deps, guardIds.fileLinkSafety, home))) {
+  if (file.value === 'link' && (await guardOn(deps, guardIds.fileLinkSafety))) {
     return safetyRefusal(`cannot remove ${paths.holdFile}: it is a link`, LINK_REMEDY);
   }
   if (file.value === 'dir') return failure(`cannot remove ${paths.holdFile}: it is a folder`);

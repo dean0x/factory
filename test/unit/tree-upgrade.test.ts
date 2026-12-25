@@ -4,13 +4,12 @@ import { runCli } from '../../src/cli/run.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { isRecord } from '../../src/migrate/inspect.js';
-import { claudeSettingKeys, env, guardIds, maxDisplayWidth, reportLimits, schemaIds, stateGuard, treeReasons } from '../../src/names.js';
+import { claudeSettingKeys, env, files, maxDisplayWidth, reportLimits, schemaIds, stateGuard, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import * as upgradeSpec from '../../src/upgrade/spec.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
-import { GUARD_STORE, guardStoreText, seedGuardedHome, withFirstConfigReadFault } from '../helpers/guarded-node.js';
 import { currentSpec, inspectConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { OLD_ROADMAPS_README, schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
@@ -19,6 +18,16 @@ import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, patchNode, setup }
 
 const INDEX = '/state/factory/homes.json';
 const SETTINGS = '/.claude/settings.local.json';
+
+/** The deps whose first read of the shared config of the home fails. The registration check of a command reads the node id there. */
+const withFirstConfigReadFault = (deps: FakeDeps, home: string): FakeDeps => {
+  const path = `${home}/${files.config}`;
+  let reads = 0;
+  return { ...deps, fs: { ...deps.fs, readTextLimited: async (file, maxBytes, decode) => {
+    if (file === path) reads += 1;
+    return file === path && reads === 1 ? failure(`cannot read ${file}: EIO`) : deps.fs.readTextLimited(file, maxBytes, decode);
+  } } };
+};
 
 const cli = async (deps: FakeDeps, ...args: readonly string[]) => {
   let stdout = '';
@@ -396,18 +405,6 @@ describe('upgrade --tree', () => {
     expect(snapshot(deps)).toEqual(before);
   });
 
-  it('uses the child guard record for the child setup text', async () => {
-    const deps = await setup();
-    const config = await inspectConfig(deps, BRANCH);
-    if (config.kind !== 'valid') throw new Error('Expected a valid fixture');
-    seedGuardedHome(deps, BRANCH, { config: config.value, origin: 'own', off: [guardIds.setupText] });
-    const file = `${BRANCH}/setup/coordinator.md`;
-    deps.seed(file, `${deps.files.get(file) ?? ''}\nA new instruction.\n`);
-    const { exitCode, doc } = await documentOf(deps, '--yes');
-    expect(exitCode).toBe(0);
-    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'changed' });
-  });
-
   it.each([false, true])('counts affected guard paths without their names (dry run: %s)', async (dryRun) => {
     const deps = await setup();
     const guard = `${layoutOf(LEAF).stateDir}/.git/${stateGuard.folder}`;
@@ -588,12 +585,11 @@ describe('upgrade --tree', () => {
     expect(deps.modes.get(local)).toBe(0o640);
   });
 
-  it('checks a current child owner before any settings, guard, list or file write', async () => {
+  it('checks a current child owner before any settings, list or file write', async () => {
     const deps = await setup({ os: 'darwin' });
     const config = await inspectConfig(deps, BRANCH);
     if (config.kind !== 'valid') throw new Error('Expected a valid fixture');
     seedConfig(deps, BRANCH, { ...config.value, core: { ...config.value.core, owner: { ...config.value.core.owner, display: 'Other owner' } } });
-    deps.seed(GUARD_STORE, guardStoreText('branch', BRANCH.toUpperCase(), [], deps.now()));
     oldSettings(deps, `${BRANCH}/coordinator${SETTINGS}`);
     const before = snapshot(deps);
     const { doc, exitCode } = await documentOf(deps, '--yes');

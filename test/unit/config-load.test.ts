@@ -605,7 +605,7 @@ describe('renderConfig', () => {
     const base = sampleConfig();
     const [firstPoint] = Object.keys(base.core.approval);
     return {
-      entry: base.entry,
+      ...base,
       core: {
         ...base.core,
         owner: { ...base.core.owner, display: 'Name: "quoted" # not a comment', github: 'some-login' },

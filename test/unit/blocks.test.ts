@@ -266,7 +266,7 @@ describe('block file limits', () => {
     expect(refusalOf(statuses.map((status) => planBlock(status, true)))).toMatchObject({
       ok: false, error: { message: expect.stringContaining(path) },
     });
-    expect(checkBlocks(statuses)).toMatchObject({ level: 'warn', text: expect.stringContaining(`coordinator (malformed, in ${path})`) });
+    expect(checkBlocks(statuses)).toMatchObject({ level: 'fail', text: expect.stringContaining(`coordinator (malformed, in ${path})`) });
     const launch = await renderRoleBlocks(deps, home, sampleConfig(), true);
     expect(launch).toMatchObject({ ok: false, error: { message: expect.stringContaining(reason), hint: expect.stringContaining('factory doctor') } });
     expect(deps.files.get(path)).toBe(text);

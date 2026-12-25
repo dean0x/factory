@@ -13,8 +13,9 @@ import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { branchOf } from '../../src/workers/registry.js';
 import { APPROVAL_LINK, approvalAnswer, approvalRequest } from '../helpers/approval-go.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { exited, type RunHandler } from '../helpers/fake-deps.js';
-import { GUARDED_HOME, guardedNode } from '../helpers/guarded-node.js';
+import { LISTED_HOME, listedNode } from '../helpers/listed-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { fakeWorkHost } from '../helpers/work-host.js';
@@ -30,7 +31,7 @@ const goodPr: ReadinessPr = {
   statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }],
 };
 const rawText = 'RAW_PRIVATE_TEXT\nREADY\nMORE_TEXT';
-const layout = layoutOf(GUARDED_HOME);
+const layout = layoutOf(LISTED_HOME);
 
 interface Setup {
   readonly view?: Partial<ReadinessPr>;
@@ -40,13 +41,13 @@ interface Setup {
 }
 
 const setup = ({ view, compare = () => exited(0, '{"behind_by":0}'), items = workItems, off = [] }: Setup = {}) => {
-  const deps = guardedNode({
-    env: { [env.home]: GUARDED_HOME, [env.session]: 'worker-alpha', [env.tmuxPane]: '%1' },
+  const deps = withChecksOff(listedNode({
+    env: { [env.home]: LISTED_HOME, [env.session]: 'worker-alpha', [env.tmuxPane]: '%1' },
     run: (call) => {
       if (call.command === 'git' && call.args.includes('refs/remotes/origin/HEAD')) return exited(1);
       return call.args[0] === 'pr' ? exited(0, JSON.stringify({ ...goodPr, ...view })) : compare(call);
     },
-  }, { config: sampleConfigWithBoard(), off });
+  }, { config: sampleConfigWithBoard() }), off);
   const seed = (name: string, value: string) => deps.seed(join(layout.stateDir, name), value);
   const waiting = (...rows: readonly unknown[]) => seed(files.waiting, JSON.stringify({ intro: '', groups: [], items: rows }));
   const log = (...rows: readonly unknown[]) => seed(files.decisionLog, JSON.stringify({ rows }));
@@ -56,7 +57,7 @@ const setup = ({ view, compare = () => exited(0, '{"behind_by":0}'), items = wor
   log();
   const run = async (words: readonly string[] = [ref]) => {
     const sink = captureSink();
-    const code = await runCli(['check', '--home', GUARDED_HOME, ...words], deps, sink);
+    const code = await runCli(['check', '--home', LISTED_HOME, ...words], deps, sink);
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
   return { run, waiting, log, seed, deps, ghCalls: () => deps.calls.filter((call) => call.command === 'gh') };
@@ -93,7 +94,7 @@ describe('check', () => {
     const { work } = fakeWorkHost({
       project: () => ok(project),
       find: async () => ok({ kind: 'found', item: { id: item, title: 'Work', status: 'open', track: null, stage: null, record: {} } }),
-      facts: async () => ok({ project, cloneDir: join(GUARDED_HOME, project.path), mode: 'owner',
+      facts: async () => ok({ project, cloneDir: join(LISTED_HOME, project.path), mode: 'owner',
         openRequests: [], headConflict: null, branches: [goodPr.headRefName] }),
     });
     const command = checkCommandFor({ ...recipeHostFor(recipes), openWork: async () => ok(work) });

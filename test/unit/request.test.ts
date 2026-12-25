@@ -8,8 +8,6 @@ import { commandTable, parseFlags, renderCommandHelp } from '../../src/cli/table
 import { runDecide } from '../../src/commands/decide.js';
 import { runDecideRead } from '../../src/commands/decide-read.js';
 import { runRequest, type RequestOptions } from '../../src/commands/request.js';
-import type { FactoryConfig } from '../../src/config/schema.js';
-import { recordGuards } from '../../src/core/guard-records.js';
 import { recordDelegation } from '../../src/core/owner-record.js';
 import { requestHashOf } from '../../src/core/request-hash.js';
 import { ok } from '../../src/core/result.js';
@@ -35,7 +33,7 @@ import type { BoardRepo } from '../helpers/board-repo.js';
 import { inPane } from '../helpers/coordinator-pane.js';
 import { FOLDER_ORIGINS, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -989,15 +987,14 @@ describe('request close: approval links', () => {
     ...BASE, words: ['close', 'D-1'], relayed: true, decision: 'approve', ...change,
   }, recipes);
 
-  it.each(FOLDER_ORIGINS)('keeps a relay in the coordinator pane with both caller and owner checks off in %s', async (_folder, origin) => {
+  it.each(FOLDER_ORIGINS)('keeps a relay in the coordinator pane, also without the caller and owner checks, in %s', async (_folder, origin) => {
     const off = [guardIds.sessionChecks, guardIds.ownerGo];
-    const config = withGuardsOff(sampleConfigWithBoard(), off);
+    const config = sampleConfigWithBoard();
     const repo = await boardNode({ config, waiting: waitingText([linkedEntry()]) });
     registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-    repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
     const before = filesOf(repo);
     const sink = captureSink();
-    const code = await runCli(['request', 'close', 'D-1', '--relayed', '--decision', 'approve', '--home', HOME], inPane(repo.deps, '%1'), sink);
+    const code = await runCli(['request', 'close', 'D-1', '--relayed', '--decision', 'approve', '--home', HOME], inPane(withChecksOff(repo.deps, off), '%1'), sink);
     expect(code).toBe(2);
     expect(sink.errors.join('')).toContain('the caller is in the pane %1');
     expect(filesOf(repo)).toEqual(before);
@@ -1087,29 +1084,6 @@ describe('request close: approval links', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('refuses a linked relay with exit 2 when the merge approval guard is off', async () => {
-    const base = sampleConfigWithBoard();
-    const config: FactoryConfig = { ...base, core: { ...base.core, guards: { 'approval-merge': 'off' } } };
-    const repo = await boardNode({ config, waiting: waitingText([linkedEntry()]) });
-    valueOf(await recordGuards({ ...repo.deps, stdinIsTTY: true, stdoutIsTTY: true }, {
-      root: HOME, node: config.core.node.id, change: [{ guard: { id: 'approval-merge', fixed: false }, value: 'off' }],
-    }));
-    const before = filesOf(repo);
-    const error = errorOf(await close(repo));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain('approval point');
-    expect(filesOf(repo)).toEqual(before);
-    expect(repo.commits).toEqual([]);
-  });
-
-  it('allows a linked relay when only the config turns the merge approval guard off', async () => {
-    const base = sampleConfigWithBoard();
-    const config: FactoryConfig = { ...base, core: { ...base.core, guards: { 'approval-merge': 'off' } } };
-    const repo = await boardNode({ config, waiting: waitingText([linkedEntry()]) });
-    expect(await close(repo)).toMatchObject({ ok: true });
-    expect(logOf(repo).rows[0]).toMatchObject(rowLink);
-  });
-
   it('allows a relay when no record backs the delegation', async () => {
     const repo = await nodeWithDelegationSetting();
     expect(await close(repo)).toMatchObject({ ok: true });
@@ -1126,15 +1100,12 @@ describe('request close: approval links', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  describe('with the guard owner-go off and its owner record', () => {
-    /** A node whose local file holds owner-go off, with the owner record, the waiting entries and the owner decision file. */
+  describe('without the owner go check', () => {
+    /** A node without the owner go check, with the waiting entries and the owner decision file. */
     const ownerGoOff = async (waiting: string, store?: string): Promise<BoardRepo> => {
-      const off = [guardIds.ownerGo];
-      const config = withGuardsOff(sampleConfigWithBoard(), off);
-      const repo = await boardNode({ config, waiting });
+      const repo = await boardNode({ waiting });
       if (store !== undefined) repo.deps.seed(STORE_PATH, store);
-      repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
-      return repo;
+      return { ...repo, deps: withChecksOff(repo.deps, [guardIds.ownerGo]) };
     };
 
     /** One run of `request close` with the words, from the pane of the coordinator. */

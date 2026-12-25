@@ -10,7 +10,7 @@ import { ADD_DIR_FLAG } from '../launch/argv.js';
 import { runnerWindowArgs, runnerWindowExitArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import {
-  commandLines, commands, commandText, env, flags, flagText, hookSessions, program,
+  commands, commandText, env, files, flags, flagText, hookSessions, program,
   refreshText, refreshWait, refreshWords, roles, schemaIds, workerRecord,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
@@ -84,7 +84,7 @@ const output = (lines: readonly OutLine[], fields: Readonly<Record<string, unkno
 const checkContinue = ({ core: { owner } }: FactoryConfig): CliResult<void> =>
   hasOwnerPrefix(refreshText.continue, owner.prefix, owner.display)
     ? safetyRefusal(`the refresh continue text contains the ${roles.owner} prefix`,
-      `Set a distinct ${roles.owner} prefix. Run "${commandText(commandLines.guardConfirm)}", then "${REFRESH}".`)
+      `Set a distinct ${roles.owner} prefix in ${files.localConfig}. Then run "${REFRESH}".`)
     : ok(undefined);
 
 const stateOf = (line: LastSeen): PlanState => {
@@ -196,11 +196,12 @@ const checkSession = async (deps: Deps, target: RefreshTarget): Promise<CliResul
 /** Collect launch notices as data. This check does not write, ask a question or act on a pane. */
 const checkPlan = async (deps: Deps, home: string, registry: RecipeRegistry) => {
   const warnings: string[] = [];
-  const prepared = await prepareRoot({ ...deps, warn: (note) => warnings.push(note) }, home, registry);
+  const collecting: Deps = { ...deps, warn: (note) => warnings.push(note) };
+  const prepared = await prepareRoot(collecting, home, registry);
   if (!prepared.ok) return prepared;
   const { config, notes } = prepared.value;
   const target = { home, config };
-  const plan = await checkSession(prepared.value.deps, target);
+  const plan = await checkSession(collecting, target);
   if (!plan.ok) return plan;
   const skips = plan.value?.rows.flatMap(({ skip }) => skip === undefined ? [] : [skipNotice(skip)]) ?? [];
   return ok({ prepared: prepared.value, target, plan: plan.value, notices: [...warnings, ...notes, ...skips] });
@@ -295,38 +296,37 @@ const runDetached = async (deps: Deps, home: string, token: string, registry: Re
   return ran.ok ? ok(output([], {})) : ran;
 };
 
-export const runRefreshCommand = async (base: Deps, options: RefreshOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
+export const runRefreshCommand = async (deps: Deps, options: RefreshOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const modes = [options.dryRun, options.result, options.cancel, options.runner !== undefined];
   if (modes.filter(Boolean).length > 1) return usageError('refresh takes only one form at a time', `Run "${REFRESH} ${flagText(flags.help)}".`);
-  const located = await locateHomeFolder(base, options.home, (deps, home) => readNodeIdentity(deps, home, registry), commands.refresh);
+  const located = await locateHomeFolder(deps, options.home, (deps, home) => readNodeIdentity(deps, home, registry), commands.refresh);
   if (!located.ok) return located;
   const { home } = located.value;
-  if (options.runner !== undefined) return runDetached(base, home, options.runner, registry);
+  if (options.runner !== undefined) return runDetached(deps, home, options.runner, registry);
   if (options.cancel) {
-    const cancelled = await cancelRefreshRun(base, home);
+    const cancelled = await cancelRefreshRun(deps, home);
     return cancelled.ok ? ok(output([text(`Refresh ${cancelled.value.runId}: cancelled`)], { runId: cancelled.value.runId, state: 'cancelled' })) : cancelled;
   }
   if (options.result) {
-    const read = await readRefreshRun(base, home);
+    const read = await readRefreshRun(deps, home);
     if (!read.ok) return read;
     if (read.value === null) return ok(output([text('There is no refresh run record.')], { state: 'absent' }));
-    const missedClaim = read.value.state === 'scheduled' && base.now().getTime() >= read.value.deadlines.claimMs;
+    const missedClaim = read.value.state === 'scheduled' && deps.now().getTime() >= read.value.deadlines.claimMs;
     return ok(resultOutput(read.value, missedClaim));
   }
-  const checked = await checkPlan(base, home, registry);
+  const checked = await checkPlan(deps, home, registry);
   if (!checked.ok) return checked;
-  const { plan, target, prepared: { config, deps, guards, launchNotes }, notices } = checked.value;
+  const { plan, target, prepared: { config, launchNotes }, notices } = checked.value;
   if (plan === null) return ok(output([text(`The tmux session ${config.core.node.id} does not exist; nothing runs.`)], { state: 'absent' }));
   if (options.dryRun) return ok(dryOutput(plan, [...notices, ...launchNotes]));
-  const actingDeps = { ...deps, warn: base.warn };
-  const rendered = await renderStartFiles(actingDeps, home, config, commands.refresh, guards);
+  const rendered = await renderStartFiles(deps, home, config, commands.refresh);
   if (!rendered.ok) return rendered;
-  for (const note of [END_WARNING, ...notices]) base.warn(note);
+  for (const note of [END_WARNING, ...notices]) deps.warn(note);
   const scheduled = await scheduleRefreshRun(
-    actingDeps, home, { caller: plan.caller, coordinatorPane: plan.coordinatorPane }, workerPlanOf(plan.rows),
+    deps, home, { caller: plan.caller, coordinatorPane: plan.coordinatorPane }, workerPlanOf(plan.rows),
   );
   if (!scheduled.ok) return scheduled;
-  if (plan.caller === 'pane') return startRunner(actingDeps, target, scheduled.value);
-  const ran = await runRefresh(actingDeps, { ...target, token: scheduled.value.token });
+  if (plan.caller === 'pane') return startRunner(deps, target, scheduled.value);
+  const ran = await runRefresh(deps, { ...target, token: scheduled.value.token });
   return ran.ok ? ok(resultOutput(ran.value, false)) : ran;
 };

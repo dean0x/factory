@@ -3,7 +3,7 @@ import { docEntryOf, folderNameOf } from '../board/doc-entry.js';
 import { DOC_FOLDER_LINK_REMEDY, docFolderOf, factoryDocExists } from '../board/doc-folders.js';
 import { readBoard, type BoardDoc } from '../board/files.js';
 
-import { sha256Hex, linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
+import { linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
 import {
   inspectBlocks,
   isAddedAsNewBlock,
@@ -19,18 +19,18 @@ import { visibleLine, type CommandOutput, type OutLine } from '../cli/output.js'
 import { probeChildren } from '../comms/children.js';
 import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
 import { agreeWithLister, trustTreeTarget } from '../comms/tree-target.js';
+import { ignoredKeysLine } from '../config/ignored.js';
 import { inspectConfig, localFileAccess, readNodeIdentity, wideModeNote } from '../config/load.js';
 import { folderKey } from '../config/primitives.js';
-import { CONFIG_SCHEMA_VERSION, fixedGuardKeyWarnings, type FactoryConfig, type LinkConfig } from '../config/schema.js';
-import { withGuards, type Deps } from '../core/deps.js';
+import { CONFIG_SCHEMA_VERSION, type FactoryConfig, type LinkConfig } from '../config/schema.js';
+import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
-import { guardStorePathOf, type GuardReadState } from '../core/guard-records.js';
-import { guardReadOf, guardSourceFor } from '../core/guard-source.js';
 import { locateHomeFolder, type LocateOptions } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../core/instruction-files.js';
 import { effectiveModes } from '../core/owner-record.js';
+import { guardValuesFor } from '../guards/effective.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import {
@@ -43,11 +43,9 @@ import {
   tmuxVersionOf,
   toolNames,
 } from '../core/tools.js';
-import { allGuardsOn, allOn, guardOn, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
 import { blockRenamesOf, fileSteps } from '../migrate/files.js';
-import { isRecord, type DocState } from '../migrate/inspect.js';
-import { guardsFor } from '../guards/registry.js';
+import type { DocState } from '../migrate/inspect.js';
 import {
   boardWarnPercent,
   actionTreeStates,
@@ -57,17 +55,10 @@ import {
   doctorMachineCheckIds,
   commandText,
   commands,
-  commandLines,
-  guardDenyWords,
-  guardDoctorWords,
-  guardIds,
-  guardRecordWords,
-  guardRecords,
-  guardStartWords,
-  guardKeys,
   dirs,
   env,
   files,
+  guardDenyWords,
   flags,
   flagText,
   hookNames,
@@ -107,7 +98,6 @@ import { listWorkerRecords, workCopyOf, workerHasId, type WorkerRecord } from '.
 import { readRoleText, roleFaultRefusal, type RoleRead } from '../workers/role-text.js';
 import { readHookSettings, startOverCommands, type HookSettingsRead } from '../workers/session-checks.js';
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
-import { requireConfirmedPrefix } from './launch-checks.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
 import { hasRootFailure, rootCheckResults, scanRoot } from './root-content.js';
 import { registrationFault, runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
@@ -492,7 +482,8 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
 };
 
 /**
- * A block problem is a warning. `recorded` holds the names that the node state records. With null, every block counts as recorded.
+ * A block problem is a warning. A block that can not be read is a failure, because `start` stops there. `recorded` holds the
+ * names that the node state records. With null, every block counts as recorded.
  * `openPackets` holds the names of the blocks whose packet `packet apply` can use now.
  */
 export const checkBlocks = (
@@ -507,7 +498,7 @@ export const checkBlocks = (
   }
   return check(
     checkIds.blocks,
-    'warn',
+    statuses.some(({ kind }) => kind === 'malformed') ? 'fail' : 'warn',
     `${problems.map((problem) => problem.text).join('; ')}. ${[...new Set(problems.map((problem) => problem.remedy))].join(' ')}`,
   );
 };
@@ -522,12 +513,11 @@ export const checkRoles = (state: DocState<FactoryConfig>): CheckResult => {
     : check(checkIds.roles, 'ok', `layer ${layer} has the ${role} role template`);
 };
 
-/** A config value that looks like a token fails the check. With the guard of secrets off, the check does not run. */
-export const checkSecrets = (state: DocState<FactoryConfig>, guards: GuardValues = allOn): CheckResult => {
+/** A config value that looks like a token fails the check. */
+export const checkSecrets = (state: DocState<FactoryConfig>): CheckResult => {
   if (state.kind === 'missing' || state.kind === 'unparsable' || state.kind === 'unsafe') {
     return notChecked(checkIds.secrets, `${fileOf(state)} does not parse`);
   }
-  if (!isGuardOn(guards, guardIds.secrets)) return check(checkIds.secrets, 'ok', guardDoctorWords.notChecked(guardIds.secrets));
   const where = `${files.config} or ${files.localConfig}`;
   const paths = findTokenPaths(state.raw);
   return paths.length === 0
@@ -541,13 +531,9 @@ export const checkSecrets = (state: DocState<FactoryConfig>, guards: GuardValues
 
 /**
  * An instruction file of an agent in the root or in a folder above it reaches every session of the factory. It is a
- * warning only, never a failure: the file is the choice of the person who owns that folder. While folder trust is off, the check
- * does not run.
+ * warning only, never a failure: the file is the choice of the person who owns that folder.
  */
 export const checkInstructionFiles = async (deps: Deps, home: string): Promise<CheckResult> => {
-  if (!(await guardOn(deps, guardIds.folderTrust, home))) {
-    return check(checkIds.instructionFiles, 'ok', guardDoctorWords.notChecked(guardIds.folderTrust));
-  }
   const lines = instructionFileWarnings(await scanInstructionFiles(deps, home));
   return lines.length === 0
     ? check(checkIds.instructionFiles, 'ok', `no agent instruction file is in the ${places.folder} or above it`)
@@ -577,18 +563,16 @@ const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig): 
 
 /**
  * The blocks come from the config of the node and from the setup texts, so a config that is not valid gives no block
- * list. A link in the paths that the check reads fails the check, and nothing is read through it. While the guard of file and
- * link safety is off, a link there does not fail the check; the setup texts keep their own link check.
+ * list. A link in the paths that the check reads fails the check, and nothing is read through it.
  */
 export const checkNodeBlocks = async (
   deps: Deps,
   home: string,
   state: DocState<FactoryConfig>,
-  guards: GuardValues = allOn,
   openPackets?: ReadonlySet<string>,
 ): Promise<CheckResult> => {
   if (state.kind !== 'valid') return notChecked(checkIds.blocks, `${files.config} is not valid`);
-  const plain = await requireNoRootLinks(deps, layoutOf(home), { allowLinks: !isGuardOn(guards, guardIds.fileLinkSafety) });
+  const plain = await requireNoRootLinks(deps, layoutOf(home));
   if (!plain.ok) return failedFrom(checkIds.blocks, plain.error);
   const blocks = await readNodeBlocks(deps, home, state.value);
   if (!blocks.ok) return failedFrom(checkIds.blocks, blocks.error);
@@ -597,17 +581,17 @@ export const checkNodeBlocks = async (
 
 /**
  * The inputs that `upgrade` would use for a packet now. Null when one of them has no proof: `upgrade` stops at the same faults, so
- * no packet can count as open. It stops at a link and at a prefix that differs from its record too.
+ * no packet can count as open. It stops at a link too.
  */
 const currentInputsOf = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>, guards: GuardReadState | null,
+  deps: Deps, home: string, state: DocState<FactoryConfig>,
 ): Promise<CurrentInputs | null> => {
-  if (state.kind !== 'valid' || guards === null || !requireConfirmedPrefix(state.value, guards).ok) return null;
+  if (state.kind !== 'valid') return null;
   if (!(await requireNoRootLinks(deps, layoutOf(home))).ok) return null;
   const read = await readNodeBlocks(deps, home, state.value);
   if (!read.ok) return null;
   const { statuses, recorded } = read.value;
-  const hash = inputHashOf(state.value, await effectiveModes(deps, home, state.value), guards);
+  const hash = inputHashOf(state.value, await effectiveModes(deps, home, state.value));
   if (!hash.ok) return null;
   const blocks = statuses.map((status) => planBlock(status, false, isBlockRecorded(recorded, status.template.name)));
   return { blocks, hash: hash.value };
@@ -618,12 +602,12 @@ const currentInputsOf = async (
  * a person must act on it. The check reads nothing through a link of the state folder, and it writes nothing.
  */
 export const checkPackets = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>, guards: GuardReadState | null,
+  deps: Deps, home: string, state: DocState<FactoryConfig>,
 ): Promise<CheckResult> => {
   const layout = layoutOf(home);
   const plain = await requireNoLinks(deps, home, [layout.stateDir]);
   if (!plain.ok) return notChecked(checkIds.packets, plain.error.message);
-  const { packets, lines } = await readPacketStatus(deps, layout, () => currentInputsOf(deps, home, state, guards));
+  const { packets, lines } = await readPacketStatus(deps, layout, () => currentInputsOf(deps, home, state));
   if (lines.length === 0) return check(checkIds.packets, 'ok', 'no block has a packet');
   return { ...check(checkIds.packets, 'warn', lines.join(' ')), ...(packets.length === 0 ? {} : { packets }) };
 };
@@ -679,7 +663,7 @@ const strayLinesOf = async (deps: Deps, home: string, pair: RenderedPair): Promi
  * the file, never the text. While the guard of file and link safety is off, a link in the paths of the folder does not fail it.
  */
 export const checkSetupText = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const plain = await requireNoRootLinks(deps, layoutOf(home), { allowLinks: !(await guardOn(deps, guardIds.fileLinkSafety, home)) });
+  const plain = await requireNoRootLinks(deps, layoutOf(home));
   if (!plain.ok) return failedFrom(checkIds.setupText, plain.error);
   const problems: string[] = [];
   const targets: string[] = [];
@@ -780,14 +764,11 @@ const REMOTE_PROXY_FIX = `Use only a proxy that you control, or set ${keys.sessi
 /**
  * One health request for each proxy in use. The home passed the registration check of the lookup, so its config
  * counts as chosen by the user, whatever way the lookup found it. A proxy in use whose host is not loopback is a
- * warning at least: a proxy that answers is never ok then, and a proxy that is down keeps its level. While the proxy
- * guard is off, a launch sends no health request and uses the named proxy for each `on_fail` value, so a proxy that is
- * down is a warning that says so.
+ * warning at least: a proxy that answers is never ok then, and a proxy that is down keeps its level.
  */
 export const checkProxies = async (
   deps: Deps,
   state: DocState<FactoryConfig>,
-  guards: GuardValues = allOn,
   healthOf: typeof checkProxyHealth = checkProxyHealth,
 ): Promise<readonly CheckResult[]> => {
   if (state.kind !== 'valid') return [notChecked(checkIds.proxy, `${files.config} is not valid`)];
@@ -810,7 +791,6 @@ export const checkProxies = async (
       // The fix of a proxy that is down already names proxy none, so the host note adds no second fix.
       const fix = `Start the proxy, or set ${keys.session.proxy} to ${values.noProxy} for the session.`;
       const hostNote = remote ? ` ${REMOTE_PROXY_HOST}` : '';
-      if (!isGuardOn(guards, guardIds.proxy)) return check(id, 'warn', `${health.label} does not answer. ${guardDoctorWords.proxyOff} ${fix}${hostNote}`);
       if (proxy.on_fail === values.onFail[1]) {
         const note = remote ? ` ${REMOTE_PROXY_HOST} ${REMOTE_PROXY_FIX}` : '';
         return check(id, 'warn', `${health.label} does not answer. ${keys.proxy.onFail} is ${proxy.on_fail}: sessions start without it.${note}`);
@@ -905,7 +885,6 @@ export const checkStateGuard = async (deps: Deps, home: string): Promise<CheckRe
   const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
   if (!repo.ok || repo.value === null) return notChecked(checkIds.stateGuard, `${dirs.state} is not a git repository`);
   if (!(await onPath(deps, 'git'))) return notChecked(checkIds.stateGuard, 'git is missing');
-  if (!(await guardOn(deps, guardIds.deleteGuard, home))) return check(checkIds.stateGuard, 'ok', guardDoctorWords.notChecked(guardIds.deleteGuard));
   const warning = await guardWarning(deps, stateDir);
   return warning === null
     ? check(checkIds.stateGuard, 'ok', `the delete guard of ${dirs.state} is on`)
@@ -1087,64 +1066,29 @@ export const checkProjectUrls = (state: DocState<FactoryConfig>): readonly Check
   return [check(checkIds.projectUrls, 'ok', text)];
 };
 
-/** One guard diagnosis uses the same state as the block and role checks. The worst fault sets its level. */
-const checkGuards = async (
-  deps: Deps, home: string, config: DocState<FactoryConfig>, state: GuardReadState | null,
-): Promise<CheckResult> => {
-  const id = checkIds.guards;
-  if (config.kind !== 'valid' || state === null) return notChecked(id, `${files.config} is not valid`);
-  const definitions = guardsFor(config.value.entry);
-  const off = definitions.filter((guard) => state.values[guard.id] === 'off');
-  const parts = [guardStartWords.off(off.length), guardStartWords.harm(off.filter((guard) => guard.harm).length),
-    ...state.loosened.filter((part) => !definitions.some((guard) => guard.id === part))];
-  const warnings: string[] = [];
-  const failures: string[] = [];
-  if (isRecord(config.raw) && !Object.hasOwn(config.raw, guardKeys.local)) parts.push(guardDoctorWords.noKey);
-  const settable = definitions.filter((guard) => !guard.fixed);
-  const unmatched = new Set(state.unmatched);
-  if (unmatched.size > 0 && settable.every(({ id }) => unmatched.has(id) && config.value.core.guards[id] === 'off')) {
-    const note = guardStartWords.unmatchedOff(unmatched.size);
-    warnings.push(state.fault === null && state.proof === null ? `${note} ${guardStartWords.confirmOff}` : note);
-  } else {
-    for (const guard of unmatched) warnings.push(`${guardStartWords.unmatched(guard)}: run "${commandText(commandLines.guardSet)} ${guard} on"`);
-  }
-  warnings.push(...fixedGuardKeyWarnings(config.value));
-  const path = guardStorePathOf(deps, home).path ?? files.guardRecords;
-  if (state.recordCount !== null) {
-    parts.push(guardDoctorWords.recordCount(state.recordCount));
-    if (state.recordCount >= guardRecords.warnRecords) {
-      const full = state.recordCount >= guardRecords.maxRecords;
-      const notice = full ? guardDoctorWords.atCap : guardDoctorWords.nearCap;
-      (full ? failures : warnings).push(`${notice} ${path}: ${guardRecordWords.unreadableRemedy}`);
-    }
-  }
-  if (state.proof !== null) warnings.push(state.proof);
-  if (state.fault !== null) {
-    failures.push(`${path}: ${state.fault}${state.remedy === null ? '' : `; ${state.remedy}`}`);
-  } else if (state.prefix === null) {
-    warnings.push(`${guardStartWords.noPrefixRecord}; run "${commandText(commandLines.guardConfirm)}"`);
-  } else if (state.prefix.hash !== sha256Hex(config.value.core.owner.prefix)) {
-    failures.push(`${guardStartWords.prefixMismatch}; run "${commandText(commandLines.guardConfirm)}"`);
-  }
+/** The Edit rules for the own files, in the settings of the coordinator folder and of each work copy. A gap is a warning. */
+const checkOwnRules = async (deps: Deps, home: string): Promise<CheckResult> => {
   const listed = await listWorkerRecords(deps, home);
-  const folders = [layoutOf(home).coordinatorDir, ...(listed.ok ? listed.value.workers.map((record) => workCopyOf(home, record.project, record.id)) : [])];
+  const copies = listed.ok ? listed.value.workers.map((record) => workCopyOf(home, record.project, record.id)) : [];
   const skipped = new Set<string>();
   let missing = false;
-  for (const folder of folders) {
+  for (const folder of [layoutOf(home).coordinatorDir, ...copies]) {
     const settings = await readHookSettings(deps, home, folder);
-    if (!settings.ok || settings.value.state !== 'plain') missing = true;
-    else {
-      missing ||= settings.value.missingDeny.length > 0;
-      for (const path of settings.value.skipped) skipped.add(path);
+    if (!settings.ok || settings.value.state !== 'plain') {
+      missing = true;
+      continue;
     }
+    missing ||= settings.value.missingDeny.length > 0;
+    for (const path of settings.value.skipped) skipped.add(path);
   }
-  if (missing) warnings.push(`${guardDenyWords.missing} ${guardDenyWords.remedy}`);
-  for (const path of skipped) warnings.push(`no exact Edit rule for ${path}`);
-  let level: CheckLevel = 'ok';
-  if (warnings.length > 0) level = 'warn';
-  if (failures.length > 0) level = 'fail';
-  return { id, level, text: [...parts, ...warnings, ...failures].join('; '),
-    since: Object.fromEntries(off.map((guard) => [guard.id, state.since[guard.id] ?? null])) };
+  const gaps = [...(missing ? [`${guardDenyWords.missing} ${guardDenyWords.remedy}`] : []), ...[...skipped].map(guardDenyWords.noRule)];
+  return gaps.length === 0 ? check(checkIds.ownRules, 'ok', guardDenyWords.complete) : check(checkIds.ownRules, 'warn', gaps.join(' '));
+};
+
+/** The line about the config keys that have no effect, when a file holds one. It is no failure. */
+const checkIgnoredKeys = (state: DocState<FactoryConfig>): readonly CheckResult[] => {
+  const line = state.kind === 'valid' ? ignoredKeysLine(state.value.ignored) : null;
+  return line === null ? [] : [check(checkIds.ignoredKeys, 'warn', line)];
 };
 
 interface CheckRun {
@@ -1230,17 +1174,14 @@ const machineChecks = (deps: Deps) => {
 type MachineChecks = ReturnType<typeof machineChecks>;
 
 const runChecks = async (
-  base: Deps, home: string, registry: RecipeRegistry, config: DocState<FactoryConfig>,
+  deps: Deps, home: string, registry: RecipeRegistry, config: DocState<FactoryConfig>,
   tree?: { readonly machine: MachineChecks; readonly ping: Transport['ping'] },
 ): Promise<CheckRun> => {
   const machine = tree?.machine;
-  const read = config.kind === 'valid' ? await guardReadOf(base, home, config.value, 'always') : null;
-  const guards = read?.state ?? null;
-  // Every check acts on the guard values that the report shows: one read gives both. A config that does not load keeps every guard on.
-  const deps = read?.deps ?? withGuards(base, allGuardsOn);
+  const guards = await guardValuesFor(deps);
   const state = await inspectState(deps, home);
   const rootScan = await scanRoot(deps, home, config.kind === 'valid' ? config.value : null);
-  const packets = await checkPackets(deps, home, config, guards);
+  const packets = await checkPackets(deps, home, config);
   const [
     root,
     tempFolder,
@@ -1249,6 +1190,7 @@ const runChecks = async (
     blocks,
     setupText,
     roleDelivery,
+    ownRules,
     idleCompaction,
     children,
     instructionFileCheck,
@@ -1268,13 +1210,14 @@ const runChecks = async (
     checkTempFolders(deps, home),
     machine?.index() ?? checkIndex(deps),
     checkNodeId(deps, home, config, tree !== undefined),
-    checkNodeBlocks(deps, home, config, guards?.values, openPacketsOf(packets)),
+    checkNodeBlocks(deps, home, config, openPacketsOf(packets)),
     checkSetupText(deps, home),
-    checkRoleDelivery(deps, home, config, guards?.values),
+    checkRoleDelivery(deps, home, config, guards),
+    checkOwnRules(deps, home),
     checkIdleCompaction(deps, home, config),
     checkChildLinks(deps, home, config, tree?.ping ?? fileTransport(deps, registry).ping),
     checkInstructionFiles(deps, home),
-    hasRootFailure(rootScan) ? Promise.resolve([skippedProxyCheck()]) : checkProxies(deps, config, guards?.values, machine?.health),
+    hasRootFailure(rootScan) ? Promise.resolve([skippedProxyCheck()]) : checkProxies(deps, config, machine?.health),
     machine?.tools() ?? checkTools(deps),
     machine?.agent(config) ?? checkAgentVersion(deps, config),
     checkStateRepo(deps, home),
@@ -1288,7 +1231,7 @@ const runChecks = async (
   ]);
   const results = [
     checkConfig(config),
-    await checkGuards(deps, home, config, guards),
+    ...checkIgnoredKeys(config),
     checkConfigVersion(config),
     localFile,
     checkState(state),
@@ -1300,11 +1243,12 @@ const runChecks = async (
     packets,
     setupText,
     roleDelivery,
+    ownRules,
     checkRoles(config),
     checkTracker(config),
     idleCompaction,
     children,
-    checkSecrets(config, guards?.values),
+    checkSecrets(config),
     ...rootCheckResults(rootScan),
     instructionFileCheck,
     machine?.proxyEnv ?? checkProxyEnv(deps),
@@ -1342,13 +1286,12 @@ const findDoctorHome = (deps: Deps, home: string | undefined, registry: RecipeRe
 const isProxyCheck = ({ id }: CheckResult): boolean => id === checkIds.proxy || id.startsWith(`${checkIds.proxy}:`);
 const CHILD_LOCATION = { tree: true, checkedRealHome: true } as const;
 
-/** Run the checks of a registered node with its own guard read and the machine probes of this run. */
+/** Run the checks of a registered node with the machine probes of this run. */
 const doctorNode = async (
-  base: Deps, target: TreeTarget, registry: RecipeRegistry, machine: MachineChecks,
+  deps: Deps, target: TreeTarget, registry: RecipeRegistry, machine: MachineChecks,
   config: Extract<DocState<FactoryConfig>, { kind: 'valid' }>, ping: Transport['ping'],
 ): Promise<TreeNodeResult<ReturnType<typeof doctorJson>>> => {
   const { home } = target;
-  const deps = withGuards(base, guardSourceFor(base, home, registry, commands.doctor, CHILD_LOCATION));
   const { results } = await runChecks(deps, home, registry, config, { machine, ping });
   const proxyChecks = results.filter(isProxyCheck);
   machine.recordProxies(config.value, proxyChecks);

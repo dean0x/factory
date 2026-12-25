@@ -10,7 +10,7 @@ export const countReadsOf = (deps: FakeDeps, path: string): CountedReads => {
   let count = 0;
   return {
     deps: withFsWatch(deps, (method, file) => {
-      if (file === path && (method === 'openCheckedCore' || method === 'openChecked' || method.startsWith('readText'))) count += 1;
+      if (file === path && (method === 'openChecked' || method.startsWith('readText'))) count += 1;
     }),
     count: () => count,
   };

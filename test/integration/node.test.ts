@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MANAGER_LAYER } from '../../src/config/schema.js';
 import { childReasons } from '../../src/names.js';
-import { homeTrustWarning, makeSandbox, removeOpenSandboxes, PREFIX_RECORD_NOTICE, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { homeTrustWarning, makeSandbox, removeOpenSandboxes, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 
 let box: Sandbox;
 let manager: string;
@@ -26,7 +26,7 @@ const initNode = async (home: string, name: string, layer: number): Promise<void
   const result = await box.run(args);
   // A layer above 2 has no role template.
   if (layer > MANAGER_LAYER) expect(result.stderr).toContain(`Layer ${layer} has no role template`);
-  else expect(withoutHookNotice(result.stderr)).toBe(homeTrustWarning(home) + PREFIX_RECORD_NOTICE);
+  else expect(withoutHookNotice(result.stderr)).toBe(homeTrustWarning(home));
   expect(result.code).toBe(0);
 };
 

@@ -1,17 +1,17 @@
 import { existsSync } from 'node:fs';
 import { appendFile, chmod, mkdir, realpath, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Deps } from '../../src/core/deps.js';
 import {
   currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit, requireCleanStatePath, requireStateConfigSafe,
   requireStateRepoReady, requireWorkTreeTop, stateStatusOf,
 } from '../../src/core/git.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
 import { guardStateOf, installGuard } from '../../src/state/guard.js';
 import { saveState } from '../../src/state/save.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
-import { commands } from '../../src/names.js';
+import { commands, guardIds } from '../../src/names.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
@@ -212,9 +212,7 @@ const setReservedFilter = async (scope: typeof reservedScopes[number], name: str
   return writeFile(system, text);
 };
 
-const withoutGitSafety = (others: { 'delete-guard'?: 'off' } = {}): Deps => ({ ...deps, guards: guardSourceOf({
-  home: dirname(stateDir), values: { 'git-safety': 'off', ...others }, state: null,
-}) });
+const withoutGitSafety = (...others: readonly string[]): Deps => withChecksOff(deps, [guardIds.gitSafety, ...others]);
 
 const enableGlobalFilter = async () => {
   const filter = await writeProgram('attr-filter', true);
@@ -283,7 +281,7 @@ describe('attributes of state save paths', () => {
 
 describe('an unfinished state merge', () => {
   it('refuses a conflict left in the index after Git forgets the merge', async () => {
-    const targets = [withoutGitSafety(), withoutGitSafety({ 'delete-guard': 'off' })];
+    const targets = [withoutGitSafety(), withoutGitSafety(guardIds.deleteGuard)];
     for (const target of targets) expect(await ready(target)).toMatchObject({ ok: true });
     await mustGit(['switch', '-qc', 'side']);
     await writeFile(join(stateDir, BOARD), '{"side":true}\n');

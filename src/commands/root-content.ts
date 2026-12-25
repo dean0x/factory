@@ -47,7 +47,6 @@ import {
   dirs,
   env,
   files,
-  guardDoctorWords,
   guardIds,
   homeIndex,
   localSettingsFile,
@@ -91,14 +90,6 @@ export interface RootScan {
   readonly setupFinding: RootFinding | null;
   /** The mode of each approval point and the active delegations, or null when the config is not valid. */
   readonly delegations: DelegationReport | null;
-  /** False when the guard of the settings check is off. The scan stops and the permission mode check still apply. */
-  readonly settingsChecked: boolean;
-  /** False when the guard of the permission mode is off: a setting that skips the permission prompts is no failure. */
-  readonly skipsChecked: boolean;
-  /** False when the guard of secrets is off: the scan of the tracked texts gives no token finding. */
-  readonly tokensChecked: boolean;
-  /** The off guard whose checks of the root repo did not run, or null when they ran. */
-  readonly skippedBy: string | null;
 }
 
 export interface RootCheckResult {
@@ -176,8 +167,6 @@ interface RepoScan {
   readonly capped: boolean;
   /** The check of the files that the owner must accept, or null when a stop before it made the check useless. */
   readonly setup: SetupScan | null;
-  /** The off guard whose checks of the root repo did not run, or null when they ran. */
-  readonly skippedBy: string | null;
 }
 
 /** The setup check, and the finding that it gave. */
@@ -204,7 +193,7 @@ const scanIgnoreRules = async (
   tracked: readonly string[],
   projectPaths: readonly string[],
 ): Promise<readonly RootFinding[]> => {
-  if (!(await guardOn(deps, guardIds.rootScan, home))) return [];
+  if (!(await guardOn(deps, guardIds.rootScan))) return [];
   const id = checkIds.rootRepo;
   const probes = ignoreProbesOf(projectPaths);
   const required = [
@@ -285,17 +274,13 @@ const scanRepo = async (
   const listed = await listTracked(deps, home);
   const list = listed.ok ? listed.value : null;
   if (list === null) {
-    // Only a folder that is not the top of a work tree follows folder trust. A git that fails stays a failure.
-    if (listed.ok && !(await guardOn(deps, guardIds.folderTrust, home))) {
-      return { findings: [], tracked: null, capped: false, setup: null, skippedBy: guardIds.folderTrust };
-    }
     const stop = notListedStop(home);
     const unlisted = received
       ? finding(id, 'fail', stop.text, stop.remedy)
       : listed.ok
         ? notChecked(id, `git cannot list the files that git tracks in ${home}`)
         : failureFrom(id, listed.error, GIT_REMEDY);
-    return { findings: [unlisted], tracked: null, capped: false, setup: null, skippedBy: null };
+    return { findings: [unlisted], tracked: null, capped: false, setup: null };
   }
   const tracked = list.paths;
   const findings: RootFinding[] = [];
@@ -312,7 +297,7 @@ const scanRepo = async (
   if (linkStop !== null) findings.push(linkStop);
 
   // The checks of the tracked paths follow the guard of the scan. The cap and the link stop above run with every value.
-  const checked = await guardOn(deps, guardIds.rootScan, home);
+  const checked = await guardOn(deps, guardIds.rootScan);
   const problems = checked ? trackedProblems(tracked, projectPaths) : [];
   const stops = problems.filter((problem) => problem.kind !== 'clone' || received);
   const clones = problems.filter((problem) => problem.kind === 'clone' && !received);
@@ -354,7 +339,7 @@ const scanRepo = async (
     setup = setupScanOf(await checkSetupSet(deps, { home, set, node: config?.core.node.id ?? null, received }));
     if (setup.finding !== null) findings.push(setup.finding);
   }
-  return { findings, tracked, capped: list.reachedCap, setup, skippedBy: checked ? null : guardIds.rootScan };
+  return { findings, tracked, capped: list.reachedCap, setup };
 };
 
 // ---- The tracked text files: tokens, file URLs and user folder paths ----
@@ -409,8 +394,8 @@ export const scanTrackedTexts = async (
     if (textHasToken(text.value)) withToken.push(shown);
     if (text.value.toLowerCase().includes(address.scheme) || USER_FOLDER_PATH.test(text.value)) withAddress.push(shown);
   }
-  const tokens = withToken.length > 0 && (await guardOn(deps, guardIds.secrets, home)) ? withToken : [];
-  const warned = (withAddress.length > 0 || unread.length > 0) && (await guardOn(deps, guardIds.rootScan, home));
+  const tokens = withToken.length > 0 && (await guardOn(deps, guardIds.secrets)) ? withToken : [];
+  const warned = (withAddress.length > 0 || unread.length > 0) && (await guardOn(deps, guardIds.rootScan));
   const addresses = warned ? withAddress : [];
   const skipped = warned ? unread : [];
   return [
@@ -766,7 +751,7 @@ export const checkFolderSettings = async (
   folder: string,
   presence: string,
 ): Promise<readonly RootFinding[]> => {
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const found = await settingsOfFolder(deps, home, userClaudeFolderOf(deps), { path: folder, presence, requiresHooks: true });
   const judged = await judgeSources(deps, home, found.sources, guards);
   return withoutRepeats([...found.findings, ...judged.findings, ...unreadFindings(judged.unread)]);
@@ -801,7 +786,7 @@ export const checkTrackedSettings = async (
   folder: { readonly path: string; readonly presence: string },
 ): Promise<CliResult<TrackedSettings>> => {
   const id = checkIds.permissionMode;
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const settingsFolder = join(folder.path, dirs.claude);
   const shown = shownPath(homeRelative(home, settingsFolder));
   const own = await headEntriesAt(deps, clone, dirs.claude);
@@ -852,7 +837,7 @@ export const scanSettings = async (
   projectPaths: readonly string[],
   tracked: readonly string[],
 ): Promise<readonly RootFinding[]> => {
-  const guards = await guardValuesFor(deps, home);
+  const guards = await guardValuesFor(deps);
   const userFolder = userClaudeFolderOf(deps);
   const folders = [
     { path: home, presence: null, requiresHooks: false },
@@ -921,7 +906,6 @@ export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig |
   const projects = await scanProjects(deps, home, config);
   const settings = await scanSettings(deps, home, projectPaths, repo.tracked ?? []);
   const delegations = config === null ? null : await delegationReport(deps, home, config);
-  const guards = await guardValuesFor(deps, home);
   // A received root checked its files in the scan of the repo. An own root accepts its setup text, which is there whether
   // git tracks it or not.
   const setup =
@@ -942,10 +926,6 @@ export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig |
     setup: setup.check,
     setupFinding: setup.finding,
     delegations,
-    settingsChecked: isGuardOn(guards, guardIds.settingsCheck),
-    skipsChecked: isGuardOn(guards, guardIds.permissionMode),
-    tokensChecked: isGuardOn(guards, guardIds.secrets),
-    skippedBy: repo.skippedBy,
   };
 };
 
@@ -971,37 +951,6 @@ const OK_TEXT: Readonly<Record<string, string>> = {
   [checkIds.permissionMode]: 'no settings file skips the permission checks, runs a command, or sets the proxy or the credential of the session',
 };
 
-/** The ok text of the permission check when the settings check is off. */
-const PERMISSION_ONLY_TEXT = guardDoctorWords.partlyChecked(
-  'no settings file skips the permission checks',
-  'the commands, the proxy and the credential in the settings are',
-  guardIds.settingsCheck,
-);
-/** The ok text of the permission check when the guard of the permission mode is off. */
-const CONTENTS_ONLY_TEXT = guardDoctorWords.partlyChecked(
-  'no settings file runs a command, or sets the proxy or the credential of the session',
-  'the settings that skip the permission checks are',
-  guardIds.permissionMode,
-);
-
-/** The ok texts of the root checks when the guard of the scan is off. */
-const REPO_ONLY_TEXT = guardDoctorWords.partlyChecked(
-  `git lists the files that the ${places.folder} tracks`,
-  'the tracked and the ignored paths are',
-  guardIds.rootScan,
-);
-const FILES_ONLY_TEXT = guardDoctorWords.partlyChecked(
-  'no tracked text file holds a token',
-  'the file URLs, the user folder paths and the files that the scan did not read are',
-  guardIds.rootScan,
-);
-/** The ok text of the root file check when the guard of secrets is off. */
-const ADDRESSES_ONLY_TEXT = guardDoctorWords.partlyChecked(
-  'no tracked text file holds a file URL or a user folder path',
-  'the values like a token are',
-  guardIds.secrets,
-);
-
 const RESULT_ORDER = [checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths, checkIds.permissionMode, checkIds.delegations];
 
 const resultOf = (scan: RootScan, id: string): RootCheckResult => {
@@ -1012,23 +961,7 @@ const resultOf = (scan: RootScan, id: string): RootCheckResult => {
     return { id, level, text: [modesLine(scan.delegations), ...own.map(sentence)].join('. ') };
   }
   if (own.length > 0) return { id, level, text: own.map(sentence).join(' ') };
-  return { id, level, text: okTextOf(scan, id) };
-};
-
-/** The text of a check with no finding: it names the part that an off guard did not check. */
-const okTextOf = (scan: RootScan, id: string): string => {
-  if (id === checkIds.permissionMode && !scan.skipsChecked) {
-    return scan.settingsChecked ? CONTENTS_ONLY_TEXT : guardDoctorWords.notCheckedBy([guardIds.permissionMode, guardIds.settingsCheck]);
-  }
-  if (id === checkIds.permissionMode && !scan.settingsChecked) return PERMISSION_ONLY_TEXT;
-  if (id === checkIds.rootFiles && scan.skippedBy === guardIds.folderTrust) return guardDoctorWords.notChecked(scan.skippedBy);
-  if (id === checkIds.rootFiles && !scan.tokensChecked) {
-    return scan.skippedBy === guardIds.rootScan ? guardDoctorWords.notCheckedBy([guardIds.rootScan, guardIds.secrets]) : ADDRESSES_ONLY_TEXT;
-  }
-  if (scan.skippedBy === guardIds.rootScan && id === checkIds.rootRepo) return REPO_ONLY_TEXT;
-  if (scan.skippedBy === guardIds.rootScan && id === checkIds.rootFiles) return FILES_ONLY_TEXT;
-  if (scan.skippedBy !== null && id === checkIds.rootRepo) return guardDoctorWords.notChecked(scan.skippedBy);
-  return OK_TEXT[id] ?? '';
+  return { id, level, text: OK_TEXT[id] ?? '' };
 };
 
 /** One result for each root check, in a fixed order, for `doctor`. */

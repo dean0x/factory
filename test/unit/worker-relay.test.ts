@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { sha256Hex } from '../../src/blocks/managed.js';
 import type { RequestProof } from '../../src/board/decide.js';
 import { exitCodeOf, failure, safetyRefusal, type CliResult } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
@@ -9,10 +8,9 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { canonicalRequestText, requestHashOf } from '../../src/core/request-hash.js';
 import { ok } from '../../src/core/result.js';
-import { guardSourceOf } from '../../src/guards/effective.js';
 import { launchArgv } from '../../src/launch/argv.js';
 import { paneBindArgs } from '../../src/launch/tmux.js';
-import { decideProofReasons, env, files, guardIds, guardRecords, guardValues, program, relayedMarker, stateGuard, type HookEvent } from '../../src/names.js';
+import { decideProofReasons, env, files, guardIds, program, relayedMarker, stateGuard, type HookEvent } from '../../src/names.js';
 import { hasOwnerPrefix } from '../../src/safety/owner-prefix.js';
 import { installGuard } from '../../src/state/guard.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
@@ -22,9 +20,9 @@ import { relayOutput, relayWorker } from '../../src/workers/relay.js';
 import { summonWorker } from '../../src/workers/slot.js';
 import { APPROVAL_ID, APPROVAL_LINK, approvalRequest } from '../helpers/approval-go.js';
 import { boardText } from '../helpers/board-node.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { FOLDER_ORIGINS, createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
-import { GUARD_STORE } from '../helpers/guarded-node.js';
 import { runWorker } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
@@ -63,15 +61,6 @@ const coordinatorWords = () => {
   if (!argv.ok) throw new Error(argv.error);
   return argv.value;
 };
-
-const storePrefix = (deps: FakeDeps, prefix: string | null, root = HOME): void => {
-  deps.seed(GUARD_STORE, JSON.stringify({ schema: guardRecords.schema, records: [{ node: NODE, root, values: {},
-    prefix: prefix === null ? null : { hash: sha256Hex(prefix), at: deps.now().toISOString() } }] }));
-};
-
-const withOff = (deps: FakeDeps, id: string): FakeDeps => ({ ...deps,
-  guards: guardSourceOf({ home: HOME, values: { [id]: guardValues.off }, state: null }),
-});
 
 const writesLine = (event: HookEvent, sessionId = SESSION): Program => async ({ deps }) => {
   if (sessionId !== SESSION) valueOf(await writeWorkerSession(deps, HOME, WORKER, sessionId));
@@ -127,7 +116,6 @@ const validRelay = async (setup: Setup = {}) => {
   await deps.sleep(60_000);
   deps.sleeps.length = 0;
   order.length = 0;
-  storePrefix(deps, owner.prefix);
   const readDecision = vi.fn<(id: string) => Promise<CliResult<{ node: string; root: string; proof: RequestProof }>>>()
     .mockResolvedValue(ok({ node: NODE, root: HOME, proof: RECORD }));
   const proof = (next: RequestProof): void => { readDecision.mockResolvedValue(ok({ node: NODE, root: HOME, proof: next })); };
@@ -218,8 +206,8 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
   it.each([
     refusal('a noncanonical id', 2, 'canonical decision id', 'Use an id of the form D-1', { options: { decision: 'D-03' } }),
     ...[false, true].flatMap((off) => [PANE, '%2'].map((pane) =>
-      refusal(`caller pane ${pane} with session checks off: ${off}`, 2, `the caller is in the pane ${pane}`, 'in the pane %0', {
-        change: ({ deps }) => onlyCaller(off ? withOff(deps, guardIds.sessionChecks) : deps, pane),
+      refusal(`caller pane ${pane} without the session checks: ${off}`, 2, `the caller is in the pane ${pane}`, 'in the pane %0', {
+        change: ({ deps }) => onlyCaller(off ? withChecksOff(deps, [guardIds.sessionChecks]) : deps, pane),
       }))),
     refusal('a caller in Claude Code outside a factory session', 4, 'Claude Code session cannot', 'in your own terminal window', {
       change: ({ deps }) => ({ ...outside(deps), env: { ...outside(deps).env, [env.claudeCode]: '1' } }),
@@ -269,19 +257,6 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
     ...['merge', 'release'].map((point) => refusal(`a ${point} link`, 4, 'linked to an approval point', 'approval point needs its own approval flow', {
       change: ({ deps }) => seedAnswer(deps, { ...REQUEST, fields: approvalRequest(APPROVAL_ID, { ...APPROVAL_LINK, point }).fields }),
     })),
-    refusal('a missing prefix', 4, 'prefix has no confirmation record', 'factory guard confirm', {
-      change: ({ deps }) => { deps.files.delete(GUARD_STORE); },
-    }),
-    ...[false, true].map((off) => refusal(`a different prefix with safety-block off: ${off}`, 4, 'prefix differs from its record', 'factory guard confirm', {
-      change: ({ deps }) => { storePrefix(deps, 'Different prefix'); return off ? withOff(deps, guardIds.safetyBlock) : deps; },
-    })),
-    refusal('a guard store fault', 4, 'guard store', 'factory doctor', { change: ({ deps }) => deps.seed(GUARD_STORE, '{') }),
-    refusal('a prefix record with a different folder case', 4, 'exact letter case', 'factory doctor', {
-      change: ({ deps, config }) => storePrefix(deps, config.core.owner.prefix, HOME.toUpperCase()),
-    }),
-    refusal('no state place before the prefix check', 4, 'name no folder', 'Set XDG_STATE_HOME or HOME', {
-      change: ({ deps }) => ({ ...deps, env: { ...deps.env, [env.stateHome]: undefined, [env.userHome]: undefined } }),
-    }),
     refusal('a command request', 4, 'is a command request', 'factory decide read D-1', {
       change: ({ deps }) => seedAnswer(deps, { ...REQUEST, kind: 'command' }),
     }),
@@ -318,13 +293,13 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
       change: async ({ deps }) => { valueOf(await writeLastSeen(deps, HOME, SESSION, { kind: 'event', event }, WORKER)); },
     })),
     refusal('a pane with synchronized input', 4, 'single-pane input', 'synchronize-panes is off', {
-      setup: { tmux: { synchronizedPanes: [PANE] } }, change: ({ deps }) => withOff(deps, guardIds.paneSafety),
+      setup: { tmux: { synchronizedPanes: [PANE] } }, change: ({ deps }) => withChecksOff(deps, [guardIds.paneSafety]),
     }),
     refusal('a pane process change', 3, 'process of the pane %3 changed', 'Look at the pane %3 in tmux', { setup: { rebind: { field: 1, value: '4778' } } }),
     refusal('a pane end during the checks', 3, 'ended while the checks ran', 'factory worker resume alpha', { setup: { rebind: { field: 2, value: '1' } } }),
     refusal('a pane in tmux mode', 3, 'is in a mode of tmux', 'Press q', { setup: { tmux: { panesInMode: [PANE] } } }),
     refusal('a numbered list of choices', 3, 'numbered list of choices', 'answer the dialog there', {
-      setup: { pane: { screen: 'Choose:\n❯ 1. Yes\n  2. No' } }, change: ({ deps }) => withOff(deps, guardIds.paneSafety),
+      setup: { pane: { screen: 'Choose:\n❯ 1. Yes\n  2. No' } }, change: ({ deps }) => withChecksOff(deps, [guardIds.paneSafety]),
     }),
     refusal('a key run fault', 1, 'send-keys failed', undefined, {
       setup: { tmux: { failing: 'send-keys' } }, keyCalls: 2,
@@ -453,20 +428,14 @@ it('passes through a denied list fault', async () => {
   await refuses(world, 4, 'denied list is not valid JSON', '.factory/denied.json');
 });
 
-describe.each([false, true])('with the guard off: %s', (off) => {
-  const using = (world: World, guard: string) => off ? withOff(world.deps, guard) : world.deps;
+describe.each([false, true])('without the checks of the other worker commands: %s', (off) => {
+  const using = (world: World, guard: string) => off ? withChecksOff(world.deps, [guard]) : world.deps;
 
   it.each([PANE, '%2'])('refuses caller pane %s', async (pane) => {
     const world = await validRelay();
     const deps = using(world, guardIds.sessionChecks);
     await refuses(world, 2, `the caller is in the pane ${pane}`, 'in the pane %0', { ...deps, env: { ...deps.env, [env.tmuxPane]: pane } });
     expect(world.readDecision).not.toHaveBeenCalled();
-  });
-
-  it('refuses a different prefix', async () => {
-    const world = await validRelay();
-    storePrefix(world.deps, 'Different prefix');
-    await refuses(world, 4, 'prefix differs from its record', 'factory guard confirm', using(world, guardIds.safetyBlock));
   });
 
   it.each([
@@ -514,32 +483,6 @@ it.each([
   expect(world.readDecision).not.toHaveBeenCalled();
 });
 
-it.each([false, true])('refuses a missing prefix before the kind check: command=%s', async (command) => {
-  const world = await validRelay();
-  world.deps.files.delete(GUARD_STORE);
-  if (command) world.proof({ ...RECORD, requestKind: 'command' });
-  await refuses(world, 4, 'prefix has no confirmation record', 'factory guard confirm');
-});
-
-it('refuses a prefix with no store place', async () => {
-  const world = await validRelay();
-  await refuses(world, 4, 'prefix has no confirmation record', 'factory guard confirm', {
-    ...world.deps, env: { ...world.deps.env, [env.stateHome]: undefined },
-  });
-});
-
-it('refuses a guard store fault even when safety-block is off', async () => {
-  const world = await validRelay();
-  world.deps.seed(GUARD_STORE, '{');
-  await refuses(world, 4, 'guard store', 'factory doctor', withOff(world.deps, guardIds.safetyBlock));
-});
-
-it('refuses a guard record with a different folder case', async () => {
-  const world = await validRelay();
-  storePrefix(world.deps, world.config.core.owner.prefix, HOME.toUpperCase());
-  await refuses(world, 4, 'exact letter case', 'factory doctor');
-});
-
 it.each([
   ['too long', { display: 'x'.repeat(301 - EXPECTED_LINE.length + 'Test Owner'.length) }, 1, 'more than 300 signs'],
   ['not ASCII', { display: 'Tést Owner' }, 1, 'not a printable ASCII sign'],
@@ -554,10 +497,10 @@ it.each([
   expect(world.tmux.commands().every((line) => !line.startsWith('list-panes') && !line.includes(PANE))).toBe(true);
 });
 
-it.each([false, true])('refuses a missing last-seen line before the final bind with pane safety off: %s', async (off) => {
+it.each([false, true])('refuses a missing last-seen line before the final bind, without the pane checks: %s', async (off) => {
   const world = await validRelay();
   world.deps.files.delete(LAST_SEEN);
-  const using = off ? withOff(world.deps, guardIds.paneSafety) : world.deps;
+  const using = off ? withChecksOff(world.deps, [guardIds.paneSafety]) : world.deps;
   await refuses(world, 3, 'cannot use the last-seen line', 'Wait until the session reports', using);
   expect(world.order.filter((event) => event === 'bind')).toHaveLength(1);
 });
@@ -577,17 +520,8 @@ it.each([
   expect(world.order).toEqual(['bind', 'last seen', 'screen', 'single input', 'bind']);
 });
 
-it('refuses tmux mode only when pane safety is on, and names the skipped check otherwise', async () => {
-  const tmux = { panesInMode: [PANE] };
-  await refuses(await validRelay({ tmux }), 3, 'is in a mode of tmux', 'Press q');
-  const world = await validRelay({ tmux });
-  const result = await confirms(world, withOff(world.deps, guardIds.paneSafety));
-  expect(result.ok).toBe(true);
-  if (!result.ok) return;
-  const output = relayOutput(result.value);
-  expect(output.lines).toHaveLength(3);
-  expect(output.lines[2]?.text).toContain('pane-safety is off');
-  expect(output.lines[2]?.text).toContain('tmux mode check');
+it('refuses tmux mode', async () => {
+  await refuses(await validRelay({ tmux: { panesInMode: [PANE] } }), 3, 'is in a mode of tmux', 'Press q');
 });
 
 it.each([

@@ -75,7 +75,6 @@ export const commands = {
   packet: 'packet',
   hook: 'hook',
   state: 'state',
-  guard: 'guard',
   version: 'version',
   help: 'help',
 } as const;
@@ -105,7 +104,6 @@ export const terms = [
   'session reset',
   'queue',
   'check',
-  'guard',
   'packet',
   'track',
   'stage',
@@ -178,9 +176,6 @@ export const selfCommands = { reset: 'reset' } as const;
 /** The subcommands of `state`. */
 export const stateCommands = { guard: 'guard' } as const;
 
-/** The subcommands of `guard`. */
-export const guardCommands = { list: 'list', set: 'set', confirm: 'confirm' } as const;
-
 export const packetCommands = { apply: 'apply' } as const;
 
 /** The commands with a subcommand that a remedy line names, without the program name. */
@@ -226,9 +221,6 @@ export const commandLines = {
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
   stateGuard: `${commands.state} ${stateCommands.guard}`,
-  guardList: `${commands.guard} ${guardCommands.list}`,
-  guardSet: `${commands.guard} ${guardCommands.set}`,
-  guardConfirm: `${commands.guard} ${guardCommands.confirm}`,
 } as const;
 
 /** What a remedy line names as the command to run again: a command, or a command with its subcommand. */
@@ -271,7 +263,6 @@ export const flags = {
   state: 'state',
   stage: 'stage',
   all: 'all',
-  family: 'family',
   follow: 'follow',
   width: 'width',
   usage: 'usage',
@@ -368,7 +359,7 @@ export const files = {
   homeIndex: 'homes.json',
   /** The approval records of the user. The per-user state folder holds the file, beside the factory list. */
   ownerRecords: 'owner-records.json',
-  /** The guard values and owner prefix records of the user, beside the factory list. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   guardRecords: 'guard-records.json',
   /** The owner decisions of the user: one record for each decision that the owner answered. It has its own lock and its own bounds. */
   ownerDecisions: 'owner-decisions.json',
@@ -969,9 +960,6 @@ export const relayWords = {
   missingContext: `the decision record lacks the option text or ${requestWords.kind}`,
   linked: 'the decision is linked to an approval point',
   approvalFlow: 'An approval point needs its own approval flow. Use the flow for that point.',
-  missingPrefix: `the ${roles.owner} prefix has no confirmation record`,
-  differentPrefix: `the ${roles.owner} prefix differs from its record`,
-  confirmPrefix: () => `Run "${commandText(commandLines.guardConfirm)}" to confirm the ${roles.owner} prefix.`,
   commandKind: `the decision is a command ${requestWords.request}`,
   ownerCommand: (id: string): string =>
     `Review the decision with "${commandText(`${commands.decide} ${decideWords.read}`)} ${id}". Run any approved command in your own terminal.`,
@@ -2561,14 +2549,16 @@ export const checkIds = {
   rootRepo: 'root-repo',
   /** The path from the setup text of the workers to their sessions: the hook, the role text, and the work copies. */
   roleDelivery: 'role-delivery',
+  /** The Edit rules for the files that the program owns, in the settings of each session folder. */
+  ownRules: 'own-rules',
   /** The tracked text files of the root: tokens, `file` URLs and user folder paths. */
   rootFiles: 'root-files',
   /** The folder of each project: it resolves inside the root and not into a folder that the root keeps. */
   projectPaths: 'project-paths',
   /** The mode of each approval point and the active delegations. */
   delegations: 'delegations',
-  /** The guard values, their records and their direct config proxies. */
-  guards: 'guards',
+  /** The config keys that have no effect. */
+  ignoredKeys: 'ignored-keys',
   instructionFiles: 'instruction-files',
   proxyEnv: 'proxy-env',
   proxy: 'proxy',
@@ -2826,9 +2816,6 @@ export const schemaIds = {
   queue: `${program}.${commands.queue}/v1`,
   queueShow: `${program}.${commands.queue}-show/v1`,
   stateGuard: `${program}.state-guard/v1`,
-  guardList: `${program}.guard-list/v1`,
-  guardSet: `${program}.guard-set/v1`,
-  guardConfirm: `${program}.guard-confirm/v1`,
   lock: `${program}.${commands.lock}/v1`,
   version: `${program}.version/v1`,
   error: `${program}.error/v1`,
@@ -2854,8 +2841,8 @@ export const usageOptionHints = {
 } as const;
 
 /**
- * The ids of the core guards. A guard is one family of checks and rule texts. A recipe adds guards of its own, and its files
- * hold their ids, like the ids of its approval points. No id is the id of an approval point.
+ * The ids of the core guards. A guard is one family of checks and rule texts. The files of a recipe hold the ids of its own
+ * guards. No id is the id of an approval point.
  */
 export const guardIds = {
   approvalDelegation: 'approval-delegation',
@@ -2888,206 +2875,19 @@ export const guardIds = {
   installRules: 'install-rules',
 } as const;
 
-export const treeGuardLabels = {
-  targetTrust: 'A tree action checks the child address, file kinds, owners and modes before a read. The child and the start folder do not overlap.',
-  listerAgreement: 'A tree child matches the listed id, the layer below the lister and the owner of the start node. A parent link names the lister.',
-  upgradeOutsideSession: `A tree upgrade stops in a factory session before it finds a ${actionTreeKeys.doc.home}, also for a dry run.`,
-} as const;
-
-/** The kinds of a guard or a row of it: a check in code, or a rule in the role text. */
-export const guardKinds = { code: 'code', text: 'text' } as const;
-
 /** The two values of a guard. */
 export const guardValues = { on: 'on', off: 'off' } as const;
 
-/** The key of the guard values: the map in the local file, and the map in the shared file that can only tighten. */
+/** The keys of an earlier version in the local file and in the shared file. They have no effect, and they stay in the file. */
 export const guardKeys = { local: 'guards', shared: 'shared_guards' } as const;
-
-/** The guard config messages and comments. */
-export const guardConfigWords = {
-  sharedOnOnly: `${files.config} can only turn a guard on. Run "${commandText(commandLines.guardList)}".`,
-  localOnly: `is a local key: put it in ${files.localConfig}, not in ${files.config}. Run "${commandText(commandLines.guardList)}".`,
-  localComment: 'The local value of this guard.',
-  sharedComment: 'This guard stays on on every machine.',
-  droppedRetired: (ids: readonly string[]): string => `Removed retired guard ids: ${ids.join(', ')}.`,
-  /** The warning for a key of a fixed guard: the load keeps the key and ignores its value. */
-  fixedKey: (file: string, key: string, id: string): string =>
-    `${file}: ${key}.${id}: ${id} is a fixed guard with no setting, so ${program} ignores the value. Run "${commandText(commands.upgrade)}" to remove the key.`,
-  /** The upgrade line for the keys of fixed guards that the rewrite of one file removes. */
-  droppedFixed: (file: string, paths: readonly string[]): string => `${file}: remove ${paths.join(', ')}, because a fixed guard has no setting.`,
-} as const;
-
-/** The guard store has its own schema, keys and bounds, apart from approval records. */
-export const guardRecords = {
-  schema: 1,
-  keys: {
-    schema: 'schema',
-    records: 'records',
-    node: 'node',
-    root: 'root',
-    id: 'id',
-    value: 'value',
-    values: 'values',
-    prefix: 'prefix',
-    hash: 'hash',
-    at: 'at',
-  },
-  maxRecords: 1_000,
-  warnRecords: 900,
-  maxBytes: maxFileBytes,
-} as const;
-
-/** The words of the guard value command. */
-export const guardSetWords = {
-  summary: 'Set guards in the local file.',
-  argumentsError: `Use "${commandText(commandLines.guardSet)} ID on|off" or "${commandText(commandLines.guardSet)} ${flagText(flags.all)} on|off". Run "${commandText(commandLines.guardList)}" to see the guards.`,
-  badValue: 'The guard value must be on or off.',
-  idWithAll: `Do not name a guard with ${flagText(flags.all)}.`,
-  effectTime: `A code check follows the new value at the next command. The role text changes at the next "${commandText(commands.start)}" or "${commandText(commands.upgrade)}".`,
-  offQuestion: 'Turn these guards off? [y/N] ',
-  declined: 'Nothing changed: the answer was not yes.',
-  changedFile: (file: string): string => `${file} changed after its read. Run the guard command again.`,
-  unsafeFile: (file: string): string => `${file} must be a plain file of this user, with no group or other write access.`,
-  unsafeFileRemedy: `Check the file and its access mode, then run "${commandText(commands.doctor)}".`,
-  unreadableFile: (file: string): string => `${file} cannot be read as bounded UTF-8 text.`,
-  set: (count: number, value: string): string => `Set ${count} guard values to ${value}.`,
-  recordFailedOn: `The local value is on, but the guard record could not be saved. Run "${commandText(commands.doctor)}".`,
-  noJson: (command: string): string => `${commandText(command)} has no ${flagText(flags.json)} output.`,
-  listOnly: (flag: string): string => `${flagText(flag)} applies to ${commandText(commandLines.guardList)} only.`,
-  allHelp: `With list: show every row. With set: set every non-fixed guard.`,
-  commandSummary: 'List, set and confirm guards.',
-  listFlagsHelp: `${flagText(flags.family)} and ${flagText(flags.json)} apply to list only.`,
-  unknownId: (id: string): string => `Unknown guard "${id}". Run "${commandText(commandLines.guardList)}".`,
-} as const;
-
-/** The words of the owner prefix command. */
-export const guardConfirmWords = {
-  summary: 'Confirm the owner prefix for this folder.',
-  argumentsError: `${commandText(commandLines.guardConfirm)} takes no arguments or ${flagText(flags.all)} flag.`,
-  prefixLabel: 'Owner prefix:',
-  differs: 'The owner prefix differs from its saved record.',
-  question: 'Confirm this owner prefix? [y/N] ',
-  confirmed: 'Recorded the owner prefix for this folder.',
-} as const;
-
-/** Guard record checks and their remedies have words of their own. */
-export const guardRecordWords = {
-  priorRecord: `A guard record already exists for this ${roles.node} and folder.`,
-  priorRecordRemedy: `Run "${commandText(commands.init)}" again in a terminal window outside a session to replace the record.`,
-  sessionRefused: `A ${program} session cannot write a guard record.`,
-  claudeRefused: 'A Claude Code session cannot write a guard record.',
-  inputRequired: 'A guard record needs terminal input.',
-  outputRequired: 'A guard record needs terminal output.',
-  channelRemedy: 'Run the guard command in your terminal window, outside a session.',
-  unreadable: 'The guard store cannot be read.',
-  noPlace: 'The guard store has no place: no variable names a state folder.',
-  inside: 'The guard store must be outside the factory and Claude Code folders.',
-  placeRemedy: `Set ${env.stateHome} to another absolute folder, then run "${commandText(commands.doctor)}".`,
-  duplicate: 'The guard store holds two records for one node and factory folder.',
-  caseMismatch: 'The guard record does not name the factory folder in its exact letter case.',
-  caseRemedy:
-    `Run "${commandText(commands.upgrade)}" in your terminal window, outside a session, to write the record again with the exact letter case. ` +
-    `To record the prefix and the guard values again instead, run "${commandText(commandLines.guardConfirm)}" and "${commandText(commandLines.guardSet)}".`,
-  caseRewritten: 'Wrote the guard record again with the exact letter case of the factory folder.',
-  caseNotRewritten: (cause: string): string => `The record was not written again: ${cause}`,
-  recordCap: `The guard store cannot exceed ${guardRecords.maxRecords} records. Run "${commandText(commands.doctor)}".`,
-  byteCap: `The guard store cannot exceed ${guardRecords.maxBytes} bytes. Run "${commandText(commands.doctor)}".`,
-  badPrefix: `The ${keys.root.owner}.${keys.owner.prefix} text must not contain a hidden character.`,
-  adapterRequired: 'The file system has no always-on guard store methods.',
-  badFolder: 'The guard store folder must be a plain folder of this user, with no group or other write access.',
-  badFile: 'The guard store must be a plain file of this user, with no group or other write access.',
-  badOpen: 'The guard store open failed its file checks.',
-  lockBusy: 'Another command holds the guard store lock. Wait until that command ends, then try again.',
-  lockLink: 'The guard store lock is a link. Run factory doctor.',
-  lockLost: 'The guard store lock changed, so no record was written. Run factory doctor.',
-  lockLeft: 'The guard record is saved, but its lock could not be removed. Run factory doctor.',
-  invalidStore: 'The guard store does not match its schema.',
-  readFault: (path: string, reason: string): string => `The guard store ${path} cannot be read: ${reason}. Run "${commandText(commands.doctor)}".`,
-  writeFault: (reason: string): string => `The guard store cannot be changed: ${reason}. Run "${commandText(commands.doctor)}".`,
-  invalidChange: 'The guard change has no valid node, factory folder or value.',
-  unreadableRemedy: `move the file away to turn every guard on and remove the prefix records of every ${roles.node}`,
-  unproved: `Every guard is on: the config, the ${roles.node} id or the factory list entry of the ${places.folder} did not pass its check.`,
-  otherHome: `Every guard is on: the guard values of this command belong to another ${places.folder}.`,
-} as const;
-
-/** Parts of the one-line guard summary at start. */
-export const guardStartWords = {
-  prefix: 'Guards:',
-  off: (count: number): string => `${count} ${guardValues.off}`,
-  harm: (count: number): string => `${count} with ${harmMark}`,
-  directProxy: (key: string): string => `direct proxy ${key}`,
-  unmatched: (id: string): string => `unmatched ${id}`,
-  confirmOff: `Run "${commandText(commandLines.guardSet)} --all ${guardValues.off}" to turn the guards off.`,
-  unmatchedOff: (count: number): string => `${guardStartWords.off(count)} values do not take effect.`,
-  init: (count: number, marked: number): string =>
-    `${guardStartWords.prefix} ${guardStartWords.off(count)}; ${guardStartWords.harm(marked)} ` +
-    `(see "${commandText(commandLines.guardList)}"). Run "${commandText(commandLines.guardSet)} <id> ${guardValues.on}" to turn one on.`,
-  noPrefixRecord: 'owner prefix has no record',
-  prefixMismatch: 'owner prefix differs from its record',
-} as const;
-
-/** The doctor notice for a node whose local file has no guard values. */
-export const guardDoctorWords = {
-  noKey: 'No guards key: every guard is on.',
-  recordCount: (count: number): string => `The guard store holds ${count} of ${guardRecords.maxRecords} records.`,
-  nearCap: 'The guard store is near its record cap.',
-  atCap: 'The guard store is at its record cap.',
-  /** The proxy check with the proxy guard off: a launch sends no health request and always uses the named proxy. */
-  proxyOff: `The guard ${guardIds.proxy} is off, so sessions start with this proxy and no health check.`,
-  /** The line of a check that did not run, because its guard is off. */
-  notChecked: (id: string): string => `not checked: the guard ${id} is off`,
-  /** The line of a check that did not run, because each of its guards is off. */
-  notCheckedBy: (ids: readonly string[]): string => `not checked: the guards ${ids.join(' and ')} are off`,
-  /** The line of a check of which only a part ran, because its guard is off. */
-  partlyChecked: (done: string, skipped: string, id: string): string => `${done}; ${skipped} ${guardDoctorWords.notChecked(id)}`,
-} as const;
 
 /** The names and notice of the Edit rules for files that the program owns. */
 export const guardDenyWords = {
   edit: 'Edit',
   missing: 'Own file Edit rules are incomplete.',
+  complete: 'Each session folder has the own file Edit rules.',
+  noRule: (path: string): string => `There is no exact Edit rule for ${path}.`,
   remedy: `Run "${commandText(commands.upgrade)}" to add the own file Edit rules.`,
-} as const;
-
-/** The mark of a guard, or a row of it, that can harm the machine, the data or the accounts when it is off. */
-export const harmMark = 'H';
-
-/** The default list leaves room for its heading, more line and count line. */
-export const maxGuardListLines = 17;
-
-/** The word for a guard or row that no value changes. It is also the source of a fixed guard in the JSON of `guard list`. */
-const fixedGuardWord = 'fixed';
-
-/**
- * The words of `guard list`: the titles of the columns, the value of a guard that the list can not read, the words of the
- * place of a value, the word for a guard or row that no value changes, the line that tells how many lines the view leaves out,
- * and the line that counts the guards that are off.
- */
-export const guardListWords = {
-  summary: 'Show the guards and what each one keeps safe.',
-  scopeHelp: 'The list omits integrity checks and guards that are not built yet.',
-  allHelp: 'Show every guard or every row of one family.',
-  familyHelp: 'Show the rows of the guard with this id.',
-  argumentsError: `${commandText(commandLines.guardList)} takes no argument.`,
-  unknownFamily: (id: string): string => `${commandText(commandLines.guardList)}: unknown family "${id}".`,
-  columns: { guard: 'GUARD', value: 'VALUE', default: 'DEFAULT', harm: harmMark, setIn: 'SET IN' },
-  familyColumns: { row: 'ROW', kind: 'KIND', harm: harmMark, keepsSafe: 'KEEPS SAFE' },
-  unknown: 'unknown',
-  fixed: fixedGuardWord,
-  sources: {
-    fixed: fixedGuardWord,
-    missing: 'no key',
-    shared: files.config,
-    local: `${files.localConfig} and record`,
-    noRecord: `${files.localConfig} with no record`,
-    unread: `${files.localConfig}, records not read`,
-    notLoaded: 'config not loaded',
-  },
-  moreLine: (count: number): string => `and ${count} more: run with ${flagText(flags.all)} or ${flagText(flags.json)}`,
-  countLine: (off: number, total: number, harm: number): string =>
-    `${off} of ${total} guards are off. ${harm} of them have the mark ${harmMark}.`,
-  unknownCountLine: (total: number): string =>
-    `The off count is unknown for ${total} guards. The off count with the mark ${harmMark} is unknown.`,
 } as const;
 
 /**

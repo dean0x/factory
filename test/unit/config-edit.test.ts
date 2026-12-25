@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parseYamlText } from '../../src/config/load.js';
 import { renderConfig } from '../../src/config/render.js';
-import { addChildText, removeChildText, removeGuardKeysText, setApprovalText, setGuardText } from '../../src/config/edit.js';
+import { addChildText, removeChildText, setApprovalText, withIgnoredValues } from '../../src/config/edit.js';
+import { guardKeys } from '../../src/names.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 
@@ -163,91 +164,38 @@ describe('remove a child from the config text', () => {
   });
 });
 
-describe('set the guard values in the config text', () => {
-  it('changes only the named guard and keeps comments, blank lines and key order', () => {
-    const original = '# my node\nschema: 1\n\nguards:\n  # keep this note\n  install-rules: on # local rule\n  resume-routines: off\n\nparent: null\n';
-    expect(setGuardText(original, { 'install-rules': 'off' })).toEqual({
-      ok: true,
-      value: original.replace('install-rules: on', 'install-rules: off'),
-    });
+describe('put the ignored keys back into a rendered text', () => {
+  const VALUE = { 'install-rules': 'off', 'no-such-guard': [1, null] };
+
+  it('adds each key with its value and changes no other value', () => {
+    const { local } = renderConfig(sampleConfig());
+    const before = parseYamlText(local);
+    const after = parseYamlText(withIgnoredValues(local, [{ path: [guardKeys.local], value: VALUE }]));
+    if (!before.ok || !after.ok) throw new Error('the text does not parse');
+    expect(after.value).toEqual({ ...(before.value as object), [guardKeys.local]: VALUE });
   });
 
-  it('adds new guard ids at the end of a block map', () => {
-    expect(setGuardText('guards: { install-rules: on }\n', { 'resume-routines': 'off' })).toEqual({
-      ok: true,
-      value: 'guards:\n  install-rules: on\n  resume-routines: off\n',
-    });
-  });
-
-  it.each(['schema: 1\n', 'schema: 1\nguards: {}\n'])('adds guard values to an absent or empty map', (text) => {
-    expect(setGuardText(text, { 'install-rules': 'on' })).toEqual({
-      ok: true,
-      value: 'schema: 1\nguards:\n  install-rules: on\n',
-    });
-  });
-
-  it.each(['a: [1\n', '- a\n- b\n', 'guards: 3\n', 'guards: []\n', 'guards: null\n', 'guards:\n', 'guards: {}\nguards: {}\n'])(
-    'refuses invalid text or a guard value that is not a map',
-    (text) => expect(setGuardText(text, { 'install-rules': 'on' })).toMatchObject({ ok: false }),
-  );
-
-  it('does not repeat raw text in an error', () => {
-    const result = setGuardText('private-value: [1\n', { 'install-rules': 'on' });
-    expect(result).toMatchObject({ ok: false });
-    if (!result.ok) expect(result.error).not.toContain('private-value');
+  it('puts a key below a map that the text has, and gives back a text with no ignored key as it is', () => {
+    const text = 'owner:\n  display: "A"\n';
+    expect(parseYamlText(withIgnoredValues(text, [{ path: ['owner', 'prefix'], value: 'x' }]))).toEqual({ ok: true, value: { owner: { display: 'A', prefix: 'x' } } });
+    expect(withIgnoredValues(text, [])).toBe(text);
   });
 });
 
-describe('remove the keys of fixed guards from the config text', () => {
-  const FIXED = ['clone-rules', 'hook-runtime'] as const;
-  const removedKeys = (text: string): string => {
-    const result = removeGuardKeysText(text, 'shared_guards', FIXED);
+describe('edit a text that holds the keys of an earlier version', () => {
+  const OLD = '\n# a note of the owner\nguards:\n  install-rules: off # my choice\n  no-such-guard: 7\n';
+  const text = `${renderConfig(sampleConfig()).local}${OLD}`;
+  const okOf = (result: ReturnType<typeof addChildText>): string => {
     if (!result.ok) throw new Error(result.error);
     return result.value;
   };
-  const lines = [
-    '# shared node',
-    'schema: 1    # four spaces',
-    'node:',
-    '  id: demo  # two spaces',
-    '  name: "Demo"      # six spaces',
-    '',
-    'shared_guards:',
-    '  # keep this note',
-    '  install-rules: on # one space',
-    '  clone-rules: on    # a fixed guard',
-    '  secrets: on\t# a tab',
-    '  hook-runtime: on',
-    '',
-    'limits:',
-    '  context_max_pct: 40        # eight spaces',
-  ];
 
-  it('removes only the lines of the fixed keys and keeps every other line byte for byte, with the spaces of its comment', () => {
-    const original = `${lines.join('\n')}\n`;
-    const expected = `${lines.filter((line) => !FIXED.some((id) => line.trimStart().startsWith(`${id}:`))).join('\n')}\n`;
-    expect(removedKeys(original)).toBe(expected);
-  });
-
-  it('removes the key with its map when the map is left empty, and keeps every other line byte for byte', () => {
-    const original = 'schema: 1    # four spaces\nshared_guards:\n  clone-rules: on  # two spaces\n  hook-runtime: on\nlimits:\n  context_max_pct: 40      # six spaces\n';
-    expect(removedKeys(original)).toBe('schema: 1    # four spaces\nlimits:\n  context_max_pct: 40      # six spaces\n');
-  });
-
-  it('changes only the line of a flow map and keeps the other pairs as written', () => {
-    const original = 'schema: 1    # four spaces\nshared_guards: {clone-rules: on, install-rules: on}\nlimits: {}  # two spaces\n';
-    expect(removedKeys(original)).toBe('schema: 1    # four spaces\nshared_guards: { install-rules: on }\nlimits: {}  # two spaces\n');
-  });
-
-  it('keeps a key that follows the removed key on the same line of a flow map', () => {
-    const original = '{\n  schema: 1,\n  shared_guards: {clone-rules: on}, limits: {context_max_pct: 40}\n}\n';
-    expect(parseYamlText(removedKeys(original))).toEqual({ ok: true, value: { schema: 1, limits: { context_max_pct: 40 } } });
-  });
-
-  it('gives back a text with none of the ids unchanged, and refuses a text that does not parse', () => {
-    const original = 'schema: 1    # four spaces\nshared_guards:\n  install-rules: on  # two spaces\n';
-    expect(removeGuardKeysText(original, 'shared_guards', FIXED)).toEqual({ ok: true, value: original });
-    expect(removeGuardKeysText('shared_guards: [1\n', 'shared_guards', FIXED)).toMatchObject({ ok: false });
+  it.each([
+    ['a new child', () => okOf(addChildText(text, WEB))],
+    ['a removed child', () => okOf(removeChildText(okOf(addChildText(text, WEB)), WEB.id))],
+    ['new approval modes', () => okOf(setApprovalText(text, { merge: 'delegated', release: 'owner' }))],
+  ])('keeps the keys, their values and their comments after %s', (_name, edited) => {
+    expect(edited()).toContain(OLD);
   });
 });
 

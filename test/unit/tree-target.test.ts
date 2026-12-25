@@ -2,14 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { exitCodeFor, failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { agreeWithLister, requireTreeOutsideSession, trustTreeTarget } from '../../src/comms/tree-target.js';
-import { withGuards } from '../../src/core/deps.js';
 import { err, ok } from '../../src/core/result.js';
-import { address, env, guardIds, guardRecords, guardValues, treeReasons } from '../../src/names.js';
+import { address, env, guardIds, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { FOLDER_ORIGINS, createFakeDeps as fakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
-import { guardsFor } from '../../src/guards/registry.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
-import { inspectConfig } from '../helpers/package-registry.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { BRANCH, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
@@ -30,15 +27,6 @@ const depsWithTarget = (options?: FakeOptions) => {
   return deps;
 };
 
-const withGuardValue = (deps: ReturnType<typeof depsWithTarget>, value: typeof guardValues.on | typeof guardValues.off) =>
-  withGuards(deps, {
-    read: async () => ({
-      home: CHILD,
-      state: null,
-      values: Object.fromEntries(Object.values(guardIds).map((id) => [id, value])),
-    }),
-  });
-
 const contentReads = (deps: ReturnType<typeof depsWithTarget>) => {
   const text = vi.spyOn(deps.fs, 'readText');
   const limited = vi.spyOn(deps.fs, 'readTextLimited');
@@ -50,14 +38,16 @@ const contentReads = (deps: ReturnType<typeof depsWithTarget>) => {
   ];
 };
 
-describe.each([guardValues.on, guardValues.off])('tree target trust with guards %s', (value) => {
+describe.each([
+  { name: 'with every check', off: [] }, { name: 'without the other checks', off: Object.values(guardIds) },
+])('tree target trust $name', ({ off }) => {
   it('returns the real home with one resolve and no text reads', async () => {
     const deps = depsWithTarget({ links: { '/alias': '/nodes' } });
     deps.seedDir('/alias/child');
     const realpath = vi.spyOn(deps.fs, 'realpath');
     const reads = contentReads(deps);
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), linkTo('child', '/alias/child'), ROOT)).toEqual(ok(CHILD));
+    expect(await trustTreeTarget(withChecksOff(deps, off), linkTo('child', '/alias/child'), ROOT)).toEqual(ok(CHILD));
     expect(realpath.mock.calls).toEqual([['/alias/child']]);
     expect(reads()).toEqual([]);
   });
@@ -67,7 +57,7 @@ describe.each([guardValues.on, guardValues.off])('tree target trust with guards 
     const deps = depsWithTarget({ env: { HOME: '/user' }, links: { '/alias': '/user/.claude' } });
     deps.seedDir('/alias/node');
     const touched: string[] = [];
-    const watched = withFsWatch(withGuardValue(deps, value), (_method, path) => { touched.push(path); });
+    const watched = withFsWatch(withChecksOff(deps, off), (_method, path) => { touched.push(path); });
     for (const path of [hidden, '/alias/node']) {
       expect(await trustTreeTarget(watched, linkTo('child', path), ROOT)).toEqual(refused(treeReasons.registrationRefused));
     }
@@ -78,14 +68,14 @@ describe.each([guardValues.on, guardValues.off])('tree target trust with guards 
     const deps = depsWithTarget();
     deps.files.delete(layout.localConfigFile);
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), entry, ROOT)).toEqual(ok(CHILD));
+    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(ok(CHILD));
   });
 
   it.each(['/nodes/../nodes/child', '/nodes/%child'])('refuses the address %s before it checks any path', async (path) => {
     const deps = depsWithTarget();
     const lstatInfo = vi.spyOn(deps.fs, 'lstatInfo');
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), linkTo('child', path), ROOT)).toEqual(refused(treeReasons.addressInvalid));
+    expect(await trustTreeTarget(withChecksOff(deps, off), linkTo('child', path), ROOT)).toEqual(refused(treeReasons.addressInvalid));
     expect(lstatInfo).not.toHaveBeenCalled();
   });
 
@@ -98,7 +88,7 @@ describe.each([guardValues.on, guardValues.off])('tree target trust with guards 
     const deps = depsWithTarget({ links: { [path]: '/other' } });
     const reads = contentReads(deps);
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), entry, ROOT)).toEqual(refused(treeReasons.targetLink));
+    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetLink));
     expect(reads()).toEqual([]);
   });
 
@@ -106,7 +96,7 @@ describe.each([guardValues.on, guardValues.off])('tree target trust with guards 
     const deps = depsWithTarget({ links: { [CHILD]: '/other' } });
     const realpath = vi.spyOn(deps.fs, 'realpath');
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), linkTo('child', CHILD + suffix), ROOT)).toEqual(refused(treeReasons.targetLink));
+    expect(await trustTreeTarget(withChecksOff(deps, off), linkTo('child', CHILD + suffix), ROOT)).toEqual(refused(treeReasons.targetLink));
     expect(realpath).not.toHaveBeenCalled();
   });
 
@@ -115,42 +105,42 @@ describe.each([guardValues.on, guardValues.off])('tree target trust with guards 
     deps.files.delete(layout.configFile);
     deps.seedDir(layout.configFile);
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), entry, ROOT)).toEqual(refused(treeReasons.targetWrongKind));
+    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetWrongKind));
   });
 
   it('refuses a local file of another account', async () => {
     const deps = depsWithTarget({ uid: 1000 });
     deps.owners.set(layout.localConfigFile, 1001);
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), entry, ROOT)).toEqual(refused(treeReasons.targetOtherOwner));
+    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetOtherOwner));
   });
 
   it.each([0o720, 0o702])('refuses a state folder with unsafe mode %i', async (mode) => {
     const deps = depsWithTarget();
     deps.modes.set(layout.stateDir, mode);
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), entry, ROOT)).toEqual(refused(treeReasons.targetWritable));
+    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetWritable));
   });
 
   it('refuses a metadata fault with a fixed reason', async () => {
     const deps = depsWithTarget();
     vi.spyOn(deps.fs, 'lstatInfo').mockResolvedValueOnce(failure(`cannot check ${CHILD}`));
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
+    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
   });
 
   it('refuses a shared file that cannot be opened', async () => {
     const deps = depsWithTarget();
     vi.spyOn(deps.fs, 'openChecked').mockResolvedValueOnce(failure(`cannot open ${layout.configFile}`));
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
+    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
   });
 
   it('refuses a real path fault with a fixed reason', async () => {
     const deps = depsWithTarget();
     vi.spyOn(deps.fs, 'realpath').mockResolvedValueOnce(failure(`cannot resolve ${CHILD}`));
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), entry, ROOT)).toEqual(refused(treeReasons.realpathFailed));
+    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.realpathFailed));
   });
 
   it.each([
@@ -162,7 +152,7 @@ describe.each([guardValues.on, guardValues.off])('tree target trust with guards 
     const deps = depsWithTarget({ os, links: { '/alias': '/nodes' } });
     deps.seedDir('/alias/child');
 
-    expect(await trustTreeTarget(withGuardValue(deps, value), linkTo('child', '/alias/child'), rootReal)).toEqual(refused(treeReasons.rootOverlap));
+    expect(await trustTreeTarget(withChecksOff(deps, off), linkTo('child', '/alias/child'), rootReal)).toEqual(refused(treeReasons.rootOverlap));
   });
 });
 
@@ -205,19 +195,6 @@ describe('tree lister agreement', () => {
   });
 });
 
-const allSettingsOff = async (deps: FakeDeps) => {
-  const records = [];
-  for (const home of [ROOT, BRANCH, LEAF, SIBLING]) {
-    const state = await inspectConfig(deps, home);
-    if (state.kind !== 'valid') throw new Error('Expected a valid fixture');
-    const off = guardsFor(state.value.entry).filter((guard) => !guard.fixed).map((guard) => guard.id);
-    seedConfig(deps, home, withGuardsOff(state.value, off));
-    const store = JSON.parse(guardStoreText(state.value.core.node.id, home, off, deps.now())) as { records: unknown[] };
-    records.push(...store.records);
-  }
-  deps.seed(GUARD_STORE, JSON.stringify({ schema: guardRecords.schema, records }));
-};
-
 const checkTree = async (deps: FakeDeps) => {
   let stdout = '';
   let stderr = '';
@@ -242,10 +219,9 @@ const expectRefusal = async (deps: FakeDeps, reason: string, id = 'branch') => {
 };
 
 describe.each(FOLDER_ORIGINS)('tree target checks from %s', (_label, origin) => {
-  it('keeps the path checks active with every guard setting off', async () => {
-    const deps = await setup();
+  it('keeps the path checks active, also without the other checks', async () => {
+    const deps = withChecksOff(await setup(), Object.values(guardIds));
     registerRoot(deps, ROOT, 'root', [], origin);
-    await allSettingsOff(deps);
     expect((await checkTree(deps)).exit).toBe(0);
     const paths = layoutOf(BRANCH);
     for (const path of [BRANCH, paths.configFile, paths.localConfigFile, paths.stateDir]) {

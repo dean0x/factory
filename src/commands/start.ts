@@ -1,16 +1,13 @@
 import { resolve } from 'node:path';
 import { failure, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
+import { ignoredKeysLine } from '../config/ignored.js';
 import { loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
-import { fixedGuardKeyWarnings, type FactoryConfig } from '../config/schema.js';
+import type { FactoryConfig } from '../config/schema.js';
 import { declinedHookText, ensureHookSettings, noConsentRemedy, ownDenyRulesOf, type HookSettingsOutcome, type HookSettingsRequest } from '../core/claude-settings.js';
 import type { AttachedEnd, Deps } from '../core/deps.js';
-import type { GuardReadState } from '../core/guard-records.js';
-import { guardReadOf } from '../core/guard-source.js';
 import { guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
-import { guardsFor } from '../guards/registry.js';
-import { readHookSettings } from '../workers/session-checks.js';
 import { gitVersionProblem, requireStateConfigListable } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { warnInstructionFiles } from '../core/instruction-files.js';
@@ -25,9 +22,7 @@ import {
   blockNames,
   capitalize,
   commands,
-  commandLines,
   commandText,
-  guardStartWords,
   guardDenyWords,
   guardIds,
   env,
@@ -60,7 +55,8 @@ import {
   type RecoveryReport,
   type RecoveryRun,
 } from '../workers/recovery.js';
-import { renderRoleBlocks, requireConfirmedPrefix, requireCoordinatorFolder, toolProblems } from './launch-checks.js';
+import { readHookSettings } from '../workers/session-checks.js';
+import { renderRoleBlocks, requireCoordinatorFolder, toolProblems } from './launch-checks.js';
 import { failsOnlyOnSetup, requireRootClean, rootNotices, scanRoot, withSetupAccepted } from './root-content.js';
 import { acceptReason, settleSetup } from './setup-check.js';
 
@@ -463,7 +459,7 @@ const settleHook = async (
   const hook = await ensureHookSettings(deps, settings, 'return-outcome');
   if (!hook.ok) return hook;
   if (hook.value.kind === 'no-consent') {
-    const remedy = noConsentRemedy(deps, { ...settings, command: commands.upgrade }, true, await guardValuesFor(deps, settings.home));
+    const remedy = noConsentRemedy(deps, { ...settings, command: commands.upgrade }, true, await guardValuesFor(deps));
     deps.warn(
       `The value of ${idleCompactionKeyPath} is not written to ${hook.value.file}, because no terminal window can ask. ` +
         `${remedy} The session starts as before.`,
@@ -484,10 +480,7 @@ export const renderStartFiles = async (
   home: string,
   config: FactoryConfig,
   command: CommandName,
-  guards: GuardReadState,
 ): Promise<CliResult<void>> => {
-  const confirmed = requireConfirmedPrefix(config, guards);
-  if (!confirmed.ok) return confirmed;
   const folder = await requireCoordinatorFolder(deps, home);
   if (!folder.ok) return folder;
   const blocks = await renderRoleBlocks(deps, home, config, false);
@@ -504,6 +497,14 @@ const hookLines = (hook: HookSettingsOutcome, yes: boolean): readonly OutLine[] 
         text(yes ? 'A real run writes this change.' : 'A real run asks before it writes this change.'),
       ]
     : [];
+
+/** The line about own file Edit rules that the settings of the coordinator folder do not hold. */
+const ownRulesLines = async (deps: Deps, home: string): Promise<readonly OutLine[]> => {
+  const settings = await readHookSettings(deps, home, layoutOf(home).coordinatorDir);
+  return settings.ok && settings.value.state === 'plain' && settings.value.missingDeny.length > 0
+    ? [text(`${guardDenyWords.missing} ${guardDenyWords.remedy}`)]
+    : [];
+};
 
 /** The warning for a session whose coordinator pane stays after its program ended, with the remedy. */
 const coordinatorEndedLines = (id: string, home: string): readonly OutLine[] => [
@@ -561,30 +562,15 @@ const dryRunOutput = (input: {
   };
 };
 
-const guardSummary = async (deps: Deps, home: string, config: FactoryConfig, state: GuardReadState): Promise<readonly OutLine[]> => {
-  const off = guardsFor(config.entry).filter((guard) => state.values[guard.id] === 'off');
-  const parts = [
-    ...(off.length === 0 ? [] : [guardStartWords.off(off.length), guardStartWords.harm(off.filter((guard) => guard.harm).length)]),
-    ...config.core.proxies.filter((proxy) => proxy.on_fail === 'direct').map((proxy) => guardStartWords.directProxy(proxy.id)),
-    ...state.unmatched.map(guardStartWords.unmatched),
-    ...(state.prefix === null ? [`${guardStartWords.noPrefixRecord}; run "${commandText(commandLines.guardConfirm)}"`] : []),
-  ];
-  const settings = await readHookSettings(deps, home, layoutOf(home).coordinatorDir);
-  if (settings.ok && settings.value.state === 'plain' && settings.value.missingDeny.length > 0) {
-    parts.push(`${guardDenyWords.missing} ${guardDenyWords.remedy}`);
-  }
-  return parts.length === 0 ? [] : [{ level: 'text', text: `${guardStartWords.prefix} ${parts.join('; ')}` }];
-};
-
 export const runStart = async (
-  base: Deps,
+  deps: Deps,
   options: StartOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
   // The registration check of the lookup keeps a config file of a cloned repo out: its proxy would get the requests of
   // the session. A config that does not pass it is a stop here, before any proxy check or launch.
   const located = await locateHomeFolder(
-    base,
+    deps,
     options.home,
     (readDeps, folder) => readNodeIdentity(readDeps, folder, registry),
     commands.start,
@@ -592,18 +578,17 @@ export const runStart = async (
   if (!located.ok) return located;
   const home = located.value.home;
   // The warning about instruction files comes before any change or launch, and it never stops the command.
-  await warnInstructionFiles(base, home);
-  const loaded = await loadConfig(base, home, registry);
+  await warnInstructionFiles(deps, home);
+  const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const id = loaded.value.core.node.id;
   const { dryRun } = options;
   // A real run sets a wide mode of the local file back to 600 before it uses the file. A dry run only names the command.
-  const notes = await settleLocalMode(base, home, !dryRun);
+  const notes = await settleLocalMode(deps, home, !dryRun);
   if (!notes.ok) return notes;
-  // One read of the guard values serves the summary, the render and every step of the run that acts on a guard.
-  const { deps, state: guards } = await guardReadOf(base, home, loaded.value, 'always');
-  // A key of a fixed guard changes no value, so it is one warning line for each key: the run goes on with the guard on.
-  for (const warning of fixedGuardKeyWarnings(loaded.value)) deps.warn(warning);
+  const guards = await guardValuesFor(deps);
+  const ignored = ignoredKeysLine(loaded.value.ignored);
+  if (ignored !== null) deps.warn(ignored);
 
   // The root checks come before the tool check, the proxy health request and any launch, also in a dry run. A warning is
   // printed and the command goes on. A failure is a stop (exit 4) with one remedy line, and nothing starts.
@@ -623,8 +608,6 @@ export const runStart = async (
   const clean = requireRootClean(settled === null ? scan : withSetupAccepted(scan));
   if (!clean.ok) return clean;
   // The managed blocks come after the root checks and before any tool check, proxy request or launch, also in a dry run.
-  const confirmed = requireConfirmedPrefix(loaded.value, guards);
-  if (!confirmed.ok) return confirmed;
   const folder = await requireCoordinatorFolder(deps, home);
   if (!folder.ok) return folder;
   const blocks = await renderRoleBlocks(deps, home, loaded.value, dryRun);
@@ -674,15 +657,15 @@ export const runStart = async (
   }
   // Only a new coordinator needs a launch plan. Worker recovery shares the proxy answers of the run.
   const answers = newProxyAnswers();
-  const plan = exists ? null : await planStart(deps, home, loaded.value, answers, guards.values);
+  const plan = exists ? null : await planStart(deps, home, loaded.value, answers, guards);
   if (plan !== null && !plan.ok) return plan;
   const planned = plan === null ? null : plan.value;
   const how = reachOf(deps);
 
-  const summary = await guardSummary(deps, home, loaded.value, guards);
+  const ownRules = await ownRulesLines(deps, home);
   if (dryRun) {
     const output = dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, yes: options.yes, notes: [...notes.value, ...blocks.value] });
-    return ok({ ...output, lines: [...output.lines.slice(0, 1), ...summary, ...output.lines.slice(1)] });
+    return ok({ ...output, lines: [...output.lines.slice(0, 1), ...ownRules, ...output.lines.slice(1)] });
   }
 
   if (planned !== null) {
@@ -691,12 +674,12 @@ export const runStart = async (
     if (!started.ok) return started;
   }
   // The recovery runs only for a session that this run made, and before the person is in the session.
-  const recoveryResult = planned === null ? ok(null) : await recoverSession(deps, home, loaded.value, answers, guards.values);
+  const recoveryResult = planned === null ? ok(null) : await recoverSession(deps, home, loaded.value, answers, guards);
   if (!recoveryResult.ok) return recoveryResult;
   const recovery = recoveryResult.value?.report ?? null;
   // A session that runs already claims the mark and names the workers that have no pane. It resumes them only while spend is off.
   const runningResult = planned === null
-    ? await checkRunningSession(deps, { home, session: id, config: loaded.value, guards: guards.values, proxyAnswers: answers })
+    ? await checkRunningSession(deps, { home, session: id, config: loaded.value, guards, proxyAnswers: answers })
     : ok<RunningCheck>({ withoutPane: [], recovery: null });
   if (!runningResult.ok) return runningResult;
   const { withoutPane, recovery: runningRecovery } = runningResult.value;
@@ -716,7 +699,7 @@ export const runStart = async (
       ...resumedLines(runningRecovery),
       ...(ended ? coordinatorEndedLines(id, home) : []),
       text(arrivalText(how, attached.value, id)),
-      ...summary,
+      ...ownRules,
     ],
     json: {
       schema: schemaIds.start,

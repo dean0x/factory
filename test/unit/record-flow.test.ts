@@ -5,7 +5,6 @@ import { parseBoard, parseDecisionLog, parseWaiting } from '../../src/board/file
 import { branchesOf, findWorkItem, openRequestsOf, recordWork, type WorkItemQuery } from '../../src/board/record-flow.js';
 import type { CliResult } from '../../src/cli/errors.js';
 import { localBoardOf } from '../../src/commands/board-open.js';
-import { guardReadOf } from '../../src/core/guard-source.js';
 import { ok } from '../../src/core/result.js';
 import { approvalLinkLabels, boardKeys, commands, guardIds } from '../../src/names.js';
 import type { CheckedRecord } from '../../src/recipes/entry.js';
@@ -16,7 +15,7 @@ import { branchOf } from '../../src/workers/registry.js';
 import { APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
+import { withChecksOff } from '../helpers/checks-off.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -225,11 +224,10 @@ describe('head conflicts', () => {
 
 it.each([{ off: [] }, { off: [softwareGuardIds.prRules, guardIds.ownerGo] }])('returns record data and off guard ids: $off', async ({ off }) => {
   const checked = { head, ref, stage: check.stage, summary: 'work complete' } as CheckedRecord;
-  const sample = withGuardsOff(sampleConfigWithBoard(), off);
+  const sample = sampleConfigWithBoard();
   const config = { ...sample, entry: { ...softwareRecipe, recordCheck: { ...check, check: async () => ok(checked) } } };
   const repo = await boardNode({ config, board: boardText([target]), decisionLog: logText(approvalRelay()) });
-  repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
-  const { deps } = await guardReadOf(repo.deps, HOME, config, 'always');
+  const deps = withChecksOff(repo.deps, off);
   const board = { home: HOME, config, connector: localBoardOf(deps, HOME, config, commands.item) };
   const record = () => recordWork(deps, board, { id: item, ref, project: 'web' });
 

@@ -1,7 +1,7 @@
 import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
 import { codedFailure, failure, gitConfigUnreadable, hasCode, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import { isBranchName } from '../config/primitives.js';
-import { guardOnAtState } from '../guards/effective.js';
+import { guardOn } from '../guards/effective.js';
 import { commands, commandText, dirs, guardIds, minGitVersion, program, stateSaveWords, trackedFiles, type CommandText } from '../names.js';
 import type { Deps, RunOptions, RunOutput } from './deps.js';
 import { isInUserClaudeFolder, isWrittenInside, userClaudeFolderOf } from './paths.js';
@@ -739,7 +739,7 @@ export const requireStateConfigSafe = async (
   const keys = programKeysOf(result.value.stdout);
   if (keys === null) return unreadable('git printed a list that is not in the form that was expected');
   if (keys.length === 0) return ok(undefined);
-  const checkAll = alwaysCheck || await guardOnAtState(deps, guardIds.gitSafety, stateDir);
+  const checkAll = alwaysCheck || await guardOn(deps, guardIds.gitSafety);
   const refused = checkAll ? keys : keys.filter(({ reserved }) => reserved);
   const local = refused.filter(({ scope }) => FOLDER_SCOPES.has(scope)).map(({ key }) => key);
   const fromCommand = refused.filter(({ scope }) => scope === 'command').map(({ key }) => key);
@@ -1142,7 +1142,7 @@ export const requireStateRepoReady = async (
   const { checked, status } = ready.value;
   const staged = stagedChanges(status);
   const changed = status.filter(({ path }) => checked.paths.some((root) => pathWithin(path, root)) && !allowDirty.includes(path));
-  if (staged.length + changed.length === 0 || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir))) return ok(checked);
+  if (staged.length + changed.length === 0 || !(await guardOn(deps, guardIds.gitSafety))) return ok(checked);
   const [entries, what] = staged.length > 0 ? [staged, 'staged changes'] : [changed, `changes in files that ${changing} changes`];
   const message = `${dirs.state} has ${what}: ${shownPaths(entries.map(({ path }) => path))}`;
   return failure(message, dirtyHint?.(entries, message) ?? readyHint(command));

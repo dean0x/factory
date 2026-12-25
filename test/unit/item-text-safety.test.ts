@@ -5,7 +5,7 @@ import { guardIds, guardValues, itemWords } from '../../src/names.js';
 import { checkFileTokens } from '../../src/safety/secrets.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { seedGuardedHome } from '../helpers/guarded-node.js';
+import { seedListedNode } from '../helpers/listed-node.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
@@ -15,7 +15,7 @@ const withOwner = async () => {
   const repo = await boardNode({ board: BOARD });
   const sample = sampleConfigWithBoard();
   const owner = { ...sample.core.owner, display: 'Ada', prefix: '[From {owner}, by {node}, at {date}] ' };
-  seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...sample, core: { ...sample.core, owner } } });
+  seedListedNode(repo.deps, HOME, { config: { ...sample, core: { ...sample.core, owner } } });
   return repo;
 };
 
@@ -108,7 +108,7 @@ describe('parent IDs', () => {
       const repo = await boardNode({ board, config });
       if (text === 'B-2') {
         const owner = { ...config.core.owner, display: 'B-2', prefix: '{owner}' };
-        seedGuardedHome(repo.deps, HOME, { off: ['secrets', 'board-edits'], config: { ...config, core: { ...config.core, owner } } });
+        seedListedNode(repo.deps, HOME, { config: { ...config, core: { ...config.core, owner } } });
       }
       const sink = captureSink();
       expect(await runCli(['item', action, ...words, flag, flag === '--field' ? `part-of=${text}` : text, '--home', HOME], repo.deps, sink)).toBe(code);
@@ -130,7 +130,7 @@ describe('chosen item ID text', () => {
     if (text === 'B-2') {
       const config = sampleConfigWithBoard();
       const owner = { ...config.core.owner, display: 'B-2', prefix: '{owner}' };
-      seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...config, core: { ...config.core, owner } } });
+      seedListedNode(repo.deps, HOME, { config: { ...config, core: { ...config.core, owner } } });
     }
     const sink = captureSink();
     expect(await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--id', text, '--home', HOME], repo.deps, sink)).toBe(code);
@@ -157,7 +157,7 @@ describe('text in an atomic item edit', () => {
       if (text === valid) {
         const config = sampleConfigWithBoard();
         const owner = { ...config.core.owner, display: valid, prefix: '{owner}' };
-        seedGuardedHome(repo.deps, HOME, { off: ['secrets', 'board-edits'], config: { ...config, core: { ...config.core, owner } } });
+        seedListedNode(repo.deps, HOME, { config: { ...config, core: { ...config.core, owner } } });
       }
       const sink = captureSink();
       expect(await runCli(['item', ...args, `--${flag}`, text, '--home', HOME], repo.deps, sink)).toBe(code);
@@ -181,7 +181,7 @@ describe('item list parent filter text', () => {
     const repo = await boardNode({ board: BOARD, config });
     if (text === 'B-1') {
       const owner = { ...config.core.owner, display: 'B-1', prefix: '{owner}' };
-      seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...config, core: { ...config.core, owner } } });
+      seedListedNode(repo.deps, HOME, { config: { ...config, core: { ...config.core, owner } } });
     }
     const sink = captureSink();
     expect(await runCli(['item', 'list', '--parent', text, '--home', HOME], repo.deps, sink)).toBe(code);
@@ -214,11 +214,11 @@ describe('new issue text', () => {
     }
   });
 
-  it.each([['issue', update], ['remove-issue', update], ['issue', add]])('refuses the owner prefix in --%s with %j and secrets off', async (flag, words) => {
+  it.each([['issue', update], ['remove-issue', update], ['issue', add]])('refuses the owner prefix in --%s with %j', async (flag, words) => {
     const repo = await boardNode({ board: BOARD });
     const sample = sampleConfigWithBoard();
     const owner = { ...sample.core.owner, display: 'Ada', prefix: '{owner}/' };
-    seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...sample, core: { ...sample.core, owner } } });
+    seedListedNode(repo.deps, HOME, { config: { ...sample, core: { ...sample.core, owner } } });
     const sink = captureSink();
     expect(await runCli(['item', '--home', HOME, ...words, `--${flag}`, `Ada/${ordinary}`], repo.deps, sink)).toBe(2);
     expect(sink.errors.join('')).toContain('the issue reference must not include the owner prefix');
@@ -248,11 +248,11 @@ describe('result text', () => {
     }
   });
 
-  it.each(['result', 'ref', 'result-version', 'at', 'text'])('refuses the owner prefix in --%s with secrets off', async (flag) => {
+  it.each(['result', 'ref', 'result-version', 'at', 'text'])('refuses the owner prefix in --%s', async (flag) => {
     const repo = await boardNode({ board: BOARD });
     const sample = sampleConfigWithBoard();
     const owner = { ...sample.core.owner, display: '2030', prefix: '{owner}' };
-    seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...sample, core: { ...sample.core, owner } } });
+    seedListedNode(repo.deps, HOME, { config: { ...sample, core: { ...sample.core, owner } } });
     const sink = captureSink();
     const args = flag === 'result' ? [] : ['--result', 'shipped'];
     const text = flag === 'at' ? '2030-01-01T00:00:00Z' : '2030-shipped';
@@ -267,12 +267,12 @@ describe('doc links', () => {
   const hex = 'a1b2c3d4e5'.repeat(4);
   const page = 'https://example.test';
   const random = 'k7Qz2Lm9Xw4Rt8Vb3Nc6Hj1Pf5Gd0Ys7Ua2Ke9Wq4Zx1';
-  const withFolder = async (off: readonly string[] = []) => {
+  const withFolder = async (withPrefix = false) => {
     const repo = await boardNode({ board: BOARD, env: { PATH: '/bin', HOME: '/person', XDG_STATE_HOME: '/local/state' } });
     const sample = sampleConfigWithBoard();
     const owner = { ...sample.core.owner, display: 'guides', prefix: '{owner}:' };
-    const core = { ...sample.core, doc_folders: { guides: '/exports/guides' }, ...(off.length === 0 ? {} : { owner }) };
-    seedGuardedHome(repo.deps, HOME, { off: [...off], config: { ...sample, core } });
+    const core = { ...sample.core, doc_folders: { guides: '/exports/guides' }, ...(withPrefix ? { owner } : {}) };
+    seedListedNode(repo.deps, HOME, { config: { ...sample, core } });
     return repo;
   };
 
@@ -307,12 +307,12 @@ describe('doc links', () => {
   });
 
   it.each([
-    [`${hex}.md`, [], 4, 'the doc entry looks like a token'],
-    [`${random}.md`, [], 4, 'the doc entry looks like a token'],
-    ['plan\u200b.md', [], 2, 'the doc folder path must use one visible line'],
-    ['plan.md', ['secrets'], 2, 'the doc entry must not include the owner prefix'],
-  ] as const)('refuses the folder path %j without echoing it', async (path, off, expected, message) => {
-    const repo = await withFolder(off);
+    [`${hex}.md`, false, 4, 'the doc entry looks like a token'],
+    [`${random}.md`, false, 4, 'the doc entry looks like a token'],
+    ['plan\u200b.md', false, 2, 'the doc folder path must use one visible line'],
+    ['plan.md', true, 2, 'the doc entry must not include the owner prefix'],
+  ] as const)('refuses the folder path %j without echoing it', async (path, withPrefix, expected, message) => {
+    const repo = await withFolder(withPrefix);
     repo.deps.seed(`/exports/guides/${path}`, '# Plan');
     const sink = captureSink();
     expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `guides:${path}`, '--json'], repo.deps, sink)).toBe(expected);
@@ -360,11 +360,11 @@ describe('doc links', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('refuses the owner prefix in a web link with secrets off', async () => {
+  it('refuses the owner prefix in a web link', async () => {
     const repo = await boardNode({ board: BOARD });
     const sample = sampleConfigWithBoard();
     const owner = { ...sample.core.owner, display: 'example.test', prefix: 'https://{owner}/' };
-    seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...sample, core: { ...sample.core, owner } } });
+    seedListedNode(repo.deps, HOME, { config: { ...sample, core: { ...sample.core, owner } } });
     const sink = captureSink();
     expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `${page}/guide`], repo.deps, sink)).toBe(2);
     expect(sink.errors.join('')).toContain('the doc entry must not include the owner prefix');

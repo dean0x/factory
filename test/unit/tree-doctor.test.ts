@@ -5,10 +5,9 @@ import { runActionTree, type TreeAction } from '../../src/commands/tree-run.js';
 import type { CoreConfig } from '../../src/config/schema.js';
 import { readHomeIndex } from '../../src/core/home-index.js';
 import { ok } from '../../src/core/result.js';
-import { checkIds, env, guardIds, maxDisplayWidth, treeLimits, treeReasons } from '../../src/names.js';
+import { checkIds, env, maxDisplayWidth, treeLimits, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps, registerRoot, withFsWatch } from '../helpers/fake-deps.js';
-import { seedGuardedHome } from '../helpers/guarded-node.js';
 import { runDoctor } from '../helpers/package-registry.js';
 import { BRANCH, DECOY, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
@@ -162,11 +161,13 @@ describe('doctor --tree', () => {
     expect(exitCode).toBe(0);
   });
 
-  it('shares machine checks and applies the proxy policy of each node to its verdict', async () => {
+  it('shares machine checks and gives each node its own verdict', async () => {
     const fetch = vi.fn(() => ok({ status: 503 }));
     const deps = await setup({ fetch });
-    const branch = await patchNode(deps, BRANCH, withProxy);
-    seedGuardedHome(deps, BRANCH, { config: branch, origin: 'own', off: [guardIds.proxy] });
+    await patchNode(deps, BRANCH, (core) => {
+      const proxied = withProxy(core);
+      return { ...proxied, proxies: proxied.proxies.map((proxy) => ({ ...proxy, on_fail: 'direct' })) };
+    });
     await patchNode(deps, SIBLING, withProxy);
     const { doc, exitCode } = await documentOf(deps);
     expect(fetch.mock.calls).toEqual([['http://127.0.0.1:8787/v1/health']]);

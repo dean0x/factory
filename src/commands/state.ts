@@ -4,7 +4,7 @@ import type { Deps } from '../core/deps.js';
 import { isFileMode, requireGitAccepts, stateBlobTextOf, stateHeadOf, stateIndexEntryAt, type IndexEntry } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { namedItems, shownPath } from '../core/root-paths.js';
-import { guardOnAtState } from '../guards/effective.js';
+import { guardOn } from '../guards/effective.js';
 import {
   commands,
   commandLines,
@@ -156,7 +156,7 @@ const checkBoardChange = async (deps: Deps, dir: string): Promise<CliResult<void
 export const runStateGuard = async (deps: Deps, words: readonly string[]): Promise<CliResult<CommandOutput>> => {
   if (words.length > 0) return usageError(`${GUARD_LINE} takes no argument`, `Git runs "${GUARD_LINE}", not a person.`);
   const checked = await checkBoardChange(deps, deps.cwd);
-  if (!checked.ok && (await guardOnAtState(deps, guardIds.deleteGuard, deps.cwd))) return checked;
+  if (!checked.ok && (await guardOn(deps, guardIds.deleteGuard))) return checked;
   return ok({ lines: [], json: { schema: schemaIds.stateGuard, passed: true }, warnings: [], failed: false });
 };
 

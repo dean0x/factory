@@ -18,7 +18,6 @@ import { writeBlockPlans } from '../../src/upgrade/render.js';
 import type { UpgradeSpec } from '../../src/upgrade/spec.js';
 import { createFakeDeps, exited, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, noGitFilters, traceGitLimits, withoutStateWords } from '../helpers/git-fake.js';
-import { GUARD_STORE, guardStoreText } from '../helpers/guarded-node.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runStart, runUpgrade } from '../helpers/package-registry.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { seedConfig } from '../helpers/sample-config.js';
@@ -314,18 +313,14 @@ describe('upgrade merge', () => {
     expect(deps.calls.slice(call).some(({ args }) => args.includes('update-ref'))).toBe(false);
   });
 
-  it.each(['incoming', 'add guard record', 'remove guard record', 'config', 'owner prefix'] as const)('replaces a stale packet after a change to %s', async (change) => {
+  it.each(['incoming', 'config', 'owner prefix'] as const)('replaces a stale packet after a change to %s', async (change) => {
     const deps = await editedNode();
     const spec = specWith(conflicted);
     const config = valueOf(await loadConfig(deps, HOME));
-    const record = guardStoreText(config.core.node.id, HOME, [], deps.now());
-    if (change === 'remove guard record') deps.seed(GUARD_STORE, record);
     valueOf(await upgrade(deps, spec));
     const id = packetId(deps);
     const draft = join(packetsDir, `${target}-${id}.md`);
     deps.seed(draft, 'My draft.');
-    if (change === 'add guard record') deps.seed(GUARD_STORE, record);
-    if (change === 'remove guard record') deps.files.delete(GUARD_STORE);
     if (change === 'config') seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, display: 'New Owner' } } });
     if (change === 'owner prefix') {
       seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: `Note: ${config.core.owner.prefix}` } } });
@@ -575,13 +570,12 @@ describe('upgrade merge', () => {
     expect(deps.files.has(packetPath)).toBe(true);
   });
 
-  it.each(['owner text', 'config', 'guard record'])('refuses a packet plan after a change to the %s, before backup or write', async (part) => {
+  it.each(['owner text', 'config'])('refuses a packet plan after a change to the %s, before backup or write', async (part) => {
     const deps = await editedNode();
     let changed = new Map<string, string>();
     const output = await upgrade(atLock(deps, () => {
       if (part === 'owner text') seedBlock(deps, layout.claudeMd, target, base, `${owner}\nLater edit.`);
       if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
-      if (part === 'guard record') deps.seed(GUARD_STORE, guardStoreText('demo', HOME, [], deps.now()));
       changed = new Map(deps.files);
     }), specWith(conflicted));
     const error = errorOf(output);

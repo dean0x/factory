@@ -582,14 +582,11 @@ const checkedText = (text: string, file: UpgradeFile): CliResult<string> => {
   return checked.ok ? ok(text) : checked;
 };
 
-/** The text path of a file: the text steps and then the text step of the finisher edit the text, and the new text is checked. */
+/** The text path of a file: the text steps edit the text, and the new text is checked. */
 const editedText = (text: string, steps: readonly TextMigration[], file: UpgradeFile): CliResult<string> => {
   const label = file.spec.file;
   const migrated = runTextMigrations(text, steps);
-  if (!migrated.ok) return failure(`${label}: ${migrated.error.message}`);
-  // The text path removes the same values as the finisher of the value path.
-  const finished = file.finishText === undefined ? migrated : file.finishText(migrated.value);
-  return finished.ok ? checkedText(finished.value, file) : failure(`${label}: ${finished.error.message}`);
+  return migrated.ok ? checkedText(migrated.value, file) : failure(`${label}: ${migrated.error.message}`);
 };
 
 type ConfigTextPath = 'text' | 'value';
@@ -632,7 +629,7 @@ export const configFileText = async (
 /**
  * The new text of the local file, or null when the file stays. A root of schema 1 gets the local keys of its migrated
  * config. The local file never gets a text that holds a key of the shared file: the parser of the local file refuses it.
- * When every step can work on the text and the finisher has a text step, the steps edit the text that the plan read after
+ * When every step can work on the text, the steps edit the text that the plan read after
  * the checks of the private file, so that a comment of the owner stays. Else the file is written from its migrated value.
  */
 export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: UpgradeSpec): CliResult<ConfigFileText | null> => {
@@ -650,7 +647,7 @@ export const localFileText = (config: FilePlan, local: LocalPlan, upgrade: Upgra
     }
     case 'migrate': {
       const textSteps = local.steps.filter(isTextMigration);
-      if (file.finishText !== undefined && local.text !== null && textSteps.length === local.steps.length) {
+      if (local.text !== null && textSteps.length === local.steps.length) {
         return taggedText(editedText(local.text, textSteps, file), 'text');
       }
       const migrated = runMigrations(local.raw, local.steps);
