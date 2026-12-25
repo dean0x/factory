@@ -102,6 +102,8 @@ const screenLines = (screen: string): readonly string[] => {
 const bottomLines = (screen: string): readonly string[] => screenLines(screen).slice(-typing.captureLines);
 
 /**
+ * Reads the question of a new session. Before keys, `mayShowDialog` is the check.
+ *
  * True when the bottom lines hold a list of choices of a dialog: one line starts with a pointer, then digits and a dot, and
  * another line starts with digits and a dot. A pointer line never starts with a digit, so the two lines are two lines. A numbered
  * list with no pointer line, for example the end of an answer, is no dialog. With a line check, the choices must be consecutive.
@@ -176,44 +178,29 @@ const requireNoMode = async (readTmux: ReadTmux, pane: string, thenAgain: string
   }
 };
 
-interface DialogCheck {
-  readonly found: (screen: string) => boolean;
-  readonly message: (pane: string) => string;
-}
-
-const choiceList: DialogCheck = {
-  found: (screen) => showsChoiceList(screen),
-  message: (pane) => `the pane ${pane} shows a numbered list of choices, so a dialog may wait there`,
-};
-const anyDialog: DialogCheck = {
-  found: mayShowDialog,
-  message: (pane) => `the pane ${pane} shows a dialog or a text that looks like one`,
-};
-
 /**
  * One capture of the screen before the keys: a screen that shows a dialog is exit 3, because the dialog may take the keys. A failed
  * capture is exit 1 (also for a pane that does not exist).
  */
-const requireNoDialog = async (
-  readTmux: ReadTmux, pane: string, thenAgain: string, dialog: DialogCheck,
-): Promise<CliResult<void>> => {
+const requireNoDialog = async (readTmux: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
   const capture = capturePaneArgs(pane);
   if (!capture.ok) return failure(capture.error);
   const screen = await readTmux(capture.value);
   if (!screen.ok) return screen;
-  return dialog.found(screen.value)
-    ? notReady(dialog.message(pane), `Look at pane ${pane} and answer the dialog there. ${thenAgain}`)
+  return mayShowDialog(screen.value)
+    ? notReady(
+        `the pane ${pane} shows a dialog or a text that looks like one`,
+        `Look at pane ${pane} and answer the dialog there. ${thenAgain}`,
+      )
     : ok(undefined);
 };
 
 const requirePaneId = (pane: string): CliResult<void> =>
   isPaneId(pane) ? ok(undefined) : failure('the target of the typed line is not a pane id');
 
-const requireTypedPane = async (
-  read: ReadTmux, pane: string, thenAgain: string, dialog: DialogCheck = choiceList,
-): Promise<CliResult<void>> => {
+const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
   const mode = await requireNoMode(read, pane, thenAgain);
-  return mode.ok ? requireNoDialog(read, pane, thenAgain, dialog) : mode;
+  return mode.ok ? requireNoDialog(read, pane, thenAgain) : mode;
 };
 
 /** An absent or unreadable flag gives no assurance that only one pane gets the keys. */
@@ -287,7 +274,7 @@ const typeWithRebind = async (
   const read = (args: TmuxArgs) => quietStep(deps, args, options.timeoutMs);
   const single = await requireSingleInput(read, pane);
   if (!single.ok) return notTyped(single.error);
-  const ready = await requireTypedPane(read, pane, thenAgain, anyDialog);
+  const ready = await requireTypedPane(read, pane, thenAgain);
   return ready.ok ? submitChecked(deps, pane, input, options) : notTyped(ready.error);
 };
 

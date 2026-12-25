@@ -40,7 +40,7 @@ import { requireOwnHooks, requireResumeFile } from '../workers/session-checks.js
  *  5. the resume notes of the node: the folder and the file are plain, and the file has text (exit 3, exit 4);
  *  6. the pane is read again as in step 2, and it has the same process (exit 3, exit 4);
  *  7. `typeLine`: the mode of the pane is read (exit 1 for a failed read, exit 3 for a pane in a mode of tmux), then the capture of the
- *     screen, which is the last read before the keys (exit 3 for a numbered list of choices).
+ *     screen, which is the last read before the keys (exit 3 for a dialog).
  * A mode or a dialog that opens after its read and before the keys is not seen. The command does not wait for the compact: the output says
  * that the line is queued.
  */

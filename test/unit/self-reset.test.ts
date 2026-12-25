@@ -11,6 +11,7 @@ import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-s
 import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { seedListedNode } from '../helpers/listed-node.js';
 import { sampleConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 import { COORDINATOR_PANE, HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
@@ -225,10 +226,11 @@ describe('self reset types the compact line into its own pane', () => {
     expect(textOf(error)).toContain(RESUME_FILE);
   });
 
-  it('a screen that shows a numbered list of choices is exit 3, after the capture, and types nothing', async () => {
-    const world = await make({ screen: DIALOG_SCREEN });
+  it('a screen that shows a permission question is exit 3, after the capture, and types nothing', async () => {
+    const world = await make({ screen: recordedScreen('permission') });
     const error = await refused(world);
     expect(codeOf(error)).toBe(3);
+    expect(error.message).toContain('shows a dialog');
     expect(world.tmux.commands().some((command) => command.startsWith('capture-pane'))).toBe(true);
     expect(error.hint).toBe(`Look at pane ${COORDINATOR_PANE} and answer the dialog there. Then run "factory self reset" again.`);
   });
@@ -370,7 +372,7 @@ describe('the state of the pane', () => {
 
   it.each([
     ['a dialog in the last-seen line', 'a dialog waits', { line: { event: 'Notification' } }],
-    ['a numbered list of choices on the screen', 'shows a numbered list of choices', { screen: DIALOG_SCREEN }],
+    ['a numbered list of choices on the screen', 'shows a dialog', { screen: DIALOG_SCREEN }],
   ] as const)('stops for %s and types no keys', async (_name, reason, setup: Setup) => {
     const world = await make(setup);
     const error = errorOf(await world.run());

@@ -113,6 +113,7 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - The token totals no longer show `?` when tokenmeter also reports Devin use. The limits no longer show `?` when it reports eight providers.
 - The message for a doc link to `factory.local.yaml` shows its full reason.
 - `worker relay` submits its line with current Claude Code versions.
+- `worker reset`, `self reset` and `worker relay` also type nothing at a dialog with long or wrapped choices.
 - With Git 2.55 or newer, a save in `.factory` runs no hook that a Git config file names.
 
 ### Return to 0.7.0

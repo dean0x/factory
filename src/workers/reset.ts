@@ -54,7 +54,7 @@ import { requireOneLivePane } from './stop.js';
  *  9. the last-seen line of the worker, read after the bind: it is owned and has an event (exit 3), the session waits at its prompt
  *     (exit 1), and the line is later than the start of the pane process (exit 3);
  * 10. `typeLine`: the mode of the pane is read (exit 1 for a failed read, exit 3 for a pane in a mode of tmux), then the capture of the
- *     screen, which is the last read before the keys (exit 3 for a numbered list of choices);
+ *     screen, which is the last read before the keys (exit 3 for a dialog);
  * 11. the confirm (`confirmReset`).
  * A mode or a dialog that opens after its read and before the keys is not seen.
  */

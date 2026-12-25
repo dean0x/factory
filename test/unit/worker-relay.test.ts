@@ -20,6 +20,7 @@ import { createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps } from
 import { gitHandler } from '../helpers/git-fake.js';
 import { runWorker } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
@@ -214,8 +215,8 @@ describe('worker relay, through the command', () => {
     refusal('a pane process change', 3, 'process of the pane %3 changed', 'Look at the pane %3 in tmux', { setup: { rebind: { field: 1, value: '4778' } } }),
     refusal('a pane end during the checks', 3, 'ended while the checks ran', 'factory worker resume alpha', { setup: { rebind: { field: 2, value: '1' } } }),
     refusal('a pane in tmux mode', 3, 'is in a mode of tmux', 'Press q', { setup: { tmux: { panesInMode: [PANE] } } }),
-    refusal('a numbered list of choices', 3, 'numbered list of choices', 'answer the dialog there', {
-      setup: { pane: { screen: 'Choose:\n❯ 1. Yes\n  2. No' } },
+    refusal('a permission question', 3, 'shows a dialog', 'answer the dialog there', {
+      setup: { pane: { screen: recordedScreen('permission') } },
     }),
     refusal('a key run fault', 1, 'send-keys failed', undefined, {
       setup: { tmux: { failing: 'send-keys' } }, keyCalls: 2,

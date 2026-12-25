@@ -1172,8 +1172,8 @@ const dialogPointers = ['❯', '>'] as const;
 
 /**
  * The typed input of one line into a pane (design 4.12). `lines` are the only lines that a command types. `keys` are the only
- * key names: one clears the input line before the text, one ends the line. A text longer than `maxChars` is refused. The check
- * of the screen reads the bottom `captureLines` lines of a capture. It sees a dialog list when one line starts with a pointer
+ * key names: one clears the input line before the text, one ends the line. A text longer than `maxChars` is refused. The search
+ * for the question of a new session reads the bottom `captureLines` lines of a capture. It sees a dialog list when one line starts with a pointer
  * from `pointers`, then digits and a dot, and a second line starts with digits and a dot. Both patterns allow spaces and the
  * box-drawing signs (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
  * The input box of the agent program is a prompt line below a rule, with a rule at its end. Its prompt sign has a no-break

@@ -1,9 +1,10 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { checkFreeText, relayLineOf, typeLine, typeRelayLine, typeText, type TypedLine } from '../../src/comms/typing.js';
+import type { Deps } from '../../src/core/deps.js';
 import { typing } from '../../src/names.js';
 import { createFakeDeps, exited, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
+import { recordedScreen as recorded } from '../helpers/screens.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
 const PANE = '%7';
@@ -361,7 +362,7 @@ describe('the relay types the line that points to a closed request', () => {
   it('refuses a choice list', async () => {
     const { deps, sent } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n');
     const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'not-ready', message: expect.stringContaining('numbered list of choices'), hint: expect.stringContaining(AGAIN) });
+    expect(error).toMatchObject({ kind: 'not-ready', message: expect.stringContaining('shows a dialog'), hint: expect.stringContaining(AGAIN) });
     expect(sent()).toEqual([]);
   });
 
@@ -394,6 +395,7 @@ describe('the capture refuses a dialog list', () => {
   it.each([
     ['a pointer line and numbered lines', DIALOG],
     ['the pointer sign >', 'Do you want to proceed?\n> 1. Yes\n  2. No\n'],
+    ['one pointer line and no other numbered line', 'Pick:\n❯ 1. Yes\n'],
     ['spaces before the pointer', '   ❯ 1. Yes\n   2. No\n'],
     ['the numbered line before the pointer line', '  1. Yes\n❯ 2. No\n'],
     ['a pointer line, no space after the pointer, and a numbered line with no space before it', '❯1. Yes\n2. No\n'],
@@ -422,11 +424,9 @@ describe('the capture refuses a dialog list', () => {
   it.each([
     ['an answer that ends with a numbered list and an empty prompt', 'The steps:\n1. first\n2. second\n3. third\n\n❯ \n'],
     ['a numbered list and the prompt sign >', '1. first\n2. second\n> \n'],
-    ['one pointer line and no other numbered line', 'Pick:\n❯ 1. Yes\n'],
     ['a pointer with no digits and a numbered line', '❯ Yes\n  2. No\n'],
     ['a pointer sign inside a line and numbered lines', 'a > 1. b\n2. c\n'],
     ['a digit with no dot after the pointer', '❯ 1 Yes\n2 No\n'],
-    ['a numbered line after other text', 'x 1. a\n❯ 2. b\n'],
     ['an empty screen', ''],
     ['an idle prompt inside a box and no numbered choice', '╭────────────╮\n│ >          │\n╰────────────╯\n'],
     ['a boxed numbered list and a boxed prompt with no digits', '│ 1. first   │\n│ 2. second  │\n│ > ask      │\n'],
@@ -436,17 +436,18 @@ describe('the capture refuses a dialog list', () => {
     expect((await typeLine(deps, PANE, typing.lines.compact, AGAIN)).ok).toBe(true);
     expect(log.typed()).toEqual([KEY_CLEAR, text('/compact'), KEY_ENTER]);
   });
-
-  it('reads only the bottom 20 lines of the screen', async () => {
-    const above = `❯ 1. Yes\n  2. No\n${'x\n'.repeat(typing.captureLines)}`;
-    const inside = `❯ 1. Yes\n  2. No\n${'x\n'.repeat(typing.captureLines - 2)}`;
-    expect((await typeLine(setup(above).deps, PANE, typing.lines.clear, AGAIN)).ok).toBe(true);
-    expect(exitCodeOf[errorOf(await typeLine(setup(inside).deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(3);
-  });
 });
 
-describe('the dialog check before free text and a checked clear', () => {
-  const recorded = (name: string): string => readFileSync(new URL(`../fixtures/claude/screens/${name}.txt`, import.meta.url), 'utf8');
+describe('the dialog check before each typed line', () => {
+  const relayLine = relayLineOf('D-3');
+  if (!relayLine.ok) throw new Error('no relay line');
+  /** Each entry that types: free text, a clear with a second check, a reset line and the relay line. */
+  const entries = [
+    (deps: Deps) => typeText(deps, PANE, 'text', AGAIN, { rebind: passBind }),
+    (deps: Deps) => typeLine(deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind }),
+    (deps: Deps) => typeLine(deps, PANE, typing.lines.compact, AGAIN),
+    (deps: Deps) => typeRelayLine(deps, PANE, relayLine.value, AGAIN, passBind),
+  ];
   const box = (draft = '', below = '  manual mode on') => `──── a1 ─\n❯\u00a0${draft}\n────────\n${below}\n`;
   const refused = 'the pane %7 shows a dialog or a text that looks like one';
 
@@ -467,14 +468,12 @@ describe('the dialog check before free text and a checked clear', () => {
     ['choices between two rules', '────\n❯ 1. Yes\n  2. No\n────\n'],
     ['numbered text and no input box', '❯ 1. Reply\n\n⏺ 1. Apple\n  2. Pear\n'],
   ])('refuses %s', async (_name, screen) => {
-    const free = setup(screen);
-    expect(await typeText(free.deps, PANE, 'text', AGAIN, { rebind: passBind })).toMatchObject({
-      kind: 'not-typed', error: { message: refused, hint: `Look at pane %7 and answer the dialog there. ${AGAIN}` },
-    });
-    expectNoKeys(free);
-    const clear = setup(screen);
-    expect((await typeLine(clear.deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind })).kind).toBe('not-typed');
-    expectNoKeys(clear);
+    const error = { message: refused, hint: `Look at pane %7 and answer the dialog there. ${AGAIN}` };
+    for (const type of entries) {
+      const world = setup(screen);
+      expect(await type(world.deps)).toMatchObject({ error });
+      expectNoKeys(world);
+    }
   });
 
   it.each([
@@ -484,10 +483,11 @@ describe('the dialog check before free text and a checked clear', () => {
     ['a draft that starts with "1."', box('1. a draft\n  2. more')],
     ['an empty screen', ''],
   ])('types below %s', async (_name, screen) => {
-    const free = setup(screen);
-    expect((await typeText(free.deps, PANE, 'text', AGAIN, { rebind: passBind })).kind).toBe('typed');
-    const clear = setup(screen);
-    expect((await typeLine(clear.deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind })).kind).toBe('typed');
+    for (const type of entries) {
+      const world = setup(screen);
+      expect(await type(world.deps)).not.toHaveProperty('error');
+      expect(world.sent()).toHaveLength(1);
+    }
   });
 });
 
