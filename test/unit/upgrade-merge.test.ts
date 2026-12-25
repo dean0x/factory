@@ -552,12 +552,13 @@ describe('upgrade merge', () => {
     expect(deps.files.has(packetPath)).toBe(true);
   });
 
-  it.each(['owner text', 'config'])('refuses a packet plan after a change to the %s, before backup or write', async (part) => {
+  it.each(['owner text', 'config', 'shared config comment'])('refuses a packet plan after a change to the %s, before backup or write', async (part) => {
     const deps = await editedNode();
     let changed = new Map<string, string>();
     const output = await upgrade(atLock(deps, () => {
       if (part === 'owner text') seedBlock(deps, layout.claudeMd, target, base, `${owner}\nLater edit.`);
       if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  display:.*$/m, '  display: "Another Owner"'));
+      if (part === 'shared config comment') deps.seed(layout.configFile, `${read(deps, layout.configFile)}\n# Keep this note.\n`);
       changed = new Map(deps.files);
     }), specWith(conflicted));
     const error = errorOf(output);

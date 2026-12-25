@@ -139,7 +139,7 @@ export interface WorkHost {
  * - `locateNode` gives the folder of the node: the folder of the home flag, else the one that the current folder is in.
  * - `loadProject` reads the config of the node in `home` and gives one project. The id names it. Without an id, the node must list
  *   exactly one project. Any other case is a usage error (exit 2) that lists the projects.
- * - `openWork` finds the node and loads its config. Record access also checks the tracker and the closed state.
+ * - `openWork` finds the node and loads its config. Record access also checks that the board names a closed state.
  */
 export interface RecipeHost {
   readonly registry: RecipeRegistry;

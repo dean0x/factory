@@ -319,23 +319,19 @@ const upgradeAt = async (
   if (!configText.ok) return configText;
   const localText = localFileText(config.value, local.value, upgrade);
   if (!localText.ok) return localText;
-  const rewritesConfig = configText.value !== null || localText.value !== null;
   const packetInputsFor = (current: FactoryConfig): PacketInputs | null => {
     const hash = inputHashOf(current);
     return hash.ok ? { hash: hash.value, templates: blockSet.value.templates } : null;
   };
   // `packet apply` reads the files that this run leaves. When the run rewrites the config, a packet uses the new config.
-  const readPacketInputs = (): PacketInputs | null => {
-    if (!rewritesConfig) return packetInputsFor(parsed);
+  const planPacketInputs = (): PacketInputs | null => {
+    if (tree || !blockPlans.some(({ action }) => action === 'skip-edited')) return null;
+    if (configText.value === null && localText.value === null) return packetInputsFor(parsed);
     const shared = configText.value?.text ?? config.value.text;
     const own = localText.value?.text ?? (local.value.kind === 'create' ? null : local.value.text);
     if (shared === null || own === null) return null;
     const next = parseConfigTexts(shared, own, registry);
     return next.ok ? packetInputsFor(next.value) : null;
-  };
-  const planPacketInputs = (): PacketInputs | null => {
-    if (tree || !blockPlans.some(({ action }) => action === 'skip-edited')) return null;
-    return readPacketInputs();
   };
   const packetInputs = planPacketInputs();
   const blocks = await planMerges(deps, layout, blockPlans, packetInputs, tree);
@@ -350,7 +346,7 @@ const upgradeAt = async (
   // Check the current hook settings paths before the first write. The apply step checks them again.
   const hooks = await planHookSettings(deps, home, blockSet.value.idleCompaction);
   if (!hooks.ok) return hooks;
-  // This step is the last plan: it runs git, and a plan that stops the command runs no git command.
+  // Check the old hook here. Remove its setting only after the state changes succeed.
   const oldHook = await removeOldHook(deps, layout.stateDir, false);
   const oldHookDue = oldHook?.level === 'text';
 
@@ -495,7 +491,7 @@ const upgradeAt = async (
   }
 
   if (!stateChanges) {
-    // Only settings change: the run makes no backup and no commit.
+    // Only settings change. Keep each replaced status line without a full state backup or commit.
     const hookLines = await oldHookLines();
     const applied = await applyHookSettings(deps, hooks.value, noteSettingsWrite);
     if (!applied.ok) {
@@ -537,8 +533,7 @@ const upgradeAt = async (
       if (!read.ok || (read.value.state === 'absent' ? expected !== null
         : read.value.state !== 'opened' || read.value.text !== expected)) return packetInputsChanged();
     }
-    // With no packet inputs, this run writes no packet. It can only close one.
-    if (packetInputs !== null && (await readPacketInputs())?.hash !== packetInputs.hash) return packetInputsChanged();
+    // Both config files still match. Read the blocks and packets again under the lock.
     const freshPlans = await blockPlansFor();
     const allowed = refusalOf(freshPlans);
     if (!allowed.ok) return allowed;
