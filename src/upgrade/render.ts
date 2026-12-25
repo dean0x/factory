@@ -129,27 +129,29 @@ export const writeBlockPlans = (
 };
 
 interface SetupRender {
-  /** True when the render wrote a file. */
-  readonly wrote: boolean;
+  /** The names of the blocks that the render writes, or that a dry run finds out of date. */
+  readonly changed: readonly string[];
   /** The names of the blocks that the render leaves as they are: edited, malformed, or of an older version. */
   readonly kept: readonly string[];
 }
 
 /**
- * Render the setup blocks again from the texts that the owner accepted: the coordinator text and the worker text. These are
- * the bytes that the hash of the acceptance covers. A setup block that a person edited stays as it is, and the result names
+ * Render the setup blocks from the texts of the setup files: the coordinator text and the worker text. A block that holds its text
+ * already is not written, and a dry run writes nothing. A setup block that a person edited stays as it is, and the result names
  * it, because `upgrade` puts the text back and keeps the edit in a backup file.
  */
 export const renderSetupText = async (
   deps: Deps,
   home: string,
-  config: FactoryConfig,
-  texts: SetupTexts,
-  command: CommandName,
+  { config, texts, command, dryRun }: {
+    readonly config: FactoryConfig; readonly texts: SetupTexts; readonly command: CommandName; readonly dryRun: boolean;
+  },
 ): Promise<CliResult<SetupRender>> => {
   const templates = blockTemplatesFor(blockInputOf(config, texts)).filter((template) => setupBlockNames.includes(template.name));
   const plans = (await inspectBlocks(deps, home, templates)).map((status) => planBlock(status, false));
-  const kept = plans.filter((plan) => ![...QUIET, ...SETUP_WRITES].includes(plan.action)).map((plan) => plan.template.name);
-  const wrote = await writeBlockPlans(deps, home, plans.filter((plan) => SETUP_WRITES.includes(plan.action)), command);
-  return wrote.ok ? ok({ wrote: wrote.value, kept }) : wrote;
+  const namesOf = (some: readonly BlockPlan[]): readonly string[] => some.map((plan) => plan.template.name);
+  const kept = namesOf(plans.filter((plan) => ![...QUIET, ...SETUP_WRITES].includes(plan.action)));
+  const changes = plans.filter((plan) => SETUP_WRITES.includes(plan.action));
+  const wrote = dryRun ? ok(false) : await writeBlockPlans(deps, home, changes, command);
+  return wrote.ok ? ok({ changed: namesOf(changes), kept }) : wrote;
 };

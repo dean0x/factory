@@ -1,5 +1,6 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
+import { visibleLine } from '../cli/output.js';
 import {
   claudeSettings,
   commands,
@@ -16,7 +17,6 @@ import type { Layout } from '../state/layout.js';
 import type { Deps } from './deps.js';
 import { projectFolderKey } from './project-path.js';
 import { ok } from './result.js';
-import { visiblePath } from './setup-acceptance.js';
 
 /** The most parts that one path below the factory folder can have. A longer path is not one of ours. */
 export const maxPathParts = 32;
@@ -181,7 +181,7 @@ export const trackedProblems = (tracked: readonly string[], cloneFolders: readon
 export const MAX_NAMED_ITEMS = 5;
 
 /** A path as one line of text: every control character shows as an escape, the line break and the tab among them. */
-export const shownPath = visiblePath;
+export const shownPath = visibleLine;
 
 /** The first items of a list as text, and the count of the rest. */
 export const namedItems = (items: readonly string[]): string =>
@@ -192,7 +192,7 @@ export const namedItems = (items: readonly string[]): string =>
 export const REMOVE_REMEDY = `Remove each of them from git with "git rm --cached", commit the change, then run "${commandText(commands.doctor)}".`;
 
 /** The stop for a list of tracked files over its cap, and its remedy line. */
-export const TRACKED_CAP_MESSAGE = `the git repo of the ${places.folder} tracks more than ${trackedFiles.maxCount} files, so ${program} does not hash them`;
+export const TRACKED_CAP_MESSAGE = `the git repo of the ${places.folder} tracks more than ${trackedFiles.maxCount} files, so ${program} does not check them`;
 export const TRACKED_CAP_REMEDY = `Remove the files that the ${places.folder} does not need from git with "git rm --cached", then run "${commandText(commands.init)}" again.`;
 
 const trackedProblemText = (problem: TrackedProblem): string => {

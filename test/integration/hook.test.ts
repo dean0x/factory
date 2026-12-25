@@ -195,7 +195,7 @@ describe('factory hook (built binary)', () => {
     const startOfWorker = (): Promise<RunResult> =>
       hook('SessionStart', JSON.stringify(FIXTURE.hooks.SessionStart), { FACTORY_SESSION: WORKER_ID });
 
-    it('prints the role text as one JSON object at the SessionStart of a worker: the source line, the worker rules and the accepted setup text', async () => {
+    it('prints the role text as one JSON object at the SessionStart of a worker: the source line, the worker rules and the setup text', async () => {
       await writeRecord(WORKER_ID);
       const result = await startOfWorker();
       expect(result.code).toBe(0);
@@ -214,15 +214,16 @@ describe('factory hook (built binary)', () => {
       expect(contextOf(result.stdout)).not.toContain('DECOY');
     });
 
-    it('prints only the refusal text and one fixed reason when the setup text changed after the owner accepted it', async () => {
+    it('prints the package text, and one line that names the fault, for a setup text with a block marker', async () => {
       await writeRecord(WORKER_ID);
       const setup = join(home, 'setup', 'roles', 'worker.md');
-      await writeFile(setup, `${await readFile(setup, 'utf8')}Changed after the accept.\n`);
+      await writeFile(setup, 'A rule.\n<!-- factory:begin worker v1 sha256=abc -->\n');
       const result = await startOfWorker();
       expect(result.code).toBe(0);
-      expect(contextOf(result.stdout)).toBe(roleText.refusal);
-      expect(result.stderr).toBe(`factory hook: ${roleText.reasons.notAccepted}\n`);
-      expect(result.stdout).not.toContain('Changed after the accept');
+      const context = contextOf(result.stdout);
+      expect(context.split('\n')[0]).toBe(roleText.sourceLine);
+      expect(context).toContain('setup/roles/worker.md holds a line that starts a managed block');
+      expect(context).not.toContain('A rule.');
     });
 
     it('prints nothing to stdout for the SessionStart of a worker that has no record', async () => {

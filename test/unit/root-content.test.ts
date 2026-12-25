@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  failsOnlyOnSetup,
   hasRootFailure,
   requireRootClean,
   rootCheckResults,
   rootNotices,
   scanRoot,
   scanTrackedTexts,
-  withSetupAccepted,
   type RootFinding,
   type RootScan,
 } from '../../src/commands/root-content.js';
@@ -20,7 +18,6 @@ import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-dep
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
-import { ACCEPTANCES, acceptFiles, acceptTracked as acceptSet } from '../helpers/setup-acceptance.js';
 
 const HOME = '/w/node';
 const STATE_HOME = '/state';
@@ -90,9 +87,6 @@ const recorded = (deps: FakeDeps): { readonly guarded: FakeDeps; readonly calls:
 };
 
 const withConfig = (change: (config: FactoryConfig) => FactoryConfig): FactoryConfig => change(sampleConfig());
-
-/** The acceptance of the tracked set, as the store holds it. */
-const acceptTracked = (deps: FakeDeps, tracked: readonly string[]): Promise<void> => acceptSet(deps, HOME, 'demo', tracked);
 
 describe('a clean root', () => {
   it.each(['own', 'received'] as const)('has no finding on a %s root that tracks nothing', async (origin) => {
@@ -271,10 +265,8 @@ describe('root repo: an instruction file or a settings path in the repo', () => 
     expect(textOf(found, checkIds.rootRepo)).not.toContain('every receiver');
   });
 
-  it('gives no such warning on a received root: the acceptance covers the path', async () => {
-    const deps = make({ origin: 'received', tracked: ['CLAUDE.md'] });
-    await acceptTracked(deps, ['CLAUDE.md']);
-    expect((await scan(deps)).findings).toEqual([]);
+  it('gives no such warning on a received root', async () => {
+    expect((await scan(make({ origin: 'received', tracked: ['CLAUDE.md'] }))).findings).toEqual([]);
   });
 
   it('does not stop a start: the finding is a warning', async () => {
@@ -284,94 +276,13 @@ describe('root repo: an instruction file or a settings path in the repo', () => 
 });
 
 describe('root repo: the files of a received root', () => {
-  it('fails for a tracked file that no acceptance covers, and names the file and the command', async () => {
-    const found = await scan(make({ origin: 'received', tracked: ['setup/coordinator.md', 'scripts/run.sh'] }));
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    const text = textOf(found, checkIds.rootRepo);
-    expect(text).toContain('scripts/run.sh');
-    expect(text).toContain('setup/coordinator.md');
-    expect(text).toContain('factory init');
-    expect(text).toContain('terminal window');
-  });
-
-  it('is ok once the owner accepted the tracked files', async () => {
+  it.each([sampleConfig(), null])('has no finding for tracked files and a setup text, and asks for nothing (config %#)', async (config) => {
     const tracked = ['setup/coordinator.md', 'scripts/run.sh', 'factory.yaml', '.gitignore'];
-    const deps = make({ origin: 'received', tracked });
-    await acceptTracked(deps, tracked);
-    expect((await scan(deps)).findings).toEqual([]);
+    const found = await scan(make({ origin: 'received', tracked, config }), config);
+    expect(of(found, checkIds.rootRepo)).toEqual([]);
   });
 
-  it('fails for a file that changed after the acceptance, and names the changed file only', async () => {
-    const tracked = ['setup/coordinator.md', 'scripts/run.sh'];
-    const deps = make({ origin: 'received', tracked });
-    await acceptTracked(deps, tracked);
-    deps.seed(`${HOME}/scripts/run.sh`, 'changed text\n');
-    const text = textOf(await scan(deps), checkIds.rootRepo);
-    expect(text).toContain('scripts/run.sh');
-    expect(text).not.toContain('setup/coordinator.md');
-  });
-
-  it('fails for a file that was added after the acceptance, and for one that was removed', async () => {
-    const deps = make({ origin: 'received', tracked: ['setup/coordinator.md', 'scripts/run.sh'] });
-    await acceptTracked(deps, ['setup/coordinator.md', 'scripts/run.sh']);
-    deps.seed(`${HOME}/scripts/new.sh`, 'new\n');
-    const added = make({ origin: 'received', tracked: ['setup/coordinator.md', 'scripts/run.sh', 'scripts/new.sh'] });
-    added.files.set(ACCEPTANCES, deps.files.get(ACCEPTANCES) ?? '');
-    expect(textOf(await scan(added), checkIds.rootRepo)).toContain('scripts/new.sh');
-    const removed = make({ origin: 'received', tracked: ['setup/coordinator.md'] });
-    removed.files.set(ACCEPTANCES, deps.files.get(ACCEPTANCES) ?? '');
-    const found = await scan(removed);
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(textOf(found, checkIds.rootRepo)).toContain('scripts/run.sh');
-  });
-
-  it('fails for an acceptance of another node id and for an acceptance of another folder', async () => {
-    const tracked = ['scripts/run.sh'];
-    const deps = make({ origin: 'received', tracked });
-    await acceptTracked(deps, tracked);
-    const record = JSON.parse(deps.files.get(ACCEPTANCES) ?? '{}');
-    deps.seed(ACCEPTANCES, JSON.stringify({ schema: 1, acceptances: [{ ...record.acceptances[0], node: 'other' }] }));
-    expect(levelsOf(await scan(deps), checkIds.rootRepo)).toEqual(['fail']);
-    deps.seed(ACCEPTANCES, JSON.stringify({ schema: 1, acceptances: [{ ...record.acceptances[0], root: '/w/other' }] }));
-    expect(levelsOf(await scan(deps), checkIds.rootRepo)).toEqual(['fail']);
-  });
-
-  it('does not let an empty setup file skip the acceptance of the other files', async () => {
-    const deps = make({ origin: 'received', tracked: ['setup/coordinator.md', 'scripts/run.sh'] });
-    deps.seed(`${HOME}/setup/coordinator.md`, '\n');
-    const found = await scan(deps);
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(textOf(found, checkIds.rootRepo)).toContain('scripts/run.sh');
-  });
-
-  it('asks for nothing when the tracked set is empty or holds an empty setup file only', async () => {
-    const deps = make({ origin: 'received', tracked: ['setup/coordinator.md'] });
-    deps.seed(`${HOME}/setup/coordinator.md`, '');
-    expect((await scan(deps)).findings).toEqual([]);
-  });
-
-  it('fails when the store of the acceptances cannot be used', async () => {
-    const deps = make({ origin: 'received', tracked: ['scripts/run.sh'] });
-    deps.seed(ACCEPTANCES, 'not json');
-    const found = await scan(deps);
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(textOf(found, checkIds.rootRepo)).toContain('cannot be used');
-  });
-
-  it('asks for no acceptance of the listed files on an own root', async () => {
-    const found = await scan(make({ origin: 'own', tracked: ['scripts/run.sh', 'factory.yaml'] }));
-    expect(found.findings).toEqual([]);
-    expect(found.setup).toEqual({ kind: 'empty' });
-    expect(found.setupFinding).toBeNull();
-  });
-
-  it('fails when the config is not valid and the set is not empty: the acceptance can not be matched', async () => {
-    const found = await scan(make({ origin: 'received', tracked: ['scripts/run.sh'], config: null }), null);
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(textOf(found, checkIds.rootRepo)).toContain('factory.yaml is not valid');
-  });
-
-  it('fails for a tracked link in the set, also with an acceptance', async () => {
+  it('fails for a tracked link in the set', async () => {
     const deps = make({
       origin: 'received',
       tracked: ['setup/coordinator.md', 'scripts/run.sh'],
@@ -390,16 +301,16 @@ describe('root repo: the files of a received root', () => {
     expect(textOf(found, checkIds.rootRepo)).toContain(String(trackedFiles.maxCount));
   });
 
-  it('fails when a file is over its byte cap, and hashes no part of it', async () => {
+  it('warns when a file is over its byte cap', async () => {
     const deps = make({ origin: 'received', tracked: ['docs/big.md'] });
     deps.seed(`${HOME}/docs/big.md`, 'a'.repeat(trackedFiles.maxFileBytes + 1));
     const found = await scan(deps);
-    expect(levelsOf(found, checkIds.rootRepo)).toContain('fail');
-    expect(textOf(found, checkIds.rootRepo)).toContain('docs/big.md');
+    expect(levelsOf(found, checkIds.rootFiles)).toEqual(['warn']);
+    expect(textOf(found, checkIds.rootFiles)).toContain('docs/big.md');
   });
 
   it('shows a control character in a path as an escape', async () => {
-    const deps = make({ origin: 'received', tracked: ['scripts/a\u001bb.sh'] });
+    const deps = make({ origin: 'received', tracked: ['.factory/a\u001bb.json'] });
     const text = textOf(await scan(deps), checkIds.rootRepo);
     expect(text).not.toContain('\u001b');
     expect(text).toContain('\\x1b');
@@ -407,121 +318,10 @@ describe('root repo: the files of a received root', () => {
 });
 
 describe('root repo: the setup text of an own root', () => {
-  const SETUP_PATH = 'setup/coordinator.md';
-  const SETUP_FILE = `${HOME}/${SETUP_PATH}`;
-  const INIT_COMMAND = 'Run "factory init" in a terminal window and accept the files.';
-  const ACCEPT_COMMAND = 'Run "factory start" or "factory upgrade" in a terminal window outside a factory session.';
-
-  it('fails for a setup text with no acceptance at all, names the file and the command that makes the first acceptance', async () => {
-    const deps = make({ origin: 'own' });
-    deps.seed(SETUP_FILE, 'Rules.\n');
-    const found = await scan(deps);
-    expect(of(found, checkIds.rootRepo)).toEqual([
-      { id: checkIds.rootRepo, level: 'fail', text: `the owner has not accepted the setup text: ${SETUP_PATH}`, remedy: INIT_COMMAND },
-    ]);
-    expect(found.setup.kind).toBe('unaccepted');
-    expect(found.setupFinding).toBe(of(found, checkIds.rootRepo)[0]);
-  });
-
-  it('reads the setup text whether git tracks it or not', async () => {
-    const tracked = make({ origin: 'own', tracked: [SETUP_PATH] });
-    tracked.seed(SETUP_FILE, 'Rules.\n');
-    const loose = make({ origin: 'own' });
-    loose.seed(SETUP_FILE, 'Rules.\n');
-    for (const deps of [tracked, loose]) expect(levelsOf(await scan(deps), checkIds.rootRepo)).toEqual(['fail']);
-  });
-
-  it('has no finding once the owner accepted the text, and gives the accepted texts', async () => {
-    const deps = make({ origin: 'own' });
-    deps.seed(SETUP_FILE, 'Rules.\n');
-    await acceptFiles(deps, HOME, 'demo', [SETUP_PATH]);
-    const found = await scan(deps);
-    expect(found.findings).toEqual([]);
-    expect(found.setup.kind === 'accepted' && found.setup.setup.texts).toEqual({ coordinator: 'Rules.\n', worker: null });
-  });
-
-  it('fails for a change after an older acceptance, and names the accept command', async () => {
-    const deps = make({ origin: 'own' });
-    deps.seed(SETUP_FILE, 'Rules.\n');
-    await acceptFiles(deps, HOME, 'demo', [SETUP_PATH]);
-    deps.seed(SETUP_FILE, 'Other rules.\n');
-    const found = await scan(deps);
-    expect(of(found, checkIds.rootRepo)).toEqual([
-      { id: checkIds.rootRepo, level: 'fail', text: `the setup text changed since the owner accepted it: ${SETUP_PATH}`, remedy: ACCEPT_COMMAND },
-    ]);
-    expect(found.setup.kind).toBe('changed');
-  });
-
-  it('asks for nothing when the setup file holds only white space', async () => {
-    const deps = make({ origin: 'own' });
-    deps.seed(SETUP_FILE, ' \n');
+  it.each([[['setup/coordinator.md']], [[]]])('has no finding for a setup text, with the tracked paths %j', async (tracked) => {
+    const deps = make({ origin: 'own', tracked });
+    deps.seed(`${HOME}/setup/coordinator.md`, 'Rules.\n');
     expect((await scan(deps)).findings).toEqual([]);
-  });
-
-  it('fails when the config is not valid and a setup file is there: the acceptance can not be matched', async () => {
-    const deps = make({ origin: 'own', config: null });
-    deps.seed(SETUP_FILE, 'Rules.\n');
-    const found = await scan(deps, null);
-    expect(textOf(found, checkIds.rootRepo)).toContain('factory.yaml is not valid');
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-  });
-
-  it('stops a start with the accept command, and with the first-acceptance command when nothing was accepted', async () => {
-    const deps = make({ origin: 'own' });
-    deps.seed(SETUP_FILE, 'Rules.\n');
-    const none = requireRootClean(await scan(deps));
-    expect(none).toMatchObject({ ok: false, error: { kind: 'safety', hint: INIT_COMMAND } });
-    await acceptFiles(deps, HOME, 'demo', [SETUP_PATH]);
-    deps.seed(SETUP_FILE, 'Other rules.\n');
-    expect(requireRootClean(await scan(deps))).toMatchObject({ ok: false, error: { kind: 'safety', hint: ACCEPT_COMMAND } });
-  });
-
-  it('stops for a link at the setup file (exit 4)', async () => {
-    const links: Record<string, string> = {};
-    const deps = make({ origin: 'own', links });
-    deps.seed(SETUP_FILE, 'Rules.\n');
-    links[SETUP_FILE] = '/elsewhere/coordinator.md';
-    const found = await scan(deps);
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(textOf(found, checkIds.rootRepo)).toContain(`${SETUP_PATH} is a link`);
-  });
-
-  describe('failsOnlyOnSetup and withSetupAccepted', () => {
-    const changed = async (extra: Partial<Setup> = {}): Promise<FakeDeps> => {
-      const deps = make({ origin: 'own', ...extra });
-      deps.seed(SETUP_FILE, 'Rules.\n');
-      await acceptFiles(deps, HOME, 'demo', [SETUP_PATH]);
-      deps.seed(SETUP_FILE, 'Other rules.\n');
-      return deps;
-    };
-
-    it('is true when the setup text is the only failure, and false for a root with no failure', async () => {
-      expect(failsOnlyOnSetup(await scan(await changed()))).toBe(true);
-      expect(failsOnlyOnSetup(await scan(make({ origin: 'own' })))).toBe(false);
-    });
-
-    it('is false when another check fails as well, so no question is asked', async () => {
-      const deps = await changed({ tracked: ['factory.local.yaml'] });
-      const found = await scan(deps);
-      expect(found.setup.kind).toBe('changed');
-      expect(failsOnlyOnSetup(found)).toBe(false);
-    });
-
-    it('is false for a warning only', async () => {
-      const deps = make({ origin: 'own', tracked: ['AGENTS.md'] });
-      expect(failsOnlyOnSetup(await scan(deps))).toBe(false);
-    });
-
-    it('takes only the stop for the setup text away', async () => {
-      const found = await scan(await changed());
-      const accepted = withSetupAccepted(found);
-      expect(accepted.findings).toEqual([]);
-      expect(accepted.setupFinding).toBeNull();
-      expect(accepted.setup.kind).toBe('accepted');
-      expect(requireRootClean(accepted).ok).toBe(true);
-      const other = await scan(await changed({ tracked: ['factory.local.yaml'] }));
-      expect(requireRootClean(withSetupAccepted(other)).ok).toBe(false);
-    });
   });
 });
 
@@ -580,7 +380,6 @@ describe('root files: tokens', () => {
   it.each(['own', 'received'] as const)('fails on a %s root for a tracked text file with a token, and never shows the value', async (origin) => {
     const deps = make({ origin, tracked: ['docs/notes.md'] });
     deps.seed(`${HOME}/docs/notes.md`, `The key is ${FAKE_GITHUB_TOKEN} for now.\n`);
-    if (origin === 'received') await acceptTracked(deps, ['docs/notes.md']);
     const found = await scan(deps);
     expect(levelsOf(found, checkIds.rootFiles)).toEqual(['fail']);
     const text = textOf(found, checkIds.rootFiles);
@@ -818,7 +617,6 @@ describe('root files: the user folder of Claude Code is never read', () => {
       const tracked = ['README.md', '.claude/settings.json', '.claude/notes.txt', '.claude/rules/a.md'];
       const deps = make({ origin, env: { HOME: HOME }, tracked });
       deps.seed(`${HOME}/.claude/notes.txt`, `The key is ${FAKE_GITHUB_TOKEN}.\n`);
-      if (origin === 'received') await acceptTracked(deps, ['README.md']);
       const { guarded, calls } = recorded(deps);
       const found = await scanRoot(guarded, HOME, sampleConfig());
       expect(found.findings).toEqual([]);

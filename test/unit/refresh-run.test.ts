@@ -15,7 +15,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { withChecksOff } from '../helpers/checks-off.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
-import { seedOwnHooks, seedUnacceptedSetup, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { startCommandText, tmuxHandler, type PaneFixture, type TmuxFixture } from '../helpers/tmux-fake.js';
 import { coordinatorWordsOf, launchWordsOf } from '../helpers/worker-launch-words.js';
@@ -407,14 +407,14 @@ describe('refresh runner', () => {
       ? exited(0, `${args[3]}|4800|0|1|0|0|0|sh\n`) : undefined);
     if (check === 'copy') value(await lab.deps.fs.remove(COPY));
     if (check === 'settings') lab.deps.seed(settingsFileOf(COPY), '{}');
-    if (check === 'role') seedUnacceptedSetup(lab.deps, HOME, 'Text that the owner did not accept.');
+    if (check === 'role') seedFaultySetup(lab.deps, HOME);
     if (check === 'proxy') config = { ...CONFIG, core: { ...CONFIG.core, workers: { alpha: { proxy: 'p' } }, proxies: [
       { id: 'p', base_url: 'http://127.0.0.1:8899', health: '/health', on_fail: 'stop' },
     ] } };
     const record = value(await runRefresh(lab.deps, { ...lab.request, config }));
     const text = {
       binding: ['factory did not start', 'factory refresh'], copy: ['is not a folder', 'factory worker resume alpha'],
-      settings: ['lack the events', 'factory upgrade'], role: ['setup file is not accepted', 'factory init'],
+      settings: ['lack the events', 'factory upgrade'], role: [FAULTY_SETUP_MESSAGE, 'Correct the text of setup/roles/worker.md'],
       proxy: ['does not answer', 'factory refresh'],
     } as const;
     const [warning, remedy] = text[check];
@@ -483,12 +483,26 @@ describe('refresh runner', () => {
     expect(lab.deps.warned).toEqual([]);
   });
 
-  it('requires the busy hook also without the setup text check', async () => {
+  it('records one notice for a worker whose settings turn every hook off, and starts it', async () => {
+    const lab = await make();
+    const file = settingsFileOf(COPY);
+    lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+
+    const record = await finish(lab);
+
+    expect(record.outcomes).toEqual([
+      { role: 'worker', id: 'alpha', status: 'resumed', notices: [`The worker alpha gets no role text: disableAllHooks is true in ${file}.`] },
+      { role: 'coordinator', id: NODE, status: 'resumed' },
+    ]);
+    expect(JSON.parse(lab.deps.files.get(file) ?? '{}')).toMatchObject({ disableAllHooks: true });
+  });
+
+  it('requires the busy hook', async () => {
     const lab = await make();
     const settings = ownSettingsEntries;
     const { UserPromptSubmit: _, ...hooks } = settings.hooks;
     lab.deps.seed(settingsFileOf(COPY), JSON.stringify({ ...settings, hooks }));
-    const record = value(await runRefresh(withChecksOff(lab.deps, [guardIds.setupText]), lab.request));
+    const record = value(await runRefresh(lab.deps, lab.request));
     expectFault(record, 'alpha', 'lack the events: UserPromptSubmit', 'factory upgrade');
     expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
   });

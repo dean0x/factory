@@ -374,7 +374,7 @@ export const files = {
   guardRecords: 'guard-records.json',
   /** A file that an older version wrote beside the factory list. No command reads it. */
   ownerDecisions: 'owner-decisions.json',
-  /** The setup acceptances of the user. The per-user state folder holds the file, beside the factory list. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   setupAcceptances: 'setup-acceptances.json',
   /** Apply records of the user. The per-user state folder holds the file. */
   applyRecords: 'apply-records.json',
@@ -481,6 +481,8 @@ export const claudeSettingKeys = {
   statusLine: 'statusLine',
   /** The setting (a boolean) that lets the program compact a session that has had no turn for about one hour. */
   idleCompaction: 'idleCompaction',
+  /** The setting of the user that turns every hook off. The program reads it and never writes it. */
+  disableAllHooks: 'disableAllHooks',
 } as const;
 
 /**
@@ -583,7 +585,7 @@ export const assignmentSource = {
 } as const;
 
 /**
- * The per-user files (design 4.3): the factory list and the setup acceptances. Each one is in the
+ * The per-user files (design 4.3), for example the factory list. Each one is in the
  * state folder of the user, outside every factory folder. The folder has mode 0700 and a file has mode 0600. A reader
  * refuses a folder or a file that another user owns or that a group or other users can write.
  */
@@ -621,9 +623,8 @@ export const homeIndex = {
 } as const;
 
 /**
- * The bounds of the files that a received root tracks. `init` lists at most this many tracked files, and it reads at most
- * this many bytes of one of them. A list over the first bound and a file over the second bound are a stop: the setup
- * acceptance never covers part of a list or part of a file.
+ * The bounds of the files that a root tracks. The root checks list at most this many tracked files, and they read at most
+ * this many bytes of one of them.
  */
 export const trackedFiles = { maxCount: 2_000, maxFileBytes } as const;
 
@@ -1129,47 +1130,6 @@ export const requestText = {
   tag: 'factory.decision-request',
   version: 1,
   keys: { tag: 'tag', version: 'version', request: 'request' },
-} as const;
-
-/**
- * The store of the setup acceptances (design 4.3): the number of its schema, the format version of a manifest, its keys
- * and its bounds. A record holds the manifest of the accepted files and the combined hash. The display bounds are for the
- * accept prompt: a file over `maxDisplayBytes` is never shown in part, and the files past `maxDisplayTotalBytes` in all
- * are not shown either.
- */
-export const setupAcceptance = {
-  schema: 1,
-  formatVersion: 1,
-  keys: {
-    schema: 'schema',
-    acceptances: 'acceptances',
-    root: 'root',
-    node: 'node',
-    file: 'file',
-    version: 'version',
-    manifest: 'manifest',
-    hash: 'hash',
-    reason: 'reason',
-    at: 'at',
-    path: 'path',
-    type: 'type',
-    size: 'size',
-    sha256: 'sha256',
-    blob: 'blob',
-  },
-  fileTypes: ['file', 'link'],
-  maxRecords: 200,
-  maxBytes: 4 * maxFileBytes,
-  /** The most files in one manifest: the most files that a received root can track. */
-  maxManifestFiles: trackedFiles.maxCount,
-  /**
-   * The files of the setup text, as paths below the factory folder. `init` accepts these files alone, and no other file,
-   * without an answer of the owner, and only the text that it wrote itself.
-   */
-  setupTextFiles: [`${dirs.setup}/${files.setupCoordinator}`, `${dirs.setup}/${dirs.roles}/${files.worker}`],
-  maxReasonChars: 200,
-  maxDisplayBytes: 16_384,
-  maxDisplayTotalBytes: 262_144,
 } as const;
 
 /**
@@ -1935,8 +1895,6 @@ export const treeReasons = {
   unexpectedFailure: 'the node check did not complete',
   upgradeFailed: upgradeTreeFailureReason(),
   upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',
-  setupConsent: `Accept the setup files with "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal.`,
-  setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
   notReached: 'the walk could not reach the nodes below this node',
   overwriteUsage: `--${flags.overwrite} cannot be used with --${flags.tree}`,
   cycle: childReasons.cycle,
@@ -2430,65 +2388,54 @@ export const applyRecords = {
 /** The file name form of a stored packet. Its draft is a Markdown file. */
 export const packetFile = { suffix: '.json' } as const;
 
-/** The unit of the size that a refusal of a role text that is too large names. */
-export type RoleSizeUnit = 'bytes' | 'characters';
+const WORKER_SETUP_FILE = setupFileOf(blockNames.setupWorker);
+
+/** The faults of a setup file that a command can not use, as the end of a sentence that starts with the name of the file. */
+export const setupFaults = {
+  readFailed: 'cannot be read',
+  notUtf8: 'is not UTF-8 text',
+  blockMarker: 'holds a line that starts a managed block',
+  tooLarge: `is larger than ${maxSetupTextBytes} bytes`,
+} as const;
 
 const ROLE_TEXT_MAX_CHARS = 9_000;
 
 /**
- * The role text that a session of a worker gets at its start (`hook SessionStart`): the cap, the fixed lines and the
- * fixed reasons. The text is the package worker rules and the text that the owner accepted in the setup folder, and it is
- * never cut: a text above `maxChars`, the source line included, is refused. The hook prints `refusal` when a check fails
- * and one text of `reasons` on its error output, and never text of a file, a path or the text of an error. The messages
- * of the launch, reset and doctor checks use the same reasons, with a remedy line that names the fix.
+ * The role text that a session of a worker gets at its start (`hook SessionStart`): the cap, the fixed lines and the words of
+ * each fault. The text is the package worker rules and the setup text of the worker. It is never cut, because Claude Code cuts a
+ * longer hook output. When the setup file has a fault, the session gets the package rules and `setupFault`. The launch, the reset
+ * and the doctor check name the same faults, with a remedy line that names the fix.
  */
 export const roleText = {
   maxChars: ROLE_TEXT_MAX_CHARS,
   /** The text between two parts of the role text. */
   joiner: '\n\n',
   /** The first line of the role text. */
-  sourceLine: `Source: the ${roles.worker} rules of the ${program} package, and the setup text in ${setupFileOf(blockNames.setupWorker)} that the ${roles.owner} accepted.`,
-  /** The text that a session gets when a check fails. */
-  refusal: `The ${program} role text did not arrive. Do no work. Tell the ${roles.coordinator}.`,
-  /** One reason for each fault, as the hook prints it on its error output. */
-  reasons: {
-    link: 'role text refused: a link is in the path of the setup file',
-    ownerOrMode: 'role text refused: the setup file or its folder has the wrong owner or mode',
-    tooLarge: 'role text refused: the text is larger than the cap',
-    notUtf8: 'role text refused: the setup file is not UTF-8 text',
-    notPlainText: 'role text refused: the setup file is not plain text',
-    blockMarker: 'role text refused: the setup file holds a block marker',
-    notAccepted: 'role text refused: the setup file is not accepted',
-    readFailed: 'role text refused: the setup file cannot be read',
-    configNotUsable: 'role text refused: the config is not usable',
-    /** The input of the hook is not usable, so the hook cannot read the session id. Only the hook gives this reason. */
-    inputNotUsable: 'role text refused: the input of the hook is not usable',
-  },
-  /** The size of a text that is too large and the cap, for the message of a launch, a reset or a check. */
-  tooLargeText: (size: number, unit: RoleSizeUnit): string =>
-    `the role text has ${size} ${unit}, and the cap is ${ROLE_TEXT_MAX_CHARS} characters`,
-  /** The remedy lines. `retry` is the command that the refusal stopped, as a person types it. */
+  sourceLine: `Source: the ${roles.worker} rules of the ${program} package, and the setup text in ${WORKER_SETUP_FILE}.`,
+  /** The last line of a role text whose setup text has a fault. */
+  setupFault: (reason: string): string => `The setup text is missing here: ${reason}.`,
+  configNotUsable: 'no role text: the config is not usable',
+  readFailed: 'no role text: it cannot be read',
+  /** The size of a text that is above the cap. */
+  tooLargeText: (size: number): string => `the role text has ${size} characters, and the cap is ${ROLE_TEXT_MAX_CHARS} characters`,
+  /** The remedy lines. `retry` is the command that stopped, as a person types it. */
   remedies: {
-    path: (retry: string): string =>
-      `Fix the link, the owner or the mode of ${setupFileOf(blockNames.setupWorker)} and of its folders, then run "${retry}" again.`,
-    accept: (retry: string): string =>
-      `Accept ${setupFileOf(blockNames.setupWorker)} in a terminal window outside a ${places.session}: run "${commandText(commands.init)}" for a first acceptance, or "${commandText(commands.upgrade)}" after a change. Then run "${retry}" again.`,
-    shorten: (free: number, retry: string): string =>
-      `Shorten ${setupFileOf(blockNames.setupWorker)} to ${free} characters or fewer, then run "${retry}" again.`,
-    correct: (retry: string): string => `Correct the text of ${setupFileOf(blockNames.setupWorker)}, then run "${retry}" again.`,
+    shorten: (free: number, retry: string): string => `Shorten ${WORKER_SETUP_FILE} to ${free} characters or fewer, then run "${retry}" again.`,
+    correct: (retry: string): string => `Correct the text of ${WORKER_SETUP_FILE}, then run "${retry}" again.`,
     config: (retry: string): string => `Run "${commandText(commands.doctor)}" and fix what it reports, then run "${retry}" again.`,
   },
+  /** The line for a worker whose settings turn every hook off. The hook brings the role text, so the session gets none. */
+  hooksOff: (id: string, file: string): string =>
+    `The ${roles.worker} ${id} gets no role text: ${claudeSettingKeys.disableAllHooks} is true in ${file}.`,
   /**
    * The words of the doctor check of the role delivery (`checkIds.roleDelivery`). The line counts the work copies that hold the
-   * own hook of every event that a launch needs, gives the size of the role text, and names in words where the acceptance of the
-   * setup text is kept. Each finding gives one remedy.
+   * own hook of every event that a launch needs, and gives the size of the role text. Each finding gives one remedy.
    */
   doctor: {
     /** The line of a node that has no worker file: it has no role text to deliver. */
     noWorkerFile: `this layer has no ${roles.worker} file, so no role text is delivered`,
     hooks: (withHooks: number, copies: number): string => `every hook event in ${withHooks} of ${copies} work copies`,
     size: (chars: number): string => `role text ${chars} of ${ROLE_TEXT_MAX_CHARS} characters`,
-    acceptance: `The acceptance of the setup text is recorded in ${files.setupAcceptances}, in the ${program} folder of the state folder of the user.`,
     /** A work copy whose hook settings lack the own hook of these events. */
     gap: (id: string, events: readonly HookEvent[]): string =>
       `${id}: the hook settings of the work copy lack the hook of these events: ${events.join(', ')}.`,
@@ -2499,6 +2446,7 @@ export const roleText = {
     remedies: {
       /** Each start of the worker adds the missing hooks. `resume` is the command that starts the worker again. */
       resume: (resume: string): string => `The next start of the ${roles.worker} adds them. Stop the ${roles.worker} if it runs, then run "${resume}".`,
+      hooksOn: `Remove that key. The next start of the ${roles.worker} brings the text.`,
       /** A file that a start can not add the hooks to. */
       broken: (id: string, resume: string): string => `Fix the hook settings file of ${id}, or move it away. Then run "${resume}".`,
       link: (id: string, resume: string, part: 'file' | 'folder'): string =>
@@ -2616,7 +2564,6 @@ export const guardIds = {
   rootScan: 'root-scan',
   safetyBlock: 'safety-block',
   secrets: 'secrets',
-  setupText: 'setup-text',
   spend: 'spend',
   workConduct: 'work-conduct',
   installRules: 'install-rules',

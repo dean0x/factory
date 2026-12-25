@@ -41,7 +41,9 @@ import { layoutOf } from '../state/layout.js';
 import { ensureReviewsFolder } from '../state/reviews-folder.js';
 import { coordinatorSettingsOf, settleSessionSettings } from '../state/session-settings.js';
 import { claimActiveMachine, markNamesThisMachine } from '../state/active-machine.js';
+import { readSetupTexts } from '../state/setup-text.js';
 import type { RecipeRegistry } from '../recipes/index.js';
+import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import { renderSetupText } from '../upgrade/render.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
@@ -53,9 +55,9 @@ import {
   type RecoveryReport,
   type RecoveryRun,
 } from '../workers/recovery.js';
+import { roleTextSizeWarning } from '../workers/role-text.js';
 import { renderRoleBlocks, requireCoordinatorFolder, toolProblems } from './launch-checks.js';
-import { failsOnlyOnSetup, requireRootClean, rootNotices, scanRoot, withSetupAccepted } from './root-content.js';
-import { acceptReason, settleSetup } from './setup-check.js';
+import { requireRootClean, rootNotices, scanRoot } from './root-content.js';
 
 export interface StartOptions {
   readonly home: string | undefined;
@@ -105,25 +107,31 @@ const presentProjects = async (
 const commandLine = (args: TmuxArgs): string => [toolNames.tmux, ...args].map(shellWord).join(' ');
 
 /**
- * Render the setup blocks again after the owner accepted a change: the texts are the bytes that the acceptance hashed. A
- * setup block that a person edited stays, and a notice names the command that puts the text back.
+ * Render the setup blocks from the setup files. An unchanged text writes nothing. A setup block that a person edited stays, and a
+ * note names the command that puts the text back. The value is the notes, which a real run prints as warnings.
  */
-const renderAcceptedSetup = async (
+const renderSetupBlocks = async (
   deps: Deps,
   home: string,
   config: FactoryConfig,
   texts: SetupTexts,
-): Promise<CliResult<void>> => {
-  const rendered = await renderSetupText(deps, home, config, texts, commands.start);
+  dryRun: boolean,
+): Promise<CliResult<readonly string[]>> => {
+  const rendered = await renderSetupText(deps, home, { config, texts, command: commands.start, dryRun });
   if (!rendered.ok) return rendered;
-  if (rendered.value.wrote) deps.warn('Rendered the setup text again from the files that you accepted.');
-  for (const name of rendered.value.kept) {
-    deps.warn(
+  const size = roleTextSizeWarning(blockTemplatesFor(blockInputOf(config, texts)), commandText(commands.start));
+  const notes = [
+    ...rendered.value.changed.map((name) =>
+      dryRun
+        ? `The block ${name} differs from ${setupFileOf(name)}. A real run renders it again.`
+        : `The block ${name} was rendered again from ${setupFileOf(name)}.`),
+    ...rendered.value.kept.map((name) =>
       `The block ${name} differs from ${setupFileOf(name)}, and ${program} kept it. ` +
-        `Run "${commandText(commands.upgrade)}" to put the accepted text back. It keeps the old text in a backup file.`,
-    );
-  }
-  return ok(undefined);
+        `Run "${commandText(commands.upgrade)}" to put the text of the file back. It keeps the old text in a backup file.`),
+    ...(size === null ? [] : [size]),
+  ];
+  if (!dryRun) for (const note of notes) deps.warn(note);
+  return ok(notes);
 };
 
 interface CoordinatorLaunchRequest {
@@ -544,26 +552,19 @@ export const runStart = async (
   // A factory with the delete guard off keeps working, so the guard is one warning line: the exit code stays the same.
   const guardLine = await guardWarning(deps, layoutOf(home).stateDir);
   if (guardLine !== null) deps.warn(guardLine);
-  // A change of the setup text is the one stop that a question can end: when it is the only failure, the owner on a terminal
-  // window accepts it here. Every other case stops with the line that names the accept command.
-  const settled = scan.setup.kind === 'changed' && failsOnlyOnSetup(scan)
-    ? await settleSetup(deps, { home, node: id, check: scan.setup, dryRun, reason: acceptReason(commands.start) })
-    : null;
-  if (settled !== null && !settled.ok) return settled;
-  // A saved acceptance with a lock file left is no stop: the run goes on, and the warning names the lock file to remove.
-  for (const warning of settled?.value.warnings ?? []) deps.warn(warning);
-  const clean = requireRootClean(settled === null ? scan : withSetupAccepted(scan));
+  const clean = requireRootClean(scan);
   if (!clean.ok) return clean;
+  // A setup file that can not be used stops the run (exit 1) before the first write, so it changes no file.
+  const setupTexts = await readSetupTexts(deps, layoutOf(home), commands.start);
+  if (!setupTexts.ok) return setupTexts;
   // The managed blocks come after the root checks and before any tool check, proxy request or launch, also in a dry run.
   const folder = await requireCoordinatorFolder(deps, home);
   if (!folder.ok) return folder;
   const blocks = await renderRoleBlocks(deps, home, loaded.value, dryRun);
   if (!blocks.ok) return blocks;
-  // The setup blocks come after the link rule of the coordinator file, from the bytes that the acceptance hashed.
-  if (settled !== null) {
-    const rendered = await renderAcceptedSetup(deps, home, loaded.value, settled.value.texts);
-    if (!rendered.ok) return rendered;
-  }
+  // The setup blocks come after the link rule of the coordinator file.
+  const setupNotes = await renderSetupBlocks(deps, home, loaded.value, setupTexts.value, dryRun);
+  if (!setupNotes.ok) return setupNotes;
 
   // The tools are checked also in a dry run. The version of git is read there too: it changes nothing, and the doctor check is the same.
   const gitFault = await gitVersionProblem(deps);
@@ -605,7 +606,7 @@ export const runStart = async (
   const how = reachOf(deps);
 
   if (dryRun) {
-    return ok(dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, notes: [...notes.value, ...blocks.value] }));
+    return ok(dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, notes: [...notes.value, ...blocks.value, ...setupNotes.value] }));
   }
 
   if (planned !== null) {

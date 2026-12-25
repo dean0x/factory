@@ -142,8 +142,7 @@ const RENDERED_BY_START =
 
 /**
  * The checks of the root and of the tools, as `start` makes them. A failing root check is a stop (exit 4) with one remedy
- * line, a warning is printed, and nothing changes. The owner accepts a change of the setup text with `start` or `upgrade`:
- * this command asks nothing about it. The managed blocks are never rendered again here: a block that is out of
+ * line, a warning is printed, and nothing changes. The managed blocks are never rendered again here: a block that is out of
  * date gives a warning, and `start` or a `reboot` outside the session renders it.
  */
 export const requireLaunchReady = async (

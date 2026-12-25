@@ -1,5 +1,5 @@
 import { notReady, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { holdsAnyOwnCommand, hookSettingsPlaceOf, missingHookEvents } from '../core/claude-settings.js';
+import { holdsAnyOwnCommand, hookSettingsPlaceOf, missingHookEvents, turnsHooksOff } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { toolNames } from '../core/tools.js';
@@ -121,7 +121,8 @@ const settingsPartsOf = (folder: string): { readonly folders: readonly NamedPath
 };
 
 /**
- * The hook events that lack the own command and the idle value of a parsed settings file. An absent file has no own hook.
+ * The hook events that lack the own command, the idle value, and the key that turns every hook off, of a parsed settings file.
+ * An absent file has no own hook.
  * A file that does not parse, exceeds the limit or has the wrong kind has its own state.
  * A link at the session folder, its `.claude` folder or the file stops the read. Parent folders are not checked.
  */
@@ -132,6 +133,7 @@ export type HookSettingsRead =
       readonly missing: readonly HookEvent[];
       readonly idleCompaction: boolean | null;
       readonly hasOwnHook: boolean;
+      readonly hooksOff: boolean;
     }
   | { readonly state: 'not-parsed'; readonly file: string }
   | { readonly state: 'link'; readonly file: string; readonly reason: string; readonly part: 'file' | 'folder' };
@@ -149,7 +151,7 @@ export const readHookSettings = async (deps: Deps, folder: string): Promise<CliR
   if (found.state === 'invalid' && found.cause === 'link') return ok({ state: 'link', file: file.path, reason: found.reason, part: found.part });
   if (found.state === 'invalid') return ok({ state: 'not-parsed', file: file.path });
   if (found.state === 'absent') {
-    return ok({ state: 'plain', file: file.path, missing: hookNames.events, idleCompaction: null, hasOwnHook: false });
+    return ok({ state: 'plain', file: file.path, missing: hookNames.events, idleCompaction: null, hasOwnHook: false, hooksOff: false });
   }
   const json = parseJsonText(found.text);
   if (!json.ok || !isRecord(json.value)) return ok({ state: 'not-parsed', file: file.path });
@@ -165,6 +167,7 @@ export const readHookSettings = async (deps: Deps, folder: string): Promise<CliR
     missing: missingHookEvents(settings),
     idleCompaction: typeof idle === 'boolean' ? idle : null,
     hasOwnHook: holdsAnyOwnCommand(settings),
+    hooksOff: turnsHooksOff(settings),
   });
 };
 

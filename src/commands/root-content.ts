@@ -39,7 +39,6 @@ import {
 } from '../names.js';
 import { textHasToken } from '../safety/secrets.js';
 import { leftoverTempFolders } from './init-home.js';
-import { checkRootSetup, checkSetupSet, notListedStop, type SetupCheck } from './setup-check.js';
 
 /**
  * The checks of the root repo (design 4.4): only a security boundary fails, and every other check warns. `doctor` shows the findings as check results, and `start` stops (exit 4) on a
@@ -59,10 +58,6 @@ export interface RootFinding {
 export interface RootScan {
   readonly origin: Origin;
   readonly findings: readonly RootFinding[];
-  /** What the store of the setup acceptances says about the subject of the acceptance. */
-  readonly setup: SetupCheck;
-  /** The finding of `findings` that the setup check gave, or null when the check gave none. */
-  readonly setupFinding: RootFinding | null;
 }
 
 export interface RootCheckResult {
@@ -119,14 +114,6 @@ interface RepoScan {
   readonly tracked: readonly string[] | null;
   /** True when the list reached its cap. */
   readonly capped: boolean;
-  /** The check of the files that the owner must accept, or null when a stop before it made the check useless. */
-  readonly setup: SetupScan | null;
-}
-
-/** The setup check, and the finding that it gave. */
-interface SetupScan {
-  readonly check: SetupCheck;
-  readonly finding: RootFinding | null;
 }
 
 /** The tracked paths, null when the folder is not the top of a work tree, or the error when git is there and fails. */
@@ -198,17 +185,14 @@ const scanIgnoreRules = async (
   ];
 };
 
-/**
- * The finding of a setup check: a failure for every state that is not accepted. A first acceptance and a change are a
- * stop for the commands that start a session or render the setup text, and `doctor` fails with the same line.
- */
-const setupScanOf = (check: SetupCheck): SetupScan => ({
-  check,
-  finding:
-    check.kind === 'empty' || check.kind === 'accepted'
-      ? null
-      : finding(checkIds.rootRepo, 'fail', check.stop.text, check.stop.remedy),
-});
+/** The finding for a received root that is not the top folder of a git work tree, or whose files git can not list. */
+const notListed = (home: string): RootFinding =>
+  finding(
+    checkIds.rootRepo,
+    'fail',
+    `${home} is not the top folder of a git work tree, or git cannot list its files, so ${program} cannot list the files that git tracks`,
+    `Get the ${places.folder} with "git clone", then run "${commandText(commands.init)}" in the cloned folder.`,
+  );
 
 /** The stop for a link that a received root tracks. It runs with every guard value: no read or write goes through a link. */
 const trackedLinkFinding = async (deps: Deps, home: string, set: readonly string[]): Promise<RootFinding | null> => {
@@ -221,20 +205,18 @@ const scanRepo = async (
   home: string,
   origin: Origin,
   projectPaths: readonly string[],
-  config: FactoryConfig | null,
 ): Promise<RepoScan> => {
   const id = checkIds.rootRepo;
   const received = origin === homeIndex.origins.received;
   const listed = await listTracked(deps, home);
   const list = listed.ok ? listed.value : null;
   if (list === null) {
-    const stop = notListedStop(home);
     const unlisted = received
-      ? finding(id, 'fail', stop.text, stop.remedy)
+      ? notListed(home)
       : listed.ok
         ? notChecked(id, `git cannot list the files that git tracks in ${home}`)
         : failureFrom(id, listed.error, GIT_REMEDY);
-    return { findings: [unlisted], tracked: null, capped: false, setup: null };
+    return { findings: [unlisted], tracked: null, capped: false };
   }
   const tracked = list.paths;
   const findings: RootFinding[] = [];
@@ -288,12 +270,7 @@ const scanRepo = async (
   }
 
   findings.push(...(await scanIgnoreRules(deps, home, tracked, projectPaths)));
-  let setup: SetupScan | null = null;
-  if (received && !capStop && linkStop === null && stops.length === 0) {
-    setup = setupScanOf(await checkSetupSet(deps, { home, set, node: config?.core.node.id ?? null, received }));
-    if (setup.finding !== null) findings.push(setup.finding);
-  }
-  return { findings, tracked, capped: list.reachedCap, setup };
+  return { findings, tracked, capped: list.reachedCap };
 };
 
 // ---- The tracked text files: tokens, file URLs and user folder paths ----
@@ -444,44 +421,11 @@ export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig |
   const origin = await originOfHome(deps, home);
   const projectPaths =
     config === null ? [] : config.recipe.projects.map((project) => project.path).filter((path) => projectPathIssue(path) === null);
-  const repo = await scanRepo(deps, home, origin, projectPaths, config);
-  const received = origin === homeIndex.origins.received;
+  const repo = await scanRepo(deps, home, origin, projectPaths);
   const texts = repo.tracked !== null && !repo.capped ? await scanTrackedTexts(deps, home, repo.tracked) : [];
   const projects = await scanProjects(deps, home, config);
-  // A received root checked its files in the scan of the repo. An own root accepts its setup text, which is there whether
-  // git tracks it or not.
-  const setup =
-    repo.setup ??
-    (received
-      ? setupScanOf({ kind: 'empty' })
-      : setupScanOf(await checkRootSetup(deps, { home, node: config?.core.node.id ?? null, received })));
-  return {
-    origin,
-    findings: [
-      ...repo.findings,
-      ...(received || setup.finding === null ? [] : [setup.finding]),
-      ...texts,
-      ...projects,
-    ],
-    setup: setup.check,
-    setupFinding: setup.finding,
-  };
+  return { origin, findings: [...repo.findings, ...texts, ...projects] };
 };
-
-/**
- * True when the setup acceptance is the only failure. A failure of another check stops first, with every reason named and
- * no question, because an accept step cannot make the run go on.
- */
-export const failsOnlyOnSetup = (scan: RootScan): boolean =>
-  scan.setupFinding !== null && scan.findings.every((entry) => entry.level !== 'fail' || entry === scan.setupFinding);
-
-/** The scan after the owner accepted the change of the setup: the stop for the setup is gone. */
-export const withSetupAccepted = (scan: RootScan): RootScan => ({
-  ...scan,
-  setup: scan.setup.kind === 'changed' ? { kind: 'accepted', setup: scan.setup.setup } : scan.setup,
-  setupFinding: null,
-  findings: scan.findings.filter((entry) => entry !== scan.setupFinding),
-});
 
 const OK_TEXT: Readonly<Record<string, string>> = {
   [checkIds.rootRepo]: `the git repo of the ${places.folder} tracks no path that must stay on this machine, and git ignores ${files.localConfig} and ${dirs.state}/`,

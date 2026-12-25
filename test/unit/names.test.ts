@@ -69,7 +69,7 @@ import {
   boardDocKeys,
   boardWords,
   sessionNames,
-  setupAcceptance,
+  setupFaults,
   stateKeys,
   statuslinePrefixOf,
   templateValues,
@@ -1171,7 +1171,6 @@ describe('the approval points of a recipe', () => {
 });
 
 describe('the writers of the per-user files', () => {
-  const SETUP_ACCEPTANCE = join(SRC, 'core', 'setup-acceptance.ts');
   const PRIVATE_FILE = join(SRC, 'core', 'private-file.ts');
   const HOME_INDEX = join(SRC, 'core', 'home-index.ts');
   const APPLY_RECORD = join(SRC, 'core', 'apply-record.ts');
@@ -1233,9 +1232,9 @@ describe('the writers of the per-user files', () => {
     }
   });
 
-  it('has the private file writer in the three modules that own a store and the private file module, and in no other module', () => {
+  it('has the private file writer in the two modules that own a store and the private file module, and in no other module', () => {
     expect(rel(withText(/\bchangePrivateFile\b/))).toEqual(
-      rel([APPLY_RECORD, HOME_INDEX, PRIVATE_FILE, SETUP_ACCEPTANCE]),
+      rel([APPLY_RECORD, HOME_INDEX, PRIVATE_FILE]),
     );
   });
 
@@ -1249,23 +1248,14 @@ describe('the writers of the per-user files', () => {
     expect(rel(withText(/\btakeLock\b/))).toEqual(['commands/lock.ts', 'core/file-lock.ts', 'core/private-file.ts', 'core/safe-write.ts']);
   });
 
-  it('limits the setup acceptance store name to its writer and own file rules', () => {
-    expect(rel(withText(/\bfiles\.setupAcceptances\b/))).toEqual(['core/claude-settings.ts', 'core/setup-acceptance.ts']);
+  it('names the setup acceptance store of an older version for the old rules only', () => {
+    expect(rel(withText(/\bfiles\.setupAcceptances\b/))).toEqual(['core/claude-settings.ts']);
   });
 
   it('limits the apply record store name to its writer and own file rules', () => {
     expect(rel(withText(/\bfiles\.applyRecords\b/))).toEqual(['core/apply-record.ts', 'core/claude-settings.ts']);
   });
 
-  it('lets no module but the code of init pass the limits of init with yes to the setup acceptance writer', () => {
-    const callers = withText(/\bfromInitYes\b/).filter((path) => path !== SETUP_ACCEPTANCE);
-    expect(callers.filter((path) => !/commands\/init[^/]*\.ts$/.test(path))).toEqual([]);
-  });
-
-  it('gives the setup acceptance writer one guard: no factory session, and the terminal window', () => {
-    expect(textOf(SETUP_ACCEPTANCE)).toMatch(/\binFactorySession\(/);
-    expect(textOf(SETUP_ACCEPTANCE)).toMatch(/\bstdinIsTTY\b/);
-  });
 });
 
 describe('the layers of the board source', () => {
@@ -1364,10 +1354,6 @@ describe('the caps that the change log and the pull request state', () => {
     expect(trackedFiles.maxFileBytes).toBe(1_048_576);
   });
 
-  it('shows at most 16,384 bytes of one file and 262,144 bytes in all in the accept prompt', () => {
-    expect(setupAcceptance.maxDisplayBytes).toBe(16_384);
-    expect(setupAcceptance.maxDisplayTotalBytes).toBe(262_144);
-  });
 });
 
 describe('the instruction files', () => {
@@ -1885,52 +1871,35 @@ describe('the names of the role text delivery', () => {
     expect(maxSetupTextBytes).toBe(65_536);
   });
 
-  it('has one fixed refusal text', () => {
-    expect(roleText.refusal).toBe('The factory role text did not arrive. Do no work. Tell the coordinator.');
-  });
-
-  it('has a source line of one line that names the package rules and the accepted setup file', () => {
+  it('has a source line of one line that names the package rules and the setup file, and says nothing about a yes of the owner', () => {
     expect(roleText.sourceLine).not.toMatch(/[\r\n]/);
     expect(roleText.sourceLine).toContain('rules of the factory package');
     expect(roleText.sourceLine).toContain('setup/roles/worker.md');
+    expect(roleText.sourceLine).not.toContain('accept');
   });
 
-  it('has one fixed reason of one line for each of the nine faults and for the input of the hook, and no two are the same', () => {
-    const reasons = Object.values(roleText.reasons);
-    expect(Object.keys(roleText.reasons).sort()).toEqual(
-      [
-        'blockMarker',
-        'configNotUsable',
-        'inputNotUsable',
-        'link',
-        'notAccepted',
-        'notPlainText',
-        'notUtf8',
-        'ownerOrMode',
-        'readFailed',
-        'tooLarge',
-      ].sort(),
-    );
+  it('has one reason of one line for each fault of a setup file, and no two are the same', () => {
+    const reasons = Object.values(setupFaults);
+    expect(Object.keys(setupFaults).sort()).toEqual(['blockMarker', 'notUtf8', 'readFailed', 'tooLarge']);
     expect(new Set(reasons).size).toBe(reasons.length);
     for (const reason of reasons) expect(reason).toMatch(/^[^\r\n]+$/);
   });
 
   it('keeps the old words and the jargon words out of its texts', () => {
-    const texts = [roleText.sourceLine, roleText.refusal, ...Object.values(roleText.reasons)];
+    const texts = [roleText.sourceLine, roleText.setupFault('one reason'), roleText.hooksOff('w1', 'a file'), ...Object.values(setupFaults)];
     expect(texts.flatMap(plainWordsIn)).toEqual([]);
   });
 
-  it('names the size and the cap of a text that is too large, in the unit of the size', () => {
-    expect(roleText.tooLargeText(12_345, 'bytes')).toBe('the role text has 12345 bytes, and the cap is 9000 characters');
-    expect(roleText.tooLargeText(9_001, 'characters')).toBe('the role text has 9001 characters, and the cap is 9000 characters');
+  it('names the size and the cap of a text that is too large', () => {
+    expect(roleText.tooLargeText(9_001)).toBe('the role text has 9001 characters, and the cap is 9000 characters');
   });
 });
 
 describe('the names of the guards', () => {
-  it('holds the 21 core guard ids as slugs, once each, and no id of an approval point', () => {
+  it('holds the 20 core guard ids as slugs, once each, and no id of an approval point', () => {
     const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(21);
-    expect(new Set(ids).size).toBe(21);
+    expect(ids).toHaveLength(20);
+    expect(new Set(ids).size).toBe(20);
     expect(ids.every(isSlug)).toBe(true);
     const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
     expect(ids.filter((id) => taken.has(id))).toEqual([]);

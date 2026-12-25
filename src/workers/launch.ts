@@ -12,7 +12,7 @@ import { toolNames } from '../core/tools.js';
 import { workerLaunchArgv } from '../launch/argv.js';
 import { isPaneId, setPaneOptionArgs, splitWorkerPaneArgs, tileWorkersArgs } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, dirs, env, guardIds, keys, places, roles, tmuxNames, values } from '../names.js';
+import { commandLines, commands, commandText, dirs, env, guardIds, keys, places, roles, roleText, tmuxNames, values } from '../names.js';
 import { checkProxyHealth, parseProxyUrl, proxyLabel, type ProxyHealth } from '../safety/proxy.js';
 import { layoutOf } from '../state/layout.js';
 import { settleSessionSettings } from '../state/session-settings.js';
@@ -286,12 +286,13 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
  * Starts the program of a worker in a new pane of the workers window, in its work copy. In order:
  * 1. the work copy, which must be exactly the folder of this worker below the work copies folder with no link in its path (a failure
  *    is exit 4, and nothing starts);
- * 2. the role text, which must pass every check (exit 4 or exit 1). The launch does not wait for the first session start, so this
+ * 2. the role text, which must have no fault (exit 1). The launch does not wait for the first session start, so this
  *    check is where a launch with no role text fails, before any pane;
  * 3. the instruction files above the work copy (a warning);
  * 4. the proxy of the worker, with its health check while the guard of the proxy is on;
  * 5. the argument list, with auto mode, the resume id when there is one, the session name and the prompt when there is one;
- * 6. the hook settings of the work copy, which bring the role text to the session: an entry that is not there is written;
+ * 6. the hook settings of the work copy, which bring the role text to the session: an entry that is not there is written. A line says
+ *    when the user turned every hook off there, and the launch goes on;
  * 7. the pane, and the worker mark on the pane id;
  * 8. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
  * 9. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
@@ -306,7 +307,7 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   if (!isSlug(workerId)) return failure(`the launch refuses a ${roles.worker} id that is not a slug`);
   const folder = await requireWorkCopy(deps, home, workerId, workCopy);
   if (!folder.ok) return folder;
-  const role = await requireRoleText(deps, { home, config, guards: request.guards, retry: resumeCommand(workerId) });
+  const role = await requireRoleText(deps, { home, config, retry: resumeCommand(workerId) });
   if (!role.ok) return role;
   for (const line of await instructionWarnings(deps, home, workerId, workCopy)) deps.warn(line);
 
@@ -330,6 +331,8 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   const { idle_compaction: idleCompaction } = config.core.session;
   const settings = await settleSessionSettings(deps, { home, folder: workCopy, workerId, command: resumeLine(workerId), idleCompaction });
   if (!settings.ok) return settings;
+  // The line comes before the pane, so it shows also when the launch is not confirmed.
+  if (settings.value.hooksOff === true) deps.warn(roleText.hooksOff(workerId, settings.value.file));
   const session = config.core.node.id;
   if (request.beforeStart !== undefined) {
     const ready = await request.beforeStart();

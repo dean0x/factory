@@ -17,7 +17,7 @@ import {
   type WorkerResumeRequest,
 } from '../../src/workers/launch.js';
 import { createFakeDeps, exited, type FakeDeps, type FetchHandler, type RunCall } from '../helpers/fake-deps.js';
-import { seedAcceptedSetup, seedOwnHooks, seedUnacceptedSetup, STATE_ENV } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, seedSetupText, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { tmuxHandler, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { atWait, endsPane, startsSession, withProgram, type Program } from '../helpers/worker-program.js';
@@ -625,7 +625,6 @@ describe('the launch of a worker: the settings of the work copy', () => {
   });
 });
 
-
 describe('the launch of a worker: the role text of the session', () => {
   const nothingStarted = (made: Made): void => {
     expect(made.events).toEqual([]);
@@ -633,51 +632,52 @@ describe('the launch of a worker: the role text of the session', () => {
     expect(panesOf(made)).toBe(START_PANES);
   };
 
-  it('starts the worker for a node with no setup text for the worker, and for the setup text that the owner accepted', async () => {
+  it('starts the worker for a node with no setup text for the worker, and for a node with a setup text', async () => {
     await launched(make(), { proxy: null });
-    const accepted = make();
-    seedAcceptedSetup(accepted.deps, HOME, 'Write tests first.\n');
-    await launched(accepted, { proxy: null });
+    const withText = make();
+    seedSetupText(withText.deps, HOME, 'Write tests first.\n');
+    await launched(withText, { proxy: null });
   });
 
-  describe('a role text that a check refuses', () => {
-    it('stops with exit 4 for a setup text that the owner did not accept, and starts nothing', async () => {
+  describe('a setup file with a fault', () => {
+    it('stops with exit 1 for a line that starts a block, names the file, and starts nothing', async () => {
       const made = make();
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+      seedFaultySetup(made.deps, HOME);
       const error = await failed(made);
-      expect(exitCodeOf[error.kind]).toBe(4);
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toBe(FAULTY_SETUP_MESSAGE);
       expect(error.hint).toContain('"factory worker resume alpha"');
       nothingStarted(made);
     });
 
     it('stops with exit 1 for a text above the cap, names its size and the cap, and starts nothing', async () => {
       const made = make();
-      seedAcceptedSetup(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+      seedSetupText(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
       const error = await failed(made);
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toMatch(/^the role text has \d+ characters, and the cap is 9000 characters$/);
       nothingStarted(made);
     });
 
-    it('stops a resume of a worker with the same refusal, and starts nothing', async () => {
+    it('stops a resume of a worker with the same error, and starts nothing', async () => {
       const made = make();
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+      seedFaultySetup(made.deps, HOME);
       const result = await resumeWorker(made.deps, { ...request(), resumeId: UUID });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: FAULTY_SETUP_MESSAGE } });
       nothingStarted(made);
     });
 
     it('makes the check before the proxy request: a proxy that does not answer is not asked', async () => {
       const made = make({ fetch: silent });
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+      seedFaultySetup(made.deps, HOME);
       const error = await failed(made, { config: configWith({ session: 'local' }) });
-      expect(error.kind).toBe('safety');
+      expect(error.message).toBe(FAULTY_SETUP_MESSAGE);
       nothingStarted(made);
     });
 
     it('prints no text of the setup file', async () => {
       const made = make();
-      seedUnacceptedSetup(made.deps, HOME, 'SECRET-LINE\n');
+      seedFaultySetup(made.deps, HOME, 'SECRET-LINE');
       expect(JSON.stringify(await failed(made))).not.toContain('SECRET-LINE');
     });
   });

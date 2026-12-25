@@ -5,7 +5,7 @@ import { runCli } from '../../src/cli/run.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { activeMachine, env, files, marker, roleText, schemaIds, stateLock, tmuxNames, type HookEvent } from '../../src/names.js';
+import { activeMachine, env, files, roleText, schemaIds, stateLock, tmuxNames, type HookEvent } from '../../src/names.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
@@ -23,7 +23,7 @@ import {
 import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { runReboot, runRestart, runShutdown } from '../helpers/package-registry.js';
-import { seedAcceptedSetup, seedUnacceptedSetup } from '../helpers/role-delivery.js';
+import { seedFaultySetup, seedSetupText } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
@@ -432,9 +432,9 @@ describe('shutdown', () => {
     expectNothingStopped(made);
   });
 
-  it('still ends the workers and the session when the role text of a worker is refused: no worker starts again', async () => {
+  it('still ends the workers and the session when the setup file of the workers has a fault: no worker starts again', async () => {
     const made = await make({ workers: { alpha: {}, beta: { settings: BAD_SETTINGS } } });
-    seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+    seedFaultySetup(made.deps, HOME);
     const output = await succeeded(shutdown(made));
     expect(made.deps.terminated).toEqual(expect.arrayContaining([PID.alpha, PID.beta]));
     expect(countOf(made, 'kill-session')).toBe(1);
@@ -951,11 +951,11 @@ describe('restart', () => {
   });
 
   describe('the role text of the worker', () => {
-    it('exits 4 and stops nothing for a setup text that the owner did not accept, and names the restart as the command to run again', async () => {
+    it('exits 1 and stops nothing for a setup file with a fault, and names the restart as the command to run again', async () => {
       const made = await make();
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+      seedFaultySetup(made.deps, HOME);
       const error = await failed(restart(made, 'alpha'));
-      expect(exitCodeOf[error.kind]).toBe(4);
+      expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.hint).toContain('"factory restart alpha"');
       expectNothingStopped(made);
       expect(countOf(made, 'split-window')).toBe(0);
@@ -963,35 +963,26 @@ describe('restart', () => {
 
     it('exits 1 and stops nothing for a text above the cap, and names its size and the cap', async () => {
       const made = await make();
-      seedAcceptedSetup(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+      seedSetupText(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
       const error = await failed(restart(made, 'alpha'));
       expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.message).toMatch(/^the role text has \d+ characters, and the cap is 9000 characters$/);
       expectNothingStopped(made);
     });
 
-    it('exits 4 and stops nothing in your own factory folder for an accepted setup text that holds a block marker', async () => {
-      const made = await make({ origin: 'own' });
-      seedAcceptedSetup(made.deps, HOME, `Write tests first.\n<!-- ${marker.prefix}${marker.begin} rules v1 -->\n`);
-      const error = await failed(restart(made, 'alpha'));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expectNothingStopped(made);
-      expect(countOf(made, 'split-window')).toBe(0);
-    });
-
-    it('exits 1 and stops nothing in a received factory folder for an accepted setup text that holds a block marker', async () => {
+    it('exits 1 and stops nothing in a received factory folder for a setup text that holds a block marker', async () => {
       const made = await make({ origin: 'received' });
-      seedAcceptedSetup(made.deps, HOME, `Write tests first.\n<!-- ${marker.prefix}${marker.begin} rules v1 -->\n`);
+      seedFaultySetup(made.deps, HOME);
       const error = await failed(restart(made, 'alpha'));
       expect(exitCodeOf[error.kind]).toBe(1);
       expectNothingStopped(made);
       expect(countOf(made, 'split-window')).toBe(0);
     });
 
-    it('stops nothing for a worker that has no pane when its role text is refused', async () => {
+    it('stops nothing for a worker that has no pane when the setup file has a fault', async () => {
       const made = await make({ workers: { alpha: { pane: 'none' } } });
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
-      expect(exitCodeOf[(await failed(restart(made, 'alpha'))).kind]).toBe(4);
+      seedFaultySetup(made.deps, HOME);
+      expect(exitCodeOf[(await failed(restart(made, 'alpha'))).kind]).toBe(1);
       expect(countOf(made, 'split-window')).toBe(0);
     });
   });
@@ -1124,11 +1115,11 @@ describe('reboot', () => {
       expect(resumesOf(made)).toEqual(SESSION);
     });
 
-    it('exits 4 and stops nothing when the setup text of the worker is not accepted, and names the reboot as the command to run again', async () => {
+    it('exits 1 and stops nothing when the setup file of the workers has a fault, and names the reboot as the command to run again', async () => {
       const made = await make();
-      seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+      seedFaultySetup(made.deps, HOME);
       const error = await failed(reboot(made));
-      expect(exitCodeOf[error.kind]).toBe(4);
+      expect(exitCodeOf[error.kind]).toBe(1);
       expect(error.hint).toContain('"factory reboot"');
       expectNothingStopped(made);
       expect(countOf(made, 'new-session')).toBe(0);

@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { sha256Hex, renderBlock } from '../../src/blocks/managed.js';
 import { exitCodeOf, failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import { collectSetup } from '../../src/commands/init-received.js';
 import { renderStartFiles, type StartOptions } from '../../src/commands/start.js';
 import { runStart } from '../helpers/package-registry.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
@@ -27,7 +26,6 @@ import {
   exited,
   FAKE_PROGRAM_ARGV,
   registerRoot,
-  withFailingRemoves,
   withFailingWrites,
   withFsWatch,
   type FakeDeps,
@@ -38,7 +36,6 @@ import {
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
-import { ACCEPTANCES, acceptFiles, acceptTracked } from '../helpers/setup-acceptance.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 import { chainOf, tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -1083,8 +1080,6 @@ describe.each(FOLDER_ORIGINS)('start in %s: a token in a tracked file', (_folder
     const config = sampleConfig();
     const { deps, tmux } = make({ origin, config, tracked: ['docs/notes.md'] });
     deps.seed(`${HOME}/docs/notes.md`, `key ${FAKE_GITHUB_TOKEN}\n`);
-    // The owner accepted the tracked files of the received folder, so the setup check does not decide the exit code.
-    if (origin === 'received') await acceptTracked(deps, HOME, config.core.node.id, ['docs/notes.md']);
     const sink = captureSink();
     expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
     expect(sink.errors.join('').includes('docs/notes.md')).toBe(true);
@@ -1102,27 +1097,6 @@ describe.each(FOLDER_ORIGINS)('start in %s: a proxy that does not answer', (_fol
     expect(deps.fetched).toHaveLength(1);
     const launch = tmux.calls.find((call) => call.args[0] === 'new-session')?.args ?? [];
     expect(launch.includes(`ANTHROPIC_BASE_URL=${PROXY_URL}`)).toBe(false);
-  });
-});
-
-describe.each(FOLDER_ORIGINS)('start in %s: the acceptance of the setup text', (_folder, origin) => {
-  it('stops for setup text that the owner did not accept', async () => {
-    const config = sampleConfig();
-    const { deps } = make({ origin, config, ...(origin === 'received' ? { tracked: ['scripts/run.sh'] } : {}) });
-    if (origin === 'own') deps.seed(`${HOME}/setup/coordinator.md`, 'First rules.\n');
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
-    expect(sink.errors.join('').includes('has not accepted')).toBe(true);
-  });
-});
-
-describe('start: the file rules of the setup set', () => {
-  it('stops for a link at a setup file', async () => {
-    const { deps } = make({ origin: 'own', links: { [`${HOME}/setup/coordinator.md`]: '/elsewhere/coordinator.md' } });
-    deps.seed('/elsewhere/coordinator.md', 'Other rules.\n');
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink)).toBe(4);
-    expect(sink.errors.join('')).toContain('setup/coordinator.md');
   });
 });
 
@@ -2251,21 +2225,12 @@ describe('start:the root checks', () => {
     expect(deps.warned.join(' ')).toContain('every receiver');
   });
 
-  it('stops for a received root whose tracked files the owner did not accept, and names the accept command', async () => {
-    const { deps, tmux } = make({ origin: 'received', tracked: ['scripts/run.sh'] });
-    const error = await stopOf(deps);
-    expect(error.message).toContain('scripts/run.sh');
-    expect(error.hint).toContain('factory init');
-    expect(error.hint).toContain('terminal window');
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it('starts a received root after the owner accepted its tracked files', async () => {
+  it('starts a received root with tracked files, and asks nothing', async () => {
     const { deps } = make({ origin: 'received', tracked: ['scripts/run.sh'] });
-    await acceptTracked(deps, HOME, 'demo', ['scripts/run.sh']);
     const output = await succeeded(deps);
     expect(output.json).toMatchObject({ started: true });
     expect(deps.warned).toEqual([]);
+    expect(deps.prompts).toEqual([]);
   });
 
   it('stops for a project folder that is a link to a folder outside the root', async () => {
@@ -2302,266 +2267,130 @@ describe('start:the root checks', () => {
   });
 });
 
-describe('start:the setup text needs the owner', () => {
+describe('start: the setup text', () => {
   const SETUP_FILE = `${HOME}/setup/coordinator.md`;
-  const SETUP_PATH = 'setup/coordinator.md';
-  const ACCEPT_COMMAND = 'Run "factory start" or "factory upgrade" in a terminal window outside a factory session.';
-  const INIT_COMMAND = 'Run "factory init" in a terminal window and accept the files.';
-  const yes: PromptHandler = () => ok('y');
-  const no: PromptHandler = () => ok('n');
+  const MARKER = '<!-- factory:begin safety v1 sha256=abc -->\n';
 
-  /** An own root whose setup text the owner accepted, and that a pull changed afterwards. */
-  const changed = async (setup: Setup = {}) => {
+  /** An own root whose setup block holds the first text, and whose setup file a person changed afterwards. */
+  const changed = (setup: Setup = {}) => {
     const made = make({ origin: 'own', ...setup });
-    made.deps.seed(SETUP_FILE, 'First rules.\n');
-    await acceptFiles(made.deps, HOME, 'demo', [SETUP_PATH]);
+    made.deps.seed(CLAUDE_FILE, claudeFileText(sampleConfig(), { coordinator: 'First rules.', worker: null }));
     made.deps.seed(SETUP_FILE, 'Second rules.\n');
     return made;
   };
 
-  const storeOf = (deps: FakeDeps): string => deps.files.get(ACCEPTANCES) ?? '';
+  it.each(FOLDER_ORIGINS)('puts an edited setup file in the block at the next start in %s, asks nothing and prints one line', async (_folder, origin) => {
+    const made = changed({ origin });
+    const before = made.deps.files.get(CLAUDE_FILE) ?? '';
+    expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
+    const after = made.deps.files.get(CLAUDE_FILE) ?? '';
+    expect(after).toContain('Second rules.');
+    expect(after).not.toContain('First rules.');
+    const block = before.indexOf('<!-- factory:begin setup v');
+    expect(block).toBeGreaterThan(0);
+    expect(after.slice(0, block)).toBe(before.slice(0, block));
+    expect(made.deps.prompts).toEqual([]);
+    expect(made.deps.warned).toContain('The block setup was rendered again from setup/coordinator.md.');
+  });
 
-  const hashOf = async (deps: FakeDeps, paths: readonly string[]): Promise<string> => {
-    const set = await collectSetup(deps, HOME, paths, 'init');
-    if (!set.ok) throw new Error(set.error.message);
-    return set.value.collected.manifest.hash;
-  };
+  it('adds the setup block for a setup file that is new', async () => {
+    const made = make({ origin: 'own' });
+    made.deps.seed(SETUP_FILE, 'First rules.\n');
+    await succeeded(made.deps);
+    expect(made.deps.files.get(CLAUDE_FILE)).toContain('<!-- factory:begin setup v');
+    expect(made.deps.files.get(CLAUDE_FILE)).toContain('First rules.');
+  });
 
-  const recordsOf = (deps: FakeDeps): { hash: string; node: string }[] =>
-    (JSON.parse(storeOf(deps) || '{"acceptances":[]}') as { acceptances: { hash: string; node: string }[] }).acceptances;
+  it('writes nothing and prints no line at the next start, when the text is the same', async () => {
+    const made = changed();
+    await succeeded(made.deps);
+    made.deps.atomicWrites.length = 0;
+    made.deps.warned.length = 0;
+    await succeeded(made.deps);
+    expect(made.deps.atomicWrites).not.toContain(CLAUDE_FILE);
+    expect(made.deps.warned.join('\n')).not.toContain('setup');
+  });
 
-  /** A run that must stop with exit 4: one reason, one remedy line, and no call of tmux. */
-  const stopped = async (made: { deps: FakeDeps; tmux: TmuxLog }, options: Partial<StartOptions> = {}) => {
-    const result = await startFactory(made.deps, options);
-    if (result.ok) throw new Error('expected a stop');
-    expect(result.error.kind).toBe('safety');
-    expect(result.error.hint).toBeDefined();
-    expect(result.error.hint).not.toContain('\n');
-    expect(result.error.message).not.toContain('\n');
+  it.each([['is absent', null], ['holds only white space', '\n  \n']])('adds no block for a setup file that %s', async (_name, text) => {
+    const made = make({ origin: 'own' });
+    if (text !== null) made.deps.seed(SETUP_FILE, text);
+    const before = made.deps.files.get(CLAUDE_FILE);
+    expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
+    expect(made.deps.files.get(CLAUDE_FILE)).toBe(before);
+  });
+
+  it('says in a dry run what a real run would do, and writes nothing', async () => {
+    const made = changed();
+    const before = new Map(made.deps.files);
+    const output = await succeeded(made.deps, { dryRun: true });
+    expect(output.warnings).toContain('The block setup differs from setup/coordinator.md. A real run renders it again.');
+    expect(made.deps.files).toEqual(before);
+  });
+
+  it('keeps a setup block that a person edited, and names the command that puts the text back', async () => {
+    const made = changed();
+    const edited = (made.deps.files.get(CLAUDE_FILE) ?? '').replace('First rules.', 'Edited by hand.');
+    made.deps.seed(CLAUDE_FILE, edited);
+    expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
+    expect(made.deps.files.get(CLAUDE_FILE)).toBe(edited);
+    expect(made.deps.warned).toContain('The block setup differs from setup/coordinator.md, and factory kept it. ' +
+      'Run "factory upgrade" to put the text of the file back. It keeps the old text in a backup file.');
+  });
+
+  it.each([[true], [false]])('stops for a line that starts a block, and changes no file, with dry run set to %s', async (dryRun) => {
+    const made = changed();
+    made.deps.seed(SETUP_FILE, MARKER);
+    const before = new Map(made.deps.files);
+    expect(await startFactory(made.deps, { dryRun })).toMatchObject({
+      ok: false,
+      error: {
+        kind: 'failure',
+        message: 'setup/coordinator.md holds a line that starts a managed block',
+        hint: 'Correct setup/coordinator.md, then run "factory start" again.',
+      },
+    });
+    expect(made.deps.files).toEqual(before);
     expect(made.tmux.calls).toEqual([]);
-    return result.error;
-  };
-
-  describe('the text is accepted, or there is no text', () => {
-    it('starts, asks nothing and writes nothing when the owner accepted the setup text as it is', async () => {
-      const made = make({ origin: 'own', tty: true, prompt: yes });
-      made.deps.seed(SETUP_FILE, 'First rules.\n');
-      await acceptFiles(made.deps, HOME, 'demo', [SETUP_PATH]);
-      const before = storeOf(made.deps);
-      expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
-      expect(made.deps.prompts).toEqual([]);
-      expect(storeOf(made.deps)).toBe(before);
-    });
-
-    it('needs no acceptance for an empty subject: a setup file that holds only white space', async () => {
-      const made = make({ origin: 'own' });
-      made.deps.seed(SETUP_FILE, '\n  \n');
-      expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
-    });
   });
 
-  describe('no acceptance at all for the root', () => {
-    it.each([
-      ['no terminal window', {}, {}],
-      ['a terminal window', { tty: true }, {}],
-      ['a terminal window and a dry run', { tty: true }, { dryRun: true }],
-    ])('exits 4 and names init in a terminal window, with %s, asks nothing and writes no acceptance', async (_name, setup, options) => {
-      const made = make({ origin: 'own', prompt: yes, ...setup });
-      made.deps.seed(SETUP_FILE, 'First rules.\n');
-      const error = await stopped(made, options);
-      expect(error.message).toContain(SETUP_PATH);
-      expect(error.hint).toBe(INIT_COMMAND);
-      expect(made.deps.prompts).toEqual([]);
-      expect(made.deps.files.has(ACCEPTANCES)).toBe(false);
-    });
-
-    it('exits 4 for the worker text alone, because the worker text goes into session instructions too', async () => {
-      const made = make({ origin: 'own', tty: true, prompt: yes });
-      made.deps.seed(`${HOME}/setup/roles/worker.md`, 'Worker rules.\n');
-      const error = await stopped(made);
-      expect(error.message).toContain('setup/roles/worker.md');
-      expect(made.deps.files.has(ACCEPTANCES)).toBe(false);
-    });
-
-    it('exits 4 on a moved root that tracks only the config, the ignore file and the setup file, also on a terminal window', async () => {
-      const made = make({
-        origin: 'received',
-        tty: true,
-        prompt: yes,
-        tracked: ['factory.yaml', '.gitignore', SETUP_PATH],
-      });
-      made.deps.seed(SETUP_FILE, 'Moved rules.\n');
-      const error = await stopped(made);
-      expect(error.message).toContain(SETUP_PATH);
-      expect(error.hint).toBe(INIT_COMMAND);
-      expect(made.deps.prompts).toEqual([]);
-      expect(made.deps.files.has(ACCEPTANCES)).toBe(false);
-    });
-
-    it('exits 4 for a received root with an empty setup file and a tracked instruction file', async () => {
-      const made = make({ origin: 'received', tty: true, prompt: yes, tracked: [SETUP_PATH, 'CLAUDE.md'] });
-      made.deps.seed(SETUP_FILE, '');
-      const error = await stopped(made);
-      expect(error.message).toContain('CLAUDE.md');
-      expect(error.message).not.toContain(SETUP_PATH);
-      expect(error.hint).toBe(INIT_COMMAND);
-      expect(made.deps.prompts).toEqual([]);
-    });
-
-    it('does not ask after a no at init: start exits 4 and names the same command', async () => {
-      const made = make({ origin: 'received', tty: true, prompt: yes, tracked: ['scripts/run.sh'] });
-      const error = await stopped(made);
-      expect(error.hint).toBe(INIT_COMMAND);
-      expect(made.deps.prompts).toEqual([]);
-    });
+  it('starts with a store of acceptances of an older version, and the store keeps its bytes', async () => {
+    const store = '/state/factory/setup-acceptances.json';
+    const text = '{"schema":1,"acceptances":[{"root":"/w/node","node":"demo","hash":"old"}]}\n';
+    const made = changed();
+    made.deps.seed(store, text);
+    expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
+    expect(made.deps.files.get(CLAUDE_FILE)).toContain('Second rules.');
+    expect(made.deps.files.get(store)).toBe(text);
   });
 
-  describe('a change after an older acceptance', () => {
-    it('shows the old and the new hash and the change, and with a yes records the new hash and goes on', async () => {
-      const made = await changed({ tty: true, prompt: yes });
-      const oldHash = recordsOf(made.deps)[0]?.hash ?? '';
-      const newHash = await hashOf(made.deps, [SETUP_PATH]);
-      const output = await succeeded(made.deps);
-      expect(output.json).toMatchObject({ started: true });
-      expect(made.deps.prompts).toHaveLength(1);
-      const question = made.deps.prompts[0] ?? '';
-      expect(question).toContain(`Hash of all files: ${newHash}`);
-      expect(question).toContain(`Hash of the files that you accepted before: ${oldHash}`);
-      expect(question).toContain(`Changed files:\n  ${SETUP_PATH}`);
-      expect(question).toContain('Second rules.');
-      expect(recordsOf(made.deps)).toEqual([expect.objectContaining({ node: 'demo', hash: newHash })]);
-      expect(newHash).not.toBe(oldHash);
+  it('writes nothing through a link at the coordinator file', async () => {
+    const made = changed({ links: { [CLAUDE_FILE]: '/elsewhere/CLAUDE.md' } });
+    const before = made.deps.files.get(CLAUDE_FILE);
+    expect(await startFactory(made.deps)).toMatchObject({
+      ok: false, error: { kind: 'safety', message: 'coordinator/CLAUDE.md is a link, so factory does not use it' },
     });
+    expect(made.deps.files.get(CLAUDE_FILE)).toBe(before);
+    expect(made.deps.files.has('/elsewhere/CLAUDE.md')).toBe(false);
+  });
 
-    it('counts the acceptance as saved when only its lock file stays: it goes on and warns with the lock file', async () => {
-      const made = await changed({ tty: true, prompt: yes });
-      const newHash = await hashOf(made.deps, [SETUP_PATH]);
-      const output = await succeeded(withFailingRemoves(made.deps, (path) => path === `${ACCEPTANCES}.lock`));
-      expect(output.json).toMatchObject({ started: true });
-      expect(recordsOf(made.deps)).toEqual([expect.objectContaining({ node: 'demo', hash: newHash })]);
-      expect(made.deps.files.get(CLAUDE_FILE)).toContain('Second rules.');
-      expect(made.deps.warned.join('\n')).toContain(`${ACCEPTANCES}.lock`);
-      expect(made.deps.warned.join('\n')).not.toContain('was not written');
-    });
-
-    it('asks no more after the yes: the next start has nothing to accept', async () => {
-      const made = await changed({ tty: true, prompt: yes });
-      await succeeded(made.deps);
-      made.deps.prompts.length = 0;
-      await succeeded(made.deps);
-      expect(made.deps.prompts).toEqual([]);
-    });
-
-    it('renders the setup block again from the bytes that it hashed, also when the file changes while the owner reads', async () => {
-      const made = await changed({
-        tty: true,
-        prompt: () => {
-          made.deps.seed(SETUP_FILE, 'Third rules.\n');
-          return ok('y');
-        },
-      });
-      const hashed = await hashOf(made.deps, [SETUP_PATH]);
-      await succeeded(made.deps);
-      expect(made.deps.files.get(CLAUDE_FILE)).toContain('Second rules.');
-      expect(made.deps.files.get(CLAUDE_FILE)).not.toContain('Third rules.');
-      expect(recordsOf(made.deps)[0]?.hash).toBe(hashed);
-    });
-
-    it('keeps the other blocks as they are when it renders the setup block', async () => {
-      const made = await changed({ tty: true, prompt: yes });
-      const before = made.deps.files.get(CLAUDE_FILE) ?? '';
-      await succeeded(made.deps);
-      const after = made.deps.files.get(CLAUDE_FILE) ?? '';
-      expect(after.startsWith(before.trimEnd())).toBe(true);
-      expect(after).toContain('<!-- factory:begin setup v');
-    });
-
-    it('keeps a setup block that a person edited, and names the command that puts the text back', async () => {
-      const made = await changed({ tty: true, prompt: yes });
-      const rendered = renderBlock({ name: 'setup', version: 1, body: 'First rules.' });
-      if (!rendered.ok) throw new Error(rendered.error.message);
-      const edited = rendered.value.replace('First rules.', 'Edited by hand.');
-      made.deps.seed(CLAUDE_FILE, `${made.deps.files.get(CLAUDE_FILE) ?? ''}\n${edited}\n`);
-      await succeeded(made.deps);
-      expect(made.deps.files.get(CLAUDE_FILE)).toContain('Edited by hand.');
-      expect(made.deps.warned.join('\n')).toContain('factory upgrade');
-    });
-
-    it('writes nothing through a link at the coordinator file when the owner accepts the change', async () => {
-      const links: Record<string, string> = {};
-      const made = await changed({ tty: true, prompt: yes, links });
-      links[CLAUDE_FILE] = '/elsewhere/CLAUDE.md';
-      const before = made.deps.files.get(CLAUDE_FILE);
-      const error = await stopped(made);
-      expect(error.message).toContain('coordinator/CLAUDE.md is a link');
-      expect(made.deps.files.get(CLAUDE_FILE)).toBe(before);
-      expect(made.deps.files.has('/elsewhere/CLAUDE.md')).toBe(false);
-    });
-
-    it('exits 4 with one remedy line on a no, and writes no acceptance', async () => {
-      const made = await changed({ tty: true, prompt: no });
-      const before = storeOf(made.deps);
-      const error = await stopped(made);
-      expect(error.hint).toBe(ACCEPT_COMMAND);
-      expect(made.deps.prompts).toHaveLength(1);
-      expect(storeOf(made.deps)).toBe(before);
-    });
-
-    it('takes an empty answer as a no', async () => {
-      const made = await changed({ tty: true, prompt: () => ok('') });
-      const before = storeOf(made.deps);
-      await stopped(made);
-      expect(storeOf(made.deps)).toBe(before);
-    });
-
-    it.each([
-      ['a terminal window in a factory session', { tty: true, env: { FACTORY_SESSION: 'demo' } }, {}],
-      ['a terminal window in a dry run', { tty: true }, { dryRun: true }],
-      ['no terminal window', {}, {}],
-      ['a terminal window for input and none for output', { tty: true, stdoutTty: false }, {}],
-      ['a terminal window for output and none for input', { tty: false, stdoutTty: true }, {}],
-    ])('asks nothing, exits 4, names the accept command and writes no acceptance, with %s', async (_name, setup, options) => {
-      const made = await changed({ prompt: yes, ...setup });
-      const before = storeOf(made.deps);
-      const error = await stopped(made, options);
-      expect(error.hint).toBe(ACCEPT_COMMAND);
-      expect(error.message).toContain(SETUP_PATH);
-      expect(made.deps.prompts).toEqual([]);
-      expect(storeOf(made.deps)).toBe(before);
-    });
-
-    it('stops without a question when another check fails, too, and lists both reasons', async () => {
-      const made = await changed({ tty: true, prompt: yes, tracked: ['docs/notes.md'] });
-      made.deps.seed(`${HOME}/docs/notes.md`, `key ${FAKE_GITHUB_TOKEN}\n`);
-      const error = await stopped(made);
-      expect(error.message).toContain('docs/notes.md');
-      expect(error.message).toContain(SETUP_PATH);
-      expect(`${error.message} ${error.hint}`).not.toContain(FAKE_GITHUB_TOKEN);
-      expect(made.deps.prompts).toEqual([]);
-    });
-
-    it('exits 4 and names the accept command when the acceptance is for another node id', async () => {
-      const made = make({ origin: 'own', tty: true, prompt: yes });
-      made.deps.seed(SETUP_FILE, 'First rules.\n');
-      await acceptFiles(made.deps, HOME, 'other', [SETUP_PATH]);
-      const error = await stopped(made, { dryRun: true });
-      expect(error.hint).toBe(ACCEPT_COMMAND);
-    });
+  it('warns about a worker text above the cap, and goes on', async () => {
+    const made = make({ origin: 'own' });
+    made.deps.seed(`${HOME}/setup/roles/worker.md`, 'x'.repeat(9_000));
+    expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
+    expect(made.deps.warned.join('\n')).toContain('and the cap is 9000 characters. Shorten setup/roles/worker.md');
   });
 
   describe('the worker file in the state repo', () => {
     const WORKER_SETUP_FILE = `${HOME}/setup/roles/worker.md`;
-    const WORKER_SETUP_PATH = 'setup/roles/worker.md';
     const WORKER_FILE = `${STATE_DIR}/roles/worker.md`;
 
-    /** An own root whose two setup texts the owner accepted, and whose worker text a pull changed afterwards. */
-    const changedWorker = async (setup: Setup = {}) => {
-      const made = make({ origin: 'own', tty: true, prompt: yes, stateRepo: {}, ...setup });
+    /** An own root whose blocks hold the first texts, and whose worker text changed afterwards. */
+    const changedWorker = (setup: Setup = {}) => {
+      const made = make({ origin: 'own', stateRepo: {}, ...setup });
+      const texts = { coordinator: 'First rules.', worker: 'First worker rules.' };
       made.deps.seedDir(`${STATE_DIR}/.git`);
       made.deps.seed(SETUP_FILE, 'First rules.\n');
-      made.deps.seed(WORKER_SETUP_FILE, 'First worker rules.\n');
-      await acceptFiles(made.deps, HOME, 'demo', [SETUP_PATH, WORKER_SETUP_PATH]);
-      made.deps.seed(WORKER_FILE, workerFileText(sampleConfig(), { coordinator: 'First rules.', worker: 'First worker rules.' }));
+      made.deps.seed(WORKER_FILE, workerFileText(sampleConfig(), texts));
       made.deps.seed(WORKER_SETUP_FILE, 'Second worker rules.\n');
       return made;
     };
@@ -2576,7 +2405,7 @@ describe('start:the setup text needs the owner', () => {
       calls.filter((call) => call.startsWith('update-ref ') && call.includes('chore: render the state text'));
 
     it('commits the worker file that it renders, and no other file', async () => {
-      const made = await changedWorker();
+      const made = changedWorker();
       await succeeded(made.deps);
       expect(made.deps.files.get(WORKER_FILE)).toContain('Second worker rules.');
       expect(made.deps.files.get(CLAUDE_FILE)).toContain('<!-- factory:begin setup v');
@@ -2587,17 +2416,14 @@ describe('start:the setup text needs the owner', () => {
     });
 
     it('makes no commit when only a file outside the state repo changes', async () => {
-      const made = make({ origin: 'own', tty: true, prompt: yes, stateRepo: {} });
-      made.deps.seed(SETUP_FILE, 'First rules.\n');
-      await acceptFiles(made.deps, HOME, 'demo', [SETUP_PATH]);
-      made.deps.seed(SETUP_FILE, 'Second rules.\n');
+      const made = changed({ stateRepo: {} });
       await succeeded(made.deps);
       expect(made.deps.files.get(CLAUDE_FILE)).toContain('Second rules.');
       expect(writesOf(stateGit(made.deps))).toEqual([]);
     });
 
     it('stops with the command to run again, and writes and commits nothing, when the owner changed the worker file', async () => {
-      const made = await changedWorker({ stateRepo: { status: ' M roles/worker.md\0' } });
+      const made = changedWorker({ stateRepo: { status: ' M roles/worker.md\0' } });
       const before = [made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)];
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: false, error: { hint: expect.stringContaining('Then run "factory start" again.') } });
@@ -2606,7 +2432,7 @@ describe('start:the setup text needs the owner', () => {
     });
 
     it('puts the coordinator file back when the worker file cannot be written', async () => {
-      const made = await changedWorker();
+      const made = changedWorker();
       const before = [made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)];
       const result = await startFactory(withFailingWrites(made.deps, (path, attempt) => path === WORKER_FILE && attempt === 1));
       expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('disk full') } });
@@ -2615,7 +2441,7 @@ describe('start:the setup text needs the owner', () => {
     });
 
     it('puts both files back and clears the staged worker file when the commit fails', async () => {
-      const made = await changedWorker({ stateRepo: { commitExit: 1 } });
+      const made = changedWorker({ stateRepo: { commitExit: 1 } });
       const before = [made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)];
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('The files are as they were.') } });
@@ -2624,49 +2450,6 @@ describe('start:the setup text needs the owner', () => {
     });
   });
 
-  describe('the files of a received root', () => {
-    const received = async (path: string, before: string, after: string, setup: Setup = {}) => {
-      const made = make({ origin: 'received', tracked: [path], ...setup });
-      made.deps.seed(`${HOME}/${path}`, before);
-      await acceptTracked(made.deps, HOME, 'demo', [path]);
-      made.deps.seed(`${HOME}/${path}`, after);
-      return made;
-    };
-
-    it('exits 4 with the accept command when an accepted tracked file changed and no terminal window can ask', async () => {
-      const made = await received('scripts/run.sh', 'echo one\n', 'echo two\n');
-      const error = await stopped(made);
-      expect(error.message).toContain('scripts/run.sh');
-      expect(error.hint).toBe(ACCEPT_COMMAND);
-    });
-
-    it('exits 4 with the accept command when the tracked MCP config file changed', async () => {
-      const made = await received('.mcp.json', '{"mcpServers":{}}\n', '{"mcpServers":{"a":{}}}\n');
-      const error = await stopped(made);
-      expect(error.message).toContain('.mcp.json');
-      expect(error.hint).toBe(ACCEPT_COMMAND);
-    });
-
-    it('names the settings file as changed and shows its change, and a no writes no acceptance', async () => {
-      const made = await received('.claude/settings.json', '{"model":"sonnet"}\n', '{"model":"opus"}\n', {
-        tty: true,
-        prompt: no,
-      });
-      const before = storeOf(made.deps);
-      const error = await stopped(made);
-      expect(error.hint).toBe(ACCEPT_COMMAND);
-      const question = made.deps.prompts[0] ?? '';
-      expect(question).toContain('Changed files:\n  .claude/settings.json');
-      expect(question).toContain('"model":"opus"');
-      expect(storeOf(made.deps)).toBe(before);
-    });
-
-    it('records the new hash after a yes and starts', async () => {
-      const made = await received('scripts/run.sh', 'echo one\n', 'echo two\n', { tty: true, prompt: yes });
-      expect((await succeeded(made.deps)).json).toMatchObject({ started: true });
-      expect(recordsOf(made.deps)[0]?.hash).toBe(await hashOf(made.deps, ['scripts/run.sh']));
-    });
-  });
 });
 
 describe('start: the coordinator folder', () => {

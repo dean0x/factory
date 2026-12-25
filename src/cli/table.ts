@@ -613,7 +613,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'boolean',
         description:
           `Agree with no question to the registration of a ${places.folder} that the ${places.list} does not list ` +
-          `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1). Not allowed inside a ${places.session}. ` +
+          `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1). ` +
           `No effect with ${flagText(flags.tree)}.`,
       },
     },

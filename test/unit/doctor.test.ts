@@ -49,12 +49,11 @@ import { layer1Blocks, layer2Blocks } from '../helpers/blocks.js';
 import { createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
-import { OWN_SETTINGS_TEXT, seedAcceptedSetup, seedOwnHooks, seedUnacceptedSetup, settingsFileOf } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, OWN_SETTINGS_TEXT, seedFaultySetup, seedOwnHooks, seedSetupText, settingsFileOf } from '../helpers/role-delivery.js';
 import { checkChildren, inspectConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { tmuxHandler, type TmuxFixture } from '../helpers/tmux-fake.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
-import { ACCEPTANCES, acceptFiles } from '../helpers/setup-acceptance.js';
 
 const HOME = '/w/node';
 const CLAUDE_MD = `${HOME}/coordinator/CLAUDE.md`;
@@ -606,67 +605,13 @@ describe('doctor: root checks', () => {
     expect(output.failed).toBe(true);
   });
 
-  it('fails when the tracked files of a received root have no setup acceptance at all, and names init', async () => {
-    const deps = await initialized({ git: { tracked: { [HOME]: ['scripts/run.sh', 'factory.yaml'] } } });
-    registerRoot(deps, HOME, 'demo', [], 'received');
-    deps.seed(`${HOME}/scripts/run.sh`, 'echo hi\n');
-    await deps.fs.remove(ACCEPTANCES);
-    const results = await checksOf(deps);
-    expect(levelOf(results, 'root-repo')).toBe('fail');
-    expect(textOfCheck(results, 'root-repo')).toContain('Run "factory init" in a terminal window');
-    expect(textOfCheck(results, 'root-repo')).toContain('scripts/run.sh');
-  });
-
-  it('fails when the tracked files of a received root changed after an older acceptance, and names the accept command', async () => {
-    const deps = await initialized({ git: { tracked: { [HOME]: ['scripts/run.sh', 'factory.yaml'] } } });
-    registerRoot(deps, HOME, 'demo', [], 'received');
-    deps.seed(`${HOME}/scripts/run.sh`, 'echo hi\n');
-    const results = await checksOf(deps);
-    expect(levelOf(results, 'root-repo')).toBe('fail');
-    expect(textOfCheck(results, 'root-repo')).toContain(
-      'Run "factory start" or "factory upgrade" in a terminal window outside a factory session.',
-    );
-    expect(textOfCheck(results, 'root-repo')).toContain('scripts/run.sh');
-  });
-
-  it.each([
-    ['a changed tracked file', 'scripts/run.sh', 'echo one\n', 'echo two\n'],
-    ['a changed tracked MCP config file', '.mcp.json', '{"mcpServers":{}}\n', '{"mcpServers":{"a":{}}}\n'],
-  ])('fails for %s on a received root and never accepts it, also on a terminal window', async (_name, path, before, after) => {
-    const deps = await initialized({ git: { tracked: { [HOME]: [path, 'factory.yaml'] } } });
-    registerRoot(deps, HOME, 'demo', [], 'received');
-    deps.seed(`${HOME}/${path}`, before);
-    await acceptFiles(deps, HOME, 'demo', [path]);
-    deps.seed(`${HOME}/${path}`, after);
-    const stored = deps.files.get(ACCEPTANCES);
-    const asking = { ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt: async () => ok('y') };
-    const results = (await runDoctor(asking, { home: HOME }).then((result) => (result.ok ? result.value : null)))?.json['checks'] as CheckResult[];
-    expect(levelOf(results, 'root-repo')).toBe('fail');
-    expect(textOfCheck(results, 'root-repo')).toContain(path);
-    expect(textOfCheck(results, 'root-repo')).toContain('Run "factory start" or "factory upgrade"');
-    expect(deps.prompts).toEqual([]);
-    expect(deps.files.get(ACCEPTANCES)).toBe(stored);
-  });
-
-  it('fails for a change of the setup text of an own root with the same line, and for a text with no acceptance at all', async () => {
-    const deps = await initialized();
-    deps.seed(`${HOME}/setup/coordinator.md`, 'A changed rule.\n');
-    const changed = await checksOf(deps);
-    expect(levelOf(changed, 'root-repo')).toBe('fail');
-    expect(textOfCheck(changed, 'root-repo')).toContain('the setup text changed since the owner accepted it: setup/coordinator.md');
-    expect(textOfCheck(changed, 'root-repo')).toContain('Run "factory start" or "factory upgrade" in a terminal window outside a factory session.');
-    await deps.fs.remove(ACCEPTANCES);
-    const none = await checksOf(deps);
-    expect(textOfCheck(none, 'root-repo')).toContain('the owner has not accepted the setup text');
-    expect(textOfCheck(none, 'root-repo')).toContain('Run "factory init" in a terminal window and accept the files.');
-  });
-
-  it('passes for the setup text that init accepted, and for a root with no setup text', async () => {
-    const deps = await initialized();
-    expect(levelOf(await checksOf(deps), 'root-repo')).toBe('ok');
-    await deps.fs.remove(`${HOME}/setup`);
-    await deps.fs.remove(ACCEPTANCES);
-    expect(levelOf(await checksOf(deps), 'root-repo')).toBe('ok');
+  it('has no finding in the root checks for tracked files of a received root, or for a changed setup text of an own root', async () => {
+    const received = await initialized({ git: { tracked: { [HOME]: ['scripts/run.sh', 'factory.yaml'] } } });
+    registerRoot(received, HOME, 'demo', [], 'received');
+    received.seed(`${HOME}/scripts/run.sh`, 'echo hi\n');
+    const own = await initialized();
+    own.seed(`${HOME}/setup/coordinator.md`, 'A changed rule.\n');
+    for (const deps of [received, own]) expect(levelOf(await checksOf(deps), 'root-repo')).toBe('ok');
   });
 
   it('sends no proxy health request when a root check fails, and the proxy line gives the reason', async () => {
@@ -2258,11 +2203,8 @@ describe('doctor: a pulled change in the shared file of a registered root (S-S1)
     expect(deps.fetched).toEqual([]);
     expect(checks.find((check) => check.id === 'proxy')).toMatchObject({
       level: 'warn',
-      text: 'not checked: a check of the factory folder failed, so no health check went to a proxy',
+      text: 'not checked: factory.yaml is not valid',
     });
-    expect(checks.find((check) => check.id === 'root-repo')?.text).toContain(
-      'the setup text cannot be checked against the setup acceptance, because factory.yaml is not valid',
-    );
     expect(checks.some((check) => check.id.startsWith('proxy:'))).toBe(false);
     const everything = JSON.stringify(output) + output.lines.map((line) => line.text).join('\n');
     expect(everything).not.toContain(ADDRESS);
@@ -2753,24 +2695,26 @@ describe('doctor: the setup text and the rendered blocks', () => {
     expect((await setupCheck(deps)).level).toBe('ok');
   });
 
-  it('fails, and reads nothing, when the setup text is a link', async () => {
+  it('fails the blocks check for a link at a setup file, because upgrade stops at it', async () => {
     const links: Record<string, string> = {};
     const deps = await initialized({ links });
     links[SETUP] = '/outside/notes.md';
-    const result = await setupCheck(deps);
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('setup/coordinator.md is a link');
     const blocks = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
     expect(blocks.level).toBe('fail');
     expect(blocks.text).toContain('setup/coordinator.md is a link');
   });
 
-  it('fails the blocks check for a setup file that holds a block marker, and names the file', async () => {
+  it.each([
+    ['a line that starts a block', 'holds a line that starts a managed block', '<!-- factory:begin coordinator v1 sha256=abc -->\n'],
+    ['a text over the byte bound', 'is larger than 65536 bytes', 'x'.repeat(65_537)],
+  ])('fails the blocks check and the setup text check for a setup file with %s, and names the file', async (_name, words, text) => {
     const deps = await initialized();
-    deps.files.set(SETUP, '<!-- factory:begin coordinator v1 sha256=abc -->\n');
+    deps.files.set(SETUP, text);
     const blocks = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
-    expect(blocks.level).toBe('fail');
-    expect(blocks.text).toContain('setup/coordinator.md holds a line that starts a managed block');
+    for (const result of [blocks, await setupCheck(deps)]) {
+      expect(result.level).toBe('fail');
+      expect(result.text).toBe(`setup/coordinator.md ${words}. Correct setup/coordinator.md, then run "factory doctor" again.`);
+    }
   });
 
   it('warns that a setup block is out of date after a change of the setup file, and names upgrade', async () => {
@@ -2835,7 +2779,6 @@ describe('doctor: the setup text and the rendered blocks', () => {
 
 describe('doctor: the path from the setup text to the sessions of the workers', () => {
   const copyOf = (id: string, project = 'web'): string => `${HOME}/work-copies/${project}/${id}`;
-  const SETUP_TEXT = 'Write tests first.\n';
 
   /** A worker with a valid record. Its work copy holds no file yet. */
   const withWorker = async (deps: FakeDeps, id: string, project = 'web'): Promise<string> => {
@@ -2865,13 +2808,11 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
 
   const check = async (deps: FakeDeps): Promise<CheckResult> => checkRoleDelivery(deps, HOME, await inspectConfig(deps, HOME));
 
-  it('is ok for a node with no worker, and names the cap and where the acceptance is kept, in words and with no path', async () => {
+  it('is ok for a node with no worker, and names the cap', async () => {
     const deps = await initialized();
     const result = await check(deps);
     expect(result).toMatchObject({ id: 'role-delivery', level: 'ok' });
     expect(result.text).toMatch(/^every hook event in 0 of 0 work copies; role text \d+ of 9000 characters/);
-    expect(result.text).toContain(files.setupAcceptances);
-    expect(result.text).not.toContain('/state');
   });
 
   it('is ok when every work copy holds the hook, and counts the copies', async () => {
@@ -2883,12 +2824,12 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
     expect(result.text).toContain('every hook event in 2 of 2 work copies');
   });
 
-  it('gives the size of the accepted text in the line', async () => {
+  it('gives the size of the role text in the line', async () => {
     const deps = await initialized();
     const sizeOf = (text: string): number => Number(/role text (\d+) of/.exec(text)?.[1]);
-    seedAcceptedSetup(deps, HOME, `${'x'.repeat(100)}\n`);
+    seedSetupText(deps, HOME, `${'x'.repeat(100)}\n`);
     const short = sizeOf((await check(deps)).text);
-    seedAcceptedSetup(deps, HOME, `${'x'.repeat(300)}\n`);
+    seedSetupText(deps, HOME, `${'x'.repeat(300)}\n`);
     expect(sizeOf((await check(deps)).text)).toBe(short + 200);
   });
 
@@ -3011,38 +2952,43 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
     },
   );
 
-  it('fails for a setup text that the owner did not accept, and the one remedy accepts it and runs the check again', async () => {
+  it('fails for a setup file with a fault, and the one remedy names the file and runs the check again', async () => {
     const deps = await initialized();
-    seedUnacceptedSetup(deps, HOME, SETUP_TEXT);
+    seedFaultySetup(deps, HOME);
     const result = await check(deps);
     expect(result.level).toBe('fail');
-    expect(result.text).toContain('role text refused: the setup file is not accepted');
+    expect(result.text).toContain(FAULTY_SETUP_MESSAGE);
     expect(result.text).toContain('run "factory doctor" again.');
-    expect(result.text).not.toContain(SETUP_TEXT.trim());
+    expect(result.text).not.toContain('Write tests first.');
   });
 
   it('fails for a text above the cap, and names its size and the cap', async () => {
     const deps = await initialized();
-    seedAcceptedSetup(deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+    seedSetupText(deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
     const result = await check(deps);
     expect(result.level).toBe('fail');
     expect(result.text).toMatch(/the role text has \d+ characters, and the cap is 9000 characters\. Shorten setup\/roles\/worker\.md to \d+ characters or fewer/);
   });
 
-  it('fails for a setup file that is a link', async () => {
-    const result = await check(withLinks(await initialized(), { [`${HOME}/setup/roles/worker.md`]: '/elsewhere/worker.md' }));
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('role text refused: a link is in the path of the setup file');
+  it('warns for a work copy whose settings turn every hook off, and names the worker, the file and the key', async () => {
+    const deps = await initialized();
+    seedOwnHooks(deps, await withWorker(deps, 'alpha'));
+    const file = settingsFileOf(await withWorker(deps, 'beta'));
+    deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    const result = await check(deps);
+    expect(result.level).toBe('warn');
+    expect(result.text).toContain('every hook event in 1 of 2 work copies');
+    expect(result.text).toContain(`The worker beta gets no role text: disableAllHooks is true in ${file}. Remove that key.`);
   });
 
   it('fails for a role text fault, and still lists the work copy gaps with their remedies', async () => {
     const deps = await initialized();
     await withWorker(deps, 'alpha');
-    seedUnacceptedSetup(deps, HOME, SETUP_TEXT);
+    seedFaultySetup(deps, HOME);
     const result = await check(deps);
     expect(result.level).toBe('fail');
     expect(result.text).toContain('every hook event in 0 of 1 work copies');
-    expect(result.text).toContain('role text refused: the setup file is not accepted');
+    expect(result.text).toContain(FAULTY_SETUP_MESSAGE);
     expect(result.text).toContain(startAgain('alpha'));
   });
 
@@ -3072,10 +3018,10 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
       const deps = await initialized();
       const alpha = await withWorker(deps, 'alpha');
       seedOwnHooks(deps, alpha);
-      seedUnacceptedSetup(deps, HOME, SETUP_TEXT);
+      seedFaultySetup(deps, HOME);
       const result = await check(unreadable(deps, alpha));
       expect(result.level).toBe('fail');
-      expect(result.text).toContain('role text refused: the setup file is not accepted');
+      expect(result.text).toContain(FAULTY_SETUP_MESSAGE);
       expect(result.text).toContain('alpha: the hook settings of the work copy are not checked');
     });
   });
@@ -3107,7 +3053,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
   it('writes nothing', async () => {
     const deps = await initialized();
     await withWorker(deps, 'alpha');
-    seedUnacceptedSetup(deps, HOME, SETUP_TEXT);
+    seedFaultySetup(deps, HOME);
     const before = new Map(deps.files);
     await check(deps);
     expect(deps.files).toEqual(before);
@@ -3115,7 +3061,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
 
   it('shows in the doctor command as a failure for a role text fault', async () => {
     const deps = await initialized();
-    seedUnacceptedSetup(deps, HOME, SETUP_TEXT);
+    seedFaultySetup(deps, HOME);
     const output = await doctor(deps);
     expect(levelOf(output.json['checks'] as CheckResult[], 'role-delivery')).toBe('fail');
     expect(output.failed).toBe(true);

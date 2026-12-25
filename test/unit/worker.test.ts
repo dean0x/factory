@@ -7,7 +7,7 @@ import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { launchConfirm, marker, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
+import { launchConfirm, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
@@ -27,7 +27,7 @@ import {
   type RunCall,
 } from '../helpers/fake-deps.js';
 import { runWorker } from '../helpers/package-registry.js';
-import { SETUP_WORKER, seedAcceptedSetup, seedUnacceptedSetup } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedSetupText } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -1000,12 +1000,12 @@ describe.each(FOLDER_ORIGINS)('worker new: the hook settings in %s', (_title, or
 });
 
 describe('worker new: the role text of the new worker stops the command before the work copy exists', () => {
-  it('stops with exit 4 for a setup text that the owner did not accept, and makes no work copy, record or branch', async () => {
+  it('stops with exit 1 for a setup file with a fault, and makes no work copy, record or branch', async () => {
     const made = make();
-    seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+    seedFaultySetup(made.deps, HOME);
     const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe(roleText.reasons.notAccepted);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe(FAULTY_SETUP_MESSAGE);
     expect(error.hint).toContain('"factory worker new alpha --project web"');
     expect(new Map(made.deps.files).has(RECORD)).toBe(false);
     expect(made.events).not.toContain('git worktree-add');
@@ -1015,7 +1015,7 @@ describe('worker new: the role text of the new worker stops the command before t
 
   it.each(['own', 'received'] as const)('stops with exit 1 in a %s factory folder for a text above the cap, names its size and the cap, and makes no work copy, record or branch', async (origin) => {
     const made = make({ origin });
-    seedAcceptedSetup(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+    seedSetupText(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
     const error = await failed(made);
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toMatch(/^the role text has \d+ characters, and the cap is 9000 characters$/);
@@ -1024,9 +1024,12 @@ describe('worker new: the role text of the new worker stops the command before t
     expect(made.deps.dirs.has(COPY)).toBe(false);
   });
 
-  it('stops with exit 1 in a received factory folder for a setup text that holds a block marker, and makes no work copy, record or branch', async () => {
-    const made = make({ origin: 'received' });
-    seedAcceptedSetup(made.deps, HOME, '<!-- factory:begin worker v1 sha256=00 -->\n');
+  it.each([
+    ['holds a block marker', '<!-- factory:begin worker v1 sha256=00 -->\n'],
+    ['is above the bound of the setup text', 'x'.repeat(maxSetupTextBytes + 1)],
+  ])('stops with exit 1 in your own factory folder for a setup text that %s, and makes no work copy, record or branch', async (_fault, text) => {
+    const made = make({ origin: 'own' });
+    seedSetupText(made.deps, HOME, text);
     expect(exitCodeOf[(await failed(made)).kind]).toBe(1);
     expect(made.events).not.toContain('git worktree-add');
     expect(made.events).not.toContain('tmux split-window');
@@ -1034,37 +1037,22 @@ describe('worker new: the role text of the new worker stops the command before t
     expect(made.deps.dirs.has(COPY)).toBe(false);
   });
 
-  it.each([
-    ['holds a block marker', '<!-- factory:begin worker v1 sha256=00 -->\n'],
-    ['holds a control character', 'Write tests first.\u0007\n'],
-    ['holds a hidden character', 'Write tests first.ㅤ\n'],
-    ['is above the bound of the setup text', 'x'.repeat(maxSetupTextBytes + 1)],
-  ])('stops with exit 4 in your own factory folder for a setup text that %s, and makes no work copy, record or branch', async (_fault, text) => {
-    const made = make({ origin: 'own' });
-    seedAcceptedSetup(made.deps, HOME, text);
-    expect(exitCodeOf[(await failed(made)).kind]).toBe(4);
-    expect(made.events).not.toContain('git worktree-add');
-    expect(made.events).not.toContain('tmux split-window');
-    expect(made.deps.files.has(RECORD)).toBe(false);
-    expect(made.deps.dirs.has(COPY)).toBe(false);
-  });
-
-  it('writes no settings file for a refused role text', async () => {
+  it('writes no settings file for a setup file with a fault', async () => {
     const made = make();
-    seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+    seedFaultySetup(made.deps, HOME);
     await failed(made);
     expect(made.deps.files.has(SETTINGS_FILE)).toBe(false);
   });
 
   it('prints no text of the setup file', async () => {
     const made = make();
-    seedUnacceptedSetup(made.deps, HOME, 'SECRET-LINE\n');
+    seedFaultySetup(made.deps, HOME, 'SECRET-LINE');
     expect(JSON.stringify(await failed(made))).not.toContain('SECRET-LINE');
   });
 
-  it('starts the worker for the setup text that the owner accepted', async () => {
+  it('starts the worker for a setup text with no fault', async () => {
     const made = make();
-    seedAcceptedSetup(made.deps, HOME, 'Write tests first.\n');
+    seedSetupText(made.deps, HOME, 'Write tests first.\n');
     await succeeded(made);
     expect(made.events).toContain('tmux split-window');
   });
@@ -2178,72 +2166,27 @@ describe.each(['own', 'received'] as const)('worker resume: linked folders, %s r
   });
 });
 
-describe('worker resume: the code of a refused role text after the root checks', () => {
-  const SETUP_FILE = layoutOf(HOME).setupWorkerFile;
-
-  it('exits 1 for an accepted text above the cap, and starts no pane', async () => {
+describe('worker resume: the code of a setup file with a fault', () => {
+  it('exits 1 for a text above the cap, and starts no pane', async () => {
     const made = await withWorkers({ origin: 'own' });
-    seedAcceptedSetup(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+    seedSetupText(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
     const error = await resumeFailed(made);
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toMatch(/^the role text has \d+ characters, and the cap is 9000 characters$/);
     expect(made.events).not.toContain('tmux split-window');
   });
 
-  it('exits 4 for a setup text that the owner did not accept', async () => {
+  it('exits 1 for a setup text that holds a block marker, and starts no pane', async () => {
     const made = await withWorkers({ origin: 'own' });
-    seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
+    seedFaultySetup(made.deps, HOME);
+    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(1);
     expect(made.events).not.toContain('tmux split-window');
   });
 
-  it('exits 4 for a link as the setup file', async () => {
-    const made = await withWorkers({ origin: 'own', links: { [SETUP_FILE]: '/elsewhere/worker.md' } });
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
-    expect(made.events).not.toContain('tmux split-window');
-  });
-
-  it('exits 4 for an accepted setup text that holds a block marker, and starts no pane', async () => {
+  it('exits 1 for a setup text above the bound of the setup text, and starts no pane', async () => {
     const made = await withWorkers({ origin: 'own' });
-    seedAcceptedSetup(made.deps, HOME, `Write tests first.\n<!-- ${marker.prefix}${marker.begin} rules v1 -->\n`);
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
-    expect(made.events).not.toContain('tmux split-window');
-  });
-
-  it('exits 4 for an accepted setup text that holds a control character, and starts no pane', async () => {
-    const made = await withWorkers({ origin: 'own' });
-    seedAcceptedSetup(made.deps, HOME, 'Write tests first.\u0007\n');
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
-    expect(made.events).not.toContain('tmux split-window');
-  });
-
-  it('exits 4 for a setup file that another user owns, and starts no pane', async () => {
-    const made = await withWorkers({ origin: 'own' });
-    seedAcceptedSetup(made.deps, HOME, 'Write tests first.\n');
-    made.deps.owners.set(`${HOME}/${SETUP_WORKER}`, (made.deps.uid ?? 0) + 1);
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
-    expect(made.events).not.toContain('tmux split-window');
-  });
-
-  it('exits 4 for a setup file that a group can write, and starts no pane', async () => {
-    const made = await withWorkers({ origin: 'own' });
-    seedAcceptedSetup(made.deps, HOME, 'Write tests first.\n');
-    made.deps.modes.set(`${HOME}/${SETUP_WORKER}`, 0o664);
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
-    expect(made.events).not.toContain('tmux split-window');
-  });
-
-  it('exits 4 for an accepted setup text that holds a hidden character, and starts no pane', async () => {
-    const made = await withWorkers({ origin: 'own' });
-    seedAcceptedSetup(made.deps, HOME, 'Write tests first.\u3164\n');
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
-    expect(made.events).not.toContain('tmux split-window');
-  });
-
-  it('exits 4 for an accepted setup text above the bound of the setup text, and starts no pane', async () => {
-    const made = await withWorkers({ origin: 'own' });
-    seedAcceptedSetup(made.deps, HOME, 'x'.repeat(maxSetupTextBytes + 1));
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
+    seedSetupText(made.deps, HOME, 'x'.repeat(maxSetupTextBytes + 1));
+    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(1);
     expect(made.events).not.toContain('tmux split-window');
   });
 });

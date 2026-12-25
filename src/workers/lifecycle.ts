@@ -73,7 +73,7 @@ const requireLaunchable = async (
   const { idle_compaction: idleCompaction } = config.core.session;
   const settings = await requireHookTarget(deps, { home, folder: record.workCopy, command: again, idleCompaction });
   if (!settings.ok) return settings;
-  return requireRoleText(deps, { home, config, guards: request.guards, retry: commandText(again) });
+  return requireRoleText(deps, { home, config, retry: commandText(again) });
 };
 
 export interface TargetCheck {
@@ -81,7 +81,6 @@ export interface TargetCheck {
   readonly home: string;
   /** The config of the node: the role text of a worker that starts again is rendered from it. */
   readonly config: FactoryConfig;
-  readonly guards?: GuardValues | undefined;
   /** The tmux session of the node: the id of the node. */
   readonly session: string;
   /** The command that a person runs in another pane, without the program name (`commandText` adds it). */
@@ -141,7 +140,7 @@ const checkWorker = async (
  * Checks every worker that will stop or start again, before the first stop, and changes nothing. Every pane that carries the mark
  * of a worker must be a pane that the launch made, and a worker has at most one live pane. A worker with a live pane needs a
  * known case of its session. A worker that starts again needs a session id that passed the owner check, a work copy that is its
- * folder, a settings file that the launch can write, and a role text that every check accepts. The first fault is the result, and
+ * folder, a settings file that the launch can write, and a role text with no fault. The first fault is the result, and
  * no worker has stopped then. The value is the id to resume for each worker that starts again.
  */
 export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, string>>> => {

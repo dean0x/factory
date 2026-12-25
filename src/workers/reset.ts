@@ -6,7 +6,6 @@ import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { guardValuesFor } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { requireSession } from '../launch/tmux-run.js';
 import {
   capitalize,
@@ -49,8 +48,7 @@ import { requireOneLivePane } from './stop.js';
  *  3. the record of the worker (exit 2, exit 4);
  *  4. the one live pane of the worker, which a summon does not show in the view window (exit 2, exit 3);
  *  5. the start of the pane process, then the hook events of the settings of the work copy (exit 3, exit 4 for a link), then the
- *     role text that the session gets at its next start (exit 4 for a link, a wrong owner or mode, or a setup text
- *     that the owner did not accept, exit 1 for any other fault);
+ *     role text that the session gets at its next start (exit 1 for a fault);
  *  6. the work is pushed after one fetch (exit 1);
  *  7. the resume notes of the worker (exit 3, exit 4);
  *  8. the pane is read and bound again, and it has the same process (exit 4, exit 3);
@@ -287,7 +285,7 @@ interface Checked {
 }
 
 /** The checks from the record of the worker to the line of its session. Nothing is typed. */
-const checkWorker = async (deps: Deps, request: ResetRequest, again: string, guards: GuardValues): Promise<CliResult<Checked>> => {
+const checkWorker = async (deps: Deps, request: ResetRequest, again: string): Promise<CliResult<Checked>> => {
   const { home, config, workerId, kind } = request;
   const record = await requireRecord(deps, home, workerId, commandText(commandLines.workerReset), flagText(resetKinds[kind].flag));
   if (!record.ok) return record;
@@ -299,7 +297,7 @@ const checkWorker = async (deps: Deps, request: ResetRequest, again: string, gua
   if (!placed.ok) return placed;
   const start = await requireFreshSession(deps, record.value, live.value, again);
   if (!start.ok) return start;
-  const roleTextChecked = await requireRoleText(deps, { home, config, guards, retry: commandText(again) });
+  const roleTextChecked = await requireRoleText(deps, { home, config, retry: commandText(again) });
   if (!roleTextChecked.ok) return roleTextChecked;
   const pushed = await requirePushed(deps, request, record.value, again);
   if (!pushed.ok) return pushed;
@@ -323,7 +321,7 @@ export const resetWorker = async (deps: Deps, request: ResetRequest): Promise<Cl
   const session = await requireSession(deps, config.core.node.id, home, commandText(again));
   if (!session.ok) return session;
   const guards = await guardValuesFor(deps);
-  const checked = await checkWorker(deps, request, again, guards);
+  const checked = await checkWorker(deps, request, again);
   if (!checked.ok) return checked;
   const { pane, sessionId, resumeAgeMs, name } = checked.value;
   const typedAt = deps.now();

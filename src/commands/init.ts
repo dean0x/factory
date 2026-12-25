@@ -27,7 +27,6 @@ import { warnInstructionFiles } from '../core/instruction-files.js';
 import { missingFolders } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
-import { entryOfText, recordSetupAcceptance, type AcceptanceInput, type ManifestEntry } from '../core/setup-acceptance.js';
 import { describeIssues } from '../core/zod.js';
 import { runHomeTrust } from '../launch/home-trust.js';
 import {
@@ -43,11 +42,9 @@ import {
   localFileModes,
   maxFileBytes,
   places,
-  program,
   roles,
   rootRepo,
   schemaIds,
-  setupAcceptance,
   stateKeys,
   values,
 } from '../names.js';
@@ -89,13 +86,12 @@ import {
   chooseHome,
   checkHomeIsNew,
   checkHomeOutsideRoots,
-  initInTerminalWindow,
   leftoverTempFolders,
   tempFolderWarning,
 } from './init-home.js';
 import { runExisting } from './init-existing.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
-import { acceptanceLines, CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
+import { CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
 import { backupRootGitignore, keepNewState, makeStateFolder, type ShareBackup } from './init-state.js';
 import { oldFolderWarning, originCredentialsWarning, unsharedWarning } from './project-url.js';
 
@@ -119,18 +115,6 @@ export interface StateFile {
   readonly text: string;
 }
 
-/** A setup acceptance that `init` writes after the entry in the factory list, and whether the writer limits it. */
-export interface PlannedAcceptance {
-  readonly input: AcceptanceInput;
-  /**
-   * True when no answer of the owner backs it: the acceptance covers the setup text that this run wrote itself on a new
-   * root, and the writer then takes a first acceptance of the setup text alone.
-   */
-  readonly fromInitYes: boolean;
-}
-
-/** The reason that the acceptance of the setup text of a new root holds. */
-export const OWN_TEXT_REASON = 'init wrote the setup text: first acceptance of its own text';
 
 export interface InitPlan {
   readonly home: string;
@@ -139,8 +123,6 @@ export interface InitPlan {
    * already, so init writes none of them and never removes them. The entry in the factory list gets the origin `received`.
    */
   readonly received: boolean;
-  /** The setup acceptance that init writes after the entry in the factory list, or null. */
-  readonly acceptance: PlannedAcceptance | null;
   /** The file of the factory list. `init` writes the root into it as its last step. */
   readonly indexPath: string;
   /** The topmost folder that init creates (the home or one of its parents), or null when the home exists. */
@@ -175,8 +157,6 @@ export interface InitResult {
   readonly committed: boolean;
   /** True when the root repo holds its first commit. */
   readonly rootCommitted: boolean;
-  /** True when the setup acceptance was written. */
-  readonly accepted: boolean;
   /** The path of a share list backup, relative to the home. */
   readonly gitignoreBackup: string | null;
   readonly guardWarnings: readonly string[];
@@ -456,7 +436,7 @@ const requireKind = async (
 
 /**
  * One setup text. A file that is there keeps its text, and init writes nothing. A file that is absent gets the text of the
- * template, and the blocks use that text. A link, a text that is too large and a text that is not plain are refused.
+ * template, and the blocks use that text. A file with a fault (`readSetupText`) is an error.
  */
 const setupTextOf = async (
   deps: Deps,
@@ -494,40 +474,6 @@ const rootTextsOf = async (deps: Deps, layout: Layout): Promise<CliResult<RootTe
     setupWorkerText: worker.value.write,
     setup: { coordinator: coordinator.value.use, worker: worker.value.use },
   });
-};
-
-/**
- * The first acceptance of the setup text that this run writes. `init` accepts the hash of its own text: the manifest comes
- * from the text that init writes and the blocks render, so no later read of the files can give other bytes. A setup file
- * that was there before the run is not text of `init`, so the run accepts nothing and names the command that asks the owner.
- */
-const ownTextAcceptance = (
-  home: string,
-  node: string,
-  root: RootTexts,
-): { readonly acceptance: PlannedAcceptance | null; readonly warnings: readonly string[] } => {
-  const [coordinator, worker] = setupAcceptance.setupTextFiles;
-  const inSet = [
-    { path: coordinator, written: root.setupCoordinatorText, used: root.setup.coordinator },
-    { path: worker, written: root.setupWorkerText, used: root.setup.worker },
-  ].filter((text) => text.used !== null);
-  const entries: ManifestEntry[] = [];
-  const earlier: string[] = [];
-  for (const text of inSet) {
-    if (text.written === null) earlier.push(text.path);
-    else entries.push(entryOfText(text.path, text.written));
-  }
-  if (earlier.length > 0) {
-    return {
-      acceptance: null,
-      warnings: [
-        `${program} did not write ${earlier.join(', ')}, so it accepts none of the setup text. ` +
-          `${initInTerminalWindow()} Until then, "${commandText(commands.start)}" does not start.`,
-      ],
-    };
-  }
-  const input: AcceptanceInput = { root: home, node, file: coordinator, entries, reason: OWN_TEXT_REASON };
-  return { acceptance: entries.length === 0 ? null : { input, fromInitYes: true }, warnings: [] };
 };
 
 /**
@@ -685,7 +631,6 @@ const planChecked = async (
   const projects = await describeProjects(deps, planned, checked.recipe);
   if (!projects.ok) return projects;
 
-  const own = ownTextAcceptance(home, checked.id, root);
   const config = parseSettings(settingsOf(checked, github, projects.value), registry);
   if (!config.ok) return config;
   const stateFiles = stateFilesOf(templates, blocks.workerText, queueKeyOf(checked.recipe));
@@ -695,7 +640,6 @@ const planChecked = async (
   return ok({
     home,
     received: false,
-    acceptance: own.acceptance,
     indexPath,
     createdRoot: missing.value.at(-1) ?? null,
     config: config.value,
@@ -716,7 +660,6 @@ const planChecked = async (
         : []),
       ...leftover.value.map(tempFolderWarning),
       ...projects.value.warnings,
-      ...own.warnings,
     ],
   });
 };
@@ -746,8 +689,7 @@ type InitApplyResult = Result<InitResult, CliError & { readonly [keptInitState]?
 /**
  * Write the node: first into a staging folder, then the state folder, the coordinator folder with its CLAUDE.md, the
  * setup text and the root `.gitignore`, the local file, the shared config file, the root repo, and last the entry in the
- * factory list. A step that fails undoes the steps before it, and the command exits 1. The setup
- * acceptance comes after the entry in the factory list, and an acceptance that fails is a warning, not a failure of the run.
+ * factory list. A step that fails undoes the steps before it, and the command exits 1.
  * For a received factory the plan says `received`: the shared file, the root `.gitignore`, the setup texts and the root
  * repo are there already, so those steps are left out, and the undo never touches them.
  * Before each write, init checks whether the target is there. The record `touched` marks a path only when this run makes
@@ -970,14 +912,10 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   // An entry that is saved with only its lock file left counts as written: the run keeps its work and warns.
   const listWarnings = recorded.value.warning === null ? [] : [recorded.value.warning];
 
-  // The setup acceptance comes after the entry in the factory list, so a run that fails leaves no acceptance. A write that
-  // fails is a warning: the run keeps its work, and `start` stops until the owner accepts the files.
-  const accepted = await recordAcceptance(deps, plan.acceptance);
 
   return ok({
     committed: identity,
     rootCommitted,
-    accepted: accepted.accepted,
     gitignoreBackup: shareBackup === null ? null : relative(layout.home, shareBackup.path),
     guardWarnings: madeState.value.warnings,
     guardDetails: madeState.value.guardDetails,
@@ -991,30 +929,8 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
       ...(rootCommitted || plan.received ? [] : [rootRepo.noIdentity]),
       ...madeState.value.warnings,
       ...listWarnings,
-      ...accepted.warnings,
     ],
   });
-};
-
-/**
- * Write a setup acceptance through its writer. A write that fails gives a warning and no acceptance. An acceptance that is
- * saved with only its lock file left counts as accepted, with a warning that names the lock file.
- */
-export const recordAcceptance = async (
-  deps: Deps,
-  acceptance: PlannedAcceptance | null,
-): Promise<{ readonly accepted: boolean; readonly warnings: readonly string[] }> => {
-  if (acceptance === null) return { accepted: false, warnings: [] };
-  const written = await recordSetupAcceptance(deps, acceptance.input, acceptance.fromInitYes ? { fromInitYes: true } : {});
-  return written.ok
-    ? { accepted: true, warnings: written.value.warning === null ? [] : [written.value.warning] }
-    : {
-        accepted: false,
-        warnings: [
-          `The setup acceptance was not written (${written.error.message}). ` +
-            `Run "${commandText(commands.init)}" in a terminal window to accept the files.`,
-        ],
-      };
 };
 
 /** The projects of the command: the git work trees that the command found come first, when the home is proposed. */
@@ -1102,7 +1018,6 @@ export const runInit = async (
       ...written.map((name) => ({ level: 'text' as const, text: `  ${name}` })),
       ...made.map((target) => ({ level: 'text' as const, text: `Cloned into ${target}.` })),
       ...skipped.map((folder) => ({ level: 'text' as const, text: `Skipped ${folder.path}: ${folder.reason}.` })),
-      ...(plan.value.acceptance === null ? [] : acceptanceLines(plan.value.acceptance, applied.value.accepted)),
       {
         level: 'text',
         text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${plan.value.home}".`,
@@ -1117,7 +1032,6 @@ export const runInit = async (
       skipped,
       committed: applied.value.committed,
       rootCommitted: applied.value.rootCommitted,
-      accepted: applied.value.accepted,
       warnings: withShareWarning(false),
     },
     warnings: [...withShareWarning(options.json !== true), ...(options.json === true ? [] : guardDetails)],

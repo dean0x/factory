@@ -4,7 +4,6 @@ import type { CommandOutput, OutLine } from '../cli/output.js';
 import { inspectSharedConfig, loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
-import { inFactorySession } from '../core/factory-session.js';
 import { hasStateIdentity, requireGitAccepts, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
 import { entryProblemOf, markerReadOf, reasonOf, rootRefusalOf } from '../core/home.js';
 import { originOfHome, recordNode } from '../core/home-index.js';
@@ -39,25 +38,18 @@ import {
 import { stagingDirOf, stateRel, type Layout } from '../state/layout.js';
 import { STATE_LABEL } from '../state/load.js';
 import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type LocalUndo, type SaveJournal } from '../state/save.js';
+import { readSetupTexts } from '../state/setup-text.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
-import { recordAcceptance, stateFilesOf, workerTextOf, type InitOptions, type PlannedAcceptance, type StateFile } from './init.js';
-import { checkHomeOutsideRoots, initInTerminalWindow, leftoverTempFolders, nodeExists, tempFolderWarning } from './init-home.js';
+import { stateFilesOf, workerTextOf, type InitOptions, type StateFile } from './init.js';
+import { checkHomeOutsideRoots, leftoverTempFolders, nodeExists, tempFolderWarning } from './init-home.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import {
-  acceptanceLines,
   checkReceivedRoot,
-  collectSetup,
-  declinedLines,
-  decideAcceptance,
-  plannedAcceptance,
-  renderedTexts,
   sameIdWarnings,
   valueFlagsOf,
   withFirstQuestion,
-  type AcceptanceDecision,
-  type CollectedSetup,
   type ReceivedRoot,
 } from './init-received.js';
 import { keepNewState, makeStateFolder } from './init-state.js';
@@ -157,12 +149,6 @@ const checkExisting = async (
   home: string,
   registry: RecipeRegistry,
 ): Promise<CliResult<Checked>> => {
-  if (inFactorySession(deps)) {
-    return safetyRefusal(
-      `"${commandText(commands.init)}" does not register or change a ${places.folder} in a ${places.session}`,
-      initInTerminalWindow(),
-    );
-  }
   // A shared file that is not valid is the case of a node that exists: `doctor` names the problem.
   const shared = await inspectSharedConfig(deps, home, registry);
   if (shared.kind !== 'valid') return nodeExists(home);
@@ -270,19 +256,14 @@ const markerTextOf = (stateFiles: readonly StateFile[]): CliResult<string> => {
 interface Plan {
   readonly stateFiles: readonly StateFile[];
   readonly marker: string | null;
-  readonly acceptance: PlannedAcceptance | null;
 }
 
-const planOf = (
-  checked: Checked,
-  decision: AcceptanceDecision,
-  setup: CollectedSetup,
-): CliResult<Plan> => {
-  const { config, repair, root } = checked;
+const planOf = (checked: Checked, setup: SetupTexts): CliResult<Plan> => {
+  const { config, repair } = checked;
   let stateFiles: readonly StateFile[] = [];
   let marker: string | null = null;
   if (repair.kind !== 'none') {
-    const made = stateFilesFor(config, renderedTexts(decision, setup), repair.kind);
+    const made = stateFilesFor(config, setup, repair.kind);
     if (!made.ok) return made;
     stateFiles = made.value;
     if (repair.kind === 'marker') {
@@ -291,25 +272,14 @@ const planOf = (
       marker = text.value;
     }
   }
-  return ok({
-    stateFiles,
-    marker,
-    acceptance: plannedAcceptance(decision, { home: root.layout.home, node: config.core.node.id, setup }),
-  });
+  return ok({ stateFiles, marker });
 };
 
-interface Applied {
-  readonly committed: boolean;
-  /** True when the run wrote the delete guard into the state repo that was there. */
-  readonly guarded: boolean;
-  readonly guardDetails: readonly string[];
-  readonly warnings: readonly string[];
-  readonly accepted: boolean;
-}
 
 /** What the writes of `init` up to the marker commit made: whether the state repo holds a commit of it, and the warnings. */
 interface Written {
   readonly committed: boolean;
+  /** True when the run wrote the delete guard into the state repo that was there. */
   readonly guarded: boolean;
   readonly guardDetails: readonly string[];
   readonly warnings: readonly string[];
@@ -478,32 +448,19 @@ const applyWrites = async (
 };
 
 /**
- * Write the plan, then the setup acceptance. A state folder that
- * was there can have another writer, so the writes up to the marker commit run inside the state lock when the run writes the
- * marker: a lock that another writer holds for the whole wait stops the run (exit 1, the message names the lock) before the
- * first write. An acceptance that fails is a warning.
+ * Write the plan. A state folder that was there can have another writer, so the writes up to the marker commit run inside the state
+ * lock when the run writes the marker: a lock that another writer holds for the whole wait stops the run (exit 1, the message names
+ * the lock) before the first write.
  */
 const applyExisting = async (
   deps: Deps,
   checked: Checked,
   plan: Plan,
   indexPath: string,
-): Promise<CliResult<Applied>> => {
-  const { layout } = checked.root;
-  const wrote =
-    checked.repair.kind === 'marker'
-      ? await withStateLock(deps, layout, (checkLock) => applyWrites(deps, checked, plan, indexPath, checkLock))
-      : await applyWrites(deps, checked, plan, indexPath);
-  if (!wrote.ok) return wrote;
-  const { committed, guarded, warnings, guardDetails } = wrote.value;
-  const accepted = await recordAcceptance(deps, plan.acceptance);
-  return ok({
-    committed,
-    guarded,
-    guardDetails,
-    accepted: accepted.accepted,
-    warnings: [...warnings, ...accepted.warnings],
-  });
+): Promise<CliResult<Written>> => {
+  return checked.repair.kind === 'marker'
+    ? withStateLock(deps, checked.root.layout, (checkLock) => applyWrites(deps, checked, plan, indexPath, checkLock))
+    : applyWrites(deps, checked, plan, indexPath);
 };
 
 const writtenNames = (repair: Repair, guarded: boolean): readonly string[] => {
@@ -537,21 +494,18 @@ export const runExisting = async (
   const id = config.core.node.id;
   const received = standing.registration !== 'registered';
 
-  const setup = await collectSetup(deps, home, root.set, commands.init);
+  const setup = await readSetupTexts(deps, root.layout, commands.init);
   if (!setup.ok) return setup;
   const listing = received ? listingOf(home, id, standing, config) : [];
-  const asking = received ? withFirstQuestion(deps, listing.join('\n')) : deps;
   if (received) {
-    const agreed = await askRegistration(asking, options, home);
+    const agreed = await askRegistration(withFirstQuestion(deps, listing.join('\n')), options, home);
     if (!agreed.ok) return agreed;
   }
-  const decision = await decideAcceptance(asking, { home, node: id, yes: options.yes, setup: setup.value });
-  if (!decision.ok) return decision;
   // The hook settings come after the last write. The check of their target comes before the first write.
   const idleCompaction = config.core.session.idle_compaction;
   const target = await checkHookTarget(deps, home, idleCompaction);
   if (!target.ok) return target;
-  const plan = planOf(checked.value, decision.value, setup.value);
+  const plan = planOf(checked.value, setup.value);
   if (!plan.ok) return plan;
 
   const applied = await applyExisting(deps, checked.value, plan.value, indexPath);
@@ -578,8 +532,6 @@ export const runExisting = async (
     { level: 'text', text: headline },
     ...listing.map((line): OutLine => ({ level: 'text', text: line })),
     ...written.map((name): OutLine => ({ level: 'text', text: `  ${name}` })),
-    ...(plan.value.acceptance === null ? [] : acceptanceLines(plan.value.acceptance, applied.value.accepted)),
-    ...(decision.value.kind === 'declined' ? declinedLines() : []),
     { level: 'text', text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${home}".` },
   ];
   return ok({
@@ -592,7 +544,6 @@ export const runExisting = async (
       files: written,
       committed: applied.value.committed,
       rootCommitted: false,
-      accepted: applied.value.accepted,
       warnings,
     },
     warnings: [...warnings, ...(options.json === true ? [] : applied.value.guardDetails)],

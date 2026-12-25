@@ -120,12 +120,6 @@ export const renderWarnings = (warnings: readonly string[]): string =>
   warnings.map((warning) => `warning: ${printable(warning)}\n`).join('');
 
 /**
- * The characters that show as nothing and that no control or format class holds: the variation selectors, the Hangul
- * fillers and the Mongolian free variation selectors.
- */
-export const INVISIBLE_FILLER = /[\u{115f}\u{1160}\u{180b}-\u{180d}\u{180f}\u{3164}\u{fe00}-\u{fe0f}\u{ffa0}\u{e0100}-\u{e01ef}]/u;
-
-/**
  * Every control character, apart from the characters in `kept` (a regex class body), every character that only formats text,
  * every line or paragraph separator, every default ignorable code point (the fillers, the combining grapheme joiner and the code
  * points that Unicode reserves to be ignored, assigned or not) and every lone surrogate, which the screen shows as nothing or as a

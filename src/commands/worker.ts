@@ -368,7 +368,7 @@ const runNew = async (
   });
   if (!settings.ok) return settings;
   // A role text that no session could get stops the command here, so that no work copy, no branch and no record are made for it.
-  const role = await requireRoleText(deps, { home, config, guards, retry: newLine(id, options.project) });
+  const role = await requireRoleText(deps, { home, config, retry: newLine(id, options.project) });
   if (!role.ok) return role;
 
   const made = await makeWorker(deps, home, config, plan.value, assignment.value, guards);

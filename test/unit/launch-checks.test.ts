@@ -6,7 +6,7 @@ import { runCli } from '../../src/cli/run.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, maxFileBytes, setupFileOf, stateLock } from '../../src/names.js';
+import { blockNames, maxFileBytes, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
@@ -18,7 +18,6 @@ import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, withoutStateWords } from
 import { runReboot, runRestart, runStart, runUpgrade, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
-import { acceptFiles } from '../helpers/setup-acceptance.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 import { startsSessions, withProgram } from '../helpers/worker-program.js';
@@ -211,14 +210,12 @@ describe('start without the merge ignore rule', () => {
     expect(JSON.parse(sink.out.join(''))).toMatchObject({ started: true });
   });
 
-  it('renders the accepted setup text', async () => {
+  it('renders the setup text', async () => {
     const { deps } = await make('own', sampleConfig(), false);
-    deps.seed(layout.setupCoordinatorFile, 'First rules.\n');
-    await acceptFiles(deps, HOME, 'demo', [setupFileOf(blockNames.setup)]);
     deps.seed(layout.setupCoordinatorFile, 'Second rules.\n');
     deps.seed(layout.stateGitignoreFile, oldIgnore);
 
-    expect(must(await launch({ ...deps, prompt: async () => ok('y') }, 'start')).json).toMatchObject({ started: true });
+    expect(must(await launch(deps, 'start')).json).toMatchObject({ started: true });
     expect(deps.files.get(layout.claudeMd)).toContain('Second rules.');
     expect(deps.files.get(layout.stateGitignoreFile)).toBe(oldIgnore);
     expect(deps.dirs.has(layout.mergeDir)).toBe(false);
@@ -416,7 +413,6 @@ for (const origin of origins) {
       ]);
       expect(fileSnapshot(deps)).toEqual(before);
     });
-
 
     for (const command of ['restart', 'worker new', 'worker resume'] as const) {
       it(`${command} writes no role block and notes stale text in the ${origin} folder`, async () => {

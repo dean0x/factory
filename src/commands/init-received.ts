@@ -1,12 +1,11 @@
 import { join } from 'node:path';
-import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type OutLine } from '../cli/output.js';
 import { inspectSharedConfig } from '../config/load.js';
 import { isGithubLogin } from '../config/primitives.js';
 import { renderConfig } from '../config/render.js';
 import { localConfigSchema, mergeConfig, type FactoryConfig, type SharedConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { inFactorySession } from '../core/factory-session.js';
 import { currentConfigValue, ignoredPathsOf, isWorkTreeRoot, trackedFilesOf } from '../core/git.js';
 import { rootRefusalOf } from '../core/home.js';
 import { entryOfHome, readHomeIndex } from '../core/home-index.js';
@@ -24,14 +23,6 @@ import {
   trackedSetOf,
   type TrackedProblem,
 } from '../core/root-paths.js';
-import {
-  acceptanceState,
-  askSetupAcceptance,
-  collectManifest,
-  manifestOf,
-  type Collected,
-  type ManifestEntry,
-} from '../core/setup-acceptance.js';
 import { describeIssues } from '../core/zod.js';
 import { refuse } from '../migrate/inspect.js';
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
@@ -42,17 +33,14 @@ import {
   files,
   flags,
   flagText,
-  maxSetupTextBytes,
   ownerQuestion,
   places,
   program,
   roles,
   schemaIds,
-  setupAcceptance,
-  type CommandName,
 } from '../names.js';
 import { layoutOf, type Layout } from '../state/layout.js';
-import { plainSetupText, renderableSetupText } from '../state/setup-text.js';
+import { readSetupTexts } from '../state/setup-text.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import {
@@ -63,9 +51,8 @@ import {
   stateFilesOf,
   type InitOptions,
   type InitPlan,
-  type PlannedAcceptance,
 } from './init.js';
-import { checkHomeOutsideRoots, initInTerminalWindow, leftoverTempFolders, tempFolderWarning } from './init-home.js';
+import { checkHomeOutsideRoots, leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import { planReceivedProjects, runClones, undoClones } from './init-clone.js';
 
@@ -74,21 +61,15 @@ import { planReceivedProjects, runClones, undoClones } from './init-clone.js';
  * The folder is a trust boundary. `init` checks what git tracks and what git ignores before it writes anything, and it
  * never changes `factory.yaml`, `setup/` or the root `.gitignore`.
  *
- * Part of this module is the dispatch point for the paths that start from a root that holds both config files: the checks
- * of `checkReceivedRoot`, the setup of `collectSetup` and the decision of `decideAcceptance` are the same for them.
+ * `init` in a folder that holds both config files makes the checks of `checkReceivedRoot` too.
  */
 
-export const ACCEPT_REASON = `the ${roles.owner} accepted these files in a terminal window with ${commands.init}`;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
 /** What `checkReceivedRoot` finds in a received root, before anything is written. */
 export interface ReceivedRoot {
   readonly layout: Layout;
   readonly shared: SharedConfig;
-  /** Every path that the root repo tracks, in the order of git. */
-  readonly tracked: readonly string[];
-  /** The tracked set: every tracked path apart from `factory.yaml` and the root `.gitignore`. */
-  readonly set: readonly string[];
   readonly warnings: readonly string[];
 }
 
@@ -192,120 +173,8 @@ export const checkReceivedRoot = async (
   if (!noState.ok) return noState;
   const warnings = await checkIgnoreRules(deps, layout, projectPaths);
   if (!warnings.ok) return warnings;
-  return ok({ layout, shared: shared.value, tracked, set, warnings: warnings.value });
+  return ok({ layout, shared: shared.value, warnings: warnings.value });
 };
-
-/** The set of files that the owner accepts, with the text of each setup file, from one read of the bytes. */
-export interface CollectedSetup {
-  /** The files of the set apart from a setup text that is empty. Empty when the set is empty. */
-  readonly collected: Collected;
-  /** The paths of the set that are not setup text: the listed files. */
-  readonly listed: readonly string[];
-  /** The text of each setup file as the blocks use it, from the bytes that the hash covers. */
-  readonly texts: SetupTexts;
-}
-
-const isSetupText = (path: string): boolean => setupAcceptance.setupTextFiles.some((file) => file === path);
-
-/**
- * Read the files of the set once, and hash and render the same bytes. A setup text that is absent or empty is not part of
- * the set, and it never skips the acceptance of the listed files. The text of a setup file must be plain text.
- */
-export const collectSetup = async (
-  deps: Deps,
-  home: string,
-  set: readonly string[],
-  command: CommandName,
-): Promise<CliResult<CollectedSetup>> => {
-  const read = await collectManifest(deps, home, set, new Map(), { textLimit: maxSetupTextBytes });
-  if (!read.ok) return read;
-  // A text over the bound for a setup text is not blank: it stays in the set, and `textOf` refuses it.
-  const blank = (path: string): boolean => {
-    const raw = read.value.texts.get(path);
-    return raw !== undefined && raw !== null && renderableSetupText(raw) === null;
-  };
-  const entries: readonly ManifestEntry[] = read.value.manifest.entries.filter((entry) => !(isSetupText(entry.path) && blank(entry.path)));
-  const textOf = (path: string): CliResult<string | null> => {
-    if (!entries.some((entry) => entry.path === path)) return ok(null);
-    const raw = read.value.texts.get(path);
-    if (raw === undefined || raw === null) {
-      return failure(
-        `${path} is larger than ${maxSetupTextBytes} bytes`,
-        `Shorten ${path}, then run "${commandText(command)}" again.`,
-      );
-    }
-    const plain = plainSetupText(path, raw, command);
-    return plain.ok ? ok(renderableSetupText(plain.value)) : plain;
-  };
-  const [coordinatorPath, workerPath] = setupAcceptance.setupTextFiles;
-  const coordinator = textOf(coordinatorPath);
-  if (!coordinator.ok) return coordinator;
-  const worker = textOf(workerPath);
-  if (!worker.ok) return worker;
-  return ok({
-    collected: { manifest: manifestOf(entries), texts: read.value.texts },
-    listed: entries.filter((entry) => !isSetupText(entry.path)).map((entry) => entry.path),
-    texts: { coordinator: coordinator.value, worker: worker.value },
-  });
-};
-
-/** What the setup acceptance of a run is. */
-export type AcceptanceDecision =
-  /** The set is empty: there is nothing to accept. */
-  | { readonly kind: 'none' }
-  /** An acceptance for this root, this node id and this hash exists already. */
-  | { readonly kind: 'already' }
-  /** `init` writes an acceptance after the entry in the factory list. */
-  | { readonly kind: 'record' }
-  /** The owner said no. */
-  | { readonly kind: 'declined' };
-
-/**
- * Decide the setup acceptance. The files of this folder come from another person, so only the owner accepts them: at the
- * question of a terminal window, which shows the text. The yes flag never accepts them, and a run with no terminal window
- * or with the yes flag stops (exit 4) before any write. `init` accepts setup text that it wrote itself in another place.
- */
-export const decideAcceptance = async (
-  asking: Deps,
-  request: { readonly home: string; readonly node: string; readonly yes: boolean; readonly setup: CollectedSetup },
-): Promise<CliResult<AcceptanceDecision>> => {
-  const { home, node, yes, setup } = request;
-  if (setup.collected.manifest.entries.length === 0) return ok({ kind: 'none' });
-  const state = await acceptanceState(asking, { root: home, node, hash: setup.collected.manifest.hash });
-  if (!state.ok) return state;
-  if (state.value.state === 'accepted') return ok({ kind: 'already' });
-  if (yes || !(asking.stdinIsTTY && asking.stdoutIsTTY)) {
-    return safetyRefusal(
-      `the setup of the ${places.folder} needs an acceptance, and only the ${roles.owner} can give it at the question of a terminal window`,
-      `${initInTerminalWindow()} Do not pass ${flagText(flags.yes)}.`,
-    );
-  }
-  const answer = await askSetupAcceptance(asking, { root: home, node, current: setup.collected });
-  if (!answer.ok) return answer;
-  return ok(answer.value ? { kind: 'record' } : { kind: 'declined' });
-};
-
-/** The setup texts that the blocks may use: the texts of accepted files, and none after a no or with no acceptance. */
-export const renderedTexts = (decision: AcceptanceDecision, setup: CollectedSetup): SetupTexts =>
-  decision.kind === 'record' || decision.kind === 'already' ? setup.texts : { coordinator: null, worker: null };
-
-/** The acceptance that `init` writes after the entry in the factory list, or null when the decision writes none. */
-export const plannedAcceptance = (
-  decision: AcceptanceDecision,
-  request: { readonly home: string; readonly node: string; readonly setup: CollectedSetup },
-): PlannedAcceptance | null =>
-  decision.kind === 'record'
-    ? {
-        fromInitYes: false,
-        input: {
-          root: request.home,
-          node: request.node,
-          file: setupAcceptance.setupTextFiles[0],
-          entries: request.setup.collected.manifest.entries,
-          reason: ACCEPT_REASON,
-        },
-      }
-    : null;
 
 /** The `Deps` whose first question starts with `prefix`: the text that the owner reads before the first answer. */
 export const withFirstQuestion = (deps: Deps, prefix: string): Deps => {
@@ -437,29 +306,6 @@ export const sameIdWarnings = async (deps: Deps, indexPath: string, home: string
     .map((entry) => `The ${roles.node} id ${id} is in the ${places.list} for another ${places.folder}: ${entry.home}.`);
 };
 
-/** The lines of an acceptance that no answer of the owner backs: the files, the hash, the folder, the node id and the reason. */
-export const acceptanceLines = (plan: PlannedAcceptance, accepted: boolean): readonly OutLine[] =>
-  accepted && plan.fromInitYes
-    ? [
-        {
-          level: 'text',
-          text: `Accepted the setup text that ${program} wrote: ${plan.input.entries.map((entry) => entry.path).join(', ')}`,
-        },
-        { level: 'text', text: `  Hash: ${manifestOf(plan.input.entries).hash}` },
-        { level: 'text', text: `  ${places.folder}: ${plan.input.root}` },
-        { level: 'text', text: `  ${roles.node} id: ${plan.input.node}` },
-        { level: 'text', text: `  Reason: ${plan.input.reason}` },
-      ]
-    : [];
-
-export const declinedLines = (): readonly OutLine[] => [
-  {
-    level: 'text',
-    text:
-      `No setup acceptance was written, and the ${roles.coordinator} text holds no setup block. ` +
-      `${initInTerminalWindow()} Until the ${roles.owner} accepts the files, "${commandText(commands.start)}" does not start.`,
-  },
-];
 
 /**
  * `init` for a received factory. Every check comes before the first question, and every question comes before the first
@@ -472,9 +318,6 @@ export const runReceived = async (
   home: string,
   registry: RecipeRegistry,
 ): Promise<CliResult<CommandOutput>> => {
-  if (inFactorySession(deps)) {
-    return safetyRefusal(`"${commandText(commands.init)}" does not register a received ${places.folder} in a ${places.session}`, initInTerminalWindow());
-  }
   const tty = deps.stdinIsTTY && deps.stdoutIsTTY;
   if (!options.yes && !tty) {
     return usageError(
@@ -495,15 +338,13 @@ export const runReceived = async (
   if (!leftover.ok) return leftover;
   const projects = await planReceivedProjects(deps, home, shared.recipe.projects, commands.init);
   if (!projects.ok) return projects;
-  const setup = await collectSetup(deps, home, root.value.set, commands.init);
+  const setup = await readSetupTexts(deps, root.value.layout, commands.init);
   if (!setup.ok) return setup;
 
   const listing = listingOf(home, shared);
   const asking = withFirstQuestion(deps, listing.join('\n'));
   const owner = await ownerFieldsOf(asking, options, !options.yes && tty);
   if (!owner.ok) return owner;
-  const decision = await decideAcceptance(asking, { home, node: id, yes: options.yes, setup: setup.value });
-  if (!decision.ok) return decision;
   // The hook settings come after the last write. The check of their target comes before the first write.
   const idleCompaction = shared.core.session.idle_compaction;
   const target = await checkHookTarget(deps, home, idleCompaction);
@@ -514,8 +355,7 @@ export const runReceived = async (
     indexPath,
     root: root.value,
     owner: owner.value,
-    rendered: renderedTexts(decision.value, setup.value),
-    acceptance: plannedAcceptance(decision.value, { home, node: id, setup: setup.value }),
+    setup: setup.value,
     warnings: [
       ...root.value.warnings,
       ...(await sameIdWarnings(deps, indexPath, home, id)),
@@ -534,15 +374,12 @@ export const runReceived = async (
 
   const warnings = [...planned.value.warnings, ...applied.value.warnings];
   const written = [files.localConfig, join(dirs.coordinator, files.claudeMd), `${dirs.state}/`, ...hook.value];
-  const kept = decision.value.kind === 'declined' ? declinedLines() : [];
   return ok({
     lines: [
       { level: 'text', text: `Registered the received ${roles.node} "${id}" in ${home}.` },
       ...listing.map((line): OutLine => ({ level: 'text', text: line })),
       ...written.map((name): OutLine => ({ level: 'text', text: `  ${name}` })),
       ...cloned.value.map((target): OutLine => ({ level: 'text', text: `Cloned into ${target}.` })),
-      ...(planned.value.acceptance === null ? [] : acceptanceLines(planned.value.acceptance, applied.value.accepted)),
-      ...kept,
       { level: 'text', text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${home}".` },
     ],
     json: {
@@ -555,7 +392,6 @@ export const runReceived = async (
       skipped: [],
       committed: applied.value.committed,
       rootCommitted: false,
-      accepted: applied.value.accepted,
       warnings,
     },
     warnings,
@@ -568,8 +404,7 @@ interface ReceivedInput {
   readonly indexPath: string;
   readonly root: ReceivedRoot;
   readonly owner: OwnerFields;
-  readonly rendered: SetupTexts;
-  readonly acceptance: PlannedAcceptance | null;
+  readonly setup: SetupTexts;
   readonly warnings: readonly string[];
 }
 
@@ -578,7 +413,7 @@ const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult
   const { home, root, owner } = input;
   const config = configOf(root.shared, owner);
   if (!config.ok) return config;
-  const templates = blockTemplatesFor(blockInputOf(config.value, input.rendered));
+  const templates = blockTemplatesFor(blockInputOf(config.value, input.setup));
   const blocks = await blockTexts(deps, root.layout.claudeMd, templates);
   if (!blocks.ok) return blocks;
   const stateFiles = stateFilesOf(templates, blocks.value.workerText, queueKeyOf(config.value.entry));
@@ -588,7 +423,6 @@ const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult
   return ok({
     home,
     received: true,
-    acceptance: input.acceptance,
     indexPath: input.indexPath,
     createdRoot: null,
     config: config.value,

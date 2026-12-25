@@ -10,10 +10,6 @@ import { ok } from '../core/result.js';
 import { commands, commandText, dirs, files, flags, flagText, places, program, roles } from '../names.js';
 import { isStagingDirName, layoutOf } from '../state/layout.js';
 
-/** The remedy line of a stop that only a person in a terminal window, outside a factory session, can lift. */
-export const initInTerminalWindow = (): string =>
-  `Run "${commandText(commands.init)}" in a terminal window outside a ${places.session}.`;
-
 export interface HomeChoice {
   readonly home: string;
   /**

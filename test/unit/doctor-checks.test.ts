@@ -51,21 +51,21 @@ const REPO_FAULTS: readonly (readonly [string, GitFixture, string])[] = [
 ];
 
 describe.each(FOLDER_ORIGINS)('the checks of doctor in %s', (_title, origin) => {
-  it('fails a link at the backup folder in the block and setup text checks', async () => {
+  it('fails a link at the backup folder in the block check', async () => {
     const deps = listedNode({ links: { [LAYOUT.backupsDir]: '/elsewhere/backups' } }, { origin });
     deps.seed(LAYOUT.claudeMd, 'A line of the owner.\n');
     deps.seedDir(LAYOUT.stateDir);
     const linked = (await doctorChecksOf(deps)).filter((check) => check.text.includes('is a link'));
-    expect(linked.map((check) => [check.id, check.level])).toEqual([[checkIds.blocks, 'fail'], [checkIds.setupText, 'fail']]);
+    expect(linked.map((check) => [check.id, check.level])).toEqual([[checkIds.blocks, 'fail']]);
   });
 
-  it('fails a link at a setup file in the block and setup text checks', async () => {
+  it('fails a link at a setup file in the block check', async () => {
     const deps = listedNode({ links: { [LAYOUT.setupCoordinatorFile]: '/elsewhere/coordinator.md' } }, { origin });
     deps.seed(LAYOUT.claudeMd, 'A line of the owner.\n');
     deps.seedDir(LAYOUT.setupDir);
     const own: readonly string[] = [checkIds.blocks, checkIds.setupText];
     const linked = (await doctorChecksOf(deps)).filter((check) => own.includes(check.id) && check.text.includes('setup/coordinator.md is a link'));
-    expect(linked.map((check) => [check.id, check.level])).toEqual([[checkIds.blocks, 'fail'], [checkIds.setupText, 'fail']]);
+    expect(linked.map((check) => [check.id, check.level])).toEqual([[checkIds.blocks, 'fail']]);
   });
 
   it.each([

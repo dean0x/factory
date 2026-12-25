@@ -22,7 +22,6 @@ import { FOLDER_ORIGINS, createFakeDeps, registerRoot, withFsWatch, type FakeDep
 import { runHook } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
-import { ACCEPTANCES, acceptSetupText } from '../helpers/setup-acceptance.js';
 
 const HOME = '/h/factory';
 const NODE_ID = sampleConfig().core.node.id;
@@ -702,19 +701,21 @@ describe('factory hook: the role text of a worker session', () => {
   const textOf = (setup: string | null): string => composeRoleText(workerFileTemplatesFor(sampleConfig(), setup));
   const outputOf = (text: string): string =>
     JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } });
-  const refusedOutput = outputOf(roleText.refusal);
   const reasonLine = (reason: string): string => `factory hook: ${reason}\n`;
+
+  /** What a worker gets for a setup file with a fault: the package rules, and one last line that names the fault. */
+  const faultOutput = (reason: string): string => outputOf(`${textOf(null)}\n\nThe setup text is missing here: ${reason}.`);
+  const MARKER = '<!-- factory:begin safety v1 sha256=abc -->\n';
+  const MARKER_REASON = 'setup/roles/worker.md holds a line that starts a managed block';
 
   interface World extends MakeOptions {
     /** The text of the setup file, or null for no file. */
     readonly text?: string | null;
-    /** The text that the owner accepted. The default is `text`. Null: no acceptance. */
-    readonly accepted?: string | null;
   }
 
-  /** A node with a worker that has a record, a setup file that the owner accepted, and the environment of a SessionStart of that worker. */
+  /** A node with a worker that has a record, a setup file, and the environment of a SessionStart of that worker. */
   const makeStart = async (world: World = {}): Promise<FakeDeps> => {
-    const { text = SETUP, accepted = text, ...options } = world;
+    const { text = SETUP, ...options } = world;
     const deps = make({ stdin: payload('SessionStart'), ...options, env: { FACTORY_SESSION: WORKER_ID, ...options.env } });
     const written = await writeWorkerRecord(deps, HOME, {
       id: WORKER_ID,
@@ -724,7 +725,6 @@ describe('factory hook: the role text of a worker session', () => {
     });
     expect(written.ok).toBe(true);
     if (text !== null) deps.seed(SETUP_FILE, text);
-    if (accepted !== null) acceptSetupText(deps, HOME, NODE_ID, [REL], { [REL]: accepted });
     return deps;
   };
 
@@ -743,7 +743,7 @@ describe('factory hook: the role text of a worker session', () => {
     };
   };
 
-  it('prints one JSON object that starts with the source line and holds the package worker rules and the accepted setup text', async () => {
+  it('prints one JSON object that starts with the source line and holds the package worker rules and the setup text', async () => {
     const ran = await ranFor(await makeStart());
     expect(ran).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [] });
     const printed = JSON.parse(ran.out[0] ?? '') as { hookSpecificOutput: { additionalContext: string } };
@@ -752,15 +752,11 @@ describe('factory hook: the role text of a worker session', () => {
     expect(text.endsWith(SETUP)).toBe(true);
   });
 
-  describe.each(FOLDER_ORIGINS)('the acceptance of the setup text in %s', (_folder, origin) => {
-    it('refuses the setup text that the owner did not accept', async () => {
-      const deps = await makeStart({ accepted: null });
-      registerRoot(deps, HOME, NODE_ID, [], origin);
-      seedConfig(deps, HOME, sampleConfig());
-      expect(await ranFor(deps)).toEqual(
-        { code: 0, out: [refusedOutput], err: [reasonLine(roleText.reasons.notAccepted)] },
-      );
-    });
+  it.each(FOLDER_ORIGINS)('prints the setup text in %s', async (_folder, origin) => {
+    const deps = await makeStart();
+    registerRoot(deps, HOME, NODE_ID, [], origin);
+    seedConfig(deps, HOME, sampleConfig());
+    expect(await ranFor(deps)).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [] });
   });
 
   it('reads no factory file for a plain notification', async () => {
@@ -777,8 +773,8 @@ describe('factory hook: the role text of a worker session', () => {
     expect(lineOf(deps)).toMatchObject({ start_source: source });
   });
 
-  it('prints the package worker rules alone when the setup file is absent and never accepted', async () => {
-    const ran = await ranFor(await makeStart({ text: null, accepted: null }));
+  it('prints the package worker rules alone when the setup file is absent', async () => {
+    const ran = await ranFor(await makeStart({ text: null }));
     expect(ran).toEqual({ code: 0, out: [outputOf(textOf(null))], err: [] });
   });
 
@@ -816,7 +812,6 @@ describe('factory hook: the role text of a worker session', () => {
   it('prints nothing to stdout for the SessionStart of the coordinator, and reads no setup file', async () => {
     const deps = make({ stdin: payload('SessionStart') });
     deps.seed(SETUP_FILE, SETUP);
-    acceptSetupText(deps, HOME, NODE_ID, [REL], { [REL]: SETUP });
     const { watched, setupCalls } = touchedBy(deps);
     expect(await ranFor(watched)).toEqual({ code: 0, out: [], err: [] });
     expect(setupCalls()).toEqual([]);
@@ -868,12 +863,13 @@ describe('factory hook: the role text of a worker session', () => {
     ] as const;
 
     it.each(BAD_INPUTS)(
-      'prints the refusal text and one fixed reason for the SessionStart of a worker with %s, and records no session',
+      'prints no context and one reason for the SessionStart of a worker with %s, and records no session',
       async (_name, stdin) => {
         const deps = await makeStart({ stdin });
         const before = snapshot(deps);
         const ran = await ranFor(deps);
-        expect(ran).toEqual({ code: 0, out: [refusedOutput], err: [reasonLine(roleText.reasons.inputNotUsable)] });
+        expect(ran).toMatchObject({ code: 0, out: [] });
+        expect(ran.err).toHaveLength(1);
         expect(ran.err.join('')).not.toContain('leaky-value-123');
         expect(snapshot(deps)).toBe(before);
       },
@@ -886,7 +882,6 @@ describe('factory hook: the role text of a worker session', () => {
       expect(ran.code).toBe(0);
       expect(ran.out).toEqual([]);
       expect(ran.err).toHaveLength(1);
-      expect(ran.err[0]).not.toContain(roleText.reasons.inputNotUsable);
       expect(snapshot(deps)).toBe(before);
     });
 
@@ -928,48 +923,47 @@ describe('factory hook: the role text of a worker session', () => {
     };
 
     it.each([
-      ['a link in the path of the setup file', roleText.reasons.link, () => makeStart({ links: { [SETUP_FILE]: '/elsewhere/worker.md' } })],
-      ['a setup file that a group may write', roleText.reasons.ownerOrMode, () => changed((deps) => deps.modes.set(SETUP_FILE, 0o666))],
-      ['a setup file that another user owns', roleText.reasons.ownerOrMode, () => changed((deps) => deps.owners.set(SETUP_FILE, 2000))],
-      ['text above the cap', roleText.reasons.tooLarge, () => makeStart({ text: 'x'.repeat(roleText.maxChars + 1) })],
-      ['bytes that are not UTF-8', roleText.reasons.notUtf8, () => changed((deps) => deps.invalidUtf8.add(SETUP_FILE))],
-      ['a control character', roleText.reasons.notPlainText, () => makeStart({ text: 'Before\u0001after.\n' })],
-      ['a block marker', roleText.reasons.blockMarker, () => makeStart({ text: '<!-- factory:begin safety v1 sha256=abc -->\n' })],
-      ['text that the owner did not accept', roleText.reasons.notAccepted, () => makeStart({ accepted: null })],
-      ['text that changed after the owner accepted it', roleText.reasons.notAccepted, () => makeStart({ text: 'Changed.\n', accepted: SETUP })],
-      ['a store of acceptances that cannot be used', roleText.reasons.readFailed, () => changed((deps) => deps.seed(ACCEPTANCES, 'not json'))],
-      [
-        'a config that is not usable',
-        roleText.reasons.configNotUsable,
-        () => changed((deps) => deps.seed(`${HOME}/${files.localConfig}`, 'core: [not closed')),
-      ],
-    ])('prints only the refusal text and one fixed reason for %s', async (_name, reason, build) => {
-      const ran = await ranFor(await build());
-      expect(ran).toEqual({ code: 0, out: [refusedOutput], err: [reasonLine(reason)] });
+      ['text above the cap', `the role text has ${textOf('x'.repeat(9_000)).length} characters, and the cap is 9000 characters`, () => makeStart({ text: 'x'.repeat(9_000) })],
+      ['bytes that are not UTF-8', 'setup/roles/worker.md is not UTF-8 text', () => changed((deps) => deps.invalidUtf8.add(SETUP_FILE))],
+      ['a folder in place of the file', 'setup/roles/worker.md cannot be read', () => changed((deps) => {
+        deps.files.delete(SETUP_FILE);
+        deps.seedDir(SETUP_FILE);
+      })],
+      ['a block marker', MARKER_REASON, () => makeStart({ text: MARKER })],
+    ])('prints the package worker rules and one reason for %s, and records the session', async (_name, reason, build) => {
+      const deps = await build();
+      expect(await ranFor(deps)).toEqual({ code: 0, out: [faultOutput(reason)], err: [reasonLine(reason)] });
+      expect(lineOf(deps)).toMatchObject({ event: 'SessionStart', session_marker: WORKER_ID });
     });
 
-    it('prints no text of the setup file and no path in the refusal', async () => {
-      const ran = await ranFor(await makeStart({ text: `Secret words.\u0001\n` }));
+    it('prints no context for a config that is not usable, gives the reason, and records the session', async () => {
+      const deps = await changed((made) => made.seed(`${HOME}/${files.localConfig}`, 'core: [not closed'));
+      expect(await ranFor(deps)).toEqual({ code: 0, out: [], err: [reasonLine('no role text: the config is not usable')] });
+      expect(lineOf(deps)).toMatchObject({ event: 'SessionStart', session_marker: WORKER_ID });
+    });
+
+    it('prints no text of a setup file with a fault, and no path of the folder', async () => {
+      const ran = await ranFor(await makeStart({ text: `Secret words.\n${MARKER}` }));
       expect(`${ran.out.join('')}${ran.err.join('')}`).not.toMatch(/Secret|\/h\/factory/);
     });
 
-    it('prints only the refusal text and one fixed reason when the read throws, and drops the text of the throw', async () => {
+    it('prints no context and one fixed reason when the read throws, and drops the text of the throw', async () => {
       const deps = await makeStart();
       const throwing: Deps = {
         ...deps,
         fs: {
           ...deps.fs,
-          lstatInfo: async (path) => {
-            if (path === layoutOf(HOME).setupDir) throw new Error('boom /private/path');
-            return deps.fs.lstatInfo(path);
+          statInfo: async (path) => {
+            if (path === SETUP_FILE) throw new Error('boom /private/path');
+            return deps.fs.statInfo(path);
           },
         },
       };
-      expect(await ranFor(throwing)).toEqual({ code: 0, out: [refusedOutput], err: [reasonLine(roleText.reasons.readFailed)] });
+      expect(await ranFor(throwing)).toEqual({ code: 0, out: [], err: [reasonLine('no role text: it cannot be read')] });
       expect(lineOf(deps)).toMatchObject({ event: 'SessionStart', session_marker: WORKER_ID });
     });
 
-    it('prints only the refusal text and one fixed reason when the write of the last-seen line throws', async () => {
+    it('prints the role text and one fixed reason when the write of the last-seen line throws', async () => {
       const deps = await makeStart();
       const throwing: Deps = {
         ...deps,
@@ -977,14 +971,14 @@ describe('factory hook: the role text of a worker session', () => {
           throw new Error('boom /private/path');
         },
       };
-      expect(await ranFor(throwing)).toEqual({ code: 0, out: [refusedOutput], err: [reasonLine(roleText.reasons.readFailed)] });
+      expect(await ranFor(throwing)).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [reasonLine('the session was not recorded')] });
     });
   });
 
   describe('the read and the write of the last-seen line do not depend on each other', () => {
-    it('writes the last-seen line and the pointer of the worker when a check refuses the text', async () => {
-      const deps = await makeStart({ accepted: null });
-      expect((await ranFor(deps)).out).toEqual([refusedOutput]);
+    it('writes the last-seen line and the pointer of the worker when the setup file has a fault', async () => {
+      const deps = await makeStart({ text: MARKER });
+      expect((await ranFor(deps)).out).toEqual([faultOutput(MARKER_REASON)]);
       expect(lineOf(deps)).toMatchObject({ event: 'SessionStart', session_id: SESSION, session_marker: WORKER_ID });
       expect(deps.files.get(paths.lastSessionFile)).toBe(`${SESSION}\n`);
     });
@@ -1001,13 +995,13 @@ describe('factory hook: the role text of a worker session', () => {
       expect(deps.files.has(FILE)).toBe(false);
     });
 
-    it('prints the refusal text and one line for each of two problems when the check and the write both fail', async () => {
-      const deps = await makeStart({ accepted: null, links: { [FOLDER]: '/elsewhere' } });
+    it('prints the package worker rules and one line for each of two problems when the setup file and the write both fail', async () => {
+      const deps = await makeStart({ text: MARKER, links: { [FOLDER]: '/elsewhere' } });
       deps.seedDir(FOLDER);
       const ran = await ranFor(deps);
-      expect(ran.out).toEqual([refusedOutput]);
+      expect(ran.out).toEqual([faultOutput(MARKER_REASON)]);
       expect(ran.err).toHaveLength(2);
-      expect(ran.err).toContain(reasonLine(roleText.reasons.notAccepted));
+      expect(ran.err).toContain(reasonLine(MARKER_REASON));
     });
 
     it('stops at a failed write of the last-seen line for another event of a worker', async () => {

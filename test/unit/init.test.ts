@@ -7,14 +7,12 @@ import { inspectBlocks } from '../../src/blocks/status.js';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { applyInit, stateFilesOf, type InitOptions } from '../../src/commands/init.js';
-import { collectSetup, decideAcceptance } from '../../src/commands/init-received.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
-import { acceptanceState, manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
 import { stripScript } from '../../src/launch/argv.js';
-import { blockNames, commands, env, files as fileNames, guardKeys, homeTrustWords, hookNames, maxFileBytes, setupAcceptance, stateGuard } from '../../src/names.js';
+import { env, files as fileNames, guardKeys, homeTrustWords, hookNames, maxFileBytes, stateGuard } from '../../src/names.js';
 import { SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { loadState } from '../../src/state/load.js';
@@ -38,7 +36,6 @@ import {
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { captureSink } from '../helpers/sink.js';
-import { tmuxHandler } from '../helpers/tmux-fake.js';
 
 const HOME = '/w/node';
 const KEPT = `${HOME}/.factory.kept-1/state`;
@@ -178,7 +175,7 @@ describe('init: the files', () => {
       '.factory/.gitignore',
     ];
     expect([...deps.files.keys()].filter((path) => !path.startsWith(`${HOME}/.factory/merge/bases/`)).sort()).toEqual(
-      [...expected.map((name) => `${HOME}/${name}`), INDEX, '/state/factory/setup-acceptances.json'].sort(),
+      [...expected.map((name) => `${HOME}/${name}`), INDEX].sort(),
     );
     expect([...deps.dirs].some((dir) => dir.includes('.tmp-'))).toBe(false);
   });
@@ -1580,7 +1577,7 @@ describe('init: rollback', () => {
     expect(message).not.toContain('ENOTEMPTY');
   });
 
-  it('writes CLAUDE.md, .gitignore, the local file, the shared file, the factory list and then the setup acceptance with the atomic write', async () => {
+  it('writes CLAUDE.md, .gitignore, the local file, the shared file and then the factory list with the atomic write', async () => {
     const { deps } = setup();
     deps.seed(`${HOME}/coordinator/CLAUDE.md`, 'Owner text.\n');
     expect((await runInit(deps, options())).ok).toBe(true);
@@ -1591,7 +1588,6 @@ describe('init: rollback', () => {
       `${HOME}/factory.local.yaml`,
       `${HOME}/factory.yaml`,
       INDEX,
-      '/state/factory/setup-acceptances.json',
     ]);
   });
 
@@ -2632,7 +2628,7 @@ describe('init: the checks before a clone', () => {
     [
       'a setup text that is a folder',
       (deps: FakeDeps) => deps.seedDir(`${HOME}/setup/coordinator.md`),
-      'setup/coordinator.md is not a file',
+      'setup/coordinator.md cannot be read',
     ],
   ])('refuses %s and runs no clone', async (_name, prepare, text) => {
     const { result, log, changed } = await initWithUrl({}, {}, prepare);
@@ -3318,15 +3314,16 @@ describe('init: the setup texts and the link rule', () => {
     const result = await runInit(deps, options({ projects: ['https://host/acme/api.git'] }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(messageOf(result)).toContain(`${shown} holds a line that starts a managed block`);
-    expect(messageOf(result)).toContain(`Remove the marker lines from ${shown}, then run "factory init" again.`);
+    expect(messageOf(result)).toContain(`Correct ${shown}, then run "factory init" again.`);
     expect(log.clones()).toEqual([]);
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('exits 1 for a setup text over the size bound or with a control character, and writes nothing', async () => {
-    for (const text of ['x'.repeat(65_537), 'a\u001bb']) {
+  it('exits 1 for a setup text over the size bound or not in UTF-8, and writes nothing', async () => {
+    for (const fault of ['size', 'bytes'] as const) {
       const { deps } = setup();
-      deps.seed(SETUP, text);
+      deps.seed(SETUP, fault === 'size' ? 'x'.repeat(65_537) : 'Text.');
+      if (fault === 'bytes') deps.invalidUtf8.add(SETUP);
       const before = snapshot(deps);
       const result = await runInit(deps, options());
       expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
@@ -3360,212 +3357,31 @@ describe('init: the setup texts and the link rule', () => {
   });
 });
 
-describe('init: the first acceptance of the setup text on a new root', () => {
+describe('init: the setup text on a new root', () => {
   const ACCEPTANCES = '/state/factory/setup-acceptances.json';
-  const [COORDINATOR, WORKER] = setupAcceptance.setupTextFiles;
-  const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
-  const inSession = { ...ENV, [env.session]: 'demo' };
-  /** A person who takes the default for each question, and a script that is never asked. */
-  const person = (extra: FakeOptions = {}): FakeOptions => ({ ...extra, prompt: () => ok('') });
-
-  interface Stored {
-    readonly root: string;
-    readonly node: string;
-    readonly file: string;
-    readonly hash: string;
-    readonly reason: string;
-    readonly manifest: readonly { readonly path: string }[];
-  }
-
-  const acceptancesOf = (deps: FakeDeps): Stored[] =>
-    (JSON.parse(deps.files.get(ACCEPTANCES) ?? '{"acceptances":[]}') as { acceptances: Stored[] }).acceptances;
-
-  const entryOf = (path: string, text: string): ManifestEntry => ({
-    path,
-    type: 'file',
-    size: Buffer.byteLength(text, 'utf8'),
-    sha256: createHash('sha256').update(text, 'utf8').digest('hex'),
-    blob: null,
-  });
-
-  /** The hash of the two setup files as they are on disk after the run. */
-  const diskHash = (deps: FakeDeps): string =>
-    manifestHash([COORDINATOR, WORKER].map((path) => entryOf(path, deps.files.get(`${HOME}/${path}`) ?? '')));
-
-  const linesOf = (result: Awaited<ReturnType<typeof runInit>>): string =>
-    result.ok ? result.value.lines.map((line) => line.text).join('\n') : '';
-
-  const warningsOf = (result: Awaited<ReturnType<typeof runInit>>): string[] => (result.ok ? [...result.value.warnings] : []);
+  const COORDINATOR = 'setup/coordinator.md';
 
   it.each([
-    ['no terminal window', {}, {}],
-    ['no terminal window and the yes flag', {}, { yes: true }],
-    ['a terminal window', terminal, {}],
-    ['a terminal window and the yes flag', terminal, { yes: true }],
-  ])('accepts the hash of the setup text that it wrote, with %s', async (_name, window, flagValues) => {
-    const { deps } = setup({}, person(window));
-    const result = await runInit(deps, options(flagValues));
+    ['with no terminal window', {}, false],
+    ['with the yes flag', {}, true],
+    ['in a factory session', { env: { ...ENV, [env.session]: 'demo' } }, true],
+  ])('renders a setup file that was there before the run, asks nothing about it, and writes no store %s', async (_name, extra, yes) => {
+    const { deps } = setup({}, extra);
+    deps.seed(`${HOME}/${COORDINATOR}`, 'My own rules.\n');
+    const result = await runInit(deps, options({ yes }));
     expect(result.ok).toBe(true);
-    expect(acceptancesOf(deps)).toEqual([
-      expect.objectContaining({ root: HOME, node: 'node', file: COORDINATOR, hash: diskHash(deps) }),
-    ]);
-    expect(acceptancesOf(deps)[0]?.manifest.map((entry) => entry.path)).toEqual([COORDINATOR, WORKER]);
-    expect(result.ok && result.value.json['accepted']).toBe(true);
+    expect(deps.files.get(`${HOME}/${COORDINATOR}`)).toBe('My own rules.\n');
+    expect(deps.files.get(`${HOME}/coordinator/CLAUDE.md`)).toContain('My own rules.');
+    expect(deps.prompts.filter((question) => question.includes('My own rules.'))).toEqual([]);
+    expect(deps.files.has(ACCEPTANCES)).toBe(false);
+    expect(result.ok && Object.keys(result.value.json)).not.toContain('accepted');
   });
 
-  it('hashes the bytes that it wrote: the files on disk give the hash of the acceptance, and a second run has nothing to accept', async () => {
+  it('keeps the bytes of the acceptance store of an older version', async () => {
     const { deps } = setup();
+    deps.seed(ACCEPTANCES, 'not json');
     expect((await runInit(deps, options())).ok).toBe(true);
-    const set = await collectSetup(deps, HOME, [COORDINATOR, WORKER], commands.init);
-    expect(set.ok).toBe(true);
-    if (!set.ok) return;
-    expect(set.value.collected.manifest.hash).toBe(acceptancesOf(deps)[0]?.hash);
-    expect(await acceptanceState(deps, { root: HOME, node: 'node', hash: set.value.collected.manifest.hash })).toMatchObject({
-      ok: true,
-      value: { state: 'accepted' },
-    });
-    // With no terminal window and no yes flag, a set without an acceptance would stop here with exit 4.
-    expect(await decideAcceptance(deps, { home: HOME, node: 'node', yes: false, setup: set.value })).toMatchObject({
-      ok: true,
-      value: { kind: 'already' },
-    });
-  });
-
-  it('prints the files, the hash, the folder, the node id and the reason', async () => {
-    const { deps } = setup();
-    const result = await runInit(deps, options());
-    const lines = linesOf(result);
-    expect(lines).toContain(`${COORDINATOR}, ${WORKER}`);
-    expect(lines).toContain(diskHash(deps));
-    expect(lines).toContain(`${HOME}`);
-    expect(lines).toContain('node id: node');
-    expect(lines).toContain(acceptancesOf(deps)[0]?.reason ?? 'missing');
-  });
-
-  it('writes the acceptance after the entry in the factory list', async () => {
-    const { deps } = setup();
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(deps.atomicWrites.filter((path) => path === INDEX || path === ACCEPTANCES)).toEqual([INDEX, ACCEPTANCES]);
-  });
-
-  it.each([{}, { yes: true }])('writes no acceptance when the factory list can not be written (%j)', async (flagValues) => {
-    const { deps } = setup();
-    const result = await runInit(failingWrite(deps, '/homes.json'), options(flagValues));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    expect(deps.atomicWrites.filter((path) => path === ACCEPTANCES)).toEqual([]);
-  });
-
-  it('still succeeds, warns and names the command in a terminal window when the acceptance can not be written', async () => {
-    const { deps } = setup();
-    const result = await runInit(failingWrite(deps, '/setup-acceptances.json'), options());
-    expect(result.ok).toBe(true);
-    const warnings = warningsOf(result).filter((warning) => warning.includes('setup acceptance'));
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('Run "factory init" in a terminal window');
-    expect(result.ok && result.value.json['accepted']).toBe(false);
-    expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(true);
-    expect(deps.files.has(INDEX)).toBe(true);
-    expect(deps.files.has(ACCEPTANCES)).toBe(false);
-  });
-
-  it.each([
-    ['no terminal window', {}],
-    ['a terminal window', terminal],
-  ])('counts the acceptance as saved when only its lock file stays, with %s: accepted, a warning that names the lock file, and no advice to run init', async (_name, window) => {
-    const { deps } = setup({}, person(window));
-    const result = await runInit(withFailingRemoves(deps, (path) => path === `${ACCEPTANCES}.lock`), options());
-    expect(result.ok).toBe(true);
-    expect(acceptancesOf(deps)).toHaveLength(1);
-    expect(result.ok && result.value.json['accepted']).toBe(true);
-    expect(warningsOf(result).join('\n')).toContain(`${ACCEPTANCES}.lock`);
-    expect(warningsOf(result).join('\n')).not.toContain('was not written');
-    expect(warningsOf(result).join('\n')).not.toContain('Run "factory init" in a terminal window');
-    expect(linesOf(result)).toContain('Accepted the setup text');
-  });
-
-  it('writes no acceptance in a factory session on a new root, still succeeds, and warns', async () => {
-    const { deps } = setup({}, person({ ...terminal, env: inSession }));
-    const result = await runInit(deps, options({ yes: false }));
-    expect(result.ok).toBe(true);
-    expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    expect(warningsOf(result).join('\n')).toContain('factory session');
-    expect(result.ok && result.value.json['accepted']).toBe(false);
-  });
-
-  it.each([
-    ['the coordinator text', { [COORDINATOR]: 'My own rules.\n' }],
-    ['the worker text', { [WORKER]: 'My own worker rules.\n' }],
-    ['both texts', { [COORDINATOR]: 'My own rules.\n', [WORKER]: 'My own worker rules.\n' }],
-  ])('does not accept a setup file that was there before the run (%s): no acceptance, a warning that names the command', async (_name, before) => {
-    const { deps } = setup();
-    for (const [path, text] of Object.entries(before)) deps.seed(`${HOME}/${path}`, text);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok).toBe(true);
-    expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    const warning = warningsOf(result).find((text) => text.includes('did not write'));
-    expect(warning).toContain(Object.keys(before).join(', '));
-    expect(warning).toContain('Run "factory init" in a terminal window');
-    expect(result.ok && result.value.json['accepted']).toBe(false);
-  });
-
-  it('keeps the setup check on for an own folder with setup text that init did not write', async () => {
-    const { deps } = setup({}, { ...terminal, env: { ...ENV, PATH: '/bin' } });
-    const text = 'My own rules.';
-    const file = `${HOME}/coordinator/CLAUDE.md`;
-    deps.seed(`${HOME}/${COORDINATOR}`, `${text}\n`);
-    deps.seed('/bin/tmux', '');
-    deps.seed('/bin/claude', '');
-    const result = await runInit(deps, options());
-    expect(result.ok).toBe(true);
-    expect(deps.files.has(ACCEPTANCES)).toBe(false);
-
-    const original = deps.files.get(file) ?? '';
-    const blocks = parseBlocks(original);
-    const existing = blocks.ok ? blocks.value.find(({ name }) => name === blockNames.setup) : undefined;
-    expect(existing?.body).toContain(text);
-    if (existing === undefined) return;
-    const withoutSetup = original.slice(0, existing.start) + original.slice(existing.end);
-    deps.seed(file, withoutSetup);
-    const upgrade = captureSink();
-    expect.soft(await runCli(['upgrade', '--home', HOME], deps, upgrade)).toBe(4);
-    expect.soft(upgrade.errors.join('')).toContain('the owner has not accepted the setup text');
-    expect.soft(deps.files.get(file)).toBe(withoutSetup);
-
-    const { handler, log } = tmuxHandler();
-    const withTmux = {
-      ...deps,
-      run: async (command: string, args: readonly string[], runOptions?: { readonly cwd?: string }) =>
-        command === 'tmux' ? handler({ command, args, cwd: runOptions?.cwd }) : deps.run(command, args, runOptions),
-    };
-    const start = captureSink();
-    expect.soft(await runCli(['start', '--home', HOME], withTmux, start)).toBe(4);
-    expect.soft(start.errors.join('')).toContain('the owner has not accepted the setup text');
-    expect.soft(start.errors.join('')).toContain('Run "factory init" in a terminal window and accept the files.');
-    expect.soft(log.sessions().size).toBe(0);
-    expect(deps.files.has(ACCEPTANCES)).toBe(false);
-  });
-
-  it('accepts the one text that it wrote when the other file holds only white space', async () => {
-    const { deps } = setup();
-    deps.seed(`${HOME}/${COORDINATOR}`, '  \n');
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(acceptancesOf(deps)).toEqual([expect.objectContaining({ hash: expect.any(String) })]);
-    expect(acceptancesOf(deps)[0]?.manifest.map((entry) => entry.path)).toEqual([WORKER]);
-    const set = await collectSetup(deps, HOME, [COORDINATOR, WORKER], commands.init);
-    expect(set.ok && set.value.collected.manifest.hash).toBe(acceptancesOf(deps)[0]?.hash);
-  });
-
-  it('makes no second first acceptance: an acceptance of the folder under another node id stays, and the run warns', async () => {
-    const { deps } = setup();
-    expect((await runInit(deps, options({ name: 'first' }))).ok).toBe(true);
-    const before = deps.files.get(ACCEPTANCES);
-    const other = setup();
-    other.deps.seed(ACCEPTANCES, before ?? '');
-    const result = await runInit(other.deps, options({ name: 'second' }));
-    expect(result.ok).toBe(true);
-    expect(other.deps.files.get(ACCEPTANCES)).toBe(before);
-    expect(warningsOf(result).join('\n')).toContain('Run "factory init" in a terminal window');
+    expect(deps.files.get(ACCEPTANCES)).toBe('not json');
   });
 });
 
@@ -3645,7 +3461,6 @@ describe('init: instruction files at the root and above it', () => {
 
 describe('init: the hook settings of the coordinator on a new root', () => {
   const FILE = `${HOME}/coordinator/.claude/settings.local.json`;
-  const ACCEPTANCES = '/state/factory/setup-acceptances.json';
   const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
   const events = hookNames.events;
 
@@ -3677,18 +3492,18 @@ describe('init: the hook settings of the coordinator on a new root', () => {
     expect(result.ok && result.value.json['files']).toContain('coordinator/.claude/settings.local.json');
   });
 
-  it('shows the change after the setup acceptance and the entry in the factory list, and before the write', async () => {
+  it('shows the change after the entry in the factory list, and before the write', async () => {
     const { deps } = setup();
-    const seen: { accepted: boolean; listed: boolean; written: boolean }[] = [];
+    const seen: { listed: boolean; written: boolean }[] = [];
     const watched: FakeDeps = {
       ...deps,
       warn: (text) => {
-        if (text.startsWith(HOOK_CHANGE)) seen.push({ accepted: deps.files.has(ACCEPTANCES), listed: deps.files.has(INDEX), written: deps.files.has(FILE) });
+        if (text.startsWith(HOOK_CHANGE)) seen.push({ listed: deps.files.has(INDEX), written: deps.files.has(FILE) });
         deps.warn(text);
       },
     };
     expect((await runInit(watched, options({ yes: true }))).ok).toBe(true);
-    expect(seen).toEqual([{ accepted: true, listed: true, written: false }]);
+    expect(seen).toEqual([{ listed: true, written: false }]);
   });
 
   it('keeps the bytes of a file with another status line in the backups folder, and one line names the backup', async () => {

@@ -13,7 +13,6 @@ import { gitHandler } from '../helpers/git-fake.js';
 import { currentSpec, inspectConfig, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { OLD_ROADMAPS_README, schema1Doc, seedSchema1Node } from '../helpers/schema1.js';
-import { ACCEPTANCES } from '../helpers/setup-acceptance.js';
 import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
 const INDEX = '/state/factory/homes.json';
@@ -369,30 +368,15 @@ describe('upgrade --tree', () => {
     expect(JSON.parse(deps.files.get(file) ?? 'null')).toEqual(ownSettingsEntries);
   });
 
-  it('names how to accept changed setup text even when yes is set', async () => {
+  it.each([[[]], [['--yes']]])('renders the changed setup text of a branch with the flags %j, and asks nothing', async (flags) => {
     const deps = await setup();
     const file = `${BRANCH}/setup/coordinator.md`;
     deps.seed(file, `${deps.files.get(file) ?? ''}\nA new instruction.\n`);
-    const before = snapshot(deps, BRANCH);
     const prompt = vi.fn(async () => ok('y'));
-    const { doc, exitCode } = await documentOf({ ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt }, '--yes');
-    expect(exitCode).toBe(4);
-    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'refused', reason: treeReasons.setupConsent, exitCode: 4 });
+    const { doc } = await documentOf({ ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt }, ...flags);
+    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'changed' });
     expect(prompt).not.toHaveBeenCalled();
-    expect(snapshot(deps, BRANCH)).toEqual(before);
-  });
-
-  it('refuses setup text that the owner did not accept, even when yes is set', async () => {
-    const deps = await setup();
-    const store = JSON.parse(deps.files.get(ACCEPTANCES) ?? '') as { readonly acceptances: readonly { readonly root: string }[] };
-    const acceptances = store.acceptances.filter(({ root }) => root !== BRANCH);
-    expect(acceptances).toHaveLength(store.acceptances.length - 1);
-    deps.seed(ACCEPTANCES, JSON.stringify({ ...store, acceptances }));
-    const before = snapshot(deps);
-    const { doc, exitCode } = await documentOf(deps, '--yes');
-    expect(exitCode).toBe(4);
-    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'refused', reason: treeReasons.setupFirstConsent, exitCode: 4 });
-    expect(snapshot(deps)).toEqual(before);
+    expect(deps.files.get(layoutOf(BRANCH).claudeMd)).toContain('A new instruction.');
   });
 
   it.each([false, true])('counts affected guard paths without their names (dry run: %s)', async (dryRun) => {

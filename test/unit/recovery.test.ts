@@ -10,7 +10,7 @@ import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-s
 import { coordinatorResumeOf, noPaneWarning, recoverWorkers, workersWithoutPane, type RecoveryReport } from '../../src/workers/recovery.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, type FakeDeps, type FetchHandler } from '../helpers/fake-deps.js';
-import { seedAcceptedSetup, seedOwnHooks, seedUnacceptedSetup, STATE_ENV } from '../helpers/role-delivery.js';
+import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, seedSetupText, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
 import { endsPane, startsSessions, withProgram, type Program } from '../helpers/worker-program.js';
@@ -387,30 +387,39 @@ describe('the recovery of the workers: the role text of each worker', () => {
     expect(made.tmux.commands().filter((command) => command.startsWith('kill-'))).toEqual([]);
   };
 
-  it('starts no worker when the setup text is not accepted: one warning for each worker, and the report names all of them', async () => {
+  it('starts no worker when the setup file has a fault: one warning for each worker, and the report names all of them', async () => {
     const made = await make();
-    seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
+    seedFaultySetup(made.deps, HOME);
     expect(await recovered(made)).toEqual({ resumed: [], skipped: [], failed: ['alpha', 'beta', 'gamma'] });
     expect(made.deps.warned).toHaveLength(3);
     for (const [index, id] of IDS.entries()) expect(made.deps.warned[index]).toContain(`${id} did not start again`);
-    expect(made.deps.warned[0]).toContain(roleText.reasons.notAccepted);
+    expect(made.deps.warned[0]).toContain(FAULTY_SETUP_MESSAGE);
     expect(splits(made)).toBe(0);
     stoppedNothing(made);
   });
 
   it('starts no worker for a text above the cap, and names its size and the cap', async () => {
     const made = await make();
-    seedAcceptedSetup(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
+    seedSetupText(made.deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
     expect((await recovered(made)).failed).toEqual(['alpha', 'beta', 'gamma']);
     expect(made.deps.warned[0]).toMatch(/the role text has \d+ characters, and the cap is 9000 characters/);
     expect(splits(made)).toBe(0);
   });
 
-  it('starts every worker for the setup text that the owner accepted', async () => {
+  it('starts every worker for a setup text with no fault', async () => {
     const made = await make();
-    seedAcceptedSetup(made.deps, HOME, 'Write tests first.\n');
+    seedSetupText(made.deps, HOME, 'Write tests first.\n');
     expect((await recovered(made)).resumed).toEqual(['alpha', 'beta', 'gamma']);
     expect(made.deps.warned).toEqual([]);
+  });
+
+  it('starts each worker whose settings turn every hook off, and prints one line for each of them', async () => {
+    const made = await make({ settings: { beta: '{"disableAllHooks":true}' } });
+    expect((await recovered(made)).resumed).toEqual(['alpha', 'beta', 'gamma']);
+    const file = settingsFileOf(`${COPIES}/beta`);
+    expect(made.deps.warned.filter((line) => line.includes('disableAllHooks')))
+      .toEqual([`The worker beta gets no role text: disableAllHooks is true in ${file}.`]);
+    expect(JSON.parse(made.deps.files.get(file) ?? '{}')).toMatchObject({ disableAllHooks: true });
   });
 });
 

@@ -112,11 +112,15 @@ export interface KeptSettingsText {
 }
 
 /** What the call did: it found the entries in place, or it wrote them. A dry run that finds a change gives its text. */
-export type HookSettingsOutcome =
+export type HookSettingsOutcome = {
+  /** True when the user turned every hook off in the file (`disableAllHooks`). Absent for another value. */
+  readonly hooksOff?: true;
+} & (
   | { readonly kind: 'in-place'; readonly file: string }
   /** `kept` is absent when the write replaced no value of the user. */
   | { readonly kind: 'written'; readonly file: string; readonly kept?: KeptSettingsText }
-  | { readonly kind: 'would-write'; readonly file: string; readonly change: string };
+  | { readonly kind: 'would-write'; readonly file: string; readonly change: string }
+);
 
 /** The most characters of an existing status line that the shown change repeats. */
 const MAX_SHOWN_CHARS = 120;
@@ -422,6 +426,9 @@ const changeOf = async (deps: Deps, existing: Settings, file: string, target: Ho
 const shownChange = (file: string, lines: readonly string[]): string =>
   [`This changes the settings of Claude Code in ${file}:`, ...lines.map((line) => `  ${line}`)].join('\n');
 
+/** True when the settings object turns every hook off, so Claude Code calls no hook of the program. */
+export const turnsHooksOff = (settings: Settings): boolean => settings[claudeSettingKeys.disableAllHooks] === true;
+
 /** What a call finds: the target, the text of the file, and the change that the own entries make. Nothing is written. */
 interface Plan {
   readonly target: Target;
@@ -497,19 +504,20 @@ export const holdsOwnHook = async (deps: Deps, place: HookSettingsPlace): Promis
  * or inside the user settings folder is a stop (exit 4), and a file that is not a JSON object is a failure (exit 1) that leaves its
  * bytes. Entries in place need no write. Else the call shows the change with its target and writes it, and every other key stays.
  * Before a write that replaces a value of the user, `keepOld` keeps the old text. When it fails, the file stays as it is. A dry run
- * returns the change and writes nothing.
+ * returns the change and writes nothing. The key that turns every hook off stays as it is, and the outcome names it.
  */
 export const ensureHookSettings = async (deps: Deps, request: HookSettingsRequest): Promise<CliResult<HookSettingsOutcome>> => {
   const planned = await planChange(deps, request);
   if (!planned.ok) return planned;
   const { target, text, change } = planned.value;
-  if (change.lines.length === 0) return ok({ kind: 'in-place', file: target.file });
+  const { settings, replaced } = change;
+  const facts = { file: target.file, ...(turnsHooksOff(settings) ? { hooksOff: true as const } : {}) };
+  if (change.lines.length === 0) return ok({ kind: 'in-place', ...facts });
   const shown = shownChange(target.file, change.lines);
-  if (request.dryRun) return ok({ kind: 'would-write', file: target.file, change: shown });
+  if (request.dryRun) return ok({ kind: 'would-write', ...facts, change: shown });
   deps.warn(shown);
   const info = text === null ? ok(null) : await deps.fs.statInfo(target.file);
   if (!info.ok) return info;
-  const { settings, replaced } = change;
   const path = text !== null && replaced.length > 0 ? await request.keepOld(text) : ok(null);
   if (!path.ok) return path;
   const written = await writeInFolder(
@@ -517,9 +525,9 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
     { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode: info.value?.mode ?? localFileModes.private },
     `${JSON.stringify(settings, null, 2)}\n`,
   );
-  if (path.value === null) return written.ok ? ok({ kind: 'written', file: target.file }) : written;
+  if (path.value === null) return written.ok ? ok({ kind: 'written', ...facts }) : written;
   if (!written.ok) return err(withErrorFacts(written.error, [`A copy of the file is in ${path.value}.`]));
-  return ok({ kind: 'written', file: target.file, kept: { path: path.value, replaced } });
+  return ok({ kind: 'written', ...facts, kept: { path: path.value, replaced } });
 };
 
 /**

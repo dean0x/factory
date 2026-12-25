@@ -30,7 +30,6 @@ import { locateHomeFolder, type LocateOptions } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../core/instruction-files.js';
-import { guardValuesFor } from '../guards/effective.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import {
@@ -43,7 +42,6 @@ import {
   tmuxVersionOf,
   toolNames,
 } from '../core/tools.js';
-import type { GuardValues } from '../guards/types.js';
 import { blockRenamesOf, fileSteps } from '../migrate/files.js';
 import type { DocState } from '../migrate/inspect.js';
 import {
@@ -95,7 +93,7 @@ import { openPacketRemedy, readPacketStatus, type CurrentInputs, type PacketRepo
 import { planBlock } from '../upgrade/plan.js';
 import { resumeLine } from '../workers/launch.js';
 import { listWorkerRecords, workCopyOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
-import { readRoleText, roleFaultRefusal, type RoleRead } from '../workers/role-text.js';
+import { readRoleText, roleFaultError, type RoleRead } from '../workers/role-text.js';
 import { readHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
@@ -660,11 +658,11 @@ const strayLinesOf = async (deps: Deps, home: string, pair: RenderedPair): Promi
 /**
  * Only the setup folder travels. A line that a person wrote in `coordinator/CLAUDE.md` or in the worker file, outside the
  * managed blocks, stays on this machine, unless the setup file holds it too. This is a warning. It names the count and
- * the file, never the text. While the guard of file and link safety is off, a link in the paths of the folder does not fail it.
+ * the file, never the text. A setup file that can not be used is a failure.
  */
 export const checkSetupText = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const plain = await requireNoRootLinks(deps, layoutOf(home));
-  if (!plain.ok) return failedFrom(checkIds.setupText, plain.error);
+  const texts = await readSetupTexts(deps, layoutOf(home), commands.doctor);
+  if (!texts.ok) return failedFrom(checkIds.setupText, texts.error);
   const problems: string[] = [];
   const targets: string[] = [];
   for (const pair of renderedPairs(home)) {
@@ -684,7 +682,7 @@ export const checkSetupText = async (deps: Deps, home: string): Promise<CheckRes
 };
 
 /**
- * The finding for a work copy whose hook settings lack an own hook, with its one remedy. It names each such event, from the same
+ * The finding for a work copy whose hook settings turn every hook off or lack an own hook, with its one remedy. It names each missing event, from the same
  * list that a reset reads (`requireOwnHooks`). Null when its hook settings hold the hook of every event.
  */
 const hookGapOf = (record: WorkerRecord, settings: HookSettingsRead): string | null => {
@@ -692,6 +690,7 @@ const hookGapOf = (record: WorkerRecord, settings: HookSettingsRead): string | n
   const resume = commandText(resumeLine(record.id));
   if (settings.state === 'link') return `${words.linkGap(record.id, settings.part)} ${words.remedies.link(record.id, resume, settings.part)}`;
   if (settings.state === 'not-parsed') return `${words.gap(record.id, hookNames.events)} ${words.remedies.broken(record.id, resume)}`;
+  if (settings.hooksOff) return `${roleText.hooksOff(record.id, settings.file)} ${words.remedies.hooksOn}`;
   return settings.missing.length === 0 ? null : `${words.gap(record.id, settings.missing)} ${words.remedies.resume(resume)}`;
 };
 
@@ -706,25 +705,24 @@ interface RolePart {
   readonly remedy: readonly string[];
 }
 
-const refusedPart = (error: CliError): RolePart => ({ level: 'fail', role: error.message, remedy: error.hint === undefined ? [] : [error.hint] });
-
-const rolePartOf = (read: CliResult<RoleRead>): RolePart => {
-  if (!read.ok) return refusedPart(read.error);
-  if (read.value.kind === 'ok') return { level: 'ok', role: roleText.doctor.size(read.value.chars), remedy: [] };
-  return refusedPart(roleFaultRefusal(read.value.fault, { retry: commandText(commands.doctor) }).error);
+const rolePartOf = (read: RoleRead): RolePart => {
+  if (read.kind === 'ok') return { level: 'ok', role: roleText.doctor.size(read.chars), remedy: [] };
+  const { message, hint } = roleFaultError(read.fault, commandText(commands.doctor)).error;
+  return { level: 'fail', role: message, remedy: hint === undefined ? [] : [hint] };
 };
+
 
 /**
  * The path from the setup text of the workers to their sessions, in one line: the work copies whose hook settings hold the own hook
- * of every event, the size of the role text against its cap, and in words where the acceptance of the setup text
- * is kept. A zero count of workers is ok, and so is a layer with no worker file. A fault of the role text fails the check. A work copy
- * that lacks the own hook of any event warns, and names the events. A work copy whose hook settings
+ * of every event, and the size of the role text against its cap.
+ * A zero count of workers is ok, and so is a layer with no worker file. A fault of the role text fails the check. A work copy
+ * that lacks the own hook of any event warns, and names the events. So does a work copy that turns every hook off. A work copy whose hook settings
  * the check cannot read warns too: that fault never hides a fault of the role text. Each finding gives one remedy. The list of the
  * workers holds at most `workerRecord.maxEntries` records, so the loop is bounded. The check reads and writes nothing else, and it
  * reads no hook settings file that is a link.
  */
 export const checkRoleDelivery = async (
-  deps: Deps, home: string, state: DocState<FactoryConfig>, guards?: GuardValues,
+  deps: Deps, home: string, state: DocState<FactoryConfig>,
 ): Promise<CheckResult> => {
   const id = checkIds.roleDelivery;
   if (state.kind !== 'valid') return notChecked(id, `${files.config} is not valid`);
@@ -739,9 +737,9 @@ export const checkRoleDelivery = async (
     if (gap !== null) gaps.push(gap);
   }
   const copies = listed.value.workers.length;
-  const part = rolePartOf(await readRoleText(deps, { home, config, ...(guards === undefined ? {} : { guards }) }));
+  const part = rolePartOf(await readRoleText(deps, { home, config }));
   const level = part.level === 'ok' && gaps.length > 0 ? 'warn' : part.level;
-  const text = [`${roleText.doctor.hooks(copies - gaps.length, copies)}; ${part.role}.`, ...part.remedy, ...gaps, roleText.doctor.acceptance];
+  const text = [`${roleText.doctor.hooks(copies - gaps.length, copies)}; ${part.role}.`, ...part.remedy, ...gaps];
   return check(id, level, text.join(' '));
 };
 
@@ -1154,7 +1152,6 @@ const runChecks = async (
   tree?: { readonly machine: MachineChecks; readonly ping: Transport['ping'] },
 ): Promise<CheckRun> => {
   const machine = tree?.machine;
-  const guards = await guardValuesFor(deps);
   const state = await inspectState(deps, home);
   const rootScan = await scanRoot(deps, home, config.kind === 'valid' ? config.value : null);
   const packets = await checkPackets(deps, home, config);
@@ -1187,7 +1184,7 @@ const runChecks = async (
     checkNodeId(deps, home, config, tree !== undefined),
     checkNodeBlocks(deps, home, config, openPacketsOf(packets)),
     checkSetupText(deps, home),
-    checkRoleDelivery(deps, home, config, guards),
+    checkRoleDelivery(deps, home, config),
     checkIdleCompaction(deps, home, config),
     checkChildLinks(deps, home, config, tree?.ping ?? fileTransport(deps, registry).ping),
     checkInstructionFiles(deps, home),

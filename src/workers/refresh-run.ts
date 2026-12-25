@@ -148,7 +148,7 @@ export const actWorker = async (
   if (!record.ok) return fault(record.error);
   const workerPanes = panes.filter(({ worker }) => worker === id);
   const guards = await guardValuesFor(quiet);
-  const checked = await checkTargets(quiet, { home, config, session, guards, again: AGAIN, panes: workerPanes, launches: [record.value] });
+  const checked = await checkTargets(quiet, { home, config, session, again: AGAIN, panes: workerPanes, launches: [record.value] });
   if (!checked.ok) return fault(checked.error);
   // The idle gate of refresh reads the state events, so the session needs every hook before the stop.
   const hooks = await requireOwnHooks(quiet, { folder: record.value.workCopy, then: AGAIN });

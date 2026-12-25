@@ -1,5 +1,5 @@
 import { join, relative } from 'node:path';
-import { parseBlocks, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
+import { holdsBlockMarker, parseBlocks, sha256Hex, type ParsedBlock } from '../blocks/managed.js';
 import { diffText } from '../blocks/merge-text.js';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
 import { removedByDisplay, visibleLine, wrapText } from '../cli/output.js';
@@ -7,17 +7,17 @@ import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { commandText, commands, dirs, files, maxDisplayWidth, mergeLimits, overwriteCommand, type PacketApplyCommand } from '../names.js';
 import type { Layout } from '../state/layout.js';
-import { plainSetupText } from '../state/setup-text.js';
+import { withLineFeeds } from '../state/setup-text.js';
 import type { PacketDraft } from './merge-store.js';
 import { importLinesOf } from './packet-imports.js';
 
 /** The last line end closes the draft file, as editors write it. A block body has none, so it is not part of the body. */
 export const draftBodyOf = (layout: Layout, draft: PacketDraft, command: PacketApplyCommand): CliResult<string> => {
   const path = relative(layout.home, draft.path);
-  const plain = plainSetupText(path, draft.text, command);
-  if (plain.ok && !removedByDisplay(plain.value)) return ok(plain.value.replace(/\n$/, ''));
-  const line = draft.text.replace(/\r\n?/g, '\n').split('\n').findIndex((text) =>
-    removedByDisplay(text) || !plainSetupText(path, text, command).ok);
+  const text = withLineFeeds(draft.text);
+  const isPlain = (part: string): boolean => !removedByDisplay(part) && !holdsBlockMarker(part);
+  if (isPlain(text)) return ok(text.replace(/\n$/, ''));
+  const line = text.split('\n').findIndex((part) => !isPlain(part));
   return safetyRefusal(`${path}: line ${line + 1} is not plain body text`,
     `Remove marker lines, control characters and hidden characters. Then run "${commandText(command)}" again.`);
 };

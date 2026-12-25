@@ -8,18 +8,17 @@ import {
   renamedFromOf,
   type BlockStatus,
 } from '../blocks/status.js';
-import { exitCodeFor, exitCodeOf, failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { exitCodeFor, exitCodeOf, failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { agreeWithLister, agreeWithOwner, trustTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
-import { inFactorySession } from '../core/factory-session.js';
 import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
 import { ignoredKeysLine } from '../config/ignored.js';
 import { ownerSchema, type CoreConfig, type FactoryConfig } from '../config/schema.js';
 import { GIT_ENTRY, requireStateConfigSafe, requireStateRepoCommit } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home-index.js';
+import { indexPathOf, recordNode, type Origin } from '../core/home-index.js';
 import { isRecord } from '../migrate/inspect.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
@@ -57,8 +56,8 @@ import { pruneKeptTexts } from '../state/kept-texts.js';
 import type { KeptSettings } from '../state/session-settings.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { nodeStateSchema } from '../state/schema.js';
+import { readSetupTexts } from '../state/setup-text.js';
 import { withStateLock } from '../state/state-lock.js';
-import type { SetupTexts } from '../templates/types.js';
 import {
   applyMoves,
   backup,
@@ -113,7 +112,6 @@ import { applyHookSettings, hookPlanLines, keptSettingsLine, planHookSettings } 
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
 import { checkTemplateFileBytes, planTemplateFiles, templateFileReadyHint, type TemplateFileChange } from '../upgrade/template-files.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
-import { acceptReason, checkRootSetup, settleSetup } from './setup-check.js';
 import { registrationFault, runActionTree, treeConfigFault, treeFaultOf, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
 export interface UpgradeOptions {
@@ -221,8 +219,8 @@ interface Applied {
 
 /**
  * The owner's yes for a folder that the factory list does not list. `upgrade` registers the folder at its end, so the
- * owner must say yes first: on a terminal window after a question (the default is no), or with the yes flag. A factory
- * session never says it, and a dry run writes nothing, so it asks nothing.
+ * owner must say yes first: on a terminal window after a question (the default is no), or with the yes flag. A dry run writes
+ * nothing, so it asks nothing.
  */
 const requireRegistrationConsent = async (
   deps: Deps,
@@ -230,12 +228,6 @@ const requireRegistrationConsent = async (
   options: UpgradeOptions,
   registry: RecipeRegistry,
 ): Promise<CliResult<void>> => {
-  if (inFactorySession(deps)) {
-    return safetyRefusal(
-      `${home} is not in the ${places.list}, and a ${places.session} can not register it`,
-      `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" in a terminal window outside a ${places.session}.`,
-    );
-  }
   if (options.dryRun || options.yes) return ok(undefined);
   const again = `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" in a terminal window, or add ${flagText(flags.yes)}.`;
   if (!(deps.stdinIsTTY && deps.stdoutIsTTY)) {
@@ -308,43 +300,6 @@ const lockedBoardText = async (deps: Deps, layout: Layout, plan: BoardQueueKeyPl
   return ok(text === null ? null : { path: plan.filePath, text, expected: again.value.original });
 };
 
-const NO_SETUP_TEXTS: SetupTexts = { coordinator: null, worker: null };
-
-/** The warnings of the setup accept step. */
-interface AcceptedSetup {
-  readonly warnings: readonly string[];
-}
-
-interface PlannedSetup {
-  readonly texts: SetupTexts;
-  readonly accept: () => Promise<CliResult<AcceptedSetup>>;
-}
-
-/** Read the setup once. Defer consent and its write until the plans of the files pass, with the same checked bytes. */
-const plannedSetupTexts = async (
-  deps: Deps,
-  home: string,
-  unregistered: boolean,
-  options: UpgradeOptions,
-  registry: RecipeRegistry,
-): Promise<CliResult<PlannedSetup>> => {
-  const identity = await readNodeIdentity(deps, home, registry);
-  if (!identity.ok) return ok({ texts: NO_SETUP_TEXTS, accept: async () => ok({ warnings: [] }) });
-  const node = identity.value.id;
-  const received = !unregistered && (await originOfHome(deps, home)) === homeIndex.origins.received;
-  const check = await checkRootSetup(deps, { home, node, received });
-  return ok({
-    texts: check.kind === 'empty' || check.kind === 'unusable' ? NO_SETUP_TEXTS : check.setup.texts,
-    accept: async () => {
-      const settled = await settleSetup(deps, { home, node, check, dryRun: options.dryRun, reason: acceptReason(commands.upgrade) });
-      if (settled.ok) return ok({ warnings: settled.value.warnings });
-      if (options.tree === true && check.kind === 'changed') return safetyRefusal(treeReasons.setupConsent, treeReasons.setupConsent);
-      if (options.tree === true && check.kind === 'unaccepted') return safetyRefusal(treeReasons.setupFirstConsent, treeReasons.setupFirstConsent);
-      return settled;
-    },
-  });
-};
-
 const upgradeAt = async (
   deps: Deps,
   options: UpgradeOptions,
@@ -363,8 +318,6 @@ const upgradeAt = async (
   // The link rule comes first, also in a dry run: no read or write below goes through a link.
   const plain = await requireNoRootLinks(deps, layout);
   if (!plain.ok) return plain;
-  const setupPlan = await plannedSetupTexts(deps, home, unregistered, options, registry);
-  if (!setupPlan.ok) return setupPlan;
 
   const config = await planFile(deps, layout.configFile, upgrade.config);
   if (!config.ok) return config;
@@ -382,11 +335,11 @@ const upgradeAt = async (
   if (!root.ok) return root;
   const stateGitignore = await planStateGitignore(deps, layout);
   if (!stateGitignore.ok) return stateGitignore;
-  const blockSet = planBlockSet(config.value, local.value, upgrade, setupPlan.value.texts);
+  const setupTexts = await readSetupTexts(deps, layout, commands.upgrade);
+  if (!setupTexts.ok) return setupTexts;
+  const blockSet = planBlockSet(config.value, local.value, upgrade, setupTexts.value);
   if (!blockSet.ok) return blockSet;
   const { config: parsed } = blockSet.value;
-  const setup = await setupPlan.value.accept();
-  if (!setup.ok) return setup;
   const modeNotes = await settleLocalMode(deps, home, !options.dryRun);
   if (!modeNotes.ok) return modeNotes;
 
@@ -496,7 +449,7 @@ const upgradeAt = async (
     level: 'warn',
     text: `${file}: ${configValueWarning}${backupPath === undefined ? '' : ` The backup is in ${backupPath}.`}`,
   }));
-  // A role text above the cap is a warning only: the run writes its files, and a worker refuses the text until it is shorter.
+  // A role text above the cap is a warning only: the run writes its files, and no worker starts until the text is shorter.
   const roleSizeWarning = roleTextSizeWarning(blockSet.value.templates, commandText(commands.upgrade));
   const roleSizeWarnings = roleSizeWarning === null ? [] : [roleSizeWarning];
 
@@ -511,7 +464,6 @@ const upgradeAt = async (
     ...resumeLines(changes),
     ...(ignored === null ? [] : [{ level: 'text' as const, text: ignored }]),
     ...modeNotes.value.map((text): OutLine => ({ level: 'warn', text })),
-    ...setup.value.warnings.map((text): OutLine => ({ level: 'warn', text })),
     ...roleSizeWarnings.map((text): OutLine => ({ level: 'warn', text })),
   ];
   const warnings = lines.filter((line) => line.level === 'warn').map((line) => line.text);
@@ -953,14 +905,7 @@ const upgradeAt = async (
 const upgradeFault = (error: CliError): TreeFault => {
   const line = mergeIgnoreRuleLine in error ? error[mergeIgnoreRuleLine] : undefined;
   if (typeof line === 'number') return treeFaultOf(error, upgradeTreeFailureReason(line));
-  const { message } = error;
-  switch (message) {
-    case treeReasons.setupConsent:
-    case treeReasons.setupFirstConsent:
-      return treeFaultOf(error, message);
-    default:
-      return treeFaultOf(error, treeReasons.upgradeFailed);
-  }
+  return treeFaultOf(error, treeReasons.upgradeFailed);
 };
 
 /** Keep completed writes in the row, also when a later step failed. */

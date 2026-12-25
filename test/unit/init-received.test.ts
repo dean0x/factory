@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
@@ -6,7 +5,6 @@ import type { InitOptions } from '../../src/commands/init.js';
 import { renderConfig } from '../../src/config/render.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
 import { ok } from '../../src/core/result.js';
 import { env, guardKeys, stateGuard, trackedFiles } from '../../src/names.js';
 import { guardHookText } from '../../src/state/guard.js';
@@ -22,7 +20,6 @@ import {
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { loadConfig, runInit, runStart } from '../helpers/package-registry.js';
 import { sampleConfig } from '../helpers/sample-config.js';
-import { acceptSetupText } from '../helpers/setup-acceptance.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
@@ -39,6 +36,7 @@ const SETUP_FILES = {
 } as const;
 const TRACKED_SETUP = ['.gitignore', 'factory.yaml', ...Object.keys(SETUP_FILES)];
 const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
+const IN_SESSION = { ...ENV, [env.session]: 'demo' };
 
 const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
   home: ROOT,
@@ -58,12 +56,12 @@ type Prompt = NonNullable<FakeOptions['prompt']>;
 const HOOK_CHANGE = 'This changes the settings of Claude Code';
 const HOOK_FILE = `${ROOT}/coordinator/.claude/settings.local.json`;
 
-/** A person at the terminal: the accept prompt gets `accept`, and every other question gets its default. */
+/** A person at the terminal. Every question gets its default. */
 const person =
-  (accept: string, asked: string[] = []): Prompt =>
+  (asked: string[] = []): Prompt =>
   (question) => {
     asked.push(question);
-    return ok(question.includes('Accept these files?') ? accept : '');
+    return ok('');
   };
 
 interface Received {
@@ -74,11 +72,6 @@ interface Received {
   /** The text of each file by its path below the root. A tracked path with no text gets a short text. */
   readonly texts?: Readonly<Record<string, string>>;
   readonly fixture?: GitFixture;
-  /**
-   * True: the owner has not accepted the setup text of the root. Default: the owner accepted the setup text before, in a
-   * terminal window, so a run with the yes flag has nothing to accept. A test about the acceptance sets this.
-   */
-  readonly unaccepted?: true;
 }
 
 const received = (made: Received = {}, extra: FakeOptions = {}) => {
@@ -98,7 +91,6 @@ const received = (made: Received = {}, extra: FakeOptions = {}) => {
     if (path === 'factory.yaml' || path === '.gitignore' || path === 'factory.local.yaml') continue;
     deps.seed(`${ROOT}/${path}`, texts[path] ?? `${path}\n`);
   }
-  if (made.unaccepted !== true) acceptSetupText(deps, ROOT, made.config?.core.node.id ?? 'demo', tracked, texts);
   return { deps, log };
 };
 
@@ -113,21 +105,17 @@ const linesOf = (result: Awaited<ReturnType<typeof runInit>>): string =>
 const indexOf = (deps: FakeDeps): { homes: { home: string; id: string; projects: string[]; origin?: string }[] } =>
   JSON.parse(deps.files.get(INDEX) ?? '{"homes":[]}') as never;
 
-const acceptancesOf = (deps: FakeDeps): { root: string; node: string; file: string; hash: string; reason: string; manifest: ManifestEntry[] }[] =>
-  (JSON.parse(deps.files.get(ACCEPTANCES) ?? '{"acceptances":[]}') as { acceptances: never[] }).acceptances;
-
-const entryOf = (path: string, text: string): ManifestEntry => ({
-  path,
-  type: 'file',
-  size: Buffer.byteLength(text, 'utf8'),
-  sha256: createHash('sha256').update(text, 'utf8').digest('hex'),
-  blob: null,
-});
-
-/** The hash that the setup text of the default root has. */
-const SETUP_HASH = manifestHash(Object.entries(SETUP_FILES).map(([path, text]) => entryOf(path, text)));
-
 const coordinatorText = (deps: FakeDeps): string => deps.files.get(`${ROOT}/coordinator/CLAUDE.md`) ?? '';
+
+/** The same deps, with a tmux that answers. */
+const withTmux = (deps: FakeDeps): FakeDeps => {
+  const { handler } = tmuxHandler();
+  return {
+    ...deps,
+    run: async (command, args, runOptions) =>
+      command === 'tmux' ? handler({ command, args, cwd: runOptions?.cwd }) : deps.run(command, args, runOptions),
+  };
+};
 
 describe('init: the keys and the store of an earlier version in a received factory', () => {
   const store = '/state/factory/guard-records.json';
@@ -221,7 +209,7 @@ describe('init: a received factory', () => {
 
   it('asks only the owner fields on a terminal window, and lists the repos before the first answer', async () => {
     const asked: string[] = [];
-    const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] }, { ...terminal, prompt: person('n', asked) });
+    const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] }, { ...terminal, prompt: person(asked) });
     const result = await runInit(deps, options({ ownerName: undefined }));
     expect(result.ok).toBe(true);
     expect(asked).toHaveLength(2);
@@ -278,12 +266,21 @@ describe('init: a received factory', () => {
 });
 
 describe('init: a received factory in a factory session', () => {
-  it.each([[true], [false]])('asks nothing, exits 4 and writes nothing, with the yes flag %s', async (yes) => {
-    const { deps } = received({}, { ...terminal, env: { ...ENV, [env.session]: 'demo' }, prompt: () => ok('y') });
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+  it('registers with the yes flag, and asks nothing', async () => {
+    const { deps } = received({}, { ...terminal, env: IN_SESSION, prompt: () => ok('n') });
+    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
     expect(deps.prompts).toEqual([]);
+    expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo' })]);
+  });
+
+  it('asks on a terminal window, and exits 2 with no terminal window and no yes flag', async () => {
+    const asked: string[] = [];
+    const onTerminal = received({}, { ...terminal, env: IN_SESSION, prompt: person(asked) });
+    expect((await runInit(onTerminal.deps, options())).ok).toBe(true);
+    expect(asked).not.toEqual([]);
+    const { deps } = received({}, { env: IN_SESSION });
+    const before = snapshot(deps);
+    expect(await runInit(deps, options())).toMatchObject({ ok: false, error: { kind: 'usage' } });
     expect(snapshot(deps)).toBe(before);
   });
 });
@@ -364,7 +361,6 @@ describe('init: the files that a received root tracks', () => {
     deps.seedDir(ROOT);
     deps.seed(`${ROOT}/factory.yaml`, renderConfig(sampleConfig()).shared);
     for (const [path, text] of Object.entries(SETUP_FILES)) deps.seed(`${ROOT}/${path}`, text);
-    acceptSetupText(deps, ROOT, 'demo', TRACKED_SETUP, SETUP_FILES);
     const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
@@ -458,373 +454,98 @@ describe('init: links and caps in the tracked set of a received root', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('hashes every file when the tracked list is exactly at its cap', async () => {
+  it('registers a root when the tracked list is exactly at its cap', async () => {
     const extra = Array.from({ length: trackedFiles.maxCount - TRACKED_SETUP.length }, (_value, index) => `data/file-${index}.txt`);
-    const set = trackedFiles.maxCount - 2;
-    const { deps } = received({ tracked: [...TRACKED_SETUP, ...extra] }, { ...terminal, prompt: person('y') });
+    const { deps } = received({ tracked: [...TRACKED_SETUP, ...extra] }, { ...terminal, prompt: person() });
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
-    expect(acceptancesOf(deps)[0]?.manifest).toHaveLength(set);
   });
 
-  it('stops with exit 4 and names the file when a tracked file is over the byte cap by one', async () => {
-    const big = 'x'.repeat(trackedFiles.maxFileBytes + 1);
-    const { deps } = received({ tracked: [...TRACKED_SETUP, 'data/big.bin'], texts: { 'data/big.bin': big } }, { ...terminal, prompt: person('y') });
+});
+
+describe('init: the setup text and the tracked files of a received root', () => {
+  const LISTED = [...TRACKED_SETUP, 'CLAUDE.md', '.claude/settings.json', 'scripts/run.sh'];
+
+  it.each([
+    ['with the yes flag and no terminal window', {}, true],
+    ['on a terminal window', { ...terminal, prompt: () => ok('') }, false],
+  ])('registers the root, renders the setup text and asks nothing about the files %s', async (_name, extra, yes) => {
+    const { deps } = received({ tracked: LISTED }, extra);
+    const result = await runInit(deps, options({ yes }));
+    expect(result.ok).toBe(true);
+    expect(deps.prompts.filter((question) => question.includes('CLAUDE.md') || question.includes(COORDINATOR_TEXT.trim()))).toEqual([]);
+    expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo', origin: 'received' })]);
+    expect(coordinatorText(deps)).toContain(COORDINATOR_TEXT.trim());
+    expect(deps.files.get(`${ROOT}/.factory/roles/worker.md`)).toContain(WORKER_TEXT.trim());
+    expect(deps.files.has(ACCEPTANCES)).toBe(false);
+    expect(result.ok && Object.keys(result.value.json)).not.toContain('accepted');
+    expect(deps.attached).toEqual([]);
+  });
+
+  it('writes no store of an earlier version, and keeps the bytes of the stores that are there', async () => {
+    const plain = received();
+    expect((await runInit(plain.deps, options({ yes: true }))).ok).toBe(true);
+    expect(plain.deps.files.has(RECORDS)).toBe(false);
+    const { deps } = received();
+    deps.seed(RECORDS, '{"schema":1,"records":[]}\n');
+    deps.seed(ACCEPTANCES, 'not json');
+    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect(deps.files.get(RECORDS)).toBe('{"schema":1,"records":[]}\n');
+    expect(deps.files.get(ACCEPTANCES)).toBe('not json');
+  });
+
+  it('exits 1 and writes nothing for a setup file with a block marker, and names the file', async () => {
+    const { deps } = received({ texts: { 'setup/coordinator.md': '<!-- factory:begin coordinator v1 sha256=abc -->\n' } });
     const before = snapshot(deps);
-    const result = await runInit(deps, options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('data/big.bin');
-    expect(deps.prompts).toEqual([]);
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    expect(messageOf(result)).toContain('setup/coordinator.md holds a line that starts a managed block');
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('hashes a file that is exactly at the byte cap', async () => {
-    const exact = 'x'.repeat(trackedFiles.maxFileBytes);
-    const { deps } = received({ tracked: [...TRACKED_SETUP, 'data/big.bin'], texts: { 'data/big.bin': exact } }, { ...terminal, prompt: person('y') });
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(acceptancesOf(deps)[0]?.manifest.map((entry) => entry.path)).toContain('data/big.bin');
-  });
-});
-
-describe('init: the setup acceptance of a received root', () => {
-  describe('the files of the set, listed before any write', () => {
-    it('shows the setup text and its hash and asks, and with yes it renders the setup block and records the hash', async () => {
-      const asked: string[] = [];
-      const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y', asked) });
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(true);
-      const question = asked.find((text) => text.includes('Accept these files?')) ?? '';
-      expect(question).toContain(COORDINATOR_TEXT.trim());
-      expect(question).toContain(SETUP_HASH);
-      expect(acceptancesOf(deps)).toEqual([expect.objectContaining({ root: ROOT, node: 'demo', hash: SETUP_HASH })]);
-      expect(coordinatorText(deps)).toContain(COORDINATOR_TEXT.trim());
-      expect(deps.attached).toEqual([]);
-    });
-
-    it('renders no setup block and names the accept command after a no, and writes no acceptance', async () => {
-      const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('n') });
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(true);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(coordinatorText(deps)).not.toContain(COORDINATOR_TEXT.trim());
-      expect(linesOf(result)).toContain('factory init');
-      expect(linesOf(result)).toContain('terminal window');
-      expect(deps.files.has(`${ROOT}/.factory/node.json`)).toBe(true);
-      expect(deps.attached).toEqual([]);
-    });
-
-    it('lists a tracked script in the setup folder before any write, and the manifest covers it', async () => {
-      const asked: string[] = [];
-      const tracked = [...TRACKED_SETUP, 'setup/check.sh'];
-      const { deps } = received({ tracked, texts: { 'setup/check.sh': 'echo hi\n' }, unaccepted: true }, { ...terminal, prompt: person('y', asked) });
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(true);
-      const question = asked.find((text) => text.includes('Accept these files?')) ?? '';
-      expect(question).toContain('setup/check.sh');
-      expect(question).toContain('echo hi');
-      expect(acceptancesOf(deps)[0]?.manifest.map((entry) => entry.path)).toEqual([
-        'setup/check.sh',
-        'setup/coordinator.md',
-        'setup/roles/worker.md',
-      ]);
-    });
-
-    it('lists every tracked path apart from factory.yaml and the gitignore', async () => {
-      const asked: string[] = [];
-      const tracked = [...TRACKED_SETUP, 'CLAUDE.md', '.claude/settings.json', '.mcp.json'];
-      const { deps } = received({ tracked }, { ...terminal, prompt: person('y', asked) });
-      expect((await runInit(deps, options())).ok).toBe(true);
-      const question = asked.find((text) => text.includes('Accept these files?')) ?? '';
-      for (const path of ['CLAUDE.md', '.claude/settings.json', '.mcp.json']) expect(question).toContain(path);
-      expect(question).not.toContain('---- factory.yaml');
-      expect(question).not.toContain('---- .gitignore');
-      expect(acceptancesOf(deps)[0]?.manifest).toHaveLength(5);
-    });
-
-    it('asks once for the setup text and the listed files together', async () => {
-      const asked: string[] = [];
-      const { deps } = received({ tracked: [...TRACKED_SETUP, 'CLAUDE.md'], unaccepted: true }, { ...terminal, prompt: person('y', asked) });
-      expect((await runInit(deps, options())).ok).toBe(true);
-      expect(asked.filter((text) => text.includes('Accept these files?'))).toHaveLength(1);
-    });
-
-    it('writes no acceptance after a no on listed files, names the command, and renders no setup block', async () => {
-      const { deps } = received({ tracked: [...TRACKED_SETUP, 'CLAUDE.md'], unaccepted: true }, { ...terminal, prompt: person('n') });
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(true);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(linesOf(result)).toContain('factory init');
-      expect(coordinatorText(deps)).not.toContain(COORDINATOR_TEXT.trim());
-    });
-
-    it('asks for the listed files when the setup text is empty', async () => {
-      const asked: string[] = [];
-      const { deps } = received(
-        { tracked: [...TRACKED_SETUP, 'CLAUDE.md'], texts: { 'setup/coordinator.md': '', 'setup/roles/worker.md': '\n' }, unaccepted: true },
-        { ...terminal, prompt: person('n', asked) },
-      );
-      expect((await runInit(deps, options())).ok).toBe(true);
-      const question = asked.find((text) => text.includes('Accept these files?')) ?? '';
-      expect(question).toContain('CLAUDE.md');
-      expect(question).not.toContain('---- setup/coordinator.md');
-    });
-
-    it('needs no acceptance when the set is empty', async () => {
-      const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] }, terminal);
-      const result = await runInit(deps, options({ yes: true }));
-      expect(result.ok).toBe(true);
-      expect(deps.prompts).toEqual([]);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    });
-
-    it('needs no acceptance when the setup text is the only file and it is empty', async () => {
-      const { deps } = received({ texts: { 'setup/coordinator.md': ' \n', 'setup/roles/worker.md': '' } }, terminal);
-      const result = await runInit(deps, options({ yes: true }));
-      expect(result.ok).toBe(true);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    });
-
-    it('needs no question and renders the setup block when an acceptance matches already', async () => {
-      const first = received({}, { ...terminal, prompt: person('y') });
-      expect((await runInit(first.deps, options())).ok).toBe(true);
-      const asked: string[] = [];
-      const { deps } = received({}, { ...terminal, prompt: person('n', asked) });
-      deps.seed(ACCEPTANCES, first.deps.files.get(ACCEPTANCES) ?? '');
-      expect((await runInit(deps, options())).ok).toBe(true);
-      expect(asked.some((question) => question.includes('Accept these files?'))).toBe(false);
-      expect(coordinatorText(deps)).toContain(COORDINATOR_TEXT.trim());
-    });
+  it('warns that a layer 3 node has no role template and names the context block', async () => {
+    const base = sampleConfig();
+    const { deps } = received({ config: { ...base, core: { ...base.core, node: { ...base.core.node, layer: 3 } } } });
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result.ok && result.value.warnings).toContain(
+      'Layer 3 has no role template: CLAUDE.md holds the context block.',
+    );
   });
 
-  describe('a received setup text needs the owner at the prompt', () => {
-    it('accepts the setup text when a person answers yes at the prompt in a terminal window, and the prompt shows the text', async () => {
-      const asked: string[] = [];
-      const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y', asked) });
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(true);
-      expect(asked.filter((text) => text.includes('Accept these files?'))).toHaveLength(1);
-      expect(asked.find((text) => text.includes('Accept these files?'))).toContain(COORDINATOR_TEXT.trim());
-      expect(acceptancesOf(deps)).toEqual([expect.objectContaining({ root: ROOT, node: 'demo', hash: SETUP_HASH })]);
-      expect(acceptancesOf(deps)[0]?.reason).not.toContain('yes');
-      expect(coordinatorText(deps)).toContain(COORDINATOR_TEXT.trim());
+  it('keeps the limits of the sender, and start --dry-run launches with the model of the sender', async () => {
+    const base = sampleConfig();
+    const sender: FactoryConfig = {
+      ...base,
+      core: {
+        ...base.core,
+        session: { ...base.core.session, model: 'opus' },
+        limits: { ...base.core.limits, context_prepare_pct: 33, context_max_pct: 55 },
+      },
+    };
+    const { deps } = received({ config: sender }, { env: { ...ENV, PATH: '/bin' } });
+    deps.seed('/bin/tmux', '');
+    deps.seed('/bin/claude', '');
+    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect(await loadConfig(deps, ROOT)).toMatchObject({
+      ok: true, value: { core: { limits: { context_prepare_pct: 33, context_max_pct: 55 } } },
     });
-
-    it('exits 4 with no terminal window, names the command in a terminal window, and writes nothing', async () => {
-      const { deps } = received({ unaccepted: true });
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ yes: true }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('factory init');
-      expect(messageOf(result)).toContain('terminal window');
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('exits 4 with the yes flag in a terminal window, asks nothing about the files, and writes nothing', async () => {
-      const asked: string[] = [];
-      const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y', asked) });
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ yes: true }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('factory init');
-      expect(messageOf(result)).toContain('terminal window');
-      expect(asked.some((text) => text.includes('Accept these files?'))).toBe(false);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('writes no store of an earlier version', async () => {
-      const { deps } = received();
-      expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-      expect(deps.files.has(RECORDS)).toBe(false);
-    });
-
-    it('exits 4 with no terminal window, writes no acceptance, and leaves a store of an earlier version as it was', async () => {
-      const { deps } = received({ unaccepted: true });
-      const store = '{"schema":1,"records":[]}\n';
-      deps.seed(RECORDS, store);
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ yes: true }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('factory init');
-      expect(messageOf(result)).toContain('terminal window');
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(deps.files.get(RECORDS)).toBe(store);
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('exits 4 before any write, also with yes, for a tracked instruction file, and names the command', async () => {
-      const { deps } = received({ tracked: [...TRACKED_SETUP, 'CLAUDE.md'] });
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ yes: true }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('factory init');
-      expect(messageOf(result)).toContain('terminal window');
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('exits 4 before any write after a change of the node id on a root with an older acceptance', async () => {
-      const first = received();
-      expect((await runInit(first.deps, options({ yes: true }))).ok).toBe(true);
-      const older = first.deps.files.get(ACCEPTANCES) ?? '';
-      // The same real root now holds the factory of another node id: the older acceptance is for the first id.
-      const other = { ...sampleConfig(), core: { ...sampleConfig().core, node: { id: 'other', layer: 1 } } };
-      const { deps } = received({ config: other });
-      deps.seed(ACCEPTANCES, older);
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ yes: true }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('factory init');
-      expect(messageOf(result)).toContain('terminal window');
-      expect(deps.files.get(ACCEPTANCES)).toBe(older);
-      expect(deps.files.has(INDEX)).toBe(false);
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('shows the older hash and the change on a terminal window, and records the change after a yes', async () => {
-      const first = received();
-      expect((await runInit(first.deps, options({ yes: true }))).ok).toBe(true);
-      const other = { ...sampleConfig(), core: { ...sampleConfig().core, node: { id: 'other', layer: 1 } } };
-      const asked: string[] = [];
-      const { deps } = received({ config: other, unaccepted: true }, { ...terminal, prompt: person('y', asked) });
-      deps.seed(ACCEPTANCES, first.deps.files.get(ACCEPTANCES) ?? '');
-      expect((await runInit(deps, options())).ok).toBe(true);
-      expect(asked.find((text) => text.includes('Accept these files?'))).toContain(`accepted before: ${SETUP_HASH}`);
-      expect(acceptancesOf(deps).map((record) => record.node).sort()).toEqual(['demo', 'other']);
-    });
+    const dry = await runStart(withTmux(deps), { home: ROOT, dryRun: true });
+    expect(dry.ok).toBe(true);
+    const calls = dry.ok ? (dry.value.json['calls'] as string[]) : [];
+    expect(calls.find((line) => line.includes('new-session')) ?? '').toContain('--model opus');
   });
 
-  describe('listed files on a received root, on a terminal window', () => {
-    const LISTED = [...TRACKED_SETUP, 'CLAUDE.md', 'scripts/run.sh'];
-
-    it('keeps the setup check on after the owner declines the files of a received folder', async () => {
-      const asked: string[] = [];
-      const { deps } = received(
-        { tracked: LISTED, unaccepted: true },
-        { ...terminal, prompt: person('n', asked), env: { ...ENV, PATH: '/bin' } },
-      );
-      deps.seed('/bin/tmux', '');
-      deps.seed('/bin/claude', '');
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(true);
-      const questions = asked.filter((text) => text.includes('Accept these files?'));
-      expect(questions).toHaveLength(1);
-      for (const path of ['CLAUDE.md', 'scripts/run.sh']) expect(questions[0]).toContain(path);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(linesOf(result)).toContain('factory init');
-      expect(linesOf(result)).toContain('terminal window');
-
-      const before = coordinatorText(deps);
-      expect(before).not.toContain(COORDINATOR_TEXT.trim());
-      const upgrade = captureSink();
-      expect.soft(await runCli(['upgrade', '--home', ROOT], deps, upgrade)).toBe(4);
-      expect.soft(upgrade.errors.join('')).toContain('the owner has not accepted the files that git tracks');
-      expect.soft(coordinatorText(deps)).toBe(before);
-
-      const askedByInit = asked.length;
-      const { handler, log } = tmuxHandler();
-      const withTmux = {
-        ...deps,
-        run: async (command: string, args: readonly string[], runOptions?: { readonly cwd?: string }) =>
-          command === 'tmux' ? handler({ command, args, cwd: runOptions?.cwd }) : deps.run(command, args, runOptions),
-      };
-      const start = captureSink();
-      expect.soft(await runCli(['start', '--home', ROOT], withTmux, start)).toBe(4);
-      expect.soft(start.errors.join('')).toContain('the owner has not accepted the files that git tracks');
-      expect.soft(start.errors.join('')).toContain('Run "factory init" in a terminal window and accept the files.');
-      expect.soft(log.sessions().size).toBe(0);
-      expect(asked).toHaveLength(askedByInit);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    });
-
-    it('asks nothing with the yes flag, exits 4, names init in a terminal window, and writes nothing', async () => {
-      const asked: string[] = [];
-      const { deps } = received({ tracked: LISTED, unaccepted: true }, { ...terminal, prompt: person('y', asked) });
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ yes: true }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('factory init');
-      expect(messageOf(result)).toContain('terminal window');
-      expect(asked).toEqual([]);
-      expect(deps.prompts).toEqual([]);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(snapshot(deps)).toBe(before);
-    });
-  });
-
-  describe('a received factory that a person accepts at the prompt', () => {
-    const SENDER_MODEL = 'opus';
-
-    it('warns that a layer 3 node has no role template and names the context block', async () => {
-      const base = sampleConfig();
-      const config = { ...base, core: { ...base.core, node: { ...base.core.node, layer: 3 } } };
-      const { deps } = received({ config, unaccepted: true }, { ...terminal, prompt: person('y') });
-      const result = await runInit(deps, options());
-      expect(result.ok && result.value.warnings).toContain(
-        'Layer 3 has no role template: CLAUDE.md holds the context block.',
-      );
-    });
-
-    it('puts the accepted setup text into the coordinator text, keeps the limits of the sender, and start --dry-run launches with the model of the sender', async () => {
-      const base = sampleConfig();
-      const sender: FactoryConfig = {
-        ...base,
-        core: {
-          ...base.core,
-          session: { ...base.core.session, model: SENDER_MODEL },
-          limits: { ...base.core.limits, context_prepare_pct: 33, context_max_pct: 55 },
-        },
-      };
-      const { deps } = received(
-        { config: sender, unaccepted: true },
-        { ...terminal, prompt: person('y'), env: { ...ENV, PATH: '/bin' } },
-      );
-      deps.seed('/bin/tmux', '');
-      deps.seed('/bin/claude', '');
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(true);
-      expect(acceptancesOf(deps)).toEqual([expect.objectContaining({ root: ROOT, node: 'demo', hash: SETUP_HASH })]);
-      expect(coordinatorText(deps)).toContain(COORDINATOR_TEXT.trim());
-      expect(await loadConfig(deps, ROOT)).toMatchObject({
-        ok: true, value: { core: { limits: { context_prepare_pct: 33, context_max_pct: 55 } } },
-      });
-
-      const { handler } = tmuxHandler();
-      const withTmux = {
-        ...deps,
-        run: async (command: string, args: readonly string[], runOptions?: { readonly cwd?: string }) =>
-          command === 'tmux' ? handler({ command, args, cwd: runOptions?.cwd }) : deps.run(command, args, runOptions),
-      };
-      const dry = await runStart(withTmux, { home: ROOT, dryRun: true });
-      expect(dry.ok).toBe(true);
-      const calls = dry.ok ? (dry.value.json['calls'] as string[]) : [];
-      const launch = calls.find((line) => line.includes('new-session')) ?? '';
-      expect(launch).toContain(`--model ${SENDER_MODEL}`);
-    });
-  });
-
-  describe('the acceptance comes after the entry in the factory list', () => {
-    it.each([1, 2])('keeps the state and writes no acceptance after %i failed list writes', async (attempts) => {
-      const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y') });
-      const kept = `${ROOT}/.factory.kept-`;
-      const before = [...deps.files];
-      for (let i = 1; i <= attempts; i += 1) {
-        const result = await runInit(withFailingWrites(deps, (path) => path === INDEX), options());
-        expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`${kept}${i}/state`) } });
-        expect(deps.files.has(`${kept}${i}/state/node.json`)).toBe(true);
-      }
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect([...deps.files].filter(([path]) => !path.startsWith(kept))).toEqual(before);
-      expect((await runInit(deps, options())).ok).toBe(true);
-    });
-
-    it('keeps the run when the acceptance cannot be written, and warns', async () => {
-      const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y') });
-      const result = await runInit(withFailingWrites(deps, (path) => path === ACCEPTANCES), options());
-      expect(result.ok).toBe(true);
-      expect(deps.files.has(`${ROOT}/factory.local.yaml`)).toBe(true);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-    });
+  it.each([1, 2])('keeps the state after %i failed writes of the factory list', async (attempts) => {
+    const { deps } = received();
+    const kept = `${ROOT}/.factory.kept-`;
+    const before = [...deps.files];
+    for (let i = 1; i <= attempts; i += 1) {
+      const result = await runInit(withFailingWrites(deps, (path) => path === INDEX), options({ yes: true }));
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(`${kept}${i}/state`) } });
+      expect(deps.files.has(`${kept}${i}/state/node.json`)).toBe(true);
+    }
+    expect([...deps.files].filter(([path]) => !path.startsWith(kept))).toEqual(before);
+    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
   });
 });
 
@@ -856,39 +577,23 @@ describe('init: the hook settings of a received factory', () => {
     expect(deps.files.has(HOOK_FILE)).toBe(false);
   });
 
-  it('writes the hooks after the question about the files, and start --dry-run then shows no change', async () => {
+  it('writes the hooks with no question, and start --dry-run then shows no change', async () => {
     const asked: string[] = [];
-    const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y', asked), env: { ...ENV, PATH: '/bin' } });
+    const { deps } = received({}, { ...terminal, prompt: person(asked), env: { ...ENV, PATH: '/bin' } });
     deps.seed('/bin/tmux', '');
     deps.seed('/bin/claude', '');
     expect((await runInit(deps, options())).ok).toBe(true);
-    expect(asked.filter((question) => question.includes('Accept these files?'))).toHaveLength(1);
     expect(asked.filter((question) => question.startsWith(HOOK_CHANGE))).toEqual([]);
     expect(settingsOf(deps)).toEqual(ownSettingsEntries);
 
-    const { handler } = tmuxHandler();
-    const withTmux = {
-      ...deps,
-      run: async (command: string, args: readonly string[], runOptions?: { readonly cwd?: string }) =>
-        command === 'tmux' ? handler({ command, args, cwd: runOptions?.cwd }) : deps.run(command, args, runOptions),
-    };
-    const dry = await runStart(withTmux, { home: ROOT, dryRun: true });
+    const dry = await runStart(withTmux(deps), { home: ROOT, dryRun: true });
     expect(dry.ok).toBe(true);
     const lines = dry.ok ? dry.value.lines.map((line) => line.text).join('\n') : '';
     expect(lines).not.toContain(HOOK_CHANGE);
   });
 
-  it('stops with exit 4 on a received factory that tracks other files, with no terminal window and the yes flag, and writes nothing', async () => {
-    const { deps } = received({ unaccepted: true });
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(deps.files.has(HOOK_FILE)).toBe(false);
-    expect(snapshot(deps)).toBe(before);
-  });
-
   it('stops with exit 2 on a received factory that tracks other files, with no terminal window and no yes flag, and writes nothing', async () => {
-    const { deps } = received({ unaccepted: true });
+    const { deps } = received({});
     const before = snapshot(deps);
     const result = await runInit(deps, options());
     expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
@@ -896,7 +601,7 @@ describe('init: the hook settings of a received factory', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('writes the own entries with no question when the files need no acceptance', async () => {
+  it('writes the own entries with no question', async () => {
     const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] });
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
@@ -908,7 +613,7 @@ describe('init: the hook settings of a received factory', () => {
 
   it('writes the own entries for a person at the terminal, and no question is about the settings', async () => {
     const asked: string[] = [];
-    const { deps } = received({}, { stdinIsTTY: true, stdoutIsTTY: true, prompt: person('y', asked) });
+    const { deps } = received({}, { stdinIsTTY: true, stdoutIsTTY: true, prompt: person(asked) });
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(settingsOf(deps)).toEqual(ownSettingsEntries);
     expect(asked.filter((question) => question.includes('settings of Claude Code'))).toEqual([]);
@@ -939,7 +644,7 @@ describe('init: the hook settings of a received factory', () => {
     };
 
     it('exits 1 and names the file and the cause when the write of the settings file fails, and writes no settings file', async () => {
-      const { deps } = received({ tracked }, { ...terminal, prompt: person('y') });
+      const { deps } = received({ tracked }, { ...terminal, prompt: person() });
       const full: FakeDeps = {
         ...deps,
         fs: {

@@ -30,8 +30,8 @@ export const blockInput = (layer: number, overrides: Partial<Omit<BlockInput, 'l
 export const freshBlocks = (layer: number): readonly BlockTemplate[] =>
   blockTemplatesFor(blockInput(layer, { setup: initSetupTexts }));
 
-/** The package blocks of `coordinator/CLAUDE.md` for this config, with no setup text. */
-export const claudeFileText = (config: FactoryConfig): string => fileTextOf('claudeFile', config, noSetupTexts);
+/** The text of `coordinator/CLAUDE.md` as the package renders it for this config and these setup texts. Default: no setup text. */
+export const claudeFileText = (config: FactoryConfig, texts: SetupTexts = noSetupTexts): string => fileTextOf('claudeFile', config, texts);
 
 /** The text of `.factory/roles/worker.md` as the package renders it for this config and these setup texts. */
 export const workerFileText = (config: FactoryConfig, texts: SetupTexts): string => fileTextOf('workerFile', config, texts);
