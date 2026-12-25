@@ -6,7 +6,8 @@ import { runState } from '../../src/commands/state.js';
 import { commandLines, commands, commandText, dirs, maxFileBytes, schemaIds, stateCommands, stateGuard } from '../../src/names.js';
 import { FOLDER_ORIGINS, createFakeDeps, exited, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { STATE_GIT, STATE_GIT_WORDS, withoutStateWords } from '../helpers/git-fake.js';
-import { LISTED_HOME, listedNode } from '../helpers/listed-node.js';
+import { LISTED_HOME, listedNode, seedListedNode } from '../helpers/listed-node.js';
+import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
 const STATE = '/h/node/.factory';
@@ -437,5 +438,31 @@ describe.each(FOLDER_ORIGINS)('the state guard command in %s, as git runs it in 
   it('stops a commit that removes an item id also in a folder with another name', async () => {
     const deps = listedNode({ cwd: `${LISTED_HOME}/other`, run: gitFor({ head: board(['B-1', 'B-2']), index: board(['B-1']) }) }, { origin });
     expect(await runCli([commands.state, stateCommands.guard], deps, captureSink())).toBe(1);
+  });
+});
+
+describe('the state repair command and its home', () => {
+  const PEER_HOME = '/h/peer';
+  const local = sampleConfig();
+  const hosted = {
+    ...local,
+    core: { ...local.core, tracker: { kind: 'github' as const, items: 'acme/items', decisions: 'acme/decisions', watch_interval: '5m' } },
+  };
+  const run = (call: RunCall) => call.args.includes('check-attr')
+    ? exited(0, (call.input ?? '').split('\0').filter(Boolean).map((path) => `${path}\0filter\0unspecified\0`).join(''))
+    : gitFor({ commit: false })(call);
+
+  it.each([
+    { tracker: 'local', here: hosted, there: local, exit: 0, output: 'factory.state-repair/v1' },
+    { tracker: 'github', here: local, there: hosted, exit: 4, output: 'github' },
+  ])('reads the tracker of the folder that --home names: $tracker', async ({ here, there, exit, output }) => {
+    const deps = listedNode({ cwd: `${LISTED_HOME}/${dirs.state}`, run }, { config: here });
+    seedListedNode(deps, PEER_HOME, { config: { ...there, core: { ...there.core, node: { ...there.core.node, id: 'peer' } } } });
+    deps.seedDir(`${PEER_HOME}/${dirs.state}/.git`);
+    const before = [...deps.files];
+    const sink = captureSink();
+    expect(await runCli(['state', 'repair', '--home', PEER_HOME, '--json'], deps, sink), sink.errors.join('')).toBe(exit);
+    expect(sink.out.join('')).toContain(output);
+    expect([...deps.files]).toEqual(before);
   });
 });

@@ -9,6 +9,7 @@ import { isUsageExecutable, runMeter, type UsageCall } from './usage-target.js';
 export { usageCallOf, type UsageCall } from './usage-target.js';
 
 export type UsageProviderId = keyof typeof names.providerLabels;
+export type NoPercentId = keyof typeof names.noPercentLabels;
 type TokenmeterCode = keyof typeof names.errorLines;
 type UsageFaultState = keyof typeof names.faultLines | TokenmeterCode;
 
@@ -17,6 +18,7 @@ const boundedList = <T extends z.ZodType>(row: T, cap: number) =>
   z.custom<unknown[]>((value) => Array.isArray(value) && value.length <= cap).pipe(z.array(row));
 const unique = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
 const providerId = (value: string): value is UsageProviderId => Object.hasOwn(names.providerLabels, value);
+const noPercentId = (value: unknown): value is NoPercentId => typeof value === 'string' && Object.hasOwn(names.noPercentLabels, value);
 const hasKnownProvider = <T extends { id: string }>(row: T): row is T & { id: UsageProviderId } => providerId(row.id);
 const knownProviders = <T extends { id: string }>(rows: readonly T[]) => {
   const known = rows.filter(hasKnownProvider);
@@ -31,7 +33,11 @@ const collect = z.object({ at: count, state: z.enum(names.collectStates), progre
 const model = totals.extend({ model: z.string() });
 const provider = totals.extend({ id: z.string(), cache_hit_rate: z.number().min(0).max(1).nullable() });
 const models = boundedList(model, names.maxModels).refine((rows) => unique(rows.map((row) => row.model)));
-const providers = boundedList(provider, names.maxProviders).refine((rows) => unique(rows.map((row) => row.id)));
+// No panel part uses the rolling counts of a no-percent provider. Keep only its id for the check for duplicates.
+const noPercentProvider = z.object({ id: z.custom<NoPercentId>(noPercentId) });
+const providers = boundedList(z.union([noPercentProvider, provider]), names.maxProviders)
+  .refine((rows) => unique(rows.map((row) => row.id)))
+  .transform((rows) => rows.flatMap((row) => 'in' in row ? [row] : []));
 const window = z.object({ complete: z.boolean(), total: totals, models, providers, models_other: z.object({ count }) })
   .transform(({ models, providers, ...facts }) => {
     const known = knownProviders(providers);
@@ -105,9 +111,15 @@ const limit = z.discriminatedUnion('has_limit', [
   limitId.extend({ has_limit: z.literal(true), five_hour: quota, seven_day: quota, forecast: z.unknown().optional() }),
   limitId.extend({ has_limit: z.literal(false) }),
 ]).transform((row) => row.has_limit ? { ...row, forecast: readForecast(row.forecast) } : row);
+const promptCount = z.object({ prompts: count });
+const noPercentLimit = z.object({
+  has_limit: z.literal(true), reason: z.literal(names.noPercentReason),
+  use_d30: z.union([promptCount.extend({ in: z.null(), out: z.null() }), promptCount.extend({ in: tokens, out: tokens })]).nullable(),
+});
 const limits = boundedList(z.unknown(), names.maxProviders).transform((raw) => {
   const ids = new Set<string>();
   const rows: (z.output<typeof limit> & { id: UsageProviderId })[] = [];
+  const noPercent: { readonly id: NoPercentId; readonly prompts: number | null }[] = [];
   let skippedProviders = 0;
   for (const entry of raw) {
     const key = limitId.safeParse(entry);
@@ -115,6 +127,11 @@ const limits = boundedList(z.unknown(), names.maxProviders).transform((raw) => {
     const { id } = key.data;
     if (ids.has(id)) return null;
     ids.add(id);
+    if (noPercentId(id)) {
+      const row = noPercentLimit.safeParse(entry);
+      if (row.success) noPercent.push({ id, prompts: row.data.use_d30?.prompts ?? null });
+      continue;
+    }
     if (!providerId(id)) {
       skippedProviders += 1;
       continue;
@@ -122,7 +139,7 @@ const limits = boundedList(z.unknown(), names.maxProviders).transform((raw) => {
     const row = limit.safeParse(entry);
     if (row.success) rows.push({ ...row.data, id });
   }
-  return { rows, skippedProviders };
+  return { rows, noPercent, skippedProviders };
 });
 
 const openItemRows = boundedList(z.unknown(), names.maxOpenItems);

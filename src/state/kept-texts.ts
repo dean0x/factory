@@ -17,10 +17,13 @@ export const settingsSuffix = (workerId: string | null): string => {
   return `${keptTexts.settings}-${session}${claudeSettings.suffix}`;
 };
 
+const REPAIR_COPY = new RegExp(`^${STAMP_PATTERN}-${keptTexts.repair}-([0-9a-f]{16})-[1-9][0-9]{0,2}-[a-z0-9_.-]+$`);
+
 /** The names that factory gives, each with the kind of its entry. An entry with another name or of another kind is not ours. */
 const KEPT_KINDS = [
   { name: new RegExp(`^${STAMP_PATTERN}-block-[a-z][a-z0-9-]{0,31}\\.md$`), kind: 'file' },
   { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.guard}$`), kind: 'dir' },
+  { name: REPAIR_COPY, kind: 'file' },
   { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-(?:${hookSessions.coordinator}|${roles.worker}-[a-z0-9-]+)\\${claudeSettings.suffix}$`), kind: 'file' },
 ] as const;
 
@@ -34,12 +37,14 @@ const takenPath = (home: string, path: string, command: CommandText): CliResult<
  * Write one new file `<stamp>-<suffix>` with mode 600 and return its path. The create-only write never replaces a file and never
  * follows a link, so a file or a link at the path is a stop (exit 4).
  */
-export const keepText = async (deps: Deps, home: string, suffix: string, text: string, command: CommandText): Promise<CliResult<string>> => {
+export const keepText = async (
+  deps: Deps, home: string, suffix: string, text: string, command: CommandText, sync?: true,
+): Promise<CliResult<string>> => {
   const { backupsDir } = layoutOf(home);
   const path = join(backupsDir, `${timestampOf(deps)}-${suffix}`);
   const folder = await deps.fs.mkdir(backupsDir);
   if (!folder.ok) return folder;
-  const created = await deps.fs.writeTextExclusive(path, text, localFileModes.private);
+  const created = await deps.fs.writeTextExclusive(path, text, localFileModes.private, sync);
   if (!created.ok) return created;
   return created.value ? ok(path) : takenPath(home, path, command);
 };
@@ -63,9 +68,17 @@ export const guardBackupPlace = async (deps: Deps, home: string, command: Comman
   return kind.value === null ? ok({ path, madeDir: before.value === null ? backupsDir : null }) : takenPath(home, path, command);
 };
 
+const oldRepairCopies = (names: readonly string[], isCurrent: (name: string) => boolean): readonly string[] => {
+  const runOf = (name: string): string => REPAIR_COPY.exec(name)?.[1] ?? name;
+  const runs = [...new Set(names.map(runOf))];
+  const keep = new Set([...runs.slice(-keptTexts.maxEntries), ...names.filter(isCurrent).map(runOf)]);
+  return names.filter((name) => !keep.has(runOf(name)));
+};
+
 /**
- * Remove the oldest entries of each kind, so that at most `keptTexts.maxEntries` stay. The entries of `current`, the paths that this run
- * made relative to the home, always stay. Returns the messages of the failures.
+ * Keep the newest entries of each kind, up to `keptTexts.maxEntries`. Count repair runs as entries, not their copies.
+ * The present entries or runs in `current` always stay. Paths in `current` are relative to the home.
+ * Return any failure messages.
  */
 export const pruneKeptTexts = async (deps: Deps, home: string, current: readonly string[]): Promise<readonly string[]> => {
   const { backupsDir } = layoutOf(home);
@@ -80,8 +93,10 @@ export const pruneKeptTexts = async (deps: Deps, home: string, current: readonly
       if (!found.ok) problems.push(found.error.message);
       else if (found.value === kind) ours.push(name);
     }
-    const older = ours.filter((name) => !current.includes(relative(home, join(backupsDir, name))));
-    for (const name of older.slice(0, Math.max(0, ours.length - keptTexts.maxEntries))) {
+    const isCurrent = (name: string) => current.includes(relative(home, join(backupsDir, name)));
+    const old = pattern === REPAIR_COPY ? oldRepairCopies(ours, isCurrent)
+      : ours.filter((name) => !isCurrent(name)).slice(0, Math.max(0, ours.length - keptTexts.maxEntries));
+    for (const name of old) {
       const removed = await deps.fs.remove(join(backupsDir, name));
       if (!removed.ok) problems.push(removed.error.message);
     }

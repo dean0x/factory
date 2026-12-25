@@ -5,7 +5,7 @@ import { ok } from '../../src/core/result.js';
 import { parseUsageAnswer, readUsage, usageCallOf, usageIsFresh, type UsageSourceQueueRow } from '../../src/workers/usage.js';
 import { createFakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import {
-  currentTokenmeterAnswer, currentTokenmeterRun, forecastRow, sourceQueueRow, tokenmeterAnswer, tokenmeterError, tokenmeterRun,
+  currentTokenmeterAnswer, currentTokenmeterRun, devinLimit, devinRolling, forecastRow, sourceQueueRow, tokenmeterAnswer, tokenmeterError, tokenmeterRun,
 } from '../helpers/tokenmeter-fake.js';
 
 const { data } = tokenmeterAnswer;
@@ -79,7 +79,7 @@ describe('the tokenmeter answer', () => {
             forecast: { five_hour: null, seven_day: null },
           };
         }),
-        skippedProviders: 0,
+        noPercent: [], skippedProviders: 0,
       },
     });
   });
@@ -183,7 +183,7 @@ describe('the tokenmeter answer', () => {
   const maxInput = patchD7({ total: { ...d7.total, in: 1e15 } });
   it.each([
     ['more than 16 models', patchD7({ models: [...d7.models, { model: 'extra', in: 1, out: 1 }] })],
-    ['more than 7 providers', patchD7({ providers: [...d7.providers, ...['gemini', 'together', 'proxy_other', 'extra'].map((id) => ({ ...d7.providers[0], id }))] })],
+    ['more than 8 providers', patchD7({ providers: [...d7.providers, ...['gemini', 'together', 'proxy_other', 'extra', 'extra-2'].map((id) => ({ ...d7.providers[0], id }))] })],
     ['a duplicate model', patchD7({ models: d7.models.map((row, i) => i === 0 ? { ...row, model: 'model-2' } : row) })],
     ['a duplicate provider', patchD7({ providers: d7.providers.map((row) => row.id === 'cursor' ? { ...row, id: 'kimi' } : row) })],
     ['too many tokens', patchD7({ total: { ...d7.total, in: 1e15 + 1 } })],
@@ -196,9 +196,10 @@ describe('the tokenmeter answer', () => {
 
   const patchLimit = (patch: Record<string, unknown>) => patchData({ limits: data.limits.map((row) => row.id === 'claude' ? { ...row, ...patch } : row) });
   it.each([
-    ['more than 7 limits', patchData({ limits: [...data.limits, ...['gemini', 'together', 'proxy_other', 'extra'].map((id) => ({ id, has_limit: false }))] })],
+    ['more than 8 limits', patchData({ limits: [...data.limits, ...['gemini', 'together', 'proxy_other', 'extra', 'extra-2'].map((id) => ({ id, has_limit: false }))] })],
     ['a duplicate limit', patchLimit({ id: 'codex' })],
     ['a duplicate id on an unsupported row', patchData({ limits: [...data.limits, { id: 'claude', has_limit: true, windows: [] }] })],
+    ['a duplicate Devin row', patchData({ limits: [...data.limits, devinLimit(), devinLimit({ prompts: -1 })] })],
     ['a duplicate unknown id', patchData({ limits: [...data.limits, { id: 'future' }, { id: 'future' }] })],
   ])('keeps rolling but no limits with %s', (_name, run) => {
     expect(parseUsageAnswer(run)).toMatchObject({ state: 'ok', rolling: { d7: { total: { in: 24_000, out: 6_000 } } }, limits: null });
@@ -210,6 +211,75 @@ describe('the tokenmeter answer', () => {
     expect(parseUsageAnswer(patchLimit(patch))).toMatchObject({
       state: 'ok', limits: { rows: [{ id: 'codex' }, { id: 'cursor' }, { id: 'kimi' }] },
     });
+  });
+});
+
+describe('the Devin use', () => {
+  const limitsOf = (row: unknown) => {
+    const parsed = parseUsageAnswer(patchData({ limits: [...data.limits, row] }));
+    return parsed.state === 'ok' ? parsed.limits : null;
+  };
+  const others = ['claude', 'codex', 'cursor', 'kimi'];
+
+  it.each([
+    ['no token count', devinLimit(), 12],
+    ['token counts', devinLimit({ in: 33, out: 21, prompts_without_count: 2, estimated: true }), 12],
+    ['zero prompts', devinLimit({ in: 0, out: 0, prompts: 0 }), 0],
+    ['no use object', devinLimit({}, { use_d30: null }), null],
+    ['a last limit', devinLimit({}, { last_limit: { at: data.collect.at, retry_at: null } }), 12],
+  ])('keeps the 30d prompts with %s', (_name, row, prompts) => {
+    const limits = limitsOf(row);
+    expect(limits?.noPercent).toEqual([{ id: 'devin', prompts }]);
+    expect(limits?.rows.map(({ id }) => id)).toEqual(others);
+    expect(limits?.skippedProviders).toBe(0);
+  });
+
+  it.each([
+    ['prompts that are text', { prompts: '12' }],
+    ['negative prompts', { prompts: -1 }],
+    ['text prompts with good token counts', { prompts: '12', in: 33, out: 21 }],
+    ['prompts that are not whole', { prompts: 1.5 }],
+    ['unsafe prompts', { prompts: Number.MAX_SAFE_INTEGER + 1 }],
+    ['no prompts', { prompts: null }],
+    ['in with no out', { in: 33 }],
+    ['out with no in', { out: 21 }],
+    ['in that is text', { in: '33', out: 21 }],
+    ['a negative out', { in: 33, out: -1 }],
+  ])('refuses only the Devin row with %s', (_name, use) => {
+    const limits = limitsOf(devinLimit(use));
+    expect(limits?.noPercent).toEqual([]);
+    expect(limits?.rows.map(({ id }) => id)).toEqual(others);
+  });
+
+  it('refuses only the Devin row with an empty use object', () => {
+    const limits = limitsOf(devinLimit({}, { use_d30: {} }));
+    expect(limits).toMatchObject({ noPercent: [], rows: others.map((id) => ({ id })) });
+  });
+
+  it('keeps all eight providers of the meter', () => {
+    const more = ['gemini', 'together', 'proxy_other'];
+    const counted = [...d7.providers, ...more.map((id) => ({ id, in: 0, out: 0, cache_hit_rate: null }))];
+    const window = { ...d7, providers: [...counted, devinRolling] };
+    const parsed = parseUsageAnswer(patchData({
+      rolling: { ...data.rolling, d7: window, d30: window },
+      limits: [...data.limits, ...more.map((id) => ({ id, has_limit: false })), devinLimit()],
+    }));
+    expect(parsed).toMatchObject({
+      state: 'ok', rolling: { d7: { providers: counted, skippedProviders: 0 }, d30: { providers: counted } },
+      limits: { rows: [...others, ...more].map((id) => ({ id })), noPercent: [{ id: 'devin', prompts: 12 }] },
+    });
+  });
+
+  it.each([
+    ['no token count', {}], ['token counts', { in: 33, out: 21 }], ['a bad count', { in: -1, out: 'text', prompts: '12' }],
+  ])('keeps the other rolling values next to a Devin row with %s', (_name, patch) => {
+    const read = parseUsageAnswer(patchD7({ providers: [...d7.providers, { ...devinRolling, ...patch }] }));
+    expect(read).toEqual(parseUsageAnswer(tokenmeterRun()));
+  });
+
+  it('refuses rolling values with a duplicate Devin row', () => {
+    const read = parseUsageAnswer(patchD7({ providers: [...d7.providers, devinRolling, devinRolling] }));
+    expect(read).toMatchObject({ state: 'ok', rolling: null, limits: { rows: expect.any(Array) } });
   });
 });
 

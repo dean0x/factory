@@ -1,5 +1,5 @@
 import type { BoardItem, BoardRequest, LocalBoard } from '../board/contract.js';
-import { declaredFields, itemTarget } from '../board/fields.js';
+import { declaredFields, itemTarget, textFieldNames } from '../board/fields.js';
 import { failure, type CliResult } from '../cli/errors.js';
 import { displayLine, renderJson } from '../cli/output.js';
 import { MAX_ADDRESS_LENGTH } from '../comms/address.js';
@@ -235,10 +235,12 @@ const boardOf = (setup: BoardConfig | undefined, items: readonly BoardItem[]): R
   const closed = setup?.closed;
   const open = closed === undefined ? items : items.filter((item) => item.status !== closed);
   const states = talliesOf(items.map((item) => item.status));
+  // A text field holds free text, so a count of its values has no use.
+  const freeText = textFieldNames(setup, itemTarget);
   return {
     [boardKeys.states]: states.rows,
     [boardKeys.statesOmitted]: states.omitted,
-    [boardKeys.fields]: declaredFields(setup, itemTarget).map((field) => {
+    [boardKeys.fields]: declaredFields(setup, itemTarget).filter((field) => !freeText.includes(field.name)).map((field) => {
       const values = talliesOf(open.flatMap((item) => fieldValueOf(item, field.name) ?? []));
       return { [fieldKeys.field]: lineOf(field.name), [fieldKeys.values]: values.rows, [fieldKeys.valuesOmitted]: values.omitted };
     }),

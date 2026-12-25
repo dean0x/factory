@@ -40,6 +40,7 @@ import {
   setStateConfig,
   stashCountOf,
   stateConfigValue,
+  stateFileBlobIds,
   stateHeadOf,
   unsetStateConfig,
   stateIndexEntryAt,
@@ -507,6 +508,18 @@ describe('git: the commit that HEAD names in a state repo', () => {
   it('is an error when git cannot run', async () => {
     expect(await head(() => failure('cannot run git: SIGTERM'))).toMatchObject({ ok: false });
   });
+});
+
+it('rejects a line feed in a path before it sends paths to Git', async () => {
+  const calls: (readonly string[])[] = [];
+  const deps = createFakeDeps({ cwd: WS, run: (call) => {
+    calls.push(call.args);
+    return exited(0, `${'a'.repeat(40)}\n`);
+  } });
+  expect(await stateFileBlobIds(deps, '/w/node/.factory', ['first\nsecond'])).toMatchObject({
+    ok: false, error: { message: 'A state path contains a line feed.' },
+  });
+  expect(calls).toEqual([]);
 });
 
 describe('git: the status of a state repo', () => {

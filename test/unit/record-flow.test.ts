@@ -156,6 +156,14 @@ describe('stored links in work lookup', () => {
     expect(find([target, ...decoys], [mention])).toMatchObject(found(item));
   });
 
+  it('reads a stored request that has more fields than a new request can have', () => {
+    const request = approvalRequest('D-2');
+    const extra = Array.from({ length: 12 }, (_, index) => ({ label: `Context ${index}`, text: 'OK' }));
+    const mention = request.fields.filter(({ label }) => label === approvalLinkLabels.item);
+    expect(find(rows, [{ ...request, fields: [...request.fields, ...extra] }])).toMatchObject(found(item));
+    expect(find([target, ...decoys], [{ ...request, fields: [...mention, ...extra] }])).toMatchObject(found(item));
+  });
+
   it('does not treat a link without its item as an unrelated request', () => {
     const request = approvalRequest('D-2');
     const incomplete = { ...request, fields: request.fields.filter(({ label }) => label !== approvalLinkLabels.item) };

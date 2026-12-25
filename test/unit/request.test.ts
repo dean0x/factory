@@ -22,7 +22,6 @@ import {
   guardIds,
   program,
   relayedMarker,
-  requestCommands,
   requestGroups,
   requestWords,
 } from '../../src/names.js';
@@ -213,13 +212,13 @@ describe('request add', () => {
     expect(linesOf(await run(repo, ADD))).toEqual(['Added D-8: Pick a plan']);
   });
 
-  it('refuses update, and a second add leaves the first request as it was', async () => {
+  it('refuses an update with no new value, and a second add leaves the first request as it was', async () => {
     const repo = await boardNode();
     valueOf(await run(repo, ADD));
     const first = waitingOf(repo).items[0];
     const error = errorOf(await run(repo, { words: ['update', 'D-1'] }));
     expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(Object.values(requestCommands).join(', '));
+    expect(error.message).toContain('update needs one or more of --title');
     repo.deps.advance(60_000);
     valueOf(await run(repo, { ...ADD, title: 'Other', options: ['x=Plan X'], recommend: undefined }));
     expect(waitingOf(repo).items).toHaveLength(2);
@@ -246,6 +245,23 @@ describe('request add: context flags', () => {
     expect(logOf(repo).rows[0]).not.toHaveProperty('by');
   });
 
+  it('adds, lists and closes an information request with no options', async () => {
+    const repo = await boardNode();
+    const added = await run(repo, { ...ADD, kind: 'information', options: [], recommend: undefined });
+    expect(added.ok).toBe(true);
+    expect(waitingOf(repo).items[0]).toMatchObject({ kind: 'information', options: [] });
+    expect(await listedRows(repo)).toMatchObject([{ id: 'D-1', kind: 'information', options: [] }]);
+    expect((await run(repo, { words: ['close', 'D-1'] })).ok).toBe(true);
+    expect(logOf(repo).rows[0]).toMatchObject({ decision: 'closed with no answer' });
+    expect(repo.commits).toHaveLength(2);
+  });
+
+  it.each(['decision', 'command'])('refuses an add of kind %s without options', async (kind) => {
+    const repo = await boardNode();
+    const before = new Map(repo.deps.files);
+    expectRefusal(repo, before, await run(repo, { ...ADD, kind, options: [], recommend: undefined }), 'usage', 'needs at least one --option');
+  });
+
   it('keeps field order and splits fields and reasons at the first equals sign', async () => {
     const repo = await boardNode();
     valueOf(await run(repo, { ...ADD, fields: ['Scope=Web=API', 'Cost=Small'], whys: ['b=Fits=now'] }));
@@ -257,15 +273,13 @@ describe('request add: context flags', () => {
 
   it('stores docs in flag order and accepts all context caps', async () => {
     const repo = await boardNode();
-    const docs = Array.from({ length: boardTextLimits.maxRequestDocs }, (_, at) => `docs/plan${at}.md`);
+    const docs = Array.from({ length: 10 }, (_, at) => `docs/plan${at}.md`);
     for (const path of docs) repo.deps.seed(join(HOME, path), '# Plan\n');
-    const fields = Array.from({ length: boardTextLimits.maxRequestFields }, (_, at) => `${String(at).padEnd(60, 'x')}=${'y'.repeat(200)}`);
-    valueOf(await run(repo, { ...ADD, fields, whys: [`a=${'w'.repeat(200)}`], docs }));
-    expect(waitingOf(repo).items[0]?.['docs']).toEqual(docs);
-    expect(waitingOf(repo).items[0]?.['fields']).toHaveLength(boardTextLimits.maxRequestFields);
-    expect(waitingOf(repo).items[0]?.['options']).toEqual([
-      { key: 'a', text: 'Plan A', rec: true, why: 'w'.repeat(200) }, { key: 'b', text: 'Plan B' },
-    ]);
+    const fields = Array.from({ length: 12 }, (_, at) => `${String(at).padEnd(60, 'x')}=${'y'.repeat(500)}`);
+    const options = [{ key: 'a', text: 'x'.repeat(500), rec: true, why: 'w'.repeat(500) }, ...optionsOfCount(8)];
+    valueOf(await run(repo, { ...ADD, fields, options: options.map(({ key, text }) => `${key}=${text}`), whys: [`a=${'w'.repeat(500)}`], docs }));
+    expect(waitingOf(repo).items[0]).toMatchObject({ docs, options });
+    expect(waitingOf(repo).items[0]?.['fields']).toHaveLength(12);
   });
 
   const BAD: readonly (readonly [string, Partial<RequestOptions>])[] = [
@@ -273,10 +287,8 @@ describe('request add: context flags', () => {
     ['a field with no equals sign', { fields: ['Scope'] }],
     ['a field with no label', { fields: ['=Web'] }],
     ['an empty field text', { fields: ['Scope='] }],
-    ['a seventh field', { fields: Array.from({ length: 7 }, (_, at) => `Field${at}=Text`) }],
     ['a repeated field label', { fields: ['Scope=Web', 'Scope=API'] }],
     ['a label over 60 characters', { fields: [`${'x'.repeat(61)}=Web`] }],
-    ['field text over 200 characters', { fields: [`Scope=${'x'.repeat(201)}`] }],
     ['a hidden character in a label', { fields: [`Sc${String.fromCodePoint(0x200b)}ope=Web`] }],
     ['a hidden character in field text', { fields: [`Scope=We${String.fromCodePoint(0x202e)}b`] }],
     ['a why with no equals sign', { whys: ['a'] }],
@@ -284,9 +296,7 @@ describe('request add: context flags', () => {
     ['an empty why', { whys: ['a='] }],
     ['a why for an unknown key', { whys: ['z=Small'] }],
     ['a repeated why key', { whys: ['a=Small', 'a=Fast'] }],
-    ['a why over 200 characters', { whys: [`a=${'x'.repeat(201)}`] }],
     ['a hidden character in why', { whys: [`a=Fa${String.fromCodePoint(0x200b)}st`] }],
-    ['a sixth doc', { docs: Array.from({ length: 6 }, (_, at) => `docs/plan${at}.md`) }],
     ['a repeated doc path', { docs: ['docs/plan.md', 'docs/plan.md'] }],
   ];
 
@@ -303,6 +313,136 @@ const LINK_HEAD = '1'.repeat(40);
 const LINKED_ADD = { ...ADD, item: 'B-1', ref: '12', head: LINK_HEAD, options: ['approve=Yes', 'stop=No'], recommend: undefined };
 
 const nodeWithItem = (item = itemRecord('B-1')) => boardNode({ board: boardText([item]) });
+
+const fieldsOfCount = (count: number) => Array.from({ length: count }, (_, at) => ({ label: `Field ${at}`, text: 'Context' }));
+const docsOfCount = (count: number) => Array.from({ length: count }, (_, at) => `docs/plan${at}.md`);
+const optionsOfCount = (count: number) => Array.from({ length: count }, (_, at) => ({ key: `k${at}`, text: 'Plan' }));
+const toFlags = (fields: readonly { label: string; text: string }[]) => fields.map(({ label, text }) => `${label}=${text}`);
+const expectRefusal = (repo: BoardRepo, before: ReadonlyMap<string, string>, result: CliResult<unknown>, kind: 'usage' | 'failure', message: string) => {
+  expect(result).toMatchObject({ ok: false, error: { kind, message: expect.stringContaining(message) } });
+  expect([...repo.deps.files].every(([path, text]) => before.get(path) === text) && repo.deps.files.size === before.size).toBe(true);
+  expect(repo.commits).toEqual([]);
+};
+
+const largeEntry = (bytes: number, docs: readonly string[] = [], changedAt?: string) => {
+  const base = {
+    id: 'D-1', title: 'Pick a plan', question: 'Which plan do we build?',
+    options: optionsOfCount(9).map((option) => ({ ...option, text: 'é'.repeat(500), why: 'é'.repeat(380) })),
+    opened_at: '2030-01-02T03:04:05.678Z', group: 'now', kind: 'decision',
+    ...(docs.length === 0 ? {} : { docs }),
+    ...(changedAt === undefined ? {} : { changed_at: changedAt }),
+  };
+  const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value, null, 2) + '\n')
+    + (JSON.stringify(value).match(/é/g)?.length ?? 0) * 4;
+  const gap = bytes - size(base);
+  const options = base.options.map((option, index) => ({
+    ...option,
+    why: option.why + 'é'.repeat(Math.min(100, Math.max(0, Math.floor(gap / 6) - index * 100)))
+      + (index === 0 ? 'x'.repeat(gap % 6) : ''),
+  }));
+  const row = { ...base, options };
+  expect(size(row)).toBe(bytes);
+  return row;
+};
+
+describe('request entry limits', () => {
+  it.each([
+    ['fields', { fields: toFlags(fieldsOfCount(9)) }, 'at most 12 fields'],
+    ['docs', { docs: docsOfCount(11) }, 'at most 10 docs'],
+    ['field text', { fields: [`Scope=${'x'.repeat(501)}`] }, 'field text is longer than 500 characters'],
+    ['option text', { options: [`approve=${'x'.repeat(501)}`, 'stop=No'] }, 'text of option approve is longer than 500 characters'],
+    ['reason', { whys: [`approve=${'x'.repeat(501)}`] }, 'why of option approve is longer than 500 characters'],
+  ] as const)('refuses a linked add with over-limit %s', async (_part, change, message) => {
+    const repo = await nodeWithItem();
+    if ('docs' in change) for (const path of change.docs) repo.deps.seed(join(HOME, path), '# Context\n');
+    const before = new Map(repo.deps.files);
+    expectRefusal(repo, before, await run(repo, { ...LINKED_ADD, ...change }), 'usage', message);
+  });
+
+  it('refuses 10 options on add and on a close with an answer', async () => {
+    const options = optionsOfCount(10);
+    const repo = await boardNode({ waiting: `${waitingText([entry('D-1', { options })])}\n` });
+    const before = new Map(repo.deps.files);
+    expectRefusal(repo, before, await run(repo, { ...ADD, recommend: undefined, options: options.map(({ key, text }) => `${key}=${text}`) }), 'usage', 'needs 1 to 9 options');
+    expectRefusal(repo, before, await run(repo, { words: ['close', 'D-1'], decider: 'coordinator', decision: 'Use a plan' }), 'usage', 'at most 9 options');
+  });
+
+  it.each([49152, 49153])('checks %i bytes of the escaped entry on add', async (bytes) => {
+    const row = largeEntry(bytes);
+    const repo = await boardNode();
+    const before = new Map(repo.deps.files);
+    const result = await run(repo, {
+      ...ADD, recommend: undefined,
+      options: row.options.map(({ key, text }) => `${key}=${text}`), whys: row.options.map(({ key, why }) => `${key}=${why}`),
+    });
+    if (bytes === 49153) expectRefusal(repo, before, result, 'usage', '49152 bytes');
+    else {
+      expect(result.ok).toBe(true);
+      expect(repo.commits).toHaveLength(1);
+      expect(waitingOf(repo).items[0]).toEqual(row);
+    }
+  });
+
+  it.each([49152, 49153])('checks %i bytes of the escaped entry after a doc link', async (bytes) => {
+    const path = 'docs/new.md';
+    const row = largeEntry(bytes, [path], '2030-01-02T03:04:05.679Z');
+    const { docs: _docs, changed_at: _time, ...beforeLink } = row;
+    const repo = await boardNode({ waiting: `${waitingText([beforeLink])}\n` });
+    repo.deps.seed(join(HOME, path), '# Plan\n');
+    const before = new Map(repo.deps.files);
+    const result = await runRequest(inPane(repo.deps, '%0'), { ...BASE, words: ['doc', 'D-1', path] }, recipes);
+    if (bytes === 49153) expectRefusal(repo, before, result, 'usage', '49152 bytes');
+    else {
+      expect(result.ok).toBe(true);
+      expect(repo.commits).toHaveLength(1);
+      expect(waitingOf(repo).items[0]).toEqual(row);
+    }
+  });
+
+  it.each([49152, 49153])('checks %i bytes of the escaped entry after an update', async (bytes) => {
+    const row = largeEntry(bytes, [], '2030-01-02T03:04:05.679Z');
+    const { changed_at: _time, ...stored } = { ...row, title: 'Old' };
+    const repo = await boardNode({ waiting: `${waitingText([stored])}\n` });
+    const before = new Map(repo.deps.files);
+    const result = await run(repo, { words: ['update', 'D-1'], title: 'Pick a plan' });
+    if (bytes === 49153) expectRefusal(repo, before, result, 'usage', '49152 bytes');
+    else {
+      expect(result.ok).toBe(true);
+      expect(repo.commits).toHaveLength(1);
+      expect(waitingOf(repo).items[0]).toEqual(row);
+    }
+  });
+
+  it('refuses with exit 1 an update that leaves a stored entry over the size limit, and takes one that brings it under', async () => {
+    const repo = await boardNode({ waiting: `${waitingText([largeEntry(49400)])}\n` });
+    const before = new Map(repo.deps.files);
+    expectRefusal(repo, before, await run(repo, { words: ['update', 'D-1'], title: 'New' }), 'failure', '49152 bytes');
+    expect((await run(repo, { words: ['update', 'D-1'], options: ['a=Yes'] })).ok).toBe(true);
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('refuses a new doc when an unchanged stored field is too long', async () => {
+    const path = 'docs/new.md';
+    const repo = await boardNode({ waiting: `${waitingText([entry('D-1', { fields: [{ label: 'Scope', text: 'x'.repeat(501) }] })])}\n` });
+    repo.deps.seed(join(HOME, path), '# Plan\n');
+    const before = new Map(repo.deps.files);
+    const result = await runRequest(inPane(repo.deps, '%0'), { ...BASE, words: ['doc', 'D-1', path] }, recipes);
+    expectRefusal(repo, before, result, 'failure', 'field text is longer than 500 characters');
+  });
+
+  it('closes a stored request with a decision when only the total size is over the limit', async () => {
+    const repo = await boardNode({ waiting: waitingText([largeEntry(49153)]) });
+    expect((await run(repo, { words: ['close', 'D-1'], decider: 'coordinator', decision: 'Use the plan' })).ok).toBe(true);
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it.each([7, 13, 100])('closes a request with %i fields without an answer', async (count) => {
+    const repo = await boardNode({ waiting: waitingText([entry('D-1', { fields: fieldsOfCount(count) })]) });
+    expect((await run(repo, { words: ['close', 'D-1'] })).ok).toBe(true);
+    expect(logOf(repo).rows[0]).toMatchObject({ decision: 'closed with no answer' });
+    expect(repo.commits).toHaveLength(1);
+  });
+});
 
 describe('request add: approval links', () => {
   it('stores the link fields first and includes them in the decision block and hash', async () => {
@@ -354,7 +494,6 @@ describe('request add: approval links', () => {
     ['an unknown item', {}, itemRecord('B-2'), recipes],
     ['a closed item', {}, itemRecord('B-1', { status: 'done' }), recipes],
     ['a recipe with no record check', {}, itemRecord('B-1'), [{ ...recipes[0], recordCheck: undefined }]],
-    ['a seventh field', { fields: ['One=1', 'Two=2', 'Three=3'] }, itemRecord('B-1'), recipes],
   ] as const)('refuses %s with no write', async (_name, change, item, registry) => {
     const repo = await nodeWithItem(item);
     const before = filesOf(repo);
@@ -449,7 +588,7 @@ describe('request add: the text of the question', () => {
     ['option text with a zero-width space', { options: [`a=Plan${String.fromCodePoint(0x200b)} A`] }],
     ['an option key that is not a token', { options: ['bad key=Plan'], recommend: undefined }],
     ['an option key that is used twice', { options: ['a=Plan A', 'a=Plan B'] }],
-    ['an option text of more than the most characters', { options: [`a=${'x'.repeat(201)}`], recommend: undefined }],
+    ['an option text of more than the most characters', { options: [`a=${'x'.repeat(501)}`], recommend: undefined }],
     ['ten options', { options: Array.from({ length: 10 }, (_, at) => `k${at}=Plan ${at}`), recommend: undefined }],
   ];
 
@@ -489,6 +628,12 @@ describe('the words and the flags of request', () => {
     ['add with the relayed flag', { ...ADD, relayed: true }, '--relayed is not for'],
     ['list with the relayed flag', { words: ['list'], relayed: true }, '--relayed is not for'],
     ['log with the relayed flag', { ...LOG, relayed: true }, '--relayed is not for'],
+    ['log with the since flag', { ...LOG, since: '2030-01-02T03:04:05.678Z' }, '--since is not for'],
+    ['log with a relay name', { ...LOG, relayedBy: 'session-2' }, '--relayed-by is not for'],
+    ['close with a name and no answer', { words: ['close', 'D-1'], relayedBy: 'session-2' }, '--relayed-by needs --relayed'],
+    ['close with a name and a decider', { words: ['close', 'D-1'], relayedBy: 'session-2', decider: 'delegate', decision: 'Yes' }, '--relayed-by needs --relayed'],
+    ['add with a name', { ...ADD, relayedBy: 'session-2' }, '--relayed-by is not for'],
+    ['doc with a name', { words: ['doc', 'D-1', 'docs/plan.md'], relayedBy: 'session-2' }, '--relayed-by is not for'],
     ['list with the later flag', { words: ['list'], later: true }, '--later is not for'],
     ['close with the later flag', { words: ['close', 'D-1'], later: true }, '--later is not for'],
     ['close with the relayed flag and the later flag', { words: ['close', 'D-1'], relayed: true, decision: 'Yes', later: true }, '--later is not for'],
@@ -498,6 +643,9 @@ describe('the words and the flags of request', () => {
     ['log with a decider and no decision', { ...LOG, decision: undefined }, 'go together'],
     ['log with an argument', { ...LOG, words: ['log', 'D-1'] }, 'takes no argument'],
     ['log with the question flag', { ...LOG, question: 'Why?' }, '--question is not for'],
+    ['log with the since flag', { ...LOG, since: '2030-01-02T03:04:05.678Z' }, '--since is not for'],
+    ['close with the since flag and no answer', { words: ['close', 'D-1'], since: '2030-01-02T03:04:05.678Z' }, '--since needs --relayed'],
+    ['close with the since flag and a decider', { words: ['close', 'D-1'], since: '2030-01-02T03:04:05.678Z', decider: 'delegate', decision: 'Yes' }, '--since needs --relayed'],
     ['close with the title flag and the relayed flag', { words: ['close', 'D-1'], relayed: true, decision: 'Yes', title: 'Other' }, '--title is not for'],
   ];
 
@@ -594,12 +742,13 @@ describe('request flag wiring and help', () => {
   it('names the doc action, the kind words and the free label in help', () => {
     if (command === undefined) throw new Error('no request command');
     const text = renderCommandHelp(command);
-    expect(text).toContain('factory request doc ID PATH');
+    expect(text).toContain('factory request doc ID PATH|NAME:PATH|https://...');
+    expect(text).toContain('factory request doc ID TEXT --remove');
     expect(text).toContain('decision|command|information');
     expect(text).toContain('free label');
     expect(text).toContain('--field LABEL=TEXT');
     expect(text).toContain('--why KEY=TEXT');
-    expect(text).toContain('--doc PATH');
+    expect(text).toContain('--doc DOC');
     expect(text).toContain('pane of the coordinator');
   });
 });
@@ -649,7 +798,7 @@ describe('request list', () => {
     const repo = await boardNode({ waiting: waitingText([entry('D-1')]) });
     expect(valueOf(await run(repo, { words: ['list'] })).json).toEqual({
       schema: 'factory.request-list/v1',
-      requests: [{ id: 'D-1', title: 'Request D-1', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'A question?' }],
+      requests: [{ id: 'D-1', title: 'Request D-1', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'A question?', changedAt: null }],
     });
   });
 
@@ -663,8 +812,8 @@ describe('request list', () => {
     expect(valueOf(await run(repo, { words: ['list'] })).json).toEqual({
       schema: 'factory.request-list/v1',
       requests: [
-        { id: 'D-1', title: 'Pick a plan', options: ['a', 'b'], openedAt: first, group: requestGroups.now, kind: 'decision', question: ADD.question },
-        { id: 'D-2', title: 'Other', options: ['a', 'b'], openedAt: second, group: requestGroups.later, kind: 'decision', question: ADD.question },
+        { id: 'D-1', title: 'Pick a plan', options: ['a', 'b'], openedAt: first, group: requestGroups.now, kind: 'decision', question: ADD.question, changedAt: null },
+        { id: 'D-2', title: 'Other', options: ['a', 'b'], openedAt: second, group: requestGroups.later, kind: 'decision', question: ADD.question, changedAt: null },
       ],
     });
   });
@@ -716,6 +865,18 @@ describe('request list', () => {
     expect(rows[0]?.['group']).toBe(requestGroups.now);
   });
 
+  it.each([
+    ['2030-01-02T03:04:05.678Z', '2030-01-02T03:04:05.678Z'],
+    ['2030-01-02', null],
+    [7, null],
+    [undefined, null],
+  ])('gives the change time %j of a row as %j, in the last key', async (stored, expected) => {
+    const repo = await boardNode({ waiting: waitingText([entry('D-1', { changed_at: stored })]) });
+    const [row = {}] = await listedRows(repo);
+    expect(row['changedAt']).toBe(expected);
+    expect(Object.keys(row)).toEqual(['id', 'title', 'options', 'openedAt', 'group', 'kind', 'question', 'changedAt']);
+  });
+
   it('reads the group later of a row', async () => {
     const repo = await boardNode({ waiting: waitingText([entry('D-1', { [decisionKeys.group]: requestGroups.later })]) });
     const rows = await listedRows(repo);
@@ -753,7 +914,7 @@ describe('request close', () => {
     valueOf(await run(repo, { words: ['close', 'D-2'] }));
     expect(waitingOf(repo).items).toEqual([kept]);
     expect(await listedRows(repo)).toEqual([
-      { id: 'D-1', title: 'Request D-1', options: ['a'], openedAt: '2030-01-02T03:04:05.678Z', group: requestGroups.later, kind: 'decision', question: 'A question?' },
+      { id: 'D-1', title: 'Request D-1', options: ['a'], openedAt: '2030-01-02T03:04:05.678Z', group: requestGroups.later, kind: 'decision', question: 'A question?', changedAt: null },
     ]);
   });
 
@@ -814,18 +975,31 @@ describe('request close', () => {
     expect(touched).toEqual([]);
   });
 
-  it('refuses a decision with a line break with exit 2, and changes no file', async () => {
+  const fortyLines = `Start\n${'\n'.repeat(38)}${'x'.repeat(1956)}`;
+
+  it('stores all 2000 characters and 40 lines of a decision', async () => {
     const repo = await OPEN();
-    const before = filesOf(repo);
-    const error = errorOf(await run(repo, { words: ['close', 'D-1'], decider: 'coordinator', decision: 'Yes\nand no' }));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(filesOf(repo)).toEqual(before);
-    expect(repo.commits).toEqual([]);
+    expect(fortyLines).toHaveLength(2000);
+    expect((await run(repo, { words: ['close', 'D-1'], decider: 'coordinator', decision: fortyLines })).ok).toBe(true);
+    expect(logOf(repo).rows[0]?.['decision']).toBe(fortyLines);
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it.each([
+    ['2001 characters', `${fortyLines}x`, 'longer than 2000 characters'],
+    ['41 lines', fortyLines.replace('xx', 'x\n'), 'more than 40 lines'],
+    ['a tab', '\tYes', 'control or hidden character'],
+    ['a carriage return', 'Yes\r', 'control or hidden character'],
+    ['a hidden character', 'Y\u200bes', 'control or hidden character'],
+  ] as const)('refuses a decision with %s without a write', async (_name, decision, message) => {
+    const repo = await OPEN();
+    const before = new Map(repo.deps.files);
+    const result = await run(repo, { words: ['close', 'D-1'], decider: 'coordinator', decision });
+    expectRefusal(repo, before, result, 'usage', message);
   });
 
   it.each([
     ['an empty decision', ''],
-    ['a decision of more than the most characters', 'x'.repeat(boardTextLimits.maxTextChars + 1)],
   ])('refuses %s with exit 2, and changes no file', async (_name, decision) => {
     const repo = await OPEN();
     const before = filesOf(repo);
@@ -925,6 +1099,20 @@ describe('request close --relayed', () => {
     expect(pathsOf(repo)).toEqual(pathsBefore);
   });
 
+  it('refuses a relay of an information request without options', async () => {
+    const waiting = `${waitingText([entry('D-2', { kind: 'information', options: [] })])}\n`;
+    const repo = await boardNode({ waiting });
+    const before = new Map(repo.deps.files);
+    expectRefusal(repo, before, await relay(inPane(repo.deps, '%0')), 'usage', 'nothing to decide');
+  });
+
+  it('relays an information request that has an option', async () => {
+    const repo = await boardNode({ waiting: waitingText([entry('D-2', { kind: 'information' })]) });
+    expect((await relay(inPane(repo.deps, '%0'))).ok).toBe(true);
+    expect(logOf(repo).rows[0]).toMatchObject({ decision: 'Use plan A', decider: 'coordinator' });
+    expect(repo.commits).toHaveLength(1);
+  });
+
   it('refuses a caller in the pane of a worker with exit 2, does not repeat the decision in the refusal, and changes no file', async () => {
     const repo = await OPEN();
     const before = filesOf(repo);
@@ -960,6 +1148,84 @@ describe('request close --relayed', () => {
     expect(error.hint).toContain(commandText(commands.decide));
     expect(filesOf(repo)).toEqual(before);
     expect(repo.commits).toEqual([]);
+  });
+
+  describe('the version of the request', () => {
+    const OPENED = '2030-01-01T00:00:00.000Z';
+    const CHANGED = '2030-01-02T03:04:05.678Z';
+    const versionNode = async (): Promise<BoardRepo> => {
+      const repo = await boardNode({ waiting: `${waitingText([entry('D-1'), entry('D-2', { opened_at: OPENED, group: 'now' })])}\n` });
+      repo.deps.seed(join(HOME, 'docs/plan.md'), '# Plan\n');
+      return repo;
+    };
+    const CHANGES = [
+      ['an update', { words: ['update', 'D-2'], title: 'New' }],
+      ['a doc link', { words: ['doc', 'D-2', 'docs/plan.md'] }],
+    ] as const;
+    const change = async (repo: BoardRepo, overrides: Partial<RequestOptions>): Promise<void> => {
+      valueOf(await runRequest(inPane(repo.deps, '%0'), { ...BASE, ...overrides }, recipes));
+    };
+    const expectNoRelay = async (repo: BoardRepo, since: string | undefined, kind: 'usage' | 'failure', message: string): Promise<CliError> => {
+      const before = new Map(repo.deps.files);
+      const commits = repo.commits.length;
+      const error = errorOf(await relay(inPane(repo.deps, '%0'), { since }));
+      expect(error).toMatchObject({ kind, message });
+      expect(repo.deps.files).toEqual(before);
+      expect(repo.commits).toHaveLength(commits);
+      return error;
+    };
+
+    it.each(CHANGES)('takes the stored time after %s, and stores no time in the log row', async (_name, overrides) => {
+      const repo = await versionNode();
+      await change(repo, overrides);
+      valueOf(await relay(inPane(repo.deps, '%0'), { since: CHANGED }));
+      expect(Object.keys(logOf(repo).rows[0] ?? {})).toEqual(['item', 'decision', 'date', 'decider', 'relayed']);
+    });
+
+    it.each(CHANGES)('stops an old time with exit 1 and a relay with no time with exit 2 after %s', async (_name, overrides) => {
+      const repo = await versionNode();
+      await change(repo, overrides);
+      const old = await expectNoRelay(repo, OPENED, 'failure', 'request D-2 is not the version of --since "2030-01-01T00:00:00.000Z"');
+      expect(old.hint).toBe('Run "factory request list --json" and read the request again. If the owner answered this text, give its "changedAt" to --since, or its "openedAt" if it never changed.');
+      await expectNoRelay(repo, undefined, 'usage', 'request D-2 changed after it was added, so a relay needs --since STAMP');
+    });
+
+    it('compares the open time of a request that never changed, and needs no time for it', async () => {
+      const repo = await versionNode();
+      await expectNoRelay(repo, CHANGED, 'failure', 'request D-2 is not the version of --since "2030-01-02T03:04:05.678Z"');
+      await expectNoRelay(repo, '', 'failure', 'request D-2 is not the version of --since ""');
+      valueOf(await relay(inPane(repo.deps, '%0'), { since: OPENED }));
+      const other = await versionNode();
+      valueOf(await relay(inPane(other.deps, '%0')));
+      expect([repo.commits.length, other.commits.length]).toEqual([1, 1]);
+    });
+
+    it('stops a time for a request that holds none', async () => {
+      const repo = await versionNode();
+      const before = filesOf(repo);
+      const error = errorOf(await relay(inPane(repo.deps, '%0'), { words: ['close', 'D-1'], since: OPENED }));
+      expect(error).toEqual({
+        kind: 'failure', message: 'request D-1 holds no time', hint: 'Run "factory request close D-1 --relayed --decision TEXT" with no --since.',
+      });
+      expect(filesOf(repo)).toEqual(before);
+    });
+
+    it('names the time flag, and not the typed time, in the refusal of another pane', async () => {
+      const repo = await versionNode();
+      const error = errorOf(await relay(inPane(repo.deps, '%1'), { since: 'PRIVATE-TEXT' }));
+      expect(exitCodeOf[error.kind]).toBe(2);
+      expect(error.hint).toContain('factory request close D-2 --relayed --since STAMP --decision TEXT');
+      expect(JSON.stringify(error)).not.toContain('PRIVATE-TEXT');
+      expect(repo.commits).toEqual([]);
+    });
+
+    it('passes the time from the command line', async () => {
+      const repo = await versionNode();
+      await change(repo, CHANGES[0][1]);
+      const argv = (since: string) => ['request', 'close', 'D-2', '--relayed', '--decision', 'a', '--since', since, '--home', HOME];
+      expect(await runCli(argv(OPENED), inPane(repo.deps, '%0'), captureSink())).toBe(1);
+      expect(await runCli(argv(CHANGED), inPane(repo.deps, '%0'), captureSink())).toBe(0);
+    });
   });
 
   it('refuses a request that is not in the waiting file with exit 2, and changes no file', async () => {
@@ -1040,7 +1306,35 @@ describe('request close: approval links', () => {
     expect(logOf(repo).rows).toEqual([{ item: 'D-1: Request D-1', date: '2030-01-02', ...rowLink, ...settlement }]);
   });
 
+  const linkedFields = (count: number) => [
+    { label: 'link point', text: point }, { label: 'link item', text: 'B-1' },
+    { label: 'link reference', text: '12' }, { label: 'link head', text: LINK_HEAD },
+    ...fieldsOfCount(count - 4),
+  ];
+
+  it('keeps the approval link when a plain close removes a request with 13 fields', async () => {
+    const repo = await boardNode({ waiting: waitingText([{ ...linkedEntry(), fields: linkedFields(13) }]) });
+    expect((await run(repo, { words: ['close', 'D-1'] })).ok).toBe(true);
+    expect(logOf(repo).rows[0]).toMatchObject({ ...rowLink, decision: 'closed with no answer' });
+    expect(waitingOf(repo).items).toEqual([]);
+    expect(repo.commits).toHaveLength(1);
+  });
+
   it.each([
+    ['fields', { fields: linkedFields(13) }, 'at most 12 fields'],
+    ['docs', { docs: docsOfCount(11) }, 'at most 10 docs'],
+    ['field text', { fields: [...linkedFields(4), { label: 'Scope', text: 'x'.repeat(501) }] }, 'field text is longer than 500 characters'],
+    ['option text', { options: [{ key: 'approve', text: 'x'.repeat(501) }, { key: 'stop', text: 'No' }] }, 'option text is longer than 500 characters'],
+    ['reason', { options: [{ key: 'approve', text: 'Yes', why: 'x'.repeat(501) }, { key: 'stop', text: 'No' }] }, 'option reason is longer than 500 characters'],
+  ] as const)('refuses to relay a linked request with over-limit %s', async (_part, change, message) => {
+    const repo = await boardNode({ waiting: `${waitingText([{ ...linkedEntry(), ...change }])}\n` });
+    const before = new Map(repo.deps.files);
+    expectRefusal(repo, before, await close(repo), 'usage', message);
+  });
+
+  it.each([
+    ['an option with a line feed', {}, 'approve\n', 'usage', 'option key'],
+    ['an option with a space', {}, ' approve', 'usage', 'option key'],
     ['a point outside the relay scope', { point: 'release' }, 'approve', 'usage', 'approval point'],
     ['an option label', {}, 'Yes', 'usage', 'option key'],
     ['an option in a different letter case', {}, 'APPROVE', 'usage', 'option key'],
@@ -1208,17 +1502,13 @@ describe('request doc', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('keeps a colon in a factory path and refuses a web address', async () => {
-    const repo = await OPEN();
+  it('keeps an old stored file name with a colon next to a new web link', async () => {
     const path = 'guide:plan.md';
+    const repo = await boardNode({ waiting: waitingText([entry('D-1', { docs: [path] })]) });
     repo.deps.seed(join(HOME, path), '# Plan\n');
-    const deps = inPane(repo.deps, '%0');
-    expect((await link(deps, ['doc', 'D-1', path])).ok).toBe(true);
-    expect(waitingOf(repo).items[0]?.['docs']).toEqual([path]);
-    const stored = repo.textOf(fileNames.waiting);
-    const rejected = await link(deps, ['doc', 'D-1', 'https://example.test/guide']);
-    expect(errorOf(rejected)).toMatchObject({ kind: 'usage', message: expect.stringContaining('is not a plain relative path') });
-    expect(repo.textOf(fileNames.waiting)).toBe(stored);
+    const page = 'https://example.test/guide';
+    expect((await link(inPane(repo.deps, '%0'), ['doc', 'D-1', page])).ok).toBe(true);
+    expect(waitingOf(repo).items[0]?.['docs']).toEqual([path, page]);
     expect(repo.commits).toHaveLength(1);
   });
 
@@ -1359,8 +1649,7 @@ describe('request log', () => {
     ['a title with a line break', { title: 'Two\nlines' }],
     ['a title of more than the most characters', { title: 'x'.repeat(boardTextLimits.maxTitleChars + 1) }],
     ['an empty decision', { decision: '' }],
-    ['a decision with a line break', { decision: 'Yes\nand no' }],
-    ['a decision of more than the most characters', { decision: 'x'.repeat(boardTextLimits.maxTextChars + 1) }],
+    ['a decision of more than the most characters', { decision: 'x'.repeat(2001) }],
   ] as const)('refuses %s with exit 2, and changes no file', async (_name, overrides) => {
     const repo = await boardNode();
     const before = filesOf(repo);
@@ -1409,6 +1698,8 @@ describe('request with a hosted tracker kind', () => {
     ['add', ADD],
     ['close', { words: ['close', 'D-1'] }],
     ['log', LOG],
+    ['update', { words: ['update', 'D-1'], title: 'New' }],
+    ['rank', { words: ['rank', 'D-1'], last: true }],
   ] as const)('refuses request %s with exit 4 and writes nothing, and request list still works', async (_name, overrides) => {
     const repo = await hosted();
     const before = filesOf(repo);

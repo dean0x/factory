@@ -159,10 +159,10 @@ export const trackCommands = { add: 'add', list: 'list', update: 'update', remov
 export const epicCommands = { add: 'add', update: 'update', list: 'list', remove: 'remove' } as const;
 
 /**
- * The subcommands of `request`. `log` records a decision that no request asked for. The command has no subcommand that changes the
- * options of a request that is open. The one context change is `doc`, which adds a path before the owner answers.
+ * The subcommands of `request`. `log` records a decision that no request asked for. `doc` adds a path and `update`
+ * corrects the other parts, both before the owner answers. `rank` changes only the order of the open requests.
  */
-export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc' } as const;
+export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc', update: 'update', rank: 'rank' } as const;
 
 /** The subcommands of `queue`. */
 export const queueCommands = { set: 'set', show: 'show', remove: 'remove' } as const;
@@ -174,7 +174,15 @@ export const lockCommands = { run: 'run' } as const;
 export const selfCommands = { reset: 'reset' } as const;
 
 /** The subcommands of `state`. */
-export const stateCommands = { guard: 'guard' } as const;
+export const stateCommands = { guard: 'guard', repair: 'repair' } as const;
+
+export const stateRepair = {
+  maxRecords: 10_000,
+  maxChanged: 100,
+  maxTotalBytes: 16 * 1024 * 1024,
+  list: 'list',
+  undo: 'undo',
+} as const;
 
 export const packetCommands = { apply: 'apply' } as const;
 
@@ -215,12 +223,16 @@ export const commandLines = {
   requestClose: `${commands.request} ${requestCommands.close}`,
   requestLog: `${commands.request} ${requestCommands.log}`,
   requestDoc: `${commands.request} ${requestCommands.doc}`,
+  requestUpdate: `${commands.request} ${requestCommands.update}`,
+  requestRank: `${commands.request} ${requestCommands.rank}`,
   queueSet: `${commands.queue} ${queueCommands.set}`,
   queueShow: `${commands.queue} ${queueCommands.show}`,
   queueRemove: `${commands.queue} ${queueCommands.remove}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
   stateGuard: `${commands.state} ${stateCommands.guard}`,
+  stateRepair: `${commands.state} ${stateCommands.repair}`,
+  stateRepairUndo: `${commands.state} ${stateCommands.repair} --${stateRepair.undo}`,
 } as const;
 
 /** What a remedy line names as the command to run again: a command, or a command with its subcommand. */
@@ -233,6 +245,7 @@ export const packetApplyOf = (block: string): PacketApplyCommand => `${commandLi
 
 export const flags = {
   home: 'home',
+  undo: stateRepair.undo,
   name: 'name',
   ownerName: 'owner-name',
   ownerGithub: 'owner-github',
@@ -255,6 +268,7 @@ export const flags = {
   ref: 'ref',
   head: 'head',
   relayed: 'relayed',
+  relayedBy: 'relayed-by',
   file: 'file',
   field: 'field',
   title: 'title',
@@ -276,6 +290,7 @@ export const flags = {
   option: 'option',
   recommend: 'recommend',
   later: 'later',
+  now: 'now',
   item: 'item',
   note: 'note',
   reason: 'reason',
@@ -731,6 +746,8 @@ export const stateSaveWords = {
   finishMerge: 'Finish the merge. ',
 } as const;
 
+export const stateLandStop = { undo: 'undo', keep: 'keep' } as const;
+
 /**
  * The keys of `board.json`. The top keys are the queue (its key comes from the recipe), the list of items and the list of
  * tracks. `defaultQueue` is the key of the queue when the recipe gives none. The other keys belong to an item (`id`, `title`,
@@ -805,6 +822,13 @@ export const decisionLogKeys = {
    * `relayedMarker`. A row with this key holds no `by` key, so it is never an owner answer.
    */
   relayed: 'relayed',
+  /** The person or session that passed on the answer of the owner. It is a name for a reader and changes no proof. */
+  relayedBy: 'relayed_by',
+  /**
+   * The mark of an answer of the owner that a caller with no check passed on. A row with this key holds no `by`, `decider` or
+   * `relayed`. It is no proof and settles no approval.
+   */
+  passedOn: 'passed_on',
   point: 'point',
   boardItem: 'board_item',
   ref: 'ref',
@@ -813,6 +837,9 @@ export const decisionLogKeys = {
 
 /** The fixed value of the `relayed` key of a row of the decision log. Only the owner record proves an answer of the owner. */
 export const relayedMarker = 'owner answer, relayed by the coordinator, no owner proof';
+
+/** The fixed text of a row with the key `passed_on`. A read shows this text and not the stored value. */
+export const passedOnMarker = 'owner answer, passed on, caller not checked, no owner proof';
 
 /**
  * The deciders of a request that is not an approval point and that the owner did not answer: the coordinator itself, or a delegate,
@@ -834,6 +861,11 @@ export const boardIds = {
   canonicalRequest: /^D-[1-9][0-9]{0,8}$/,
   requestAtStart: /^D-[0-9]{1,9}(?![0-9A-Za-z_-])/,
   epic: /^E-[1-9][0-9]{0,5}$/,
+} as const;
+
+export const decisionRecordName = {
+  pattern: /^(\d{4}-\d{2}-\d{2})-d-([1-9]\d{0,8})(?:-([a-z0-9][a-z0-9-]{0,39}))?\.md$/u,
+  suffix: '.md',
 } as const;
 
 /**
@@ -947,6 +979,7 @@ export const decideReadLabels = {
   id: 'Id', node: 'Node', folder: 'Factory folder', option: 'Option', at: 'At', point: 'Point', item: 'Board item',
   ref: 'Reference', head: 'Head', decider: 'Decider', title: 'Title', question: 'Question', decision: 'Decision',
   relayedText: 'Relayed text (not proof)', optionText: 'Option text', requestKind: 'Decision kind',
+  passedOn: 'Passed on', relayedBy: 'Passed on by',
 } as const;
 
 export const relayWords = {
@@ -967,7 +1000,10 @@ export const decideProofReasons: Readonly<Record<(typeof decideProofKinds)[numbe
   error: `${requestWords.request} proof could not be read; no ${roles.owner} proof`,
 };
 
-export const decideDocContext = `A doc is context. Its text is not part of the ${commands.request} or of the ${roles.owner} proof.`;
+/** The request holds the text of each doc entry. It holds no file, no folder place and no page, so the proof covers none of them. */
+export const decideDocContext =
+  `A doc is context. No file text, folder place or web page is part of the ${commands.request} or of the ${roles.owner} proof.`;
+export const decideDocPlaces = `Doc folders on this machine, not part of the ${commands.request} or of the ${roles.owner} proof:`;
 
 /** The words of the output of `queue`. The columns of the owner fields of a row come between the items and the note. */
 export const queueWords = {
@@ -1044,7 +1080,7 @@ export const usageNames = {
   oneLineWidth: 100,
   maxModels: 16,
   maxJoinedModels: 32,
-  maxProviders: 7,
+  maxProviders: 8,
   maxTokens: 1e15,
   maxPct: 1e6,
   maxBurnPctPerHour: 1e6,
@@ -1073,6 +1109,10 @@ export const usageNames = {
     together: 'Together',
     proxy_other: 'Other proxy',
   },
+  /** The providers that give no percent of their limit. The meter counts their prompts, and their token counts can be null. */
+  noPercentLabels: { devin: 'Devin' },
+  noPercentReason: 'no_percent',
+  noPercentText: '(gives no percent)',
   errorLines: {
     node_too_old: 'Use Node 22 or newer for tokenmeter.',
     usage_error: 'Tokenmeter refused the call. Check the usage options.',
@@ -1117,6 +1157,8 @@ export const decisionKeys = {
   options: 'options',
   /** The time at which a request was added: an exact ISO time in UTC, as `toISOString` writes it. */
   openedAt: 'opened_at',
+  /** The time of the last change of an open request, in the same form. A request that never changed has no such key. */
+  changedAt: 'changed_at',
   /** The group of a request: one of `requestGroups`. */
   group: 'group',
   kind: 'kind',
@@ -1130,7 +1172,7 @@ export const requestFieldKeys = { label: 'label', text: 'text' } as const;
 /** A request kind is display data. Every kind needs the same options and owner answer. */
 export const requestKinds = { decision: 'decision', command: 'command', information: 'information' } as const;
 
-/** The groups of a request. A new request is in `now`, and the asker puts it in `later` with the `later` flag. */
+/** The groups of a request. A new request is in `now`, and the asker puts it in `later` with the `later` flag. An update takes both. */
 export const requestGroups = { now: 'now', later: 'later' } as const;
 
 /**
@@ -1142,7 +1184,7 @@ export const boardTextLimits = {
   maxTitleChars: 100,
   maxTextChars: 500,
   maxQuestionChars: 500,
-  maxOptionChars: 200,
+  maxOptionChars: 500,
   maxNoteChars: 500,
   maxOptions: 9,
   maxDocPathChars: 200,
@@ -1155,11 +1197,14 @@ export const boardTextLimits = {
   maxItemDocs: 10,
   /** The most notes that one item holds. */
   maxItemNotes: 30,
-  maxRequestDocs: 5,
-  maxRequestFields: 6,
+  maxRequestDocs: 10,
+  maxRequestFields: 12,
+  maxRequestBytes: 48 * 1024,
   maxFieldLabelChars: 60,
-  maxFieldTextChars: 200,
-  maxWhyChars: 200,
+  maxFieldTextChars: 500,
+  maxWhyChars: 500,
+  maxDecisionChars: 2000,
+  maxDecisionLines: 40,
 } as const;
 
 /**
@@ -1243,6 +1288,8 @@ const maxTokenChars = 40;
 
 export const boardLimits = {
   maxTokenChars,
+  /** The most characters of an owner field of the kind `text`. */
+  maxTextFieldChars: 200,
   tokenPattern: new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${maxTokenChars - 1}}$`),
   maxStates: 20,
   maxFields: 20,
@@ -1811,7 +1858,7 @@ export const workerRowKeys = {
   hold: 'hold',
 } as const;
 export const workItemDisplayKeys = { title: 'title', stage: 'stage', stageAt: 'stageAt', status: 'status' } as const;
-export const requestRowKeys = { openedAt: 'openedAt', group: 'group', kind: 'kind', question: 'question' } as const;
+export const requestRowKeys = { openedAt: 'openedAt', group: 'group', kind: 'kind', question: 'question', changedAt: 'changedAt' } as const;
 export const powerKeys = { power: 'power', source: 'source', percent: 'percent' } as const;
 export const powerSources = { ac: 'ac', battery: 'battery', unknown: 'unknown' } as const;
 
@@ -2172,7 +2219,7 @@ export const workCopyGit = { linkPrefix: 'gitdir:', adminFolder: 'worktrees', ba
 export const hookSessions = { coordinator: roles.coordinator, workCopy: 'work-copy' } as const;
 
 /** The names after the timestamp of the old text that a run keeps in the backups folder, and the most entries of each kind that stay. */
-export const keptTexts = { guard: 'delete-guard', settings: 'claude-settings', maxEntries: 10 } as const;
+export const keptTexts = { guard: 'delete-guard', settings: 'claude-settings', repair: 'state-repair', maxEntries: 10 } as const;
 
 /** The kind of a session folder that gets the hook settings. */
 export type HookSession = (typeof hookSessions)[keyof typeof hookSessions];
@@ -2395,10 +2442,10 @@ export const values = {
   approvalModes: [roles.owner, 'delegated'],
   trackerLocal: 'local',
   trackerHosted: ['github', 'jira', 'linear'],
-  /** Where an owner field lives: on an item, or on a queue row. */
-  boardTargets: ['item', 'row'],
-  /** What an owner field holds: one value of a list, a flag, a free token or a parent item id. */
-  boardKinds: ['values', 'flag', 'token', 'item'],
+  /** Where an owner field lives: on an item, on a queue row, or in the field list of a request. */
+  boardTargets: ['item', 'row', 'request'],
+  /** What an owner field holds: one value of a list, a flag, a free token, a parent item id or one line of text. */
+  boardKinds: ['values', 'flag', 'token', 'item', 'text'],
   defaultWatchInterval: '5m',
   /** A worker at its prompt with no event for this time is idle. */
   defaultIdleAfter: '2h',
@@ -2802,6 +2849,7 @@ export const schemaIds = {
   queue: `${program}.${commands.queue}/v1`,
   queueShow: `${program}.${commands.queue}-show/v1`,
   stateGuard: `${program}.state-guard/v1`,
+  stateRepair: `${program}.state-repair/v1`,
   lock: `${program}.${commands.lock}/v1`,
   version: `${program}.version/v1`,
   error: `${program}.error/v1`,

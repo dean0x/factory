@@ -421,7 +421,7 @@ interface DecisionStoreRead {
 }
 
 /** Read the decision records for this node and real root. */
-const readScopedDecisions = async (deps: Deps, place: DecisionPlace): Promise<Result<readonly DecisionRecord[], string>> => {
+export const readScopedDecisions = async (deps: Deps, place: DecisionPlace): Promise<Result<readonly DecisionRecord[], string>> => {
   if (place.path === null) return ok([]);
   const records = await readDecisionRecords(deps, place.path);
   return records.ok ? ok(recordsOfPlace(deps, place, records.value)) : records;

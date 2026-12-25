@@ -1,5 +1,5 @@
 import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { wrapText } from '../cli/output.js';
+import { visibleLine, wrapText } from '../cli/output.js';
 import type { DecisionRecord } from '../core/owner-record.js';
 import { canonicalRequestText, requestHashOf } from '../core/request-hash.js';
 import { ok, type Err, type Result } from '../core/result.js';
@@ -12,6 +12,7 @@ import {
   commands,
   commandText,
   decideDocContext,
+  decideDocPlaces,
   decideProof,
   type decideProofKinds,
   decisionKeys,
@@ -20,6 +21,7 @@ import {
   maxDisplayWidth,
   maxFileBytes,
   optionKeys,
+  passedOnMarker,
   relayedMarker,
   requestFieldKeys,
   requestGroups,
@@ -29,10 +31,11 @@ import {
   waitingKeys,
 } from '../names.js';
 import type { RequestDecider, RequestField, RequestGroup, RequestKind, RequestLink } from './contract.js';
-import { docPathIssue, isDecider } from './edit.js';
+import type { DocPlace } from './doc-place.js';
+import { checkStoredDoc, isDecider, isRelayerName } from './edit.js';
 import { jsonText, type DecisionRecordOption, type DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
-import { linkOfFields, storedLinkOf, type RequestLinkRules } from './requests.js';
+import { hasNoInformationOptions, linkOfFields, requestEntryRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { storedTimeOf } from './stored-time.js';
 import { shown, visibleLineIssue } from './text.js';
 
@@ -50,14 +53,16 @@ type Stored = Readonly<Record<string, unknown>>;
 
 /**
  * A request that passed the strict read, with its canonical text and the hash of that text. Missing context stays absent: the
- * open time, group, kind and fields are null, and docs is an empty list. The canonical text keeps the stored form.
+ * open time, change time, group, kind and fields are null, and docs is an empty list. The canonical text keeps the stored form.
  */
 export interface DecideRequest extends DecisionRecordRequest {
   /** The time at which the request was added, as the row holds it, or null for a row with no such key. */
   readonly openedAt: string | null;
+  /** The time of the last change, as the row holds it, or null for a request that never changed. */
+  readonly changedAt: string | null;
   /** The group of the request, or null for a row with no such key. */
   readonly group: RequestGroup | null;
-  /** Checked paths only. The request and its hash do not cover the text of a doc. */
+  /** The checked doc texts: factory paths, folder links and web links. The hash covers these texts, and not a file, a folder place or a page. */
   readonly docs: readonly string[];
   /** The canonical request text. The log row keeps it as it is, and the owner record hash covers it. */
   readonly canonical: string;
@@ -70,13 +75,14 @@ export interface DecideRequest extends DecisionRecordRequest {
  * answered, but only a record in the owner store proves it, so the state is final after the store read. A row that holds
  * no `by` key is a close with no answer. A close with a decision of the coordinator or a delegate carries its `decider`, a value of
  * `requestDeciders`; any other stored value is dropped. A row with the `relayed` key (any value) is a close that the coordinator made
- * to pass on an answer of the owner: it is `relayed`, and it is no owner proof. The state holds no option: the option comes only from
+ * to pass on an answer of the owner: it is `relayed`, and it is no owner proof. A row with the `passed_on` key (any value) holds an answer
+ * that a caller with no check passed on: it is `passedOn`, with no decider and no proof. The state holds no option: the option comes only from
  * the store record.
  */
 export type RequestState =
   | { readonly kind: 'open' }
   | { readonly kind: 'answered'; readonly date: string | null; readonly request: string | null }
-  | { readonly kind: 'closed'; readonly date: string | null; readonly decider?: RequestDecider; readonly relayed?: true }
+  | { readonly kind: 'closed'; readonly date: string | null; readonly decider?: RequestDecider; readonly relayed?: true; readonly passedOn?: true }
   | { readonly kind: 'unknown' };
 
 const REQUEST_KEYS: readonly string[] = [
@@ -85,6 +91,7 @@ const REQUEST_KEYS: readonly string[] = [
   decisionKeys.question,
   decisionKeys.options,
   decisionKeys.openedAt,
+  decisionKeys.changedAt,
   decisionKeys.group,
   decisionKeys.kind,
   decisionKeys.fields,
@@ -96,12 +103,8 @@ const FIELD_KEYS: readonly string[] = [requestFieldKeys.label, requestFieldKeys.
 /** The words as a phrase: "a, b or c". */
 const listOf = (words: readonly string[]): string => `${words.slice(0, -1).join(', ')} or ${words.at(-1) ?? ''}`;
 
-/** The remedy of a fault of the entry: restore the entry, or, when it was never changed, close it and add it again. */
-const strictRemedy = (id: string): string =>
-  `Restore the entry in ${files.waiting} from the last commit. If the ${requestWords.request} is not changed, close it with "${commandText(commandLines.requestClose)} ${id}" and add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`;
-
 /** A fault of the entry of a request (exit 1). The phrase names a part of the entry and never repeats its text. */
-const strictFault = (id: string, phrase: string): Err<CliError> => failure(`${files.waiting}: ${id} ${phrase}`, strictRemedy(id));
+const strictFault = (id: string, phrase: string): Err<CliError> => failure(`${files.waiting}: ${id} ${phrase}`, requestEntryRemedy(id));
 
 /** Why a text can not be one line of at most `max` characters that the display shows as it is, as a phrase, or null. The text is not trimmed. */
 const textIssue = (text: string, max: number): string | null => {
@@ -136,7 +139,8 @@ const optionOf = (id: string, value: unknown, position: number): CliResult<Decis
   return ok({ key, text: text.value, ...(rec === true ? { rec: true } : {}), ...(why.value === undefined ? {} : { why: why.value }) });
 };
 
-const optionsOf = (id: string, value: unknown): CliResult<readonly DecisionRecordOption[]> => {
+const optionsOf = (id: string, value: unknown, kind: RequestKind | null = null): CliResult<readonly DecisionRecordOption[]> => {
+  if (hasNoInformationOptions(kind, value)) return ok([]);
   if (!Array.isArray(value) || value.length < 1 || value.length > boardTextLimits.maxOptions) {
     return strictFault(id, `has no list of 1 to ${boardTextLimits.maxOptions} options`);
   }
@@ -152,11 +156,11 @@ const optionsOf = (id: string, value: unknown): CliResult<readonly DecisionRecor
   return ok(options);
 };
 
-/** The open time of the row: null when the row has no such key, else an exact stored time. A key with any other value is a fault. */
-const openedAtOf = (id: string, record: Stored): CliResult<string | null> => {
-  if (!Object.hasOwn(record, decisionKeys.openedAt)) return ok(null);
-  const time = storedTimeOf(record[decisionKeys.openedAt]);
-  return time === null ? strictFault(id, `has an "${decisionKeys.openedAt}" that is not an exact ISO time in UTC`) : ok(time);
+/** One time of the row: null when the row has no such key, else an exact stored time. A key with any other value is a fault. */
+const timeOf = (id: string, record: Stored, key: typeof decisionKeys.openedAt | typeof decisionKeys.changedAt): CliResult<string | null> => {
+  if (!Object.hasOwn(record, key)) return ok(null);
+  const time = storedTimeOf(record[key]);
+  return time === null ? strictFault(id, `has the key "${key}" with a value that is not an exact ISO time in UTC`) : ok(time);
 };
 
 /** The group of the row: null when the row has no such key, else a value of `requestGroups`. A key with any other value is a fault. */
@@ -207,10 +211,10 @@ const docsOf = (id: string, record: Stored): CliResult<readonly string[]> => {
   const list: readonly unknown[] = value;
   const docs: string[] = [];
   for (const path of list) {
-    if (typeof path !== 'string' || docPathIssue(path) !== null) {
-      return strictFault(id, `has a path in "${decisionKeys.docs}" that fails the doc path rule`);
+    if (typeof path !== 'string' || !checkStoredDoc(path, commandLines.requestDoc).ok) {
+      return strictFault(id, `has a doc in "${decisionKeys.docs}" that fails the doc rule`);
     }
-    if (docs.includes(path)) return strictFault(id, `has a path twice in "${decisionKeys.docs}"`);
+    if (docs.includes(path)) return strictFault(id, `has a doc twice in "${decisionKeys.docs}"`);
     docs.push(path);
   }
   return ok(docs);
@@ -218,9 +222,9 @@ const docsOf = (id: string, record: Stored): CliResult<readonly string[]> => {
 
 /**
  * The request of the waiting file, read strictly: exact request, option and field keys; a canonical id; one-line text within
- * the write caps, with no hidden character; 1 to 9 options with distinct token keys and at most one recommendation; an exact
- * stored time and a known group and kind when present; at most 6 fields with distinct labels; at most 5 distinct doc paths that
- * pass the write rule. Each fault is exit 1 with the restore, close and add remedy. No text is trimmed. The canonical text covers
+ * the write caps, with no hidden character; distinct option keys, field labels and doc paths; and an exact stored time and known
+ * group and kind when present. Only an information request can have no options. The byte cap applies only to request edits.
+ * Each fault is exit 1 with the restore, close and add remedy. No text is trimmed. The canonical text covers
  * the whole entry, so entries of four or six keys keep their text and hash. Doc text is not part of the entry or the hash.
  */
 export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<DecideRequest> => {
@@ -235,14 +239,16 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
   if (!title.ok) return title;
   const question = textFieldOf(id, record[decisionKeys.question], 'a question', boardTextLimits.maxQuestionChars);
   if (!question.ok) return question;
-  const options = optionsOf(id, record[decisionKeys.options]);
-  if (!options.ok) return options;
-  const openedAt = openedAtOf(id, record);
-  if (!openedAt.ok) return openedAt;
-  const group = groupOf(id, record);
-  if (!group.ok) return group;
   const kind = kindOf(id, record);
   if (!kind.ok) return kind;
+  const options = optionsOf(id, record[decisionKeys.options], kind.value);
+  if (!options.ok) return options;
+  const openedAt = timeOf(id, record, decisionKeys.openedAt);
+  if (!openedAt.ok) return openedAt;
+  const changedAt = timeOf(id, record, decisionKeys.changedAt);
+  if (!changedAt.ok) return changedAt;
+  const group = groupOf(id, record);
+  if (!group.ok) return group;
   const fields = fieldsOf(id, record);
   if (!fields.ok) return fields;
   const docs = docsOf(id, record);
@@ -255,6 +261,7 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
     question: question.value,
     options: options.value,
     openedAt: openedAt.value,
+    changedAt: changedAt.value,
     group: group.value,
     kind: kind.value,
     fields: fields.value,
@@ -266,10 +273,17 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
 
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
+/** The key `passed_on` in each letter case and with each separator. A key in another form is the same mark, and never an absent one. */
+const PASSED_ON_KEY = /^passed[\s_-]*on$/iu;
+
+/** The keys that say who answered or decided. A passed-on row holds none of them. */
+const ANSWER_MARKS = [decisionLogKeys.by, decisionLogKeys.decider, decisionLogKeys.relayed] as const;
+
 /**
  * Where the `D-n` stands. A number in both files is exit 1 that names both files. A row with a `by` key is a candidate
  * answer, whatever its value, and any other row is a close. A close whose row has the `relayed` key is marked relayed, whatever the
- * value. The row gives its date and its request text and nothing else.
+ * value. A row with the `passed_on` key is a close with no decider, and it is a fault when it also names who answered or decided. So no
+ * later step reads such a row as an answer. The row gives its date and its request text and nothing else.
  */
 export const requestStateOf = (waiting: WaitingDoc, log: DecisionLogDoc, id: string): CliResult<RequestState> => {
   const waits = waiting.items.some((item) => item.id === id);
@@ -279,6 +293,12 @@ export const requestStateOf = (waiting: WaitingDoc, log: DecisionLogDoc, id: str
     return failure(`${requestWords.request} ${id} is in ${files.waiting} and in ${files.decisionLog}; restore the files from the last commit`);
   }
   const date = textOrNull(row.record[decisionLogKeys.date]);
+  if (Object.keys(row.record).some((key) => PASSED_ON_KEY.test(key))) {
+    const mark = ANSWER_MARKS.find((key) => Object.hasOwn(row.record, key));
+    return mark === undefined
+      ? ok({ kind: 'closed', date, passedOn: true })
+      : failure(`${files.decisionLog}: ${id} holds the key ${decisionLogKeys.passedOn} and also the key ${mark}, so it is no answer`, addNewRemedy);
+  }
   const decider = row.record[decisionLogKeys.decider];
   return ok(
     Object.hasOwn(row.record, decisionLogKeys.by)
@@ -299,6 +319,10 @@ interface ProofContext {
   readonly question: string | null;
   readonly decision: string | null;
   readonly decider: RequestDecider | null;
+  /** The row holds an answer that a caller with no check passed on. */
+  readonly passedOn?: true;
+  /** The name of the person or session that passed on the answer. It changes no proof. */
+  readonly relayedBy?: string;
 }
 
 export type RequestProof = ProofContext & (
@@ -341,6 +365,8 @@ export const proofOf = (
   if (Object.hasOwn(row, decisionLogKeys.decider) && decider === null) return fault;
   if (relayed && decider !== null && decider !== roles.coordinator) return fault;
   if (state.kind === 'closed' || relayed || decider !== null) {
+    const passedOn = state.kind === 'closed' && state.passedOn === true;
+    const relayedBy = row[decisionLogKeys.relayedBy];
     return {
       ...emptyProofContext,
       option: null, link: rowLink.value.link,
@@ -350,6 +376,9 @@ export const proofOf = (
         // A marked row can appear in a read. Only a complete close can settle an approval request.
         settled: state.kind === 'closed' && decider === roles.coordinator && row[decisionLogKeys.relayed] === relayedMarker,
       } : { kind: decideProof.closed, decider }),
+      ...(passedOn ? { passedOn } : {}),
+      // A stored name in a wrong form is not shown as a name. It changes no proof.
+      ...((relayed || passedOn) && isRelayerName(relayedBy) ? { relayedBy } : {}),
     };
   }
 
@@ -380,8 +409,9 @@ export const proofOf = (
 
 export const addNewRemedy = `Add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`;
 
-/** Who closed a request, as the end of a refusal: the relay words, the decider and its lack of authority, or nothing for a close with no answer. */
+/** Who closed a request, as the end of a refusal: the words of a passed-on answer or of a relay, the decider and its lack of authority, or nothing for a close with no answer. */
 const closedBy = (state: Extract<RequestState, { readonly kind: 'closed' }>): string => {
+  if (state.passedOn === true) return `, ${passedOnMarker}`;
   if (state.relayed === true) return `, ${relayedMarker}`;
   return state.decider === undefined ? '' : `, decided by the ${shown(state.decider)}, no ${roles.owner} authority`;
 };
@@ -477,10 +507,12 @@ export const decideLogRow = (request: DecideRequest, option: string, date: strin
 const LABEL_TITLE = 'Title:    ';
 const LABEL_QUESTION = 'Question: ';
 const LABEL_OPENED = 'Opened:   ';
+const LABEL_CHANGED = 'Changed:  ';
 const LABEL_GROUP = 'Group:    ';
 const LABEL_KIND = 'Kind:     ';
 const LABEL_FIELD = 'Field:    ';
 const LABEL_DOC = 'Doc:      ';
+const LABEL_PLACE = 'Place:    ';
 const LABEL_NOTE = 'Note:     ';
 
 /**
@@ -494,6 +526,20 @@ const labeled = (label: string, text: string): readonly string[] =>
   wrapText(text, maxDisplayWidth - BLOCK_MARK.length - label.length).map(
     (line, index) => `${index === 0 ? label : ' '.repeat(label.length)}${line}`,
   );
+
+const terminalColumns = (character: string): number => character.charCodeAt(0) <= 0x7f ? 1 : 2;
+
+/** Show each line of decision text in full. Old control characters show as escapes, not as layout. */
+export const decisionBlockLines = (label: string, text: string, columns: number): readonly string[] => {
+  const width = Math.max(2, columns - BLOCK_MARK.length);
+  const prefix = `${label}: `;
+  const fitsLabel = width - prefix.length >= 2;
+  const indent = fitsLabel ? ' '.repeat(prefix.length) : '';
+  const labelRows = fitsLabel ? [] : wrapText(prefix, width);
+  const body = text.split('\n').flatMap((line) => wrapText(visibleLine(line), width - indent.length, terminalColumns));
+  return [...labelRows, ...body.map((line, index) => `${fitsLabel && index === 0 ? prefix : indent}${line}`)]
+    .map((line) => `${BLOCK_MARK}${line}`);
+};
 
 const optionLabel = (option: DecisionRecordOption, chosen: string): string =>
   `  ${option.key}${option.rec === true ? ' (recommended)' : ''}${option.key === chosen ? ' (chosen)' : ''}: `;
@@ -510,6 +556,7 @@ export const requestBlockLines = (request: DecideRequest, chosen: string, note: 
     ...labeled(LABEL_TITLE, request.title),
     ...labeled(LABEL_QUESTION, question),
     ...(request.openedAt === null ? [] : labeled(LABEL_OPENED, request.openedAt)),
+    ...(request.changedAt === null ? [] : labeled(LABEL_CHANGED, request.changedAt)),
     ...(request.group === null ? [] : labeled(LABEL_GROUP, request.group)),
     ...(request.kind === null ? [] : labeled(LABEL_KIND, request.kind)),
     ...(request.fields ?? []).flatMap((field) => labeled(LABEL_FIELD, `${jsonText(field.label)}: ${field.text}`)),
@@ -521,4 +568,11 @@ export const requestBlockLines = (request: DecideRequest, chosen: string, note: 
       ...(option.why === undefined ? [] : labeled(`    Why (${option.key}): `, option.why)),
     ]),
     ...(note === null ? [] : labeled(LABEL_NOTE, note)),
+  ].map((line) => `${BLOCK_MARK}${line}`);
+
+/** The lines after the request block that show where each folder link leads on this machine. The hash covers none of them. */
+export const docPlaceLines = (places: readonly DocPlace[]): readonly string[] =>
+  places.length === 0 ? [] : [
+    decideDocPlaces,
+    ...places.flatMap(({ text, place }) => [...labeled(LABEL_DOC, text), ...labeled(LABEL_PLACE, place)]),
   ].map((line) => `${BLOCK_MARK}${line}`);

@@ -39,7 +39,7 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 14, 'claudeFile', '6d598a3db988c4bed47bf876501b135dffa1aa577cce450ccc0a406add1e01e5'],
+      ['coordinator', 14, 'claudeFile', '6d1de13b2c72cf944f7a038067385693f88dbe99742300c3beb099517bd6dc56'],
       ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
       ['worker', 9, 'workerFile', 'd4986022d9b4511ff28d75c526642f22d6cf92fe907f8604b45b9bbebd827b8f'],
       ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
@@ -347,6 +347,18 @@ describe('the facts of the coordinator text', () => {
       'factory epic add', 'factory epic list', 'factory epic update', 'factory epic remove',
       'factory track', 'factory track update', 'factory track remove', 'factory request', 'factory queue', 'factory queue remove',
     ]) expect(board).toContain(`\`${command}\``);
+  });
+
+  it('names the board repair steps and the request forms', () => {
+    for (const fragment of [
+      'If a board write stops, run `factory state repair`.',
+      'If it lists a board file, run `factory state repair --undo`.',
+      'If undo succeeds, repeat the board write that stopped.',
+      'If there is no board file to repair, look at the board before you retry the write.',
+      'Use `factory request update` to correct an open request instead of a close and a new one.',
+      'Use `factory request rank` to change its place.',
+      'Use `factory request doc` to add a link or use `--remove` to remove it.',
+    ]) expect(coordinator).toContain(fragment);
   });
 
   it('lists the stages of the recipe in order', () => {

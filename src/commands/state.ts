@@ -1,10 +1,12 @@
 import { failure, usageError, type CliResult } from '../cli/errors.js';
-import type { CommandOutput } from '../cli/output.js';
+import { requireLocalKind } from '../board/local.js';
+import { repairAnswerCheck } from '../board/repair-answers.js';
+import type { CommandOutput, OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { isFileMode, requireGitAccepts, stateBlobTextOf, stateHeadOf, stateIndexEntryAt, type IndexEntry } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { namedItems, shownPath } from '../core/root-paths.js';
-import { guardOn } from '../guards/effective.js';
+import { guardOn, guardValuesFor } from '../guards/effective.js';
 import {
   commands,
   commandLines,
@@ -15,10 +17,17 @@ import {
   flagText,
   guardIds,
   maxFileBytes,
+  requestWords,
+  roles,
   schemaIds,
   stateCommands,
   stateGuard,
+  stateRepair,
 } from '../names.js';
+import { recipes, type RecipeRegistry } from '../recipes/index.js';
+import { layoutOf } from '../state/layout.js';
+import { listRepair, undoRepair } from '../state/repair.js';
+import { openNodeConfig, requestLinkRulesOf } from './board-open.js';
 import {
   BOARD_NOT_PLAIN,
   BOARD_RESTORE_COMMAND,
@@ -163,6 +172,9 @@ export const runStateGuard = async (deps: Deps, words: readonly string[]): Promi
 export interface StateOptions {
   /** The words after the command: the subcommand, then its arguments. */
   readonly words: readonly string[];
+  readonly home?: string | undefined;
+  readonly undo?: boolean;
+  readonly json?: boolean;
 }
 
 const SUBCOMMANDS = Object.values(stateCommands).join(', ');
@@ -170,14 +182,60 @@ const SUBCOMMANDS = Object.values(stateCommands).join(', ');
 const needsUsage = (what: string): CliResult<never> =>
   usageError(what, `Run "${commandText(commands.state)} ${flagText(flags.help)}".`);
 
-/** `state <subcommand>`: the commands that git runs in the state folder. */
-export const runState = async (deps: Deps, options: StateOptions): Promise<CliResult<CommandOutput>> => {
+const textLine = (text: string): OutLine => ({ level: 'text', text });
+const pathLines = (title: string, paths: readonly string[]): OutLine[] =>
+  paths.length === 0 ? [] : [textLine(title), ...paths.map((path) => textLine(`  ${shownPath(path)}`))];
+const NOTHING = 'No board files need repair. The previous write can be saved already. Look at the board before you repeat a command.';
+const orphanLines = (ids: readonly string[]): OutLine[] =>
+  ids.map((id) => textLine(`Saved ${roles.owner} answer with no ${requestWords.request}: ${id}`));
+
+const runRepair = async (deps: Deps, options: StateOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
+  const opened = await openNodeConfig(deps, options.home, registry, commands.state);
+  if (!opened.ok) return opened;
+  const { home, config } = opened.value;
+  const local = requireLocalKind(config.core.tracker.kind, commands.state, await guardValuesFor(deps));
+  if (!local.ok) return local;
+  const layout = layoutOf(home);
+  const check = repairAnswerCheck(deps, home, config.core.node.id, requestLinkRulesOf(config));
+  const schema = schemaIds.stateRepair;
+  if (options.undo !== true) {
+    const listed = await listRepair(deps, layout, check);
+    if (!listed.ok) return listed;
+    const { changed, other, answers } = listed.value;
+    const lines = changed.length === 0 ? [textLine(NOTHING)] : pathLines('Board files that changed:', changed);
+    const notes = orphanLines(answers.orphaned);
+    if (options.json === true) for (const { text } of notes) deps.warn(text);
+    return ok({ lines: [...lines, ...pathLines('Other changes:', other), ...notes],
+      json: { schema, action: stateRepair.list, changed, other }, warnings: [], failed: false });
+  }
+  const undone = await undoRepair(deps, layout, check);
+  if (!undone.ok) return undone;
+  const { restored, removed, left, copies, problem, answers } = undone.value;
+  const lines = [...pathLines('Restored:', restored), ...pathLines('Removed:', removed), ...pathLines('Still changed:', left), ...pathLines('Private copies:', copies)];
+  if (problem !== null) lines.unshift(textLine(problem));
+  if (lines.length === 0) lines.push(textLine(NOTHING));
+  const notes = orphanLines(answers.orphaned);
+  if (answers.retry) notes.push(textLine(`An ${roles.owner} answer stays saved. Run \`${commands.decide}\` again with the same option.`));
+  if (options.json === true) {
+    if (problem !== null) deps.warn(problem);
+    for (const { text } of notes) deps.warn(text);
+  }
+  const failed = problem !== null || left.length > 0;
+  return ok({ lines: [...lines, ...notes].map((line) => failed ? { ...line, level: 'fail' } : line),
+    json: { schema, action: stateRepair.undo, restored, removed, left, copies }, warnings: [], failed });
+};
+
+/** `state guard` is the Git hook. `state repair` is a command for a person. */
+export const runState = async (deps: Deps, options: StateOptions, registry: RecipeRegistry = recipes): Promise<CliResult<CommandOutput>> => {
   const [subcommand, ...args] = options.words;
   switch (subcommand) {
     case undefined:
       return needsUsage(`${commandText(commands.state)} needs a subcommand: ${SUBCOMMANDS}`);
     case stateCommands.guard:
+      if (options.home !== undefined || options.undo === true) return needsUsage(`${GUARD_LINE} does not accept ${flagText(options.home === undefined ? flags.undo : flags.home)}`);
       return runStateGuard(deps, args);
+    case stateCommands.repair:
+      return args.length === 0 ? runRepair(deps, options, registry) : needsUsage(`${commandText(commandLines.stateRepair)} takes no argument`);
     default:
       return needsUsage(`unknown subcommand ${JSON.stringify(subcommand)}. The subcommands are: ${SUBCOMMANDS}`);
   }

@@ -13,6 +13,11 @@ export interface RunResult {
   readonly stderr: string;
 }
 
+interface RunLimits {
+  readonly timeout: number;
+  readonly killSignal: NodeJS.Signals;
+}
+
 export interface Sandbox {
   /** The throw-away root. It holds the home of the test, the node and the projects. */
   readonly root: string;
@@ -21,10 +26,11 @@ export interface Sandbox {
   /**
    * `input` is the text on the standard input of the program, and then the input ends. Without it, the input stays open.
    * `program` is a copy of the built program to run in its place.
+   * `limits` replaces the scaled timeout and default stop signal.
    */
   run(
     args: readonly string[],
-    options?: { cwd?: string; env?: Readonly<Record<string, string>>; input?: string; program?: string },
+    options?: { cwd?: string; env?: Readonly<Record<string, string>>; input?: string; program?: string; limits?: RunLimits },
   ): Promise<RunResult>;
   git(cwd: string, args: readonly string[]): Promise<RunResult>;
   /**
@@ -42,10 +48,11 @@ const exec = (
   cwd: string,
   env: Readonly<Record<string, string>>,
   input?: string,
+  limits: RunLimits = { timeout: scaled(60_000), killSignal: 'SIGTERM' },
 ): Promise<RunResult> =>
   new Promise((resolve) => {
-    const child = execFile(command, [...args], { cwd, env, encoding: 'utf8', timeout: scaled(60_000) }, (error, stdout, stderr) => {
-      // A spawn error, a timeout or a signal has no numeric exit code. -1 is a value that no test expects.
+    const child = execFile(command, [...args], { cwd, env, encoding: 'utf8', ...limits }, (error, stdout, stderr) => {
+      // Use -1 when a spawn error, a timeout or a signal gives no numeric exit code.
       const code = error === null ? 0 : typeof error.code === 'number' ? error.code : -1;
       resolve({ code, stdout, stderr });
     });
@@ -274,7 +281,7 @@ const buildSandbox = async (root: string): Promise<Sandbox> => {
     // Caller tests can set TMUX_PANE, but cannot select a different server.
     run: (args, options) =>
       exec('node', [options?.program ?? DIST, ...args], options?.cwd ?? root,
-        withoutTmux({ ...env, ...options?.env, TMUX_TMPDIR: tmuxDirOf(root) }), options?.input),
+        withoutTmux({ ...env, ...options?.env, TMUX_TMPDIR: tmuxDirOf(root) }), options?.input, options?.limits),
     git: (cwd, args) => exec('git', args, cwd, env),
     makeProject: async (name, origin) => {
       const path = join(root, name);

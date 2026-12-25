@@ -31,7 +31,7 @@ const usage = {
     { id: 'claude', fiveHour: quota, sevenDay: { ...quota, pct: 42 }, forecast: unknownForecast },
     { id: 'codex', fiveHour: quota, sevenDay: { ...quota, pct: 81 }, forecast: unknownForecast },
   ],
-  noLimit: ['cursor', 'kimi'], skippedProviders: 0,
+  noLimit: ['cursor', 'kimi'], noPercent: [], skippedProviders: 0,
   d7: expectWindow(rolling.d7), d30: expectWindow(rolling.d30),
   cache: { claude: { hitRate: 0.75 }, codex: { hitRate: 0.5 } },
 };
@@ -44,7 +44,7 @@ const meterFixture = async () => {
 
 const expected = {
   schema: 'factory.board/v1', home: BOARD_HOME,
-  requests: [{ id: 'D-1', title: 'Choose the view', options: ['a'], openedAt: BOARD_TIME, group: 'later', kind: 'decision', question: 'Which view?' }],
+  requests: [{ id: 'D-1', title: 'Choose the view', options: ['a'], openedAt: BOARD_TIME, group: 'later', kind: 'decision', question: 'Which view?', changedAt: null }],
   queue: [{ position: 1, name: 'Ship the board', items: ['B-1'], note: 'Check the view', releaseGroup: 'Next', fields: { release: true } }],
   workers: [{
     id: 'alpha', project: 'web', pane: null, dead: false, state: 'unknown', contextPct: null, mark: null,
@@ -82,6 +82,15 @@ describe('board', () => {
     expect(deps.calls.some((call) => call.command === 'git')).toBe(false);
   });
 
+  it('ends each request row with the time of the last change', async () => {
+    const deps = await boardFixture();
+    const path = join(layoutOf(BOARD_HOME).stateDir, files.waiting);
+    const waiting = JSON.parse(deps.files.get(path) ?? '') as { items: Record<string, unknown>[] };
+    deps.seed(path, JSON.stringify({ ...waiting, items: waiting.items.map((item) => ({ ...item, changed_at: '2030-02-03T04:05:06.789Z' })) }));
+    const { requests } = (await boardCommand(deps, ['board', '--json'])).json as { requests: Record<string, unknown>[] };
+    expect(requests.map((row) => Object.entries(row).at(-1))).toEqual([['changedAt', '2030-02-03T04:05:06.789Z']]);
+  });
+
   it('puts limits first and keeps the standalone usage facts without the schema', async () => {
     const deps = await boardFixture();
     const json = captureSink();
@@ -111,7 +120,7 @@ describe('board', () => {
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result).toMatchObject({ code: 0, stderr: '' });
     expect(result.json).toEqual({ ...expected, usage: {
-      state, reason: state, collect: null, limits: null, noLimit: null,
+      state, reason: state, collect: null, limits: null, noLimit: null, noPercent: null,
       skippedProviders: null, d7: null, d30: null, cache: null,
     } });
     const text = await boardCommand(deps, ['board']);

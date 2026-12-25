@@ -6,7 +6,7 @@ import { ok } from '../../src/core/result.js';
 import { maxDisplayWidth, usageNames as names } from '../../src/names.js';
 import { parseUsageAnswer, usageCallOf, usageHistoryOf, type UsageHighlightHistory } from '../../src/workers/usage.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
-import { forecastRow, tokenmeterAnswer, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
+import { devinLimit, devinRolling, forecastRow, tokenmeterAnswer, tokenmeterRun } from '../helpers/tokenmeter-fake.js';
 
 it('shows the exact hourly burn line when no end time is known', () => {
   const limits = data.limits.map((row) => row.id === 'claude'
@@ -469,6 +469,66 @@ describe('the usage panel', () => {
     const rows = read.limits.rows.map((row) => row.has_limit && row.seven_day !== null
       ? { ...row, seven_day: { ...row.seven_day, pct: -1 } } : row);
     expect(linesOf({ ...read, limits: { ...read.limits, rows } })[1]).toContain('[..........]');
+  });
+});
+
+describe('the Devin line', () => {
+  const line = 'Devin 30d prompts: 12 (gives no percent)';
+  const withDevin = (row: unknown = devinLimit()) => answerOf({ limits: [...data.limits, row] });
+
+  it.each([40, 100, 120])('shows the 30d prompts after the limits at width %s', (width) => {
+    const lines = linesOf(withDevin(), width);
+    expect(lines.filter((text) => text.includes('Devin'))).toEqual([line]);
+    expect(lines.indexOf(line)).toBe(lines.indexOf('no limit data: Cursor, Kimi') - 1);
+  });
+
+  it('puts the reason on its own line inside a 40-column board box', () => {
+    const lines = linesOf(withDevin(), 36);
+    const first = lines.indexOf('Devin 30d prompts: 12');
+    expect(first).toBeGreaterThan(0);
+    expect(lines[first + 1]).toBe('  (gives no percent)');
+  });
+
+  it('fits the largest count inside a 40-column board box', () => {
+    const lines = linesOf(withDevin(devinLimit({ prompts: Number.MAX_SAFE_INTEGER })), 36);
+    expect(lines).toContain('Devin 30d prompts: 9007199254740991');
+    expect(lines.every((text) => text.length <= 36)).toBe(true);
+  });
+
+  it('shows no data yet when the row has no use', () => {
+    const none = 'Devin no data yet (gives no percent)';
+    expect(linesOf(withDevin(devinLimit({}, { use_d30: null })))).toContain(none);
+    expect(linesOf(withDevin(devinLimit({}, { use_d30: null })), 36)).toContain(none);
+  });
+
+  it.each([data.collect.at + 3_600_000, data.collect.at - 60_000, null])('does not change the line for a last limit with retry time %s', (retry_at) => {
+    const row = devinLimit({}, { last_limit: { at: data.collect.at - 120_000, retry_at } });
+    expect(linesOf(withDevin(row))).toEqual(linesOf(withDevin()));
+  });
+
+  it('shows the usual panel when the Devin count is bad', () => {
+    expect(linesOf(withDevin(devinLimit({ prompts: -1 })))).toEqual(linesOf());
+  });
+
+  it.each([40, 120])('changes no other line at width %s when the rolling windows hold a Devin row', (width) => {
+    const providers = [...d7.providers, devinRolling];
+    const rolling = { ...data.rolling, d7: { ...d7, providers }, d30: { ...d30, providers } };
+    expect(linesOf(answerOf({ rolling }), width)).toEqual(linesOf(answerOf(), width));
+  });
+
+  it('does not displace a real limit', () => {
+    const limits = [...Object.keys(names.providerLabels).map((id) => ({ ...data.limits[0], id })), devinLimit()];
+    const lines = linesOf(answerOf({ limits }), 40);
+    expect(lines).toHaveLength(names.lineCap);
+    expect(lines.filter((text) => text.includes(' 5h '))).toHaveLength(7);
+    expect(lines).toContain(line);
+    expect(lines.filter((text) => /^(7d|30d) (in|out) /.test(text))).toEqual(['7d in 24k  |  7d out 6k', '30d in 48k  |  30d out 12k']);
+  });
+
+  it('gives the checked count in the facts and keeps the row out of the percent limits', () => {
+    expect(usageFactsOf(withDevin())).toMatchObject({
+      limits: [{ id: 'claude' }, { id: 'codex' }], noLimit: ['cursor', 'kimi'], noPercent: [{ id: 'devin', prompts30d: 12 }], skippedProviders: 0,
+    });
   });
 });
 

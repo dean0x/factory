@@ -1,5 +1,6 @@
 import type { DecisionPlace, DecisionRecorded, DecisionStored } from '../board/contract.js';
-import { checkNote, chosenOptionOf, requestBlockLines, type DecideRequest } from '../board/decide.js';
+import { checkNote, chosenOptionOf, docPlaceLines, requestBlockLines, type DecideRequest } from '../board/decide.js';
+import { docPlacesOf } from '../board/doc-place.js';
 import { freeAnswerLine, freeCommandLines, freeWorkerOf, homeIssue } from '../board/free-request.js';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, printable, type CommandOutput, type OutLine } from '../cli/output.js';
@@ -151,7 +152,7 @@ const answerOf = (request: DecideRequest, recorded: DecisionRecorded): CommandOu
  * `decide ID OPTION`: the owner answers an open request, in their own terminal window. The order is fixed. The words and the flags
  * (exit 2). The owner check (exit 4): no factory session, no Claude Code, a terminal for input and for output. Then the board reads
  * the request (hosted kind, guard, state of the number, strict read, owner decision file) before anything is shown. The request
- * block goes to stdout and the question to stderr, and only a yes answer goes on. The clock is read once, after the yes. The
+ * block goes to stdout, with the place of each folder link after it, and the question to stderr, and only a yes answer goes on. The clock is read once, after the yes. The
  * connector then writes the owner record first and the board copies after it. No flag skips the question.
  */
 export const runDecide = async (deps: Deps, options: DecideOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
@@ -162,7 +163,7 @@ export const runDecide = async (deps: Deps, options: DecideOptions, registry: Re
   if (!channel.ok) return channel;
   const board = await openBoard(deps, options.home, registry, commands.decide);
   if (!board.ok) return board;
-  const { connector, home } = board.value;
+  const { connector, home, config } = board.value;
   const read = await connector.decisionRequest(id);
   if (!read.ok) return read;
   const { request, stored, place } = read.value;
@@ -174,8 +175,10 @@ export const runDecide = async (deps: Deps, options: DecideOptions, registry: Re
   if (!orphanAt.ok) return orphanAt;
   const preview = free.value;
   const question = preview.kind === 'kept' ? preview.question : request.question;
+  const places = await docPlacesOf(deps, home, config.core.doc_folders ?? {}, request.docs);
   const lines = [
     ...requestBlockLines(request, chosen.value.key, note, question).map(printable),
+    ...docPlaceLines(places).map(printable),
     ...(preview.kind === 'done' ? preview.lines : []),
   ];
   const block = await deps.writeStdout(`${lines.join('\n')}\n`);

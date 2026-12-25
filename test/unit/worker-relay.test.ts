@@ -135,11 +135,13 @@ type Origin = (typeof FOLDER_ORIGINS)[number][1];
 const LOG = `${LAYOUT.stateDir}/${files.decisionLog}`;
 const WAITING = `${LAYOUT.stateDir}/${files.waiting}`;
 const CLOSED = { item: `${APPROVAL_ID}: ${title}`, date: '2030-01-02', decision: 'Use the plan' };
+const PASSED_ON = 'owner answer, passed on, caller not checked, no owner proof';
 const CLOSED_ROWS = [
   { name: 'an answer of the owner', row: { ...CLOSED, by: 'owner', request: 'Private request text' } },
   { name: 'a relayed close', row: { ...CLOSED, decider: 'coordinator', relayed: relayedMarker } },
   { name: 'a plain close of the coordinator', row: { ...CLOSED, decider: 'coordinator' } },
   { name: 'a close with no decider', row: CLOSED },
+  { name: 'a passed-on answer', row: { ...CLOSED, passed_on: PASSED_ON, relayed_by: 'session-2' } },
 ] as const;
 
 const seedLog = (deps: FakeDeps, ...rows: readonly Record<string, unknown>[]) => deps.seed(LOG, JSON.stringify({ rows }));
@@ -192,6 +194,9 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
     refusal('an unknown id', 2, 'there is no request D-2', 'factory request list', { options: { decision: 'D-2' } }),
     refusal('an open request', 1, 'request D-1 is still open', 'factory decide D-1 <option>', {
       change: ({ deps }) => { seedWaiting(deps, approvalRequest()); seedLog(deps); },
+    }),
+    refusal('an answer that also holds the passed-on key', 1, 'holds the key passed_on and also the key by', 'factory request add', {
+      change: ({ deps }) => seedLog(deps, { ...CLOSED_ROWS[0].row, passed_on: PASSED_ON }),
     }),
     refusal('a damaged decision log', 1, files.decisionLog, undefined, { change: ({ deps }) => deps.seed(LOG, '{') }),
     refusal('an unbound pane', 4, 'did not start it for that worker', 'clear its mark', { setup: { pane: { command: ['sh'] } } }),

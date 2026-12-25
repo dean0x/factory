@@ -412,6 +412,8 @@ export interface NewFile {
   readonly mode?: number;
   /** Require this full text before a write, or null when the file must be absent. */
   readonly expected?: string | null;
+  /** Apply the given mode if the checked text is already equal. */
+  readonly modeOnEqualText?: boolean;
 }
 
 /**
@@ -444,7 +446,15 @@ export const writeAll = async (
     const previous = await readIfFile(deps, file.path);
     if (!previous.ok) return previous;
     if (file.expected !== undefined && previous.value !== file.expected) return changedDuringRun(relative(home, file.path), command);
-    if (previous.value === file.text) continue;
+    if (previous.value === file.text) {
+      if (file.modeOnEqualText === true && file.mode !== undefined) {
+        const held = await checkLock?.();
+        if (held?.ok === false) return held;
+        const mode = await deps.fs.chmod(file.path, file.mode);
+        if (!mode.ok) return mode;
+      }
+      continue;
+    }
     if (previous.value === null) {
       const folder = await deps.fs.mkdir(dirname(file.path));
       if (!folder.ok) return folder;

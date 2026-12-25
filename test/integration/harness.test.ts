@@ -77,7 +77,7 @@ it.skipIf(!hasTmux).each(['dead', 'live', 'EPERM', 'missing', 'invalid', 'root l
     } finally {
       vi.restoreAllMocks();
       if (existsSync(socket)) tmuxAt(socket, 'kill-server');
-      await rm(parent, { recursive: true, force: true });
+      await rm(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   },
 );

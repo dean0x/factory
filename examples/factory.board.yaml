@@ -23,7 +23,7 @@ limits:
 tracker:
   kind: local    # the items and the decisions stay in the state folder
 
-# The board block says what an item and a queue row can hold. Every key is optional.
+# The board block says what an item, a queue row and a request can hold. Every key is optional.
 board:
   states: [open, doing, blocked, done]
   in_progress: doing    # a declared state
@@ -31,6 +31,7 @@ board:
   worker_field: worker    # a declared field of an item
   fields:
     # A field with the target item belongs to an item. A field with the target row belongs to a queue row.
+    # A field with the target request checks the text of --field with its name on a request.
     - name: priority
       target: item
       kind: values

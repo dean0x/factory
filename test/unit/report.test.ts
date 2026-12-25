@@ -649,6 +649,33 @@ describe('report builder: the lists of counts', () => {
     ]);
   });
 
+  it('leaves out an item field of the kind text, and counts each other kind', async () => {
+    const config = sampleConfigWithBoard({
+      ...sampleBoard(),
+      fields: [
+        { name: 'lane', target: 'item', kind: 'token', required: false },
+        { name: 'remark', target: 'item', kind: 'text', required: false },
+        { name: 'size', target: 'item', kind: 'values', values: ['small', 'large'], required: false },
+        { name: 'urgent', target: 'item', kind: 'flag', required: false },
+        { name: 'parent', target: 'item', kind: 'item', required: false },
+      ],
+    });
+    const items = [
+      itemRecord('B-1', { status: 'open', lane: 'alpha', remark: 'Ask Ada first', size: 'small', urgent: true }),
+      itemRecord('B-2', { status: 'open', lane: 'alpha', remark: 'After the demo', size: 'large', urgent: false, parent: 'B-1' }),
+    ];
+    const report = await reportOf(await fixtureOf({ config, items }));
+    expect(report.board.fields).toEqual([
+      { field: 'lane', values: [{ name: 'alpha', count: 2 }], valuesOmitted: 0 },
+      { field: 'size', values: [{ name: 'large', count: 1 }, { name: 'small', count: 1 }], valuesOmitted: 0 },
+      { field: 'urgent', values: [{ name: 'false', count: 1 }, { name: 'true', count: 1 }], valuesOmitted: 0 },
+      { field: 'parent', values: [{ name: 'B-1', count: 1 }], valuesOmitted: 0 },
+    ]);
+    const text = reportTextOf(report);
+    expect(text).not.toContain('remark');
+    expect(text).not.toContain('Ask Ada first');
+  });
+
   it('leaves out a name that is empty after the clean-up, and still gives the report', async () => {
     const hidden = '‮';
     const items = [

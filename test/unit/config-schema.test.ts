@@ -882,6 +882,37 @@ describe('the board block', () => {
     expect(checkBoard((board) => (board.fields[0].values[0] = `${edge}a`))).toContain('board.fields.0.values.0:');
   });
 
+  describe('the fields of a request and the kind text', () => {
+    const own = (field: Raw) => (board: Raw): void => { board['fields'] = [...board['fields'], { target: 'request', kind: 'text', ...field }]; };
+
+    it('accepts and renders the four kinds with the target request, and the kind text with each target', () => {
+      const fields = [
+        { name: 'risk', target: 'request', kind: 'values', values: ['low', 'high'], required: true },
+        { name: 'urgent', target: 'request', kind: 'flag', required: false }, { name: 'ticket', target: 'request', kind: 'token', required: false },
+        { name: 'options', target: 'request', kind: 'text', required: false }, { name: 'remark', target: 'item', kind: 'text', required: true },
+        { name: 'reason', target: 'row', kind: 'text', required: false },
+      ];
+      const raw = sampleObject();
+      raw['board'] = { fields };
+      const config = parsedOf(raw);
+      expect(config.core.board?.fields).toEqual(fields);
+      const { shared } = renderConfig(config);
+      expect(shared).toContain('    - name: options\n      target: request\n      kind: text\n      required: false\n');
+    });
+
+    it('refuses the kind item with the target request, and a worker field of a request', () => {
+      expect(checkBoard(own({ name: 'part-of', kind: 'item' }))).toContain('board.fields.4.target:');
+      expect(checkBoard((board) => { own({ name: 'who-asks', kind: 'token' })(board); board.worker_field = 'who-asks'; })).toContain('board.worker_field: must name a field of an item');
+    });
+
+    it.each(['link point', 'link item', 'link reference', 'link head', 'Worker to free', 'worker  to  free', ' risk', 'risk '])(
+      'refuses the field name %j, so no field takes a link label or the worker label', (name) => {
+        expect(checkBoard(own({ name: 'risk' }))).toBeNull();
+        expect(checkBoard(own({ name }))).toContain('board.fields.4.name:');
+      },
+    );
+  });
+
   it('refuses a role and a worker field that are not tokens', () => {
     for (const bad of BAD_TOKENS) {
       expect(checkBoard((board) => (board.in_progress = bad))).toContain('board.in_progress:');
@@ -1012,7 +1043,7 @@ describe('the board block', () => {
 
   it('refuses a field with a bad target or kind, a values field with no list, and a list on another kind', () => {
     expect(checkBoard((board) => (board.fields[0].target = 'track'))).toContain('board.fields.0.target:');
-    expect(checkBoard((board) => (board.fields[0].kind = 'text'))).toContain('board.fields.0.kind:');
+    expect(checkBoard((board) => (board.fields[0].kind = 'number'))).toContain('board.fields.0.kind:');
     expect(checkBoard((board) => delete board.fields[0].values)).toContain('board.fields.0.values:');
     expect(checkBoard((board) => (board.fields[2].values = ['a']))).toContain('board.fields.2.values: unknown key');
     expect(checkBoard((board) => (board.fields[3].values = ['a']))).toContain('board.fields.3.values: unknown key');

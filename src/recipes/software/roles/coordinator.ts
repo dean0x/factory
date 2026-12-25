@@ -59,13 +59,20 @@ export const COORDINATOR_LINES: readonly string[] = [
     `Use \`${commandText(commandLines.itemUpdate)}\` to change fields, issues, state or stage in one edit. Use \`${flagText(flags.clear)}\` to remove an optional field. ` +
     `Use \`${commandText(commandLines.itemList)}\` to filter by track, epic or parent. Use \`${commandText(commandLines.itemDoc)}\` to add or remove a link. ` +
     `Use \`${commandText(commandLines.itemClose)}\` with \`${flagText(flags.result)}\` to set a result. ` +
-    'To add a note to an item, run `{{itemNoteCommand}}`. To close an item with a reason, run `{{itemCloseWithReasonCommand}}`.',
+    'To add a note to an item, run `{{itemNoteCommand}}`. To close an item with a reason, run `{{itemCloseWithReasonCommand}}`. ' +
+    `If a board write stops, run \`${commandText(commandLines.stateRepair)}\`. ` +
+    `If it lists a board file, run \`${commandText(commandLines.stateRepairUndo)}\`. ` +
+    'If undo succeeds, repeat the board write that stopped. ' +
+    'If there is no board file to repair, look at the board before you retry the write.',
   `- Use \`${commandText(commandLines.epicList)}\` to find epic IDs. Use \`${commandText(commandLines.epicAdd)}\` to add a record or move items from a label. ` +
     `Use \`${commandText(commandLines.epicUpdate)}\` to change a record. Use \`${commandText(commandLines.epicRemove)}\` if no item names the epic. ` +
     'Epic IDs, issues and results are display data.',
   `- \`${commandText(commands.track)}\` adds and lists tracks. A track groups items. ` +
     `Use \`${commandText(commandLines.trackUpdate)}\` to change a name. Use \`${commandText(commandLines.trackRemove)}\` if no open item names the track. ` +
     `\`${commandText(commands.request)}\` puts a question for the {{owner}} in \`{{waitingFile}}\`. ` +
+    `Use \`${commandText(commandLines.requestUpdate)}\` to correct an open {{requestWord}} instead of a close and a new one. ` +
+    `Use \`${commandText(commandLines.requestRank)}\` to change its place. ` +
+    `Use \`${commandText(commandLines.requestDoc)}\` to add a link or use \`${flagText(flags.remove)}\` to remove it. ` +
     `\`${commandText(commands.queue)}\` sets the order of the finished work. ` +
     `Use \`${commandText(commandLines.queueRemove)}\` with the exact row name to remove a row.`,
   `- A stage shows where the work is. The stages of an item, in order, are ${inCode(softwareStages).join(', ')}. \`{{itemMoveCommand}}\` moves the stage.`,
