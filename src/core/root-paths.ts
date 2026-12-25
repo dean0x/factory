@@ -11,7 +11,6 @@ import {
   places,
   program,
   roles,
-  trackedFiles,
 } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { Deps } from './deps.js';
@@ -81,22 +80,6 @@ export const rootGuardPaths = (layout: Layout): readonly string[] => [
 export const requireNoRootLinks = (deps: Deps, layout: Layout): Promise<CliResult<void>> =>
   requireNoLinks(deps, layout.home, rootGuardPaths(layout));
 
-/**
- * The tracked set of a received root: every path that the root repo tracks, apart from `factory.yaml` and the
- * `.gitignore` of the root, which have their own checks. The set needs no list of names, so a new kind of file is in it
- * from the first day. The paths are relative to the root and keep the order of the list.
- */
-export const trackedSetOf = (tracked: readonly string[]): readonly string[] =>
-  tracked.filter((path) => path !== files.config && path !== files.gitignore);
-
-/** The link rule for the paths that a repo tracks, which are relative to the root. A tracked link is a stop (exit 4). */
-export const requireNoTrackedLinks = (deps: Deps, root: string, tracked: readonly string[]): Promise<CliResult<void>> =>
-  requireNoLinks(
-    deps,
-    root,
-    tracked.map((path) => join(root, path)),
-  );
-
 const lowerKey = (path: string): string => path.normalize('NFKC').toLowerCase();
 
 /**
@@ -148,7 +131,7 @@ export const ignoreProbesOf = (projectPaths: readonly string[]): IgnoreProbes =>
   clones: projectPaths.map((path) => join(path, files.claudeMd)),
 });
 
-/** Why a tracked path stops `init`. */
+/** The kind of a tracked path that must stay on this machine. */
 export type TrackedProblemKind = 'local-file' | 'state-folder' | 'session-folder' | 'clone';
 
 export interface TrackedProblem {
@@ -157,9 +140,9 @@ export interface TrackedProblem {
 }
 
 /**
- * The tracked paths that stop `init` on a received or a moved root: the local file, a path in the state folder, a path in
- * the coordinator folder, and (when the caller names the clone folders) a path in a clone folder. The first part of the
- * path decides, in the normal form of the folder key, so a case-blind file system finds no way around the check.
+ * The tracked paths that must stay on this machine: the local file, a path in the state folder, a path in the coordinator folder,
+ * and (when the caller names the clone folders) a path in a clone folder. The first part of the path decides, in the normal form
+ * of the folder key, because a case-blind file system reads both forms as one folder.
  * The problems keep the order of the list.
  */
 export const trackedProblems = (tracked: readonly string[], cloneFolders: readonly string[]): readonly TrackedProblem[] => {
@@ -190,10 +173,6 @@ export const namedItems = (items: readonly string[]): string =>
 
 /** The remedy line for the tracked paths that must stay on this machine. */
 export const REMOVE_REMEDY = `Remove each of them from git with "git rm --cached", commit the change, then run "${commandText(commands.doctor)}".`;
-
-/** The stop for a list of tracked files over its cap, and its remedy line. */
-export const TRACKED_CAP_MESSAGE = `the git repo of the ${places.folder} tracks more than ${trackedFiles.maxCount} files, so ${program} does not check them`;
-export const TRACKED_CAP_REMEDY = `Remove the files that the ${places.folder} does not need from git with "git rm --cached", then run "${commandText(commands.init)}" again.`;
 
 const trackedProblemText = (problem: TrackedProblem): string => {
   switch (problem.kind) {

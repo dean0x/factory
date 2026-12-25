@@ -244,23 +244,24 @@ describe('init: a registered root and its checks', () => {
     ['a path in the state folder', '.factory/board.json'],
     ['a path in the coordinator folder', 'coordinator/CLAUDE.md'],
     ['a path in a project folder', 'web/CLAUDE.md'],
-  ])('runs the checks of the tracked paths again: exit 4 for %s, and nothing is written', async (_name, path) => {
-    const { deps } = existing({ tracked: [...TRACKED_SETUP, path] }, terminal);
-    const before = snapshot(deps);
+  ])('warns again about a tracked path and changes no file, for %s', async (_name, path) => {
+    const { deps } = existing({ fixture: { tracked: { [ROOT]: [...TRACKED_SETUP, path] } } });
+    const before = rootFiles(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain(path);
-    expect(messageOf(result)).toContain('git rm --cached');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(warningsOf(result).join('\n')).toContain(path);
+    expect(warningsOf(result).join('\n')).toContain('git rm --cached');
+    expect(rootFiles(deps)).toBe(before);
   });
 
-  it('runs the check of the ignore rules again: exit 4 and the line to add, when git does not ignore the local file', async () => {
+  it('warns about a missing ignore rule and the next start, and changes no file', async () => {
     const { deps } = existing({ fixture: { ignored: { [ROOT]: ['.factory/node.json', 'coordinator/CLAUDE.md', 'web/CLAUDE.md'] } } });
-    const before = snapshot(deps);
+    const before = rootFiles(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('"factory.local.yaml"');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(warningsOf(result).join('\n')).toContain('git does not ignore factory.local.yaml');
+    expect(warningsOf(result).join('\n')).toContain('The next "factory start" adds the missing lines');
+    expect(rootFiles(deps)).toBe(before);
   });
 
   it('refuses a link in the setup folder again', async () => {
@@ -287,19 +288,10 @@ describe('init: a registered root and its checks', () => {
     expect(result.ok && result.value.json['existing']).toBe('registered');
   });
 
-  it('keeps the origin of the entry', async () => {
-    const { deps } = existing({ origin: 'own' });
+  it.each([['own'], ['received'], [undefined]] as const)('keeps the origin %s of the entry', async (origin) => {
+    const { deps } = existing(origin === undefined ? {} : { origin });
     expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    expect(entryOf(deps)).toMatchObject({ origin: 'own' });
-    const received = existing({ origin: 'received' });
-    expect((await runInit(received.deps, options({ yes: true }))).ok).toBe(true);
-    expect(entryOf(received.deps)).toMatchObject({ origin: 'received' });
-  });
-
-  it('counts an entry with no origin as received, and writes that', async () => {
-    const { deps } = existing();
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    expect(entryOf(deps)).toMatchObject({ origin: 'received' });
+    expect(entryOf(deps)?.origin).toBe(origin);
   });
 
   it.each([
@@ -480,9 +472,17 @@ describe('init: the coordinator file of a registered root', () => {
   });
 });
 
-describe('init: the folder question in an existing received factory', () => {
-  it.each([['moved', null], ['registered', 'demo']] as const)('leaves the question for start with a %s root', async (_standing, entry) => {
-    const { deps } = existing({ entry, origin: 'received' }, { ...terminal, prompt: person() });
+describe('init: the folder question of Claude Code', () => {
+  it.each([['own'], ['received'], [undefined]] as const)('asks it once for a registered root with the origin %s', async (origin) => {
+    const { deps } = existing(origin === undefined ? {} : { origin }, { ...terminal, prompt: person() });
+    deps.files.delete(`${STATE}/state/home-trust-done`);
+    expect((await runInit(deps, options())).ok).toBe(true);
+    expect((await runInit(deps, options())).ok).toBe(true);
+    expect(deps.attached).toHaveLength(1);
+  });
+
+  it('leaves the question for start with a moved root', async () => {
+    const { deps } = existing({ entry: null }, { ...terminal, prompt: person() });
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.attached).toEqual([]);
   });
@@ -502,7 +502,7 @@ describe('init: a moved root, with no entry in the factory list', () => {
     expect(result.ok).toBe(true);
     expect(rootFiles(deps)).toBe(before);
     expect(indexOf(deps).map((entry) => entry.home).sort()).toEqual(['/w/node', '/w/old']);
-    expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'received' });
+    expect(entryOf(deps)).toEqual({ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] });
     expect(await locateHome(deps, ROOT, readNodeIdentity, commands.init)).toMatchObject({ ok: true });
     expect(result.ok && result.value.json['existing']).toBe('moved');
   });
@@ -522,7 +522,7 @@ describe('init: a moved root, with no entry in the factory list', () => {
     expect(result.ok).toBe(true);
     expect(linesOf(result)).toContain('Proxy: gate (203.0.113.9:8080)');
     expect(linesOf(result)).not.toContain('/v1');
-    expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'received' });
+    expect(entryOf(deps)).toEqual({ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] });
   });
 
   it('shows the proxy host of the local file in the question, and says none when the local file names no proxy', async () => {
@@ -543,7 +543,7 @@ describe('init: a moved root, with no entry in the factory list', () => {
     expect(asked[0]).toContain('demo');
     expect(asked[0]).toContain('has no entry');
     expect(asked[0]).toContain('Register this');
-    expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'received' });
+    expect(entryOf(deps)).toEqual({ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] });
   });
 
   it.each([['n'], ['']])('writes nothing and exits 2 when the answer is %j (the default is no)', async (answer) => {
@@ -565,7 +565,7 @@ describe('init: a moved root, with no entry in the factory list', () => {
   it('registers a root with a tracked instruction file and no terminal window with the yes flag', async () => {
     const { deps } = moved({ tracked: [...TRACKED_SETUP, 'CLAUDE.md'] });
     expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'received' });
+    expect(entryOf(deps)).toEqual({ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] });
     expect(deps.files.has(ACCEPTANCES)).toBe(false);
   });
 
@@ -573,13 +573,20 @@ describe('init: a moved root, with no entry in the factory list', () => {
     ['the local file', 'factory.local.yaml'],
     ['a path in the state folder', '.factory/board.json'],
     ['a path in the coordinator folder', 'coordinator/CLAUDE.md'],
-  ])('exits 4 and writes nothing when the root repo tracks %s', async (_name, path) => {
-    const { deps } = moved({ tracked: [...TRACKED_SETUP, path] }, terminal);
-    const before = snapshot(deps);
+  ])('registers the root and warns when the root repo tracks %s', async (_name, path) => {
+    const { deps } = moved({ fixture: { tracked: { [ROOT]: [...TRACKED_SETUP, path] } } });
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain(path);
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(warningsOf(result).join('\n')).toContain(path);
+    expect(entryOf(deps)).toMatchObject({ id: 'demo' });
+  });
+
+  it('registers a root with no git repo', async () => {
+    const { deps } = moved({ fixture: { repos: { [STATE]: {} } } });
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(warningsOf(result).join('\n')).toContain('git cannot list the files that git tracks');
+    expect(entryOf(deps)).toMatchObject({ id: 'demo' });
   });
 
   it('exits 1 for a folder inside a root that the factory list holds', async () => {
@@ -609,7 +616,7 @@ describe('init: a moved root, with no entry in the factory list', () => {
 });
 
 describe('init: an entry with another node id', () => {
-  it('shows the old and the new id and the reason, and replaces the entry with the origin received', async () => {
+  it('shows the old and the new id and the reason, and replaces the id and keeps the origin', async () => {
     const asked: string[] = [];
     const { deps } = existing({ entry: 'old', origin: 'own' }, { ...terminal, prompt: person({}, asked) });
     const result = await runInit(deps, options());
@@ -618,7 +625,7 @@ describe('init: an entry with another node id', () => {
     expect(asked[0]).toContain('demo');
     expect(asked[0]).toContain('another id');
     expect(indexOf(deps).filter((entry) => entry.home === ROOT)).toEqual([
-      expect.objectContaining({ id: 'demo', origin: 'received' }),
+      expect.objectContaining({ id: 'demo', origin: 'own' }),
     ]);
     expect(result.ok && result.value.json['existing']).toBe('other-id');
   });
@@ -628,13 +635,6 @@ describe('init: an entry with another node id', () => {
     const text = linesOf(await runInit(deps, options({ yes: true })));
     expect(text).toContain('old');
     expect(text).toContain('demo');
-  });
-
-  it('never writes own for the root again in a later run', async () => {
-    const { deps } = existing({ entry: 'old', origin: 'own' });
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    expect(entryOf(deps)).toMatchObject({ id: 'demo', origin: 'received' });
   });
 
   it('writes nothing and exits 2 when the owner answers no', async () => {
@@ -694,13 +694,14 @@ describe('init: a root with no state folder', () => {
     expect([...deps.dirs].some((dir) => dir.includes('.tmp-'))).toBe(false);
   });
 
-  it('checks the ignore rules as the received path does: exit 4 and the line to add when git does not ignore the state folder', async () => {
+  it('makes the state folder and warns when git does not ignore it', async () => {
     const { deps } = existing({ state: 'absent', fixture: { ignored: { [ROOT]: ['factory.local.yaml', 'coordinator/CLAUDE.md', 'web/CLAUDE.md'] } } });
-    const before = snapshot(deps);
+    const before = outsideState(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('".factory/"');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(warningsOf(result).join('\n')).toContain('git does not ignore .factory/');
+    expect(deps.files.has(MARKER)).toBe(true);
+    expect(outsideState(deps)).toBe(before);
   });
 
   it('never renames onto a state folder that another program made during the run, also an empty one, and removes its own staging folder', async () => {

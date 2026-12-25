@@ -11,10 +11,8 @@ import {
   LINK_REMEDY,
   requireNoLinks,
   requireNoRootLinks,
-  requireNoTrackedLinks,
   rootGuardPaths,
   trackedProblems,
-  trackedSetOf,
   trackedUnder,
 } from '../../src/core/root-paths.js';
 import { layoutOf } from '../../src/state/layout.js';
@@ -148,78 +146,7 @@ describe('requireNoLinks', () => {
   });
 });
 
-describe('the tracked set of a received root', () => {
-  it('holds every tracked path apart from factory.yaml and the .gitignore of the root', () => {
-    const tracked = [
-      '.claude/settings.json',
-      '.gitignore',
-      '.mcp.json',
-      'CLAUDE.md',
-      'factory.yaml',
-      'setup/coordinator.md',
-      'setup/roles/worker.md',
-      'setup/scripts/run.sh',
-      'setup/.gitignore',
-    ];
-    expect(trackedSetOf(tracked)).toEqual([
-      '.claude/settings.json',
-      '.mcp.json',
-      'CLAUDE.md',
-      'setup/coordinator.md',
-      'setup/roles/worker.md',
-      'setup/scripts/run.sh',
-      'setup/.gitignore',
-    ]);
-  });
-
-  it('needs no name list: a path with an unknown name is in the set', () => {
-    expect(trackedSetOf(['anything/at/all.bin', 'factory.yaml'])).toEqual(['anything/at/all.bin']);
-  });
-
-  it('is empty for a root that tracks only the two paths with their own checks', () => {
-    expect(trackedSetOf(['.gitignore', 'factory.yaml'])).toEqual([]);
-  });
-});
-
-describe('requireNoTrackedLinks', () => {
-  const tracked = ['setup/coordinator.md', 'CLAUDE.md', '.claude/settings.json'];
-  const seededRoot = (links: Readonly<Record<string, string>> = {}): FakeDeps => {
-    const deps = createFakeDeps({ links });
-    for (const path of tracked) deps.seed(`${ROOT}/${path}`, 'text\n');
-    return deps;
-  };
-
-  it('passes plain files', async () => {
-    expect((await requireNoTrackedLinks(seededRoot(), ROOT, tracked)).ok).toBe(true);
-  });
-
-  it('refuses a tracked link named CLAUDE.md with exit 4, one remedy line, and the name', async () => {
-    const error = refusal(await requireNoTrackedLinks(seededRoot({ [`${ROOT}/CLAUDE.md`]: '/outside/notes.md' }), ROOT, tracked));
-    expect(error.kind).toBe('safety');
-    expect(error.message).toBe('CLAUDE.md is a link, so factory does not use it');
-    expect(error.kind === 'safety' && error.hint).toBe(LINK_REMEDY);
-  });
-
-  it('refuses a tracked link in place of a folder', async () => {
-    const error = refusal(await requireNoTrackedLinks(seededRoot({ [`${ROOT}/.claude`]: '/outside' }), ROOT, tracked));
-    expect(error.message).toBe('.claude is a link, so factory does not use it');
-  });
-
-  it('refuses a link in the middle of a tracked path', async () => {
-    const error = refusal(await requireNoTrackedLinks(seededRoot({ [`${ROOT}/setup`]: '/outside' }), ROOT, tracked));
-    expect(error.message).toBe('setup is a link, so factory does not use it');
-  });
-
-  it('refuses a tracked path that climbs out of the root', async () => {
-    expect(refusal(await requireNoTrackedLinks(seededRoot(), ROOT, ['../outside.md'])).kind).toBe('safety');
-  });
-
-  it('passes a tracked path that is not in the work tree any more', async () => {
-    expect((await requireNoTrackedLinks(createFakeDeps(), ROOT, tracked)).ok).toBe(true);
-  });
-});
-
-describe('the tracked paths that stop init', () => {
+describe('the tracked paths that must stay on this machine', () => {
   const cloneFolders = ['web', 'api'];
   const kinds = (tracked: readonly string[], clones: readonly string[] = cloneFolders) =>
     trackedProblems(tracked, clones).map((problem) => [problem.path, problem.kind]);

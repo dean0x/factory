@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   reportRoot,
   rootCheckResults,
+  rootWarnings,
   scanRoot,
   scanTrackedTexts,
   type RootFinding,
@@ -566,6 +567,32 @@ describe('the results for doctor', () => {
     expect(result?.level).toBe('fail');
     expect(result?.text).toContain('factory.local.yaml');
     expect(result?.text).toContain('web/a.ts');
+  });
+});
+
+describe('the warnings of init', () => {
+  it('gives each finding with its remedy, also a project folder outside the root', async () => {
+    const deps = make({ tracked: ['factory.local.yaml', 'AGENTS.md'], links: { [`${HOME}/web`]: '/elsewhere/web' } });
+    deps.seedDir('/elsewhere/web');
+    const warnings = rootWarnings(await scan(deps));
+    expect(warnings).toEqual([
+      expect.stringMatching(/factory\.local\.yaml.*git rm --cached/),
+      expect.stringMatching(/AGENTS\.md.*git rm --cached/),
+      expect.stringMatching(/holds a file URL.*Use an address that a host serves/),
+      expect.stringMatching(/resolves outside.*Use a project folder inside the factory folder/),
+    ]);
+  });
+
+  it('says that the next start adds a missing line, and gives no step by hand', async () => {
+    const warnings = rootWarnings(await scan(make({ ignored: ['.factory/node.json', 'web/CLAUDE.md', 'work-copies/probe'] })));
+    expect(warnings).toEqual([
+      'git does not ignore factory.local.yaml, so private data could go out with the next commit. The next "factory start" adds the missing lines to .gitignore.',
+      'git does not ignore coordinator/. The next "factory start" adds the missing lines to .gitignore.',
+    ]);
+  });
+
+  it('is empty for a clean root', async () => {
+    expect(rootWarnings(await scan(make()))).toEqual([]);
   });
 });
 

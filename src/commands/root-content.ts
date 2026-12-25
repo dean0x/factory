@@ -1,6 +1,6 @@
 import { basename, join, relative, sep } from 'node:path';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
-import type { FactoryConfig } from '../config/schema.js';
+import type { SharedConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ignoredPathsOf, workTreeRootOf, trackedFilesOf, type TrackedList } from '../core/git.js';
 import { comparable, isSameOrInside } from '../core/paths.js';
@@ -25,6 +25,7 @@ import {
   commandText,
   dirs,
   files,
+  keys,
   places,
   program,
   reservedRootNames,
@@ -33,9 +34,9 @@ import {
 import { leftoverTempFolders } from './init-home.js';
 
 /**
- * The checks of the root repo (design 4.4). `doctor` shows the findings as check results. `start` and each launch print them and go
- * on, with one exception: a project folder that is not inside the root is a stop (exit 4). A finding has the id of its check, its
- * level, the text, and a remedy line.
+ * The checks of the root repo (design 4.4). `doctor` shows the findings as check results. `init` shows them as warnings. `start` and
+ * each launch print them and go on, with one exception: a project folder that is not inside the root is a stop (exit 4). A finding
+ * has the id of its check, its level, the text, and a remedy line.
  */
 
 export type FindingLevel = 'warn' | 'fail';
@@ -46,7 +47,12 @@ export interface RootFinding {
   readonly text: string;
   /** The line that names the fix. A warning that has no fix to name has an empty remedy. */
   readonly remedy: string;
+  /** True for a missing line of the ignore file. The next `start` adds it (`repairRootIgnore`). */
+  readonly startAdds?: true;
 }
+
+/** The part of the config that the root checks read. The shared file holds it, so `init` has it before the local file is there. */
+type RootConfig = Pick<SharedConfig, typeof keys.root.recipe>;
 
 export interface RootCheckResult {
   readonly id: string;
@@ -139,12 +145,12 @@ const scanIgnoreRules = async (
   const loose = advised.filter((entry) => !second.value.has(entry.probe));
 
   const lines = missing.map((entry) => entry.line);
+  const missingLines = (level: FindingLevel, text: string, remedy: string): RootFinding => ({ ...finding(id, level, text, remedy), startAdds: true });
   return [
     ...(lines.length === 0
       ? []
       : [
-          finding(
-            id,
+          missingLines(
             'fail',
             `git does not ignore ${lines.join(' and ')}, so private data could go out with the next commit`,
             `Add the ${plural(lines.length, 'line', 'lines')} ${lines.map(quoted).join(' and ')} to ${files.gitignore}, then ${doctorAgain} again.`,
@@ -153,8 +159,7 @@ const scanIgnoreRules = async (
     ...(loose.length === 0
       ? []
       : [
-          finding(
-            id,
+          missingLines(
             'warn',
             `git does not ignore ${namedItems(loose.map((entry) => shownPath(entry.line)))}`,
             `Add the ${plural(loose.length, 'line', 'lines')} ${loose.map((entry) => quoted(entry.line)).join(' and ')} to ${files.gitignore}.`,
@@ -293,7 +298,7 @@ const RESERVED_KEYS: ReadonlySet<string> = new Set([...reservedRootNames, dirs.s
 const projectRemedy = `Use a project folder inside the ${places.folder} that ${program} does not keep for itself, then ${doctorAgain} again.`;
 
 /** A project folder resolves inside the root, and not to the root itself or into a folder that the root keeps. */
-const scanProjects = async (deps: Deps, home: string, config: FactoryConfig | null): Promise<readonly RootFinding[]> => {
+const scanProjects = async (deps: Deps, home: string, config: RootConfig | null): Promise<readonly RootFinding[]> => {
   const id = checkIds.projectPaths;
   if (config === null) return [notChecked(id, NOT_VALID)];
   const projects = config.recipe.projects;
@@ -335,8 +340,10 @@ const scanProjects = async (deps: Deps, home: string, config: FactoryConfig | nu
 
 // ---- The scan, and what doctor and start do with it ----
 
-/** Run every root check. The scan only reads. A config that is not valid gives no project folders, and the checks that need them say so. */
-export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig | null): Promise<readonly RootFinding[]> => {
+/**
+ * Run every root check. The scan only reads. A config that is not valid gives no project folders, and the checks that need them say so.
+ */
+export const scanRoot = async (deps: Deps, home: string, config: RootConfig | null): Promise<readonly RootFinding[]> => {
   const projectPaths =
     config === null ? [] : config.recipe.projects.map((project) => project.path).filter((path) => projectPathIssue(path) === null);
   const repo = await scanRepo(deps, home, projectPaths);
@@ -363,6 +370,14 @@ const resultOf = (findings: readonly RootFinding[], id: string): RootCheckResult
 /** One result for each root check, in a fixed order, for `doctor`. */
 export const rootCheckResults = (findings: readonly RootFinding[]): readonly RootCheckResult[] =>
   RESULT_ORDER.map((id) => resultOf(findings, id));
+
+/** The findings as the warnings of `init`. It does not change the ignore file, because the next `start` adds the missing lines. */
+export const rootWarnings = (findings: readonly RootFinding[]): readonly string[] =>
+  findings.map((entry) =>
+    entry.startAdds === true
+      ? sentence({ ...entry, remedy: `The next "${commandText(commands.start)}" adds the missing lines to ${files.gitignore}.` })
+      : sentence(entry),
+  );
 
 const isProjectFailure = (entry: RootFinding): boolean => entry.id === checkIds.projectPaths && entry.level === 'fail';
 

@@ -1,28 +1,16 @@
 import { join } from 'node:path';
-import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type OutLine } from '../cli/output.js';
 import { inspectSharedConfig } from '../config/load.js';
 import { isGithubLogin } from '../config/primitives.js';
 import { renderConfig } from '../config/render.js';
 import { localConfigSchema, mergeConfig, type FactoryConfig, type SharedConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { currentConfigValue, ignoredPathsOf, isWorkTreeRoot, trackedFilesOf } from '../core/git.js';
+import { currentConfigValue } from '../core/git.js';
 import { rootRefusalOf } from '../core/home.js';
 import { entryOfHome, readHomeIndex } from '../core/home-index.js';
 import { ok } from '../core/result.js';
-import {
-  describeTrackedProblems,
-  ignoreProbesOf,
-  REMOVE_REMEDY,
-  requireNoLinks,
-  requireNoRootLinks,
-  requireNoTrackedLinks,
-  TRACKED_CAP_MESSAGE,
-  TRACKED_CAP_REMEDY,
-  trackedProblems,
-  trackedSetOf,
-  type TrackedProblem,
-} from '../core/root-paths.js';
+import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import { describeIssues } from '../core/zod.js';
 import { refuse } from '../migrate/inspect.js';
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
@@ -55,13 +43,13 @@ import {
 import { checkHomeOutsideRoots, leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import { planReceivedProjects, runClones, undoClones } from './init-clone.js';
+import { rootWarnings, scanRoot } from './root-content.js';
 
 /**
  * `init` in a folder that holds `factory.yaml` and no local file: a factory that arrived, for example with `git clone`.
- * The folder is a trust boundary. `init` checks what git tracks and what git ignores before it writes anything, and it
- * never changes `factory.yaml`, `setup/` or the root `.gitignore`.
+ * `init` shows the findings of the root checks as warnings, and it never changes `factory.yaml`, `setup/` or the root `.gitignore`.
  *
- * `init` in a folder that holds both config files makes the checks of `checkReceivedRoot` too.
+ * `init` in a folder that holds both config files uses `checkReceivedRoot` too.
  */
 
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
@@ -70,22 +58,17 @@ const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 export interface ReceivedRoot {
   readonly layout: Layout;
   readonly shared: SharedConfig;
+  /** The findings of the root checks, as warnings with their remedies. */
   readonly warnings: readonly string[];
 }
 
-/** The paths that the root repo must not track, as a stop (exit 4) that names them. */
-const requireNoTrackedProblems = (problems: readonly TrackedProblem[]): CliResult<void> =>
-  problems.length === 0
-    ? ok(undefined)
-    : safetyRefusal(`the git repo of the ${places.folder} tracks files that must stay on this machine: ${describeTrackedProblems(problems)}`, REMOVE_REMEDY);
-
-/** On a received root, a state folder in any form is a stop. The folder holds the history of a node, so init never replaces it. */
+/** On a received root, a state path in any form is an error. The folder holds the history of a node, so init never replaces it. */
 const requireNoStateFolder = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
   const kind = await deps.fs.lstat(layout.stateDir);
   if (!kind.ok) return kind;
   return kind.value === null
     ? ok(undefined)
-    : safetyRefusal(
+    : failure(
         `${dirs.state} exists in the received ${places.folder} ${layout.home}, so ${program} does not make the state folder`,
         `Move ${dirs.state} away, then run "${commandText(commands.init)}" again.`,
       );
@@ -99,44 +82,9 @@ const requireStateFolderOrNone = async (deps: Deps, layout: Layout): Promise<Cli
 };
 
 /**
- * Git must ignore the local file and the state folder, or private data could go out with the next commit (exit 4, and the
- * message names the line of `.gitignore`). A coordinator folder or a project folder that git does not ignore is a warning.
- */
-const checkIgnoreRules = async (
-  deps: Deps,
-  layout: Layout,
-  projectPaths: readonly string[],
-): Promise<CliResult<readonly string[]>> => {
-  const { clones: projectProbes, ...probes } = ignoreProbesOf(projectPaths);
-  const ignored = await ignoredPathsOf(deps, layout.home, [probes.local, probes.state, probes.coordinator, ...projectProbes]);
-  if (!ignored.ok) return ignored;
-  const lines = [
-    ...(ignored.value.has(probes.local) ? [] : [files.localConfig]),
-    ...(ignored.value.has(probes.state) ? [] : [`${dirs.state}/`]),
-  ];
-  if (lines.length > 0) {
-    return safetyRefusal(
-      `git does not ignore ${lines.join(' and ')}, so private data could go out with the next commit`,
-      `Add the ${lines.length === 1 ? 'line' : 'lines'} ${lines.map((line) => `"${line}"`).join(' and ')} to ${files.gitignore}, then run "${commandText(commands.init)}" again.`,
-    );
-  }
-  return ok([
-    ...(ignored.value.has(probes.coordinator)
-      ? []
-      : [`Git does not ignore ${dirs.coordinator}/. Add the line "${dirs.coordinator}/" to ${files.gitignore}.`]),
-    ...projectPaths.flatMap((path, index) =>
-      ignored.value.has(projectProbes[index] ?? '')
-        ? []
-        : [`Git does not ignore the project folder ${path}/. Add the line "${path}/" to ${files.gitignore}.`],
-    ),
-  ]);
-};
-
-/**
- * Every check of a received root that needs no answer and writes nothing: the links, the top of the work tree, the files
- * that git tracks (the cap, the local file, the state folder, the coordinator folder and the project folders, and links),
- * the shared file, a state folder in any form and the ignore rules. A root that holds both config files has a state
- * folder of its own: with `keepState`, a folder is no stop, and a state path of any other form is.
+ * The checks of a received root that need no answer and write nothing: the paths that the commands use are no links, the shared
+ * file is valid, and the state path is not there. The findings of the root checks are warnings. A root that holds both config files has a state folder of
+ * its own: with `keepState`, a folder is right, and a state path of any other form is a stop.
  */
 export const checkReceivedRoot = async (
   deps: Deps,
@@ -150,30 +98,11 @@ export const checkReceivedRoot = async (
   const config = await requireNoLinks(deps, home, [layout.configFile]);
   if (!config.ok) return config;
 
-  if (!(await isWorkTreeRoot(deps, home))) {
-    return safetyRefusal(
-      `${home} is not the top folder of a git work tree, so ${program} cannot list the files that git tracks`,
-      `Get the ${places.folder} with "git clone", then run "${commandText(commands.init)}" in the cloned folder.`,
-    );
-  }
-  const list = await trackedFilesOf(deps, home);
-  if (!list.ok) return list;
-  if (list.value.reachedCap) return safetyRefusal(TRACKED_CAP_MESSAGE, TRACKED_CAP_REMEDY);
-  const tracked = list.value.paths;
-  const set = trackedSetOf(tracked);
-  const linked = await requireNoTrackedLinks(deps, home, set);
-  if (!linked.ok) return linked;
-
   const shared = await inspectSharedConfig(deps, home, registry);
   if (shared.kind !== 'valid') return refuse(shared, files.config);
-  const projectPaths = shared.value.recipe.projects.map((project) => project.path);
-  const problems = requireNoTrackedProblems(trackedProblems(tracked, projectPaths));
-  if (!problems.ok) return problems;
   const noState = checks.keepState === true ? await requireStateFolderOrNone(deps, layout) : await requireNoStateFolder(deps, layout);
   if (!noState.ok) return noState;
-  const warnings = await checkIgnoreRules(deps, layout, projectPaths);
-  if (!warnings.ok) return warnings;
-  return ok({ layout, shared: shared.value, warnings: warnings.value });
+  return ok({ layout, shared: shared.value, warnings: rootWarnings(await scanRoot(deps, home, shared.value)) });
 };
 
 /** The `Deps` whose first question starts with `prefix`: the text that the owner reads before the first answer. */

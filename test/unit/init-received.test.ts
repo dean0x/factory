@@ -196,15 +196,15 @@ describe('init: a received factory', () => {
     expect([...deps.files.keys()].some((path) => path.includes(stateGuard.folder))).toBe(false);
   });
 
-  it('records the root with the origin received, also when an old entry of the folder says own', async () => {
+  it.each([['own'], ['received'], [undefined]])('keeps the origin %s of an old entry of the folder in the factory list', async (origin) => {
     const { deps } = received({}, terminal);
-    registerRoot(deps, ROOT, 'demo');
-    const entries = JSON.parse(deps.files.get(INDEX) ?? '{}') as { homes: Record<string, unknown>[] };
-    deps.seed(INDEX, JSON.stringify({ ...entries, homes: entries.homes.map((entry) => ({ ...entry, origin: 'own' })) }));
+    registerRoot(deps, ROOT, 'old', [], origin);
     deps.files.delete(`${ROOT}/.factory/node.json`);
     deps.dirs.delete(`${ROOT}/.factory`);
     expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    expect(indexOf(deps).homes).toEqual([{ home: ROOT, id: 'demo', projects: [`${ROOT}/web`], origin: 'received' }]);
+    expect(indexOf(deps).homes).toEqual([
+      { home: ROOT, id: 'demo', projects: [`${ROOT}/web`], ...(origin === undefined ? {} : { origin }) },
+    ]);
   });
 
   it('asks only the owner fields on a terminal window, and lists the repos before the first answer', async () => {
@@ -313,36 +313,36 @@ describe('init: what a received factory shows before the first clone', () => {
 });
 
 describe('init: the files that a received root tracks', () => {
-  it.each([
-    ['the local file', 'factory.local.yaml'],
-    ['a path in the state folder', '.factory/node.json'],
-    ['a path in the coordinator folder', 'coordinator/CLAUDE.md'],
-    ['a path in a project folder', 'web/CLAUDE.md'],
-  ])('stops with exit 4, names the file and the remedy, and writes nothing, for %s', async (_name, path) => {
-    const { deps } = received({ tracked: [...TRACKED_SETUP, path] }, terminal);
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain(path);
-    expect(messageOf(result)).toContain('git rm --cached');
-    expect(snapshot(deps)).toBe(before);
-  });
+  const PRIVATE = 'tracks files that must stay on this machine';
 
-  it('compares the first part of a tracked path in the normal form of the folder key', async () => {
-    const { deps } = received({ tracked: [...TRACKED_SETUP, 'Coordinator/CLAUDE.md'] }, terminal);
-    expect(await runInit(deps, options({ yes: true }))).toMatchObject({ ok: false, error: { kind: 'safety' } });
+  it.each([
+    ['the local file', 'factory.local.yaml', PRIVATE],
+    ['a path in the state folder', '.factory/node.json', PRIVATE],
+    ['a path in the coordinator folder', 'coordinator/CLAUDE.md', PRIVATE],
+    ['a path in the coordinator folder in another letter case', 'Coordinator/CLAUDE.md', PRIVATE],
+    ['a path in a project folder', 'web/CLAUDE.md', 'in a project folder'],
+  ])('registers the root and warns with the file and the remedy, for %s', async (_name, path, problem) => {
+    // The paths are only in the list of git, as after a delete in the folder.
+    const { deps } = received({ fixture: { tracked: { [ROOT]: [...TRACKED_SETUP, path] } } }, terminal);
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result.ok, messageOf(result)).toBe(true);
+    const warnings = result.ok ? result.value.warnings.filter((text) => text.includes(problem)) : [];
+    expect(warnings).toEqual([expect.stringContaining(path)]);
+    expect(warnings[0]).toContain('git rm --cached');
+    expect(result.ok && result.value.json['warnings']).toEqual(expect.arrayContaining(warnings));
+    expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo' })]);
   });
 
   it.each([
     ['a folder', (deps: FakeDeps) => deps.seedDir(`${ROOT}/.factory`)],
     ['a file', (deps: FakeDeps) => deps.seed(`${ROOT}/.factory`, 'x')],
-  ])('stops with exit 4 when the state path exists as %s, and changes nothing', async (_name, prepare) => {
+  ])('stops with exit 1 when the state path exists as %s, and changes nothing', async (_name, prepare) => {
     const { deps } = received({}, terminal);
     prepare(deps);
     const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('.factory');
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    expect(messageOf(result)).toContain('Move .factory away');
     expect(snapshot(deps)).toBe(before);
   });
 
@@ -350,6 +350,19 @@ describe('init: the files that a received root tracks', () => {
     const { deps } = received({}, { ...terminal, links: { [`${ROOT}/.factory`]: '/elsewhere' } });
     const before = snapshot(deps);
     expect(await runInit(deps, options({ yes: true }))).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    expect(snapshot(deps)).toBe(before);
+  });
+
+  it('stops with exit 1 and names the step when the coordinator file of the sender holds the blocks already, and keeps the file', async () => {
+    const sender = received({}, terminal);
+    expect((await runInit(sender.deps, options({ yes: true }))).ok).toBe(true);
+    const { deps } = received({}, terminal);
+    deps.seed(`${ROOT}/coordinator/CLAUDE.md`, coordinatorText(sender.deps));
+    const before = snapshot(deps);
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    expect(messageOf(result)).toContain('CLAUDE.md already holds the block ');
+    expect(messageOf(result)).toContain('Move coordinator/CLAUDE.md away');
     expect(snapshot(deps)).toBe(before);
   });
 
@@ -369,22 +382,18 @@ describe('init: the files that a received root tracks', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('stops with exit 4 when the folder is not the top of a git work tree', async () => {
+  it('registers a folder with no git repo, and says that the check of the tracked files did not run', async () => {
     const { deps } = received({ fixture: { repos: {} } }, terminal);
-    const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('top folder of a git work tree');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(result.ok && result.value.warnings).toEqual([`not checked: git cannot list the files that git tracks in ${ROOT}.`]);
+    expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo' })]);
   });
 
-  it('stops when git cannot list the files, and never reads the failure as an empty list', async () => {
+  it('warns when git cannot list the files, and never reads the failure as an empty list', async () => {
     const { deps } = received({ fixture: { lsFilesExit: 128 } }, terminal);
-    const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok).toBe(false);
-    expect(messageOf(result)).toContain('cannot list the tracked files');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok && result.value.warnings).toEqual([expect.stringContaining('cannot list the tracked files')]);
   });
 });
 
@@ -392,66 +401,62 @@ describe('init: the ignore rules of a received root', () => {
   const ignoring = (ignored: readonly string[]) => ({ fixture: { ignored: { [ROOT]: ignored } } });
   const ALL = ['factory.local.yaml', '.factory/node.json', 'coordinator/CLAUDE.md', 'web/CLAUDE.md'];
 
+  const NEXT_START = 'The next "factory start" adds the missing lines to .gitignore.';
+
   it.each([
     ['the local file', ALL.filter((path) => path !== 'factory.local.yaml'), 'factory.local.yaml'],
     ['the state folder', ALL.filter((path) => path !== '.factory/node.json'), '.factory/'],
-  ])('stops with exit 4 and names the line to add when git does not ignore %s', async (_name, ignored, line) => {
-    const { deps } = received(ignoring(ignored), terminal);
-    const before = snapshot(deps);
+    ['the coordinator folder', ALL.filter((path) => path !== 'coordinator/CLAUDE.md'), 'coordinator/'],
+    ['a project folder', ALL.filter((path) => path !== 'web/CLAUDE.md'), 'web/'],
+  ])('registers the root, warns with the line and the next start, and keeps the ignore file, when git does not ignore %s', async (_name, ignored, line) => {
+    const { deps } = received(ignoring([...ignored, 'work-copies/probe']), terminal);
+    const before = deps.files.get(`${ROOT}/.gitignore`);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain(`"${line}"`);
-    expect(messageOf(result)).toContain('.gitignore');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(result.ok && result.value.warnings).toEqual([expect.stringMatching(/^git does not ignore /)]);
+    expect(result.ok && result.value.warnings[0]).toContain(line);
+    expect(result.ok && result.value.warnings[0]).toContain(NEXT_START);
+    expect(deps.files.get(`${ROOT}/.gitignore`)).toBe(before);
+    expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo' })]);
   });
 
-  it('names both lines when git ignores neither', async () => {
-    const { deps } = received(ignoring(['coordinator/CLAUDE.md']), terminal);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(messageOf(result)).toContain('"factory.local.yaml"');
-    expect(messageOf(result)).toContain('".factory/"');
-  });
-
-  it('only warns when git does not ignore the coordinator folder or a project folder', async () => {
-    const { deps } = received(ignoring(['factory.local.yaml', '.factory/node.json']), terminal);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok).toBe(true);
-    const warnings = result.ok ? result.value.warnings.join('\n') : '';
-    expect(warnings).toContain('"coordinator/"');
-    expect(warnings).toContain('"web/"');
-  });
-
-  it('stops when the ignore check fails, and never reads the failure as "ignored"', async () => {
+  it('warns when the ignore check fails, and never reads the failure as "ignored"', async () => {
     const { deps } = received({ fixture: { checkIgnoreExit: 128 } }, terminal);
-    const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok).toBe(false);
-    expect(messageOf(result)).toContain('cannot check the ignore rules');
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok && result.value.warnings).toEqual([expect.stringContaining('cannot check the ignore rules')]);
   });
 });
 
 describe('init: links and caps in the tracked set of a received root', () => {
   it.each([
     ['a tracked link named CLAUDE.md', 'CLAUDE.md', { [`${ROOT}/CLAUDE.md`]: '/elsewhere/file' }],
-    ['a tracked link in place of a folder', 'docs/a.md', { [`${ROOT}/docs`]: '/elsewhere' }],
-  ])('stops with exit 4 and writes nothing for %s', async (_name, path, links) => {
-    const { deps } = received({ tracked: [...TRACKED_SETUP, path] }, { ...terminal, links });
+    ['a tracked link to a folder', 'docs', { [`${ROOT}/docs`]: '/elsewhere' }],
+  ])('registers the root, warns with the path and leaves the target alone, for %s', async (_name, path, links) => {
+    const { deps } = received({ fixture: { tracked: { [ROOT]: [...TRACKED_SETUP, path] } } }, { ...terminal, links });
+    deps.seed('/elsewhere/file', 'text of another folder\n');
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(result.ok && result.value.warnings.join('\n')).toContain(path);
+    expect([...deps.files].filter(([file]) => file.startsWith('/elsewhere'))).toEqual([['/elsewhere/file', 'text of another folder\n']]);
+    expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo' })]);
+  });
+
+  it('stops with exit 4 and writes nothing when factory.yaml is a link', async () => {
+    const { deps } = received({}, { ...terminal, links: { [`${ROOT}/factory.yaml`]: '/elsewhere/factory.yaml' } });
+    deps.seed('/elsewhere/factory.yaml', renderConfig(sampleConfig()).shared);
     const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain('is a link');
+    expect(messageOf(result)).toContain('factory.yaml is a link');
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('stops with exit 4 and one remedy line when the tracked list is over its cap by one', async () => {
-    const many = Array.from({ length: trackedFiles.maxCount + 1 }, (_value, index) => `data/file-${index}.txt`);
-    const { deps } = received({ tracked: [...TRACKED_SETUP, ...many.slice(0, trackedFiles.maxCount - TRACKED_SETUP.length + 1)] }, terminal);
-    const before = snapshot(deps);
+  it('registers the root and warns with the cap when the tracked list is over its cap by one', async () => {
+    const many = Array.from({ length: trackedFiles.maxCount - TRACKED_SETUP.length + 1 }, (_value, index) => `data/file-${index}.txt`);
+    const { deps } = received({ tracked: [...TRACKED_SETUP, ...many] }, terminal);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(messageOf(result)).toContain(String(trackedFiles.maxCount));
-    expect(snapshot(deps)).toBe(before);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(result.ok && result.value.warnings.join('\n')).toContain(`more than ${trackedFiles.maxCount} files`);
   });
 
   it('registers a root when the tracked list is exactly at its cap', async () => {
@@ -474,7 +479,7 @@ describe('init: the setup text and the tracked files of a received root', () => 
     const result = await runInit(deps, options({ yes }));
     expect(result.ok).toBe(true);
     expect(deps.prompts.filter((question) => question.includes('CLAUDE.md') || question.includes(COORDINATOR_TEXT.trim()))).toEqual([]);
-    expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo', origin: 'received' })]);
+    expect(indexOf(deps).homes).toEqual([{ home: ROOT, id: 'demo', projects: [`${ROOT}/web`] }]);
     expect(coordinatorText(deps)).toContain(COORDINATOR_TEXT.trim());
     expect(deps.files.get(`${ROOT}/.factory/roles/worker.md`)).toContain(WORKER_TEXT.trim());
     expect(deps.files.has(ACCEPTANCES)).toBe(false);
@@ -640,7 +645,7 @@ describe('init: the hook settings of a received factory', () => {
     const expectRootKept = (deps: FakeDeps): void => {
       expect(deps.files.has(`${ROOT}/factory.local.yaml`)).toBe(true);
       expect(deps.files.has(`${ROOT}/.factory/node.json`)).toBe(true);
-      expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, origin: 'received' })]);
+      expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo' })]);
     };
 
     it('exits 1 and names the file and the cause when the write of the settings file fails, and writes no settings file', async () => {
@@ -675,6 +680,10 @@ describe('init: the projects of a received factory', () => {
     return { ...config, recipe: { ...config.recipe, projects } };
   };
 
+  /** The warnings about the projects. A file URL in `factory.yaml` gives one more warning of the root checks. */
+  const projectWarnings = (result: Awaited<ReturnType<typeof runInit>>): readonly string[] =>
+    result.ok ? result.value.warnings.filter((text) => text.startsWith('The project ')) : [];
+
   it('clones a project with an https URL into the folder of its path', async () => {
     const { deps, log } = received({ config: withProjects('https://github.com/acme/api.git') }, terminal);
     const result = await runInit(deps, options({ yes: true }));
@@ -690,21 +699,39 @@ describe('init: the projects of a received factory', () => {
 
   it.each([
     ['no URL', undefined],
-    ['a file URL', 'file:///src/api'],
+    ['a file URL whose source is not there', 'file:///src/api'],
+    ['a file URL into the settings folder of Claude Code', 'file:///users/me/.claude/api'],
     ['a bare path', '/src/api'],
   ])('skips the clone of a project with %s, warns and names the folder to fill', async (_name, url) => {
     const { deps, log } = received({ config: withProjects(url) }, terminal);
+    deps.seedDir('/users/me/.claude/api');
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
     expect(log.clones()).toEqual([]);
-    expect(result.ok && result.value.warnings).toEqual([expect.stringContaining(`${ROOT}/p0`)]);
+    expect(projectWarnings(result)).toEqual([expect.stringContaining(`${ROOT}/p0`)]);
   });
 
-  it('gives no warning for a project without a clone when its folder is there', async () => {
-    const { deps } = received({ config: withProjects(undefined) }, terminal);
+  it('clones a project with a file URL when the source folder is on this machine', async () => {
+    const { deps, log } = received({ config: withProjects('file:///src/api') }, terminal);
+    deps.seedDir('/src/api');
+    const result = await runInit(deps, options({ yes: true }));
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(log.clones()).toEqual([['clone', '--', 'file:///src/api', `${ROOT}/p0`]]);
+    expect(result.ok && result.value.json['cloned']).toEqual([`${ROOT}/p0`]);
+    expect(projectWarnings(result)).toEqual([]);
+  });
+
+  it.each([
+    ['no URL', undefined],
+    ['a file URL whose source is there', 'file:///src/api'],
+  ])('gives no warning and makes no clone for a project with %s when its folder is there', async (_name, url) => {
+    const { deps, log } = received({ config: withProjects(url) }, terminal);
+    deps.seedDir('/src/api');
     deps.seedDir(`${ROOT}/p0`);
     const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok && result.value.warnings).toEqual([]);
+    expect(result.ok, messageOf(result)).toBe(true);
+    expect(log.clones()).toEqual([]);
+    expect(projectWarnings(result)).toEqual([]);
   });
 
   it('stops with exit 1 before any write when a folder exists and is not a clone of the repo', async () => {
