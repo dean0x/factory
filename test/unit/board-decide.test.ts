@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BLOCK_MARK,
@@ -111,6 +113,27 @@ describe('the strict read of a request', () => {
     expect(request.canonical).toBe(canonicalOf(six));
     expect(request.canonical).toContain(`"opened_at":"${OPENED_AT}"`);
     expect(request.hash).not.toBe(strictOf().hash);
+  });
+
+  it('covers the change time with the hash, and gives null for a row with no such key', () => {
+    const request = strictOf({ changed_at: OPENED_AT });
+    expect(request.changedAt).toBe(OPENED_AT);
+    expect(request.canonical).toContain(`"changed_at":"${OPENED_AT}"`);
+    expect(request.hash).not.toBe(strictOf({ changed_at: '2030-01-02T10:11:12.346Z' }).hash);
+    expect(strictOf().changedAt).toBeNull();
+  });
+
+  it.each(['2030-01-02', '2030-01-02T10:11:12Z', 5, null])('refuses the change time %j with exit 1, also next to a valid open time', (changedAt) => {
+    const error = errorOf(strictRequestOf(waitingOf(entry({ opened_at: OPENED_AT, changed_at: changedAt })), 'D-3'));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe('waiting.json: D-3 has the key "changed_at" with a value that is not an exact ISO time in UTC');
+    expect(error.hint).toContain('Restore the entry in waiting.json');
+  });
+
+  it('keeps the hash of an open request of version 0.7.0', () => {
+    const text = readFileSync(join(__dirname, '../fixtures/waiting-0.7.0.json'), 'utf8');
+    const request = unwrap(strictRequestOf(unwrap(parseWaiting(text)), 'D-1'));
+    expect(request.hash).toBe('2654bf198013e3d3168708dafb32200eb3b12768e2e15f2ac4fe8219a79835e9');
   });
 
   it.each(['now', 'later'])('accepts the group %s alone, and the open time alone', (group) => {
@@ -771,6 +794,13 @@ describe('the request block', () => {
     expect(lines).toContain('Group:    later');
     const question = lines.findIndex((line) => line.startsWith('Question:'));
     expect(lines.slice(question + 1, lines.indexOf('Options:'))).toEqual(['Opened:   2030-01-02T10:11:12.345Z', 'Group:    later']);
+  });
+
+  it('shows the time of the last change after the open time, and shows no such line for a request that never changed', () => {
+    const changed = blockOf(strictOf({ opened_at: '2030-01-02T10:11:12.345Z', changed_at: '2030-01-03T01:02:03.004Z', group: 'later' }), 'a', null);
+    const opened = changed.indexOf('Opened:   2030-01-02T10:11:12.345Z');
+    expect(changed.slice(opened, opened + 3)).toEqual(['Opened:   2030-01-02T10:11:12.345Z', 'Changed:  2030-01-03T01:02:03.004Z', 'Group:    later']);
+    expect(blockOf(strictOf({ opened_at: '2030-01-02T10:11:12.345Z' }), 'a', null).some((line) => line.startsWith('Changed:'))).toBe(false);
   });
 
   it('shows the group alone and the open time alone when the row holds one of them', () => {

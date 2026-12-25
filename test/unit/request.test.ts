@@ -24,7 +24,6 @@ import {
   guardIds,
   program,
   relayedMarker,
-  requestCommands,
   requestGroups,
   requestWords,
 } from '../../src/names.js';
@@ -215,13 +214,13 @@ describe('request add', () => {
     expect(linesOf(await run(repo, ADD))).toEqual(['Added D-8: Pick a plan']);
   });
 
-  it('refuses update, and a second add leaves the first request as it was', async () => {
+  it('refuses an update with no new value, and a second add leaves the first request as it was', async () => {
     const repo = await boardNode();
     valueOf(await run(repo, ADD));
     const first = waitingOf(repo).items[0];
     const error = errorOf(await run(repo, { words: ['update', 'D-1'] }));
     expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(Object.values(requestCommands).join(', '));
+    expect(error.message).toContain('update needs one or more of --title');
     repo.deps.advance(60_000);
     valueOf(await run(repo, { ...ADD, title: 'Other', options: ['x=Plan X'], recommend: undefined }));
     expect(waitingOf(repo).items).toHaveLength(2);
@@ -327,12 +326,13 @@ const expectRefusal = (repo: BoardRepo, before: ReadonlyMap<string, string>, res
   expect(repo.commits).toEqual([]);
 };
 
-const largeEntry = (bytes: number, docs: readonly string[] = []) => {
+const largeEntry = (bytes: number, docs: readonly string[] = [], changedAt?: string) => {
   const base = {
     id: 'D-1', title: 'Pick a plan', question: 'Which plan do we build?',
     options: optionsOfCount(9).map((option) => ({ ...option, text: 'é'.repeat(500), why: 'é'.repeat(380) })),
     opened_at: '2030-01-02T03:04:05.678Z', group: 'now', kind: 'decision',
     ...(docs.length === 0 ? {} : { docs }),
+    ...(changedAt === undefined ? {} : { changed_at: changedAt }),
   };
   const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value, null, 2) + '\n')
     + (JSON.stringify(value).match(/é/g)?.length ?? 0) * 4;
@@ -387,8 +387,8 @@ describe('request entry limits', () => {
 
   it.each([49152, 49153])('checks %i bytes of the escaped entry after a doc link', async (bytes) => {
     const path = 'docs/new.md';
-    const row = largeEntry(bytes, [path]);
-    const { docs: _docs, ...beforeLink } = row;
+    const row = largeEntry(bytes, [path], '2030-01-02T03:04:05.679Z');
+    const { docs: _docs, changed_at: _time, ...beforeLink } = row;
     const repo = await boardNode({ waiting: `${waitingText([beforeLink])}\n` });
     repo.deps.seed(join(HOME, path), '# Plan\n');
     const before = new Map(repo.deps.files);
@@ -399,6 +399,28 @@ describe('request entry limits', () => {
       expect(repo.commits).toHaveLength(1);
       expect(waitingOf(repo).items[0]).toEqual(row);
     }
+  });
+
+  it.each([49152, 49153])('checks %i bytes of the escaped entry after an update', async (bytes) => {
+    const row = largeEntry(bytes, [], '2030-01-02T03:04:05.679Z');
+    const { changed_at: _time, ...stored } = { ...row, title: 'Old' };
+    const repo = await boardNode({ waiting: `${waitingText([stored])}\n` });
+    const before = new Map(repo.deps.files);
+    const result = await run(repo, { words: ['update', 'D-1'], title: 'Pick a plan' });
+    if (bytes === 49153) expectRefusal(repo, before, result, 'usage', '49152 bytes');
+    else {
+      expect(result.ok).toBe(true);
+      expect(repo.commits).toHaveLength(1);
+      expect(waitingOf(repo).items[0]).toEqual(row);
+    }
+  });
+
+  it('refuses with exit 1 an update that leaves a stored entry over the size limit, and takes one that brings it under', async () => {
+    const repo = await boardNode({ waiting: `${waitingText([largeEntry(49400)])}\n` });
+    const before = new Map(repo.deps.files);
+    expectRefusal(repo, before, await run(repo, { words: ['update', 'D-1'], title: 'New' }), 'failure', '49152 bytes');
+    expect((await run(repo, { words: ['update', 'D-1'], options: ['a=Yes'] })).ok).toBe(true);
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('refuses a new doc when an unchanged stored field is too long', async () => {
@@ -617,6 +639,9 @@ describe('the words and the flags of request', () => {
     ['log with a decider and no decision', { ...LOG, decision: undefined }, 'go together'],
     ['log with an argument', { ...LOG, words: ['log', 'D-1'] }, 'takes no argument'],
     ['log with the question flag', { ...LOG, question: 'Why?' }, '--question is not for'],
+    ['log with the since flag', { ...LOG, since: '2030-01-02T03:04:05.678Z' }, '--since is not for'],
+    ['close with the since flag and no answer', { words: ['close', 'D-1'], since: '2030-01-02T03:04:05.678Z' }, '--since needs --relayed'],
+    ['close with the since flag and a decider', { words: ['close', 'D-1'], since: '2030-01-02T03:04:05.678Z', decider: 'delegate', decision: 'Yes' }, '--since needs --relayed'],
     ['close with the title flag and the relayed flag', { words: ['close', 'D-1'], relayed: true, decision: 'Yes', title: 'Other' }, '--title is not for'],
   ];
 
@@ -768,7 +793,7 @@ describe('request list', () => {
     const repo = await boardNode({ waiting: waitingText([entry('D-1')]) });
     expect(valueOf(await run(repo, { words: ['list'] })).json).toEqual({
       schema: 'factory.request-list/v1',
-      requests: [{ id: 'D-1', title: 'Request D-1', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'A question?' }],
+      requests: [{ id: 'D-1', title: 'Request D-1', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'A question?', changedAt: null }],
     });
   });
 
@@ -782,8 +807,8 @@ describe('request list', () => {
     expect(valueOf(await run(repo, { words: ['list'] })).json).toEqual({
       schema: 'factory.request-list/v1',
       requests: [
-        { id: 'D-1', title: 'Pick a plan', options: ['a', 'b'], openedAt: first, group: requestGroups.now, kind: 'decision', question: ADD.question },
-        { id: 'D-2', title: 'Other', options: ['a', 'b'], openedAt: second, group: requestGroups.later, kind: 'decision', question: ADD.question },
+        { id: 'D-1', title: 'Pick a plan', options: ['a', 'b'], openedAt: first, group: requestGroups.now, kind: 'decision', question: ADD.question, changedAt: null },
+        { id: 'D-2', title: 'Other', options: ['a', 'b'], openedAt: second, group: requestGroups.later, kind: 'decision', question: ADD.question, changedAt: null },
       ],
     });
   });
@@ -835,6 +860,18 @@ describe('request list', () => {
     expect(rows[0]?.['group']).toBe(requestGroups.now);
   });
 
+  it.each([
+    ['2030-01-02T03:04:05.678Z', '2030-01-02T03:04:05.678Z'],
+    ['2030-01-02', null],
+    [7, null],
+    [undefined, null],
+  ])('gives the change time %j of a row as %j, in the last key', async (stored, expected) => {
+    const repo = await boardNode({ waiting: waitingText([entry('D-1', { changed_at: stored })]) });
+    const [row = {}] = await listedRows(repo);
+    expect(row['changedAt']).toBe(expected);
+    expect(Object.keys(row)).toEqual(['id', 'title', 'options', 'openedAt', 'group', 'kind', 'question', 'changedAt']);
+  });
+
   it('reads the group later of a row', async () => {
     const repo = await boardNode({ waiting: waitingText([entry('D-1', { [decisionKeys.group]: requestGroups.later })]) });
     const rows = await listedRows(repo);
@@ -872,7 +909,7 @@ describe('request close', () => {
     valueOf(await run(repo, { words: ['close', 'D-2'] }));
     expect(waitingOf(repo).items).toEqual([kept]);
     expect(await listedRows(repo)).toEqual([
-      { id: 'D-1', title: 'Request D-1', options: ['a'], openedAt: '2030-01-02T03:04:05.678Z', group: requestGroups.later, kind: 'decision', question: 'A question?' },
+      { id: 'D-1', title: 'Request D-1', options: ['a'], openedAt: '2030-01-02T03:04:05.678Z', group: requestGroups.later, kind: 'decision', question: 'A question?', changedAt: null },
     ]);
   });
 
@@ -1106,6 +1143,84 @@ describe('request close --relayed', () => {
     expect(error.hint).toContain(commandText(commands.decide));
     expect(filesOf(repo)).toEqual(before);
     expect(repo.commits).toEqual([]);
+  });
+
+  describe('the version of the request', () => {
+    const OPENED = '2030-01-01T00:00:00.000Z';
+    const CHANGED = '2030-01-02T03:04:05.678Z';
+    const versionNode = async (): Promise<BoardRepo> => {
+      const repo = await boardNode({ waiting: `${waitingText([entry('D-1'), entry('D-2', { opened_at: OPENED, group: 'now' })])}\n` });
+      repo.deps.seed(join(HOME, 'docs/plan.md'), '# Plan\n');
+      return repo;
+    };
+    const CHANGES = [
+      ['an update', { words: ['update', 'D-2'], title: 'New' }],
+      ['a doc link', { words: ['doc', 'D-2', 'docs/plan.md'] }],
+    ] as const;
+    const change = async (repo: BoardRepo, overrides: Partial<RequestOptions>): Promise<void> => {
+      valueOf(await runRequest(inPane(repo.deps, '%0'), { ...BASE, ...overrides }, recipes));
+    };
+    const expectNoRelay = async (repo: BoardRepo, since: string | undefined, kind: 'usage' | 'failure', message: string): Promise<CliError> => {
+      const before = new Map(repo.deps.files);
+      const commits = repo.commits.length;
+      const error = errorOf(await relay(inPane(repo.deps, '%0'), { since }));
+      expect(error).toMatchObject({ kind, message });
+      expect(repo.deps.files).toEqual(before);
+      expect(repo.commits).toHaveLength(commits);
+      return error;
+    };
+
+    it.each(CHANGES)('takes the stored time after %s, and stores no time in the log row', async (_name, overrides) => {
+      const repo = await versionNode();
+      await change(repo, overrides);
+      valueOf(await relay(inPane(repo.deps, '%0'), { since: CHANGED }));
+      expect(Object.keys(logOf(repo).rows[0] ?? {})).toEqual(['item', 'decision', 'date', 'decider', 'relayed']);
+    });
+
+    it.each(CHANGES)('stops an old time with exit 1 and a relay with no time with exit 2 after %s', async (_name, overrides) => {
+      const repo = await versionNode();
+      await change(repo, overrides);
+      const old = await expectNoRelay(repo, OPENED, 'failure', 'request D-2 is not the version of --since "2030-01-01T00:00:00.000Z"');
+      expect(old.hint).toBe('Run "factory request list --json" and read the request again. If the owner answered this text, give its "changedAt" to --since, or its "openedAt" if it never changed.');
+      await expectNoRelay(repo, undefined, 'usage', 'request D-2 changed after it was added, so a relay needs --since STAMP');
+    });
+
+    it('compares the open time of a request that never changed, and needs no time for it', async () => {
+      const repo = await versionNode();
+      await expectNoRelay(repo, CHANGED, 'failure', 'request D-2 is not the version of --since "2030-01-02T03:04:05.678Z"');
+      await expectNoRelay(repo, '', 'failure', 'request D-2 is not the version of --since ""');
+      valueOf(await relay(inPane(repo.deps, '%0'), { since: OPENED }));
+      const other = await versionNode();
+      valueOf(await relay(inPane(other.deps, '%0')));
+      expect([repo.commits.length, other.commits.length]).toEqual([1, 1]);
+    });
+
+    it('stops a time for a request that holds none', async () => {
+      const repo = await versionNode();
+      const before = filesOf(repo);
+      const error = errorOf(await relay(inPane(repo.deps, '%0'), { words: ['close', 'D-1'], since: OPENED }));
+      expect(error).toEqual({
+        kind: 'failure', message: 'request D-1 holds no time', hint: 'Run "factory request close D-1 --relayed --decision TEXT" with no --since.',
+      });
+      expect(filesOf(repo)).toEqual(before);
+    });
+
+    it('names the time flag, and not the typed time, in the refusal of another pane', async () => {
+      const repo = await versionNode();
+      const error = errorOf(await relay(inPane(repo.deps, '%1'), { since: 'PRIVATE-TEXT' }));
+      expect(exitCodeOf[error.kind]).toBe(2);
+      expect(error.hint).toContain('factory request close D-2 --relayed --since STAMP --decision TEXT');
+      expect(JSON.stringify(error)).not.toContain('PRIVATE-TEXT');
+      expect(repo.commits).toEqual([]);
+    });
+
+    it('passes the time from the command line', async () => {
+      const repo = await versionNode();
+      await change(repo, CHANGES[0][1]);
+      const argv = (since: string) => ['request', 'close', 'D-2', '--relayed', '--decision', 'a', '--since', since, '--home', HOME];
+      expect(await runCli(argv(OPENED), inPane(repo.deps, '%0'), captureSink())).toBe(1);
+      expect(await runCli(argv(CHANGED), inPane(repo.deps, '%0'), captureSink())).toBe(0);
+    });
   });
 
   it('refuses a request that is not in the waiting file with exit 2, and changes no file', async () => {

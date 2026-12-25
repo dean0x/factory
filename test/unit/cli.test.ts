@@ -1260,7 +1260,7 @@ describe('the item and track commands in the command line', () => {
     expect(asked.out).toContain('factory request add --title TEXT --question TEXT [--option KEY=TEXT]... [--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc PATH]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
     expect(asked.out).toMatch(/An information request can have no options\./);
     expect(asked.out).toContain('factory request close ID [--made-by WHO --decision TEXT] [--home DIR]');
-    expect(asked.out).toMatch(/--option KEY=TEXT\s+With add: one answer that the owner can give/);
+    expect(asked.out).toMatch(/--option KEY=TEXT\s+With add and update: one answer that the owner can give/);
     const queue = await run(['queue', '--help']);
     expect(queue.code).toBe(0);
     expect(queue.out).toContain('factory queue set NAME [--item ID]... [--note TEXT] [--release-group TEXT] [--field NAME=VALUE]... [--position N] [--home DIR]');
@@ -1353,7 +1353,8 @@ describe('the item and track commands in the command line', () => {
     expect(refused.err).toContain('--later is not for');
     const help = await run(['request', '--help']);
     expect(help.out).toContain('[--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc PATH]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
-    expect(help.out).toMatch(/--later\s+With add: /);
+    expect(help.out).toMatch(/--later\s+With add and update: /);
+    expect(help.out).toMatch(/--now\s+With update: /);
   });
 
   it('closes a request with --made-by and --decision from the command line, and the output line names the decider', async () => {
@@ -1372,7 +1373,8 @@ describe('the item and track commands in the command line', () => {
   it('shows the relayed close and the log of a decision in the help of request, with their flags, and no word of the decide command', async () => {
     const asked = await run(['request', '--help']);
     expect(asked.code).toBe(0);
-    expect(asked.out).toContain('factory request close ID --relayed --decision TEXT [--home DIR]');
+    expect(asked.out).toContain('factory request close ID --relayed --decision TEXT [--since STAMP] [--home DIR]');
+    expect(asked.out).toContain('factory request update ID [--title TEXT] [--question TEXT] [--kind KIND] [--now | --later] [--option KEY=TEXT]... [--recommend KEY] [--why KEY=TEXT]... [--field LABEL=TEXT]... [--home DIR]');
     expect(asked.out).toContain('factory request log --title TEXT --made-by WHO --decision TEXT [--home DIR]');
     expect(asked.out).toMatch(/--relayed\s+With close: /);
     expect(asked.out.replace(/\s+/g, ' ')).toContain(relayedMarker);

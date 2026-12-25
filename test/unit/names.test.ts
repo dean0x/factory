@@ -1766,8 +1766,8 @@ describe('the names of the board records', () => {
     expect(commandLines.requestLog).toBe(`${commands.request} ${requestCommands.log}`);
   });
 
-  it('adds the doc subcommand of request after the older ones', () => {
-    expect(Object.values(requestCommands)).toEqual(['add', 'list', 'close', 'log', 'doc']);
+  it('adds the newer subcommands of request after the older ones', () => {
+    expect(Object.values(requestCommands)).toEqual(['add', 'list', 'close', 'log', 'doc', 'update']);
   });
 
   it('names request context and its write limits', () => {
@@ -1931,9 +1931,10 @@ describe('the names of the data for a view outside the core', () => {
 
   it('names the open time and the group of a request, the two groups, and the flag of the later group', () => {
     expect(decisionKeys.openedAt).toBe('opened_at');
+    expect(decisionKeys.changedAt).toBe('changed_at');
     expect(decisionKeys.group).toBe('group');
     expect(Object.values(requestGroups)).toEqual(['now', 'later']);
-    expect(flags.later).toBe(requestGroups.later);
+    expect([flags.now, flags.later]).toEqual(['now', 'later']);
   });
 
   it('fixes the keys of a worker row and of the display data of its work item', () => {
@@ -1955,7 +1956,7 @@ describe('the names of the data for a view outside the core', () => {
   });
 
   it('fixes the keys of a request row, the key of the power reading and its sources', () => {
-    expect(Object.values(requestRowKeys)).toEqual(['openedAt', 'group', 'kind', 'question']);
+    expect(Object.values(requestRowKeys)).toEqual(['openedAt', 'group', 'kind', 'question', 'changedAt']);
     expect(Object.values(powerKeys)).toEqual(['power', 'source', 'percent']);
     expect(Object.values(powerSources)).toEqual(['ac', 'battery', 'unknown']);
   });

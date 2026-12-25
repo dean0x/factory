@@ -240,6 +240,30 @@ export interface BoardRequest {
   readonly group: RequestGroup;
   readonly kind: RequestKind;
   readonly question: string | null;
+  /** The exact time of the last change, or null for a request that never changed or whose stored time has a wrong form. */
+  readonly changedAt: string | null;
+}
+
+/** The new values of an open request. A part that is left out stays as it is. A list replaces the whole stored list. */
+export interface RequestPatch {
+  readonly title?: string;
+  readonly question?: string;
+  /** The write checks this word. */
+  readonly kind?: string;
+  readonly group?: RequestGroup;
+  readonly options?: readonly DecisionOption[];
+  /** The free fields only. The fields of an approval link always stay. */
+  readonly fields?: readonly RequestField[];
+}
+
+/** An open request after an update. */
+export interface RequestUpdated {
+  readonly id: string;
+  readonly title: string;
+  /** The time of the last change, or null for a request that never changed. */
+  readonly changedAt: string | null;
+  /** False when the request held these values already: the waiting file stays as it is. */
+  readonly changed: boolean;
 }
 
 /** The request that a close took off the waiting file. */
@@ -257,12 +281,13 @@ export type RequestDecider = (typeof requestDeciders)[keyof typeof requestDecide
 export type RequestGroup = (typeof requestGroups)[keyof typeof requestGroups];
 
 /**
- * The decision text of a close and its decider. The text is one line. A relayed settlement always names the coordinator.
- * It can record an answer the owner gave to the coordinator, but it is never owner proof.
+ * The decision text of a close and its decider. A relayed settlement always names the coordinator.
+ * It can record an answer the owner gave to the coordinator, but it is never owner proof. `since` is the time of the request text
+ * that the owner answered: the stored change time, or the open time of a request that never changed.
  */
 export type RequestSettlement =
-  | { readonly decider: RequestDecider; readonly decision: string; readonly relayed?: undefined }
-  | { readonly decider: typeof requestDeciders.coordinator; readonly decision: string; readonly relayed: true };
+  | { readonly decider: RequestDecider; readonly decision: string; readonly relayed?: undefined; readonly since?: undefined }
+  | { readonly decider: typeof requestDeciders.coordinator; readonly decision: string; readonly relayed: true; readonly since?: string };
 
 /** The input of `logDecision`: a one-line title, and the decision with its decider. The decider is never the owner. */
 export interface DecisionLogInput {
@@ -473,12 +498,19 @@ export interface LocalBoard extends BoardConnector {
   /** Add a doc path before the owner answers. True means a new path; false means no change and no commit. */
   linkRequestDoc(input: DocLinkInput): Promise<CliResult<boolean>>;
   /**
+   * Correct an open request before the owner answers. The number stays, and a real change sets the change time. A request that has a
+   * record in the owner decision file is refused, and so is a decision file that has no place or can not be read. The options and the
+   * kind of a linked approval request stay, and so do its link fields.
+   */
+  updateRequest(id: string, patch: RequestPatch): Promise<CliResult<RequestUpdated>>;
+  /**
    * Take a request off the waiting file and add a row for it to the decision log, in one commit. The row names no owner who answered,
    * so it is no owner answer, and the number of the request is never given again. With a settlement, the row holds the decision text
    * and the decider (the coordinator or a delegate). Without one, it says that the request closed with no answer. A request that has a
    * record in the owner decision file is refused, and so is a decision file that can not be read. A relayed settlement adds the fixed
    * relayed marker to the row: the row names the coordinator as its decider and is no owner answer. A linked close copies the stored
    * link. A linked relay needs a stored option key and a point in `relayScope`. The default scope is empty.
+   * A relay of a request that changed needs `since`, and a `since` that is not the stored time stops the relay.
    */
   closeRequest(id: string, settlement?: RequestSettlement, relayScope?: readonly string[]): Promise<CliResult<RequestClosed>>;
   /**

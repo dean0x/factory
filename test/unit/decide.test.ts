@@ -7,7 +7,7 @@ import { addNewRemedy } from '../../src/board/decide.js';
 import { freeRequestOf } from '../../src/board/free-request.js';
 import * as boardOpen from '../../src/commands/board-open.js';
 import { runDecide, type DecideOptions } from '../../src/commands/decide.js';
-import { runRequest } from '../../src/commands/request.js';
+import { runRequest, type RequestOptions } from '../../src/commands/request.js';
 import type { Deps } from '../../src/core/deps.js';
 import { canonicalRequestText, requestHashOf } from '../../src/core/request-hash.js';
 import { ok } from '../../src/core/result.js';
@@ -892,6 +892,29 @@ describe('decide: a no answer, the lock during the question, and a request that 
     expect(repo.deps.files.has(STORE_PATH)).toBe(false);
     expect(repo.commits).toEqual([]);
     expect(repo.textOf(fileNames.waiting)).toBe(waitingOf(CHANGED_ENTRY));
+  });
+
+  it.each<[string, readonly Partial<RequestOptions>[]]>([
+    ['one update', [{ title: 'Other' }]],
+    ['an update and an update back to the shown text', [{ title: 'Other' }, { title: ENTRY.title }]],
+  ])('exits 1 after %s during the question, and writes no owner record', async (_name, changes) => {
+    const repo = await nodeOf();
+    const terminal = atTerminal(repo, async () => {
+      for (const change of changes) {
+        valueOf(await runRequest(repo.deps, {
+          home: HOME, words: ['update', 'D-1'], title: undefined, question: undefined, options: [], recommend: undefined, decider: undefined,
+          decision: undefined, relayed: false, later: false, kind: undefined, fields: [], whys: [], docs: [], ...change,
+        }, recipes));
+      }
+      return ok('y');
+    });
+    const error = errorOf(await decide(terminal.deps));
+    expect(terminal.asked).toHaveLength(1);
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe('the request changed after the prompt');
+    expect(repo.deps.files.has(STORE_PATH)).toBe(false);
+    expect(repo.commits).toHaveLength(changes.length);
+    expect(waitingIds(repo)).toEqual(['D-1']);
   });
 
   it('exits 1 for a request that was closed during the question, and writes nothing to the store', async () => {

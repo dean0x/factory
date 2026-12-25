@@ -70,6 +70,7 @@ import {
   requestDeciders,
   requestGroups,
   requestKinds,
+  requestRowKeys,
   requestWords,
   roles,
   schemaIds,
@@ -967,14 +968,15 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.request,
     summary:
       `Add a ${requestWords.request} for the ${roles.owner}, list the open ${requestWords.requests}, close a ${requestWords.request} with no answer or with a decision that the ${requestDeciders.coordinator} or a ${requestDeciders.delegate} made, ` +
-      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, or link a file to an open ${requestWords.request}.`,
+      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, link a file to an open ${requestWords.request}, or correct one.`,
     usage: [
       `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} PATH]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestClose)} ID [${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT [${flagText(flags.since)} STAMP] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestLog)} ${flagText(flags.title)} TEXT ${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestDoc)} ID PATH [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.question)} TEXT] [${flagText(flags.kind)} KIND] [${flagText(flags.now)} | ${flagText(flags.later)}] [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
     options: {
@@ -983,32 +985,32 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${requestCommands.add}: the title of the ${requestWords.request}. With ${requestCommands.log}: the title of the decision. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: the title of the ${requestWords.request}. With ${requestCommands.log}: the title of the decision. ` +
           `One line of at most ${boardTextLimits.maxTitleChars} characters.`,
       },
       [flags.question]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${requestCommands.add}: the question for the ${roles.owner}. One line of at most ${boardTextLimits.maxQuestionChars} characters.`,
+        description: `With ${requestCommands.add} and ${requestCommands.update}: the question for the ${roles.owner}. One line of at most ${boardTextLimits.maxQuestionChars} characters.`,
       },
       [flags.option]: {
         type: 'string',
         multiple: true,
         placeholder: 'KEY=TEXT',
         description:
-          `With ${requestCommands.add}: one answer that the ${roles.owner} can give. The key is one word, and the text is one line of at most ${boardTextLimits.maxOptionChars} characters. ` +
-          `Repeat the flag for more answers, at most ${boardTextLimits.maxOptions}.`,
+          `With ${requestCommands.add} and ${requestCommands.update}: one answer that the ${roles.owner} can give. The key is one word, and the text is one line of at most ${boardTextLimits.maxOptionChars} characters. ` +
+          `Repeat the flag for more answers, at most ${boardTextLimits.maxOptions}. With ${requestCommands.update}, the options that you give replace all stored options.`,
       },
       [flags.recommend]: {
         type: 'string',
         placeholder: 'KEY',
-        description: `With ${requestCommands.add}: the key of the answer that you recommend.`,
+        description: `With ${requestCommands.add} and ${requestCommands.update}: the key of the answer that you recommend. It names the key of an ${flagText(flags.option)} that you give.`,
       },
       [flags.kind]: {
         type: 'string',
         placeholder: 'KIND',
         description:
-          `With ${requestCommands.add}: ${Object.values(requestKinds).join('|')}. Default: ${requestKinds.decision}. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: ${Object.values(requestKinds).join('|')}. The default of ${requestCommands.add} is ${requestKinds.decision}. ` +
           `Use 1 to ${boardTextLimits.maxOptions} options. An information ${requestWords.request} can have no options. If it has none, close it without an answer.`,
       },
       [flags.field]: {
@@ -1016,7 +1018,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         multiple: true,
         placeholder: 'LABEL=TEXT',
         description:
-          `With ${requestCommands.add}: a free label and its text, not a field of the ${roles.owner}. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: a free label and its text, not a field of the ${roles.owner}. ` +
+          `With ${requestCommands.update}, the fields that you give replace all stored free fields. The fields of a link stay. ` +
           `Use no repeated label or reserved link label. A ${requestWords.request} has at most ${boardTextLimits.maxRequestFields} fields, and a link uses four. ` +
           `The label has 1 to ${boardTextLimits.maxFieldLabelChars} characters; the text has 1 to ${boardTextLimits.maxFieldTextChars}. ` +
           `Use one line with no hidden character. Split at the first equals sign.`,
@@ -1026,7 +1029,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         multiple: true,
         placeholder: 'KEY=TEXT',
         description:
-          `With ${requestCommands.add}: the asker's reason for the option with this key. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: the asker's reason for the option with this key. ` +
           `Each key must name an ${flagText(flags.option)} and can appear only once. ` +
           `Use one line of 1 to ${boardTextLimits.maxWhyChars} characters with no hidden character. Split at the first equals sign.`,
       },
@@ -1043,8 +1046,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.later]: {
         type: 'boolean',
         description:
-          `With ${requestCommands.add}: put the ${requestWords.request} in the group ${requestGroups.later}, for a ${requestWords.request} that can wait. ` +
-          `Without it the ${requestWords.request} is in the group ${requestGroups.now}. The group is set when you add the ${requestWords.request} and it does not change.`,
+          `With ${requestCommands.add} and ${requestCommands.update}: put the ${requestWords.request} in the group ${requestGroups.later}, for a ${requestWords.request} that can wait. ` +
+          `Without it, ${requestCommands.add} puts the ${requestWords.request} in the group ${requestGroups.now}, and ${requestCommands.update} keeps the group.`,
+      },
+      [flags.now]: {
+        type: 'boolean',
+        description: `With ${requestCommands.update}: put the ${requestWords.request} in the group ${requestGroups.now}. It does not go with ${flagText(flags.later)}.`,
       },
       [flags.item]: {
         type: 'string',
@@ -1090,6 +1097,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `The row of the log names the ${requestDeciders.coordinator} and says: ${relayedMarker}. ` +
           `It is never an answer of the ${roles.owner}, and the ${requestWords.request} can not get one afterwards.`,
       },
+      [flags.since]: {
+        type: 'string',
+        placeholder: 'STAMP',
+        description:
+          `With ${requestCommands.close} and ${flagText(flags.relayed)}: the time of the ${requestWords.request} text that the ${roles.owner} answered. ` +
+          `Copy "${requestRowKeys.changedAt}" from "${commandText(commandLines.requestList)} ${flagText(flags.json)}", or "${requestRowKeys.openedAt}" if the ${requestWords.request} never changed. ` +
+          `A ${requestWords.request} that changed needs it. If the ${requestWords.request} changed after that time, the relay stops.`,
+      },
     },
     run: (given, deps) =>
       runRequest(
@@ -1109,6 +1124,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           decision: given.string(flags.decision),
           relayed: given.bool(flags.relayed),
           later: given.bool(flags.later),
+          now: given.bool(flags.now),
+          since: given.string(flags.since),
           item: given.string(flags.item),
           ref: given.string(flags.ref),
           head: given.string(flags.head),

@@ -51,7 +51,7 @@ const errorOf = <T>(result: CliResult<T>): CliError => {
 };
 
 const repoWith = async (): Promise<BoardRepo> => {
-  const repo = await boardRepo({ board: START_BOARD, waiting: START_WAITING });
+  const repo = await boardRepo({ board: START_BOARD, waiting: START_WAITING, env: { PATH: '/bin', XDG_STATE_HOME: '/state' } });
   repo.deps.seed(join(HOME, DOC_PATH), '# Design\n');
   return repo;
 };
@@ -71,7 +71,7 @@ const connectorOf = (deps: Deps, tracker: string, command: CommandName = PASSED_
 
 /** The input of a decision record, from a request of the waiting file. The writer is never called by a refused write. */
 const RECORD_CALL: DecisionRecordCall = {
-  request: { id: 'D-1', title: 'Open', question: 'Why?', options: [{ key: 'a', text: 'Yes' }], openedAt: null, group: null, kind: null, fields: null, docs: [], canonical: '{}', hash: 'f'.repeat(64) },
+  request: { id: 'D-1', title: 'Open', question: 'Why?', options: [{ key: 'a', text: 'Yes' }], openedAt: null, changedAt: null, group: null, kind: null, fields: null, docs: [], canonical: '{}', hash: 'f'.repeat(64) },
   option: 'a',
   note: null,
   at: '2030-01-02T03:04:05.678Z',
@@ -104,6 +104,7 @@ const WRITES: readonly (readonly [string, Write])[] = [
     expect(typeof c.linkRequestDoc).toBe('function');
     return c.linkRequestDoc({ id: 'D-1', path: DOC_PATH });
   }],
+  ['request update', (c) => c.updateRequest('D-1', { title: 'Changed' })],
   ['request close', (c) => c.closeRequest('D-1')],
   ['queue set', (c) => c.setQueueRow({ name: 'Docs', items: ['B-1'] })],
   ['queue set with a release group', (c) => c.setQueueRow({ name: 'Docs', items: ['B-1'], releaseGroup: 'Release 2' })],
@@ -290,7 +291,7 @@ describe('a hosted tracker kind reads the local files; the local kind writes', (
     expect(valueOf(await connector.listItems({ all: true })).map((item) => item.id)).toEqual(['B-1', 'B-2']);
     expect(valueOf(await connector.listTracks())).toEqual([]);
     expect(valueOf(await connector.listRequests())).toEqual([
-      { id: 'D-1', title: 'Open', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'Why?' },
+      { id: 'D-1', title: 'Open', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'Why?', changedAt: null },
     ]);
     expect(valueOf(await connector.listQueue())).toEqual([]);
     expect(valueOf(await connector.readChanges(null))).toEqual({ events: [], cursor: null });

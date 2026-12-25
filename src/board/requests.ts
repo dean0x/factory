@@ -6,10 +6,12 @@ import {
   boardIds,
   boardLimits,
   boardTextLimits,
+  commandLines,
   commands,
   commandText,
   decisionKeys,
   decisionLogKeys,
+  files,
   keys,
   optionKeys,
   requestFieldKeys,
@@ -97,6 +99,22 @@ export const requestPartLimitIssue = (row: Readonly<Record<string, unknown>>): s
   return null;
 };
 
+/** The remedy of a fault of a stored entry: restore it, or, when it was never changed, close it and add it again. */
+export const requestEntryRemedy = (id: string): string =>
+  `Restore the entry in ${files.waiting} from the last commit. If the ${requestWords.request} is not changed, close it with "${commandText(commandLines.requestClose)} ${id}" and add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`;
+
+/**
+ * The time that names the version of a stored request: the change time, or the open time of a request that never changed, or null
+ * for an old entry with no time. A stored time with a wrong form is a failure. A wrong change time never falls back to the open time.
+ */
+export const requestVersionOf = (id: string, record: Readonly<Record<string, unknown>>): CliResult<string | null> => {
+  const timeKeys = [decisionKeys.changedAt, decisionKeys.openedAt].filter((key) => Object.hasOwn(record, key));
+  const wrong = timeKeys.find((key) => storedTimeOf(record[key]) === null);
+  if (wrong !== undefined) return failure(`${files.waiting}: the "${wrong}" of ${id} is not an exact ISO time in UTC`, requestEntryRemedy(id));
+  const [current] = timeKeys;
+  return ok(current === undefined ? null : storedTimeOf(record[current]));
+};
+
 /** Only a stored information request with an empty list has nothing to decide. */
 export const hasNoInformationOptions = (kind: unknown, options: unknown): boolean =>
   kind === requestKinds.information && Array.isArray(options) && options.length === 0;
@@ -110,6 +128,7 @@ export const requestsOf = (waiting: WaitingDoc): readonly BoardRequest[] =>
     group: groupOf(item),
     kind: kindOf(item),
     question: questionOf(item),
+    changedAt: storedTimeOf(item.record[decisionKeys.changedAt]),
   }));
 
 /** The recipe supplies its approval point ids and its reference and head parsers. */

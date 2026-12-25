@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, removedByDisplay } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
@@ -34,6 +36,7 @@ import {
   requestGroups,
   requestFieldKeys,
   requestKinds,
+  requestRowKeys,
   requestWords,
   roles,
   trackLimits,
@@ -63,17 +66,21 @@ import type {
   RequestKind,
   RequestField,
   RequestLink,
+  RequestPatch,
   RequestSettlement,
+  RequestUpdated,
   TrackAddInput,
 } from './contract.js';
 import { declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
+import { isReservedFreeForm } from './free-request.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { boardJsonText } from './json.js';
-import { approvalLinkRemedy, hasNoInformationOptions, linkOfFields, optionKeysOf, requestPartLimitIssue, requestTitleOf, type RequestLinkRules } from './requests.js';
+import { approvalLinkRemedy, hasNoInformationOptions, linkOfFields, optionKeysOf, requestEntryRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
 import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
+import { storedTimeOf } from './stored-time.js';
 import { holdsBreak, lineIssue, shown, visibleLineIssue } from './text.js';
 import { trackIdIssue, trackNameIssue } from './tracks.js';
 
@@ -427,6 +434,30 @@ const requestDocsOf = (input: readonly string[]): CliResult<readonly string[]> =
   return ok([...paths]);
 };
 
+const requestTitleText = (title: string): CliResult<string> => shownLineOf(decisionKeys.title, title, boardTextLimits.maxTitleChars);
+
+const requestQuestionText = (question: string): CliResult<string> =>
+  holdsBreak(question.trim())
+    ? failure(`cannot write ${files.waiting}: the question holds a line break, a control character or a mark of text direction`)
+    : shownLineOf(decisionKeys.question, question, boardTextLimits.maxQuestionChars);
+
+const OPTION_COUNT = `a decision needs 1 to ${boardTextLimits.maxOptions} options`;
+
+/** The options as the waiting file stores them. The kind decides if an empty list is valid. */
+const requestOptionsOf = (options: DecisionAskInput['options']): CliResult<readonly Stored[]> => {
+  if (options.length > boardTextLimits.maxOptions) return usageError(OPTION_COUNT);
+  const keys = new Set<string>();
+  const stored: Stored[] = [];
+  for (const option of options) {
+    if (keys.has(option.key)) return usageError(`the option key ${shown(option.key)} is used twice`);
+    keys.add(option.key);
+    const record = optionOf(option);
+    if (!record.ok) return record;
+    stored.push(record.value);
+  }
+  return options.filter((option) => option.rec === true).length > 1 ? usageError('only one option can be the recommended one') : ok(stored);
+};
+
 /**
  * A request has a one-line title, a one-line question and 1 to 9 options. An information request can have no options.
  * A line break in the question is a failure (exit 1) that names the waiting file. The other faults are usage errors (exit 2).
@@ -438,28 +469,42 @@ export const checkDecision = (input: DecisionAskInput): CliResult<CheckedDecisio
   if (!fields.ok) return fields;
   const docs = requestDocsOf(input.docs ?? []);
   if (!docs.ok) return docs;
-  const title = shownLineOf(decisionKeys.title, input.title, boardTextLimits.maxTitleChars);
+  const title = requestTitleText(input.title);
   if (!title.ok) return title;
-  if (holdsBreak(input.question.trim())) return failure(`cannot write ${files.waiting}: the question holds a line break, a control character or a mark of text direction`);
-  const question = shownLineOf(decisionKeys.question, input.question, boardTextLimits.maxQuestionChars);
+  const question = requestQuestionText(input.question);
   if (!question.ok) return question;
-  const { options } = input;
-  if (options.length > boardTextLimits.maxOptions || (options.length === 0 && kind.value !== requestKinds.information)) {
-    return usageError(`a decision needs 1 to ${boardTextLimits.maxOptions} options`);
-  }
-  const keys = new Set<string>();
-  const stored: Stored[] = [];
-  for (const option of options) {
-    if (keys.has(option.key)) return usageError(`the option key ${shown(option.key)} is used twice`);
-    keys.add(option.key);
-    const record = optionOf(option);
-    if (!record.ok) return record;
-    stored.push(record.value);
-  }
-  if (options.filter((option) => option.rec === true).length > 1) return usageError('only one option can be the recommended one');
+  if (input.options.length === 0 && kind.value !== requestKinds.information) return usageError(OPTION_COUNT);
+  const options = requestOptionsOf(input.options);
+  if (!options.ok) return options;
   return ok({
-    title: title.value, question: question.value, options: stored, group: input.group ?? requestGroups.now,
+    title: title.value, question: question.value, options: options.value, group: input.group ?? requestGroups.now,
     kind: kind.value, fields: fields.value, docs: docs.value,
+  });
+};
+
+/** The checked new parts of an open request, each under its key of the waiting file and in the form that the file stores. */
+export type CheckedRequestPatch = Readonly<Partial<Omit<CheckedDecision, typeof decisionKeys.docs>>>;
+
+/** The rules of a new request for each given part alone. The rules that need the other parts run under the lock. */
+export const checkRequestPatch = (patch: RequestPatch): CliResult<CheckedRequestPatch> => {
+  if (Object.values(patch).every((value) => value === undefined)) return usageError(`an update of a ${requestWords.request} needs a new value`);
+  const kind = patch.kind === undefined ? ok(undefined) : requestKindOf(patch.kind);
+  if (!kind.ok) return kind;
+  const fields = patch.fields === undefined ? ok(undefined) : requestFieldsOf(patch.fields, undefined);
+  if (!fields.ok) return fields;
+  const title = patch.title === undefined ? ok(undefined) : requestTitleText(patch.title);
+  if (!title.ok) return title;
+  const question = patch.question === undefined ? ok(undefined) : requestQuestionText(patch.question);
+  if (!question.ok) return question;
+  const options = patch.options === undefined ? ok(undefined) : requestOptionsOf(patch.options);
+  if (!options.ok) return options;
+  return ok({
+    ...(title.value === undefined ? {} : { title: title.value }),
+    ...(question.value === undefined ? {} : { question: question.value }),
+    ...(kind.value === undefined ? {} : { kind: kind.value }),
+    ...(patch.group === undefined ? {} : { group: patch.group }),
+    ...(options.value === undefined ? {} : { options: options.value }),
+    ...(fields.value === undefined ? {} : { fields: fields.value }),
   });
 };
 
@@ -1146,10 +1191,34 @@ const requestSizeOf = (record: Stored, existing = false): CliResult<void> => {
   return existing ? failure(message) : usageError(message);
 };
 
-/** Add a doc path to an open request. A repeat leaves the file text as it is. */
-export const linkRequestDocIn = (waiting: WaitingDoc, id: string, path: string): CliResult<Edit<boolean>> => {
+const requestAt = (waiting: WaitingDoc, id: string): CliResult<WaitingItem> => {
   const found = waiting.items.find((entry) => entry.id === id);
-  if (found === undefined) return usageError(`${files.waiting} has no ${requestWords.request} ${shown(id)}`);
+  return found === undefined ? usageError(`${files.waiting} has no ${requestWords.request} ${shown(id)}`) : ok(found);
+};
+
+/** The waiting file with one changed entry. The other entries stay the same objects. */
+const withRequest = (waiting: WaitingDoc, id: string, record: Stored): Stored =>
+  ({ ...waiting.top, [waitingKeys.items]: waiting.items.map((entry) => entry.id === id ? record : entry.record) });
+
+/**
+ * The entry with the time of a change. The time is later than the time that the entry had, also when the clock (`at`) stands still or
+ * goes back, so two versions never have the same time.
+ */
+const withChangeTime = (id: string, record: Stored, at: string): CliResult<Stored> => {
+  const version = requestVersionOf(id, record);
+  if (!version.ok) return version;
+  const next = version.value === null ? Date.parse(at) : Math.max(Date.parse(at), Date.parse(version.value) + 1);
+  const time = storedTimeOf(new Date(next).toISOString());
+  return time === null
+    ? failure(`cannot write ${files.waiting}: the next time of ${id} is after the year 9999`, requestEntryRemedy(id))
+    : ok(withKeys(record, [[decisionKeys.changedAt, time]]).record);
+};
+
+/** Add a doc path to an open request and set its change time. A repeat leaves the file text as it is. */
+export const linkRequestDocIn = (waiting: WaitingDoc, id: string, path: string, at: string): CliResult<Edit<boolean>> => {
+  const entry = requestAt(waiting, id);
+  if (!entry.ok) return entry;
+  const found = entry.value;
   const partIssue = requestPartLimitIssue(found.record);
   if (partIssue !== null) return failure(`${files.waiting}: ${id}: ${partIssue}`);
   const docs = found.record[decisionKeys.docs];
@@ -1165,12 +1234,110 @@ export const linkRequestDocIn = (waiting: WaitingDoc, id: string, path: string):
   }
   const storedSize = requestSizeOf(found.record, true);
   if (!storedSize.ok) return storedSize;
-  const record = { ...found.record, [decisionKeys.docs]: [...current, path] };
-  const fits = requestSizeOf(record);
+  const record = withChangeTime(id, { ...found.record, [decisionKeys.docs]: [...current, path] }, at);
+  if (!record.ok) return record;
+  const fits = requestSizeOf(record.value);
+  if (!fits.ok) return fits;
+  return ok({ top: withRequest(waiting, id, record.value), value: true });
+};
+
+/** The parts of a stored entry that the rules of a new request read. Another key stays in the entry and has no check here. */
+const storedRequest = z.object({
+  [decisionKeys.title]: z.string(),
+  [decisionKeys.question]: z.string(),
+  [decisionKeys.options]: z.array(z.object({
+    [optionKeys.key]: z.string(), [optionKeys.text]: z.string(), [optionKeys.rec]: z.boolean().optional(), [optionKeys.why]: z.string().optional(),
+  })),
+  [decisionKeys.group]: z.enum(requestGroups).optional(),
+  [decisionKeys.kind]: z.string().optional(),
+  [decisionKeys.fields]: z.array(z.object({ [requestFieldKeys.label]: z.string(), [requestFieldKeys.text]: z.string() })).optional(),
+  [decisionKeys.docs]: z.array(z.string()).optional(),
+});
+
+const isLinkField = (field: unknown): boolean => {
+  if (!isRecord(field)) return false;
+  const label = field[requestFieldKeys.label];
+  return typeof label === 'string' && LINK_LABELS.has(label);
+};
+
+/** Run the rules of a new request on a whole entry. The reason names the part, or it is null for a valid entry. */
+const requestIssueOf = (record: Stored, link: RequestLink | null): string | null => {
+  const parsed = storedRequest.safeParse(record);
+  if (!parsed.success) return `the "${String(parsed.error.issues[0]?.path[0])}" has a wrong form`;
+  const { fields = [], ...parts } = parsed.data;
+  const free = link === null ? fields : fields.filter((field) => !isLinkField(field));
+  // A JSON text holds no undefined value, so an optional part is absent or has its type.
+  const checked = checkDecision({ ...parts, fields: free, ...(link === null ? {} : { link }) } as DecisionAskInput);
+  return checked.ok ? null : checked.error.message;
+};
+
+/** True for the form that only `dismiss` opens. The view of the owner builds commands from it, so no update makes or changes one. */
+const holdsReservedForm = (record: Stored): boolean => {
+  const title = record[decisionKeys.title];
+  const fields = record[decisionKeys.fields];
+  const labels = Array.isArray(fields) ? fields.flatMap((field: unknown) => {
+    const label = isRecord(field) ? field[requestFieldKeys.label] : undefined;
+    return typeof label === 'string' ? [{ label, text: '' }] : [];
+  }) : [];
+  return isReservedFreeForm(typeof title === 'string' ? title : '', labels);
+};
+
+/**
+ * Correct an open request. Each given part replaces the stored part, and every other key keeps its value and its place. The whole new
+ * entry must pass the rules of a new request. A fault of a part that was not given is a failure (exit 1) that names the part.
+ * A linked approval request keeps its kind, its options and its link fields as they are stored. Equal content gives no top object.
+ */
+export const updateRequestIn = (
+  waiting: WaitingDoc, id: string, patch: CheckedRequestPatch, at: string, rules: RequestLinkRules | undefined,
+): CliResult<Edit<RequestUpdated>> => {
+  const found = requestAt(waiting, id);
+  if (!found.ok) return found;
+  const { record } = found.value;
+  if (holdsReservedForm(record)) return usageError(`${requestWords.request} ${id} is a ${roles.worker} free ${requestWords.request}, so it does not change`);
+  const link = linkOfFields(record[decisionKeys.fields], rules);
+  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, approvalLinkRemedy);
+  if (link.value !== null && (patch.options !== undefined || patch.kind !== undefined)) {
+    return usageError(
+      `${requestWords.request} ${id} is linked to an approval, so its options and its ${requestWords.kind} do not change`,
+      `Close it with "${commandText(commandLines.requestClose)} ${id}" and add a new linked ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`,
+    );
+  }
+  const storedFields = record[decisionKeys.fields];
+  const linkFields: readonly unknown[] = link.value !== null && Array.isArray(storedFields) ? storedFields.filter(isLinkField) : [];
+  if (patch.fields !== undefined && linkFields.length + patch.fields.length > boardTextLimits.maxRequestFields) {
+    return usageError(`a ${requestWords.request} holds at most ${boardTextLimits.maxRequestFields} fields`);
+  }
+  const storedOptions = record[decisionKeys.options];
+  if (
+    patch.kind !== undefined && patch.kind !== requestKinds.information && patch.options === undefined &&
+    Array.isArray(storedOptions) && storedOptions.length === 0
+  ) {
+    return usageError(OPTION_COUNT, `Run "${commandText(commandLines.requestUpdate)} ${id} ${flagText(flags.kind)} ${patch.kind} ${flagText(flags.option)} KEY${requestWords.optionSeparator}TEXT" to give the options too.`);
+  }
+  const given: Stored = { ...patch, ...(patch.fields === undefined ? {} : { [decisionKeys.fields]: [...linkFields, ...patch.fields] }) };
+  const edits = Object.entries(given).filter(([key, value]) => !isDeepStrictEqual(record[key], value));
+  const next = withKeys(record, edits).record;
+  if (holdsReservedForm(next)) {
+    return usageError(`the title or field label is reserved for a ${roles.worker} free ${requestWords.request}`);
+  }
+  const issue = requestIssueOf(next, link.value);
+  if (issue !== null) {
+    return failure(
+      `${files.waiting}: ${id}: ${issue}`,
+      `If "${commandText(commandLines.requestUpdate)}" has a flag for this part, give a new value. If it has none, close the ${requestWords.request} with "${commandText(commandLines.requestClose)} ${id}" and add a new one with "${commandText(commandLines.requestAdd)}".`,
+    );
+  }
+  const title = String(next[decisionKeys.title]);
+  if (edits.length === 0) {
+    return ok({ top: null, value: { id, title, changedAt: storedTimeOf(record[decisionKeys.changedAt]), changed: false } });
+  }
+  const changed = withChangeTime(id, next, at);
+  if (!changed.ok) return changed;
+  const fits = requestSizeOf(changed.value, !requestSizeOf(record).ok);
   if (!fits.ok) return fits;
   return ok({
-    top: { ...waiting.top, [waitingKeys.items]: waiting.items.map((entry) => entry.id === id ? record : entry.record) },
-    value: true,
+    top: withRequest(waiting, id, changed.value),
+    value: { id, title, changedAt: storedTimeOf(changed.value[decisionKeys.changedAt]), changed: true },
   });
 };
 
@@ -1228,7 +1395,7 @@ const settle = (settlement: RequestSettlement): CliResult<CheckedSettlement> => 
   return ok({
     decider: settlement.decider,
     decision: settlement.decision,
-    ...(settlement.relayed === true ? { relayed: true } : {}),
+    ...(settlement.relayed === true ? { relayed: true, ...(settlement.since === undefined ? {} : { since: settlement.since }) } : {}),
   } as CheckedSettlement);
 };
 
@@ -1256,6 +1423,22 @@ interface CheckedClose {
   readonly settlement: CheckedSettlement | undefined;
 }
 
+const READ_AGAIN = `Run "${commandText(commandLines.requestList)} ${flagText(flags.json)}" and read the ${requestWords.request} again. ` +
+  `If the ${roles.owner} answered this text, give its "${requestRowKeys.changedAt}" to ${flagText(flags.since)}, or its "${requestRowKeys.openedAt}" if it never changed.`;
+
+/**
+ * A relay passes on an answer to one version of the request. `since` must be the stored time of the text that the owner answered. A
+ * request that never changed has one version, so its relay needs no time. Compare the stored text, not a row of the list.
+ */
+const relayVersionFault = (id: string, record: Stored, since: string | undefined): Err<CliError> | null => {
+  if (since === undefined && !Object.hasOwn(record, decisionKeys.changedAt)) return null;
+  const version = requestVersionOf(id, record);
+  if (!version.ok) return version;
+  if (since === undefined) return usageError(`${requestWords.request} ${id} changed after it was added, so a relay needs ${flagText(flags.since)} STAMP`, READ_AGAIN);
+  if (version.value === null) return failure(`${requestWords.request} ${id} holds no time`, `Run "${commandText(commandLines.requestClose)} ${id} ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT" with no ${flagText(flags.since)}.`);
+  return version.value === since ? null : failure(`${requestWords.request} ${id} is not the version of ${flagText(flags.since)} ${shown(since)}`, READ_AGAIN);
+};
+
 /** Check the stored request under the lock. Only a linked relay needs a point in scope and a stored option key. */
 export const checkRequestClose = (
   waiting: WaitingDoc,
@@ -1274,6 +1457,8 @@ export const checkRequestClose = (
     if (settlement.relayed === true && hasNoInformationOptions(found.record[decisionKeys.kind], found.record[decisionKeys.options])) {
       return usageError(`${requestWords.request} ${id} has nothing to decide`);
     }
+    const versionFault = settlement.relayed === true ? relayVersionFault(id, found.record, settlement.since) : null;
+    if (versionFault !== null) return versionFault;
   }
   const link = linkOfFields(found.record[decisionKeys.fields], rules);
   if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, approvalLinkRemedy);

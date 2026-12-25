@@ -13,6 +13,7 @@ import {
   commandLines,
   commands,
   commandText,
+  decisionKeys,
   dirs,
   env,
   epicLimits,
@@ -88,6 +89,7 @@ import {
   checkTrackName,
   checkRequestId,
   checkRequestClose,
+  checkRequestPatch,
   checkSettlement,
   checkWorkerField,
   closeItemIn,
@@ -110,6 +112,7 @@ import {
   setRowIn,
   settleRequestIn,
   unassignIn,
+  updateRequestIn,
   type BoardSetup,
   type Edit,
 } from './edit.js';
@@ -170,6 +173,7 @@ const commitMessages = {
   unassignItem: (id: string): string => `chore: take the ${roles.worker} off item ${id}`,
   askDecision: 'chore: add a decision to the board',
   linkRequestDoc: (id: string): string => `chore: link a file to ${requestWords.request} ${id}`,
+  updateRequest: (id: string): string => `chore: change ${requestWords.request} ${id}`,
   logDecision: 'chore: log a decision',
   closeDecision: (id: string): string => `chore: close decision ${id}`,
   recordDecision: (id: string): string => `chore: record decision ${id}`,
@@ -464,6 +468,36 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   const storedIdsOf = async (place: DecisionPlace): Promise<CliResult<readonly string[]>> => {
     const ids = await decisionIdsOf(deps, place);
     return ids.ok ? ids : failure(ids.error);
+  };
+
+  /**
+   * The shared owner check of each change of an open request. It runs under the lock. An owner record covers one text of the request, so
+   * a change would take the answer away. A store with no place gives an empty id list, so it stops here and not as "no answer".
+   */
+  const requireNoAnswer = async (place: DecisionPlace, id: string): Promise<CliResult<void>> => {
+    if (place.path === null) return noPlace();
+    const stored = await storedIdsOf(place);
+    if (!stored.ok) return stored;
+    return stored.value.includes(id)
+      ? usageError(`${requestWords.request} ${shown(id)} was answered by the ${roles.owner}, so it cannot change`)
+      : ok(undefined);
+  };
+
+  /** One change of the text of an open request, in one commit. */
+  const changeRequest = async <T>(id: string, message: string, edit: (waiting: WaitingDoc) => CliResult<Edit<T>>): Promise<CliResult<T>> => {
+    const place = await decisionPlaceOf(deps, layout.home, options.node);
+    if (!place.ok) return place;
+    return commit<T>(decisionFiles, message, async (texts) => {
+      const read = decisionDocsOf(texts);
+      if (!read.ok) return read;
+      const open = await requireNoAnswer(place.value, id);
+      if (!open.ok) return open;
+      const edited = edit(read.value.waiting);
+      if (!edited.ok) return edited;
+      if (edited.value.top === null) return ok({ texts: new Map(), value: edited.value.value });
+      const written = newText(files.waiting, edited.value.top, parseWaiting);
+      return written.ok ? ok({ texts: new Map([[files.waiting, written.value.text]]), value: edited.value.value }) : written;
+    });
   };
 
   /** A close of a request that has a record in the owner decision file. The close could remove the board copy path of the answer. */
@@ -1006,22 +1040,31 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!path.ok) return path;
       const file = await requireDocFile(deps, layout.home, path.value);
       if (!file.ok) return file;
-      const place = await decisionPlaceOf(deps, layout.home, options.node);
-      if (!place.ok) return place;
-      return commit(decisionFiles, commitMessages.linkRequestDoc(input.id), async (texts) => {
-        const read = decisionDocsOf(texts);
-        if (!read.ok) return read;
-        const stored = await storedIdsOf(place.value);
-        if (!stored.ok) return stored;
-        if (stored.value.includes(input.id)) {
-          return usageError(`${requestWords.request} ${shown(input.id)} was answered by the ${roles.owner}, so its docs cannot change`);
-        }
-        const edited = linkRequestDocIn(read.value.waiting, input.id, path.value);
-        if (!edited.ok) return edited;
-        if (edited.value.top === null) return ok({ texts: new Map(), value: edited.value.value });
-        const written = newText(files.waiting, edited.value.top, parseWaiting);
-        return written.ok ? ok({ texts: new Map([[files.waiting, written.value.text]]), value: edited.value.value }) : written;
-      });
+      return changeRequest(input.id, commitMessages.linkRequestDoc(input.id), (waiting) =>
+        linkRequestDocIn(waiting, input.id, path.value, deps.now().toISOString()));
+    },
+
+    async updateRequest(id, patch) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const valid = checkRequestId(id);
+      if (!valid.ok) return valid;
+      const guards = await nodeGuards();
+      const texts: readonly (readonly [string, string | undefined])[] = [
+        [decisionKeys.title, patch.title],
+        [decisionKeys.question, patch.question],
+        ...(patch.options ?? []).flatMap(({ key, text, why }) => [['option key', key], ['option text', text], ['option reason', why]] as const),
+        ...(patch.fields ?? []).flatMap(({ label, text }) => [['field label', label], ['field text', text]] as const),
+      ];
+      for (const [what, text] of texts) {
+        if (text === undefined) continue;
+        const safe = checkBoardText(what, text, guards, commandLines.requestUpdate);
+        if (!safe.ok) return safe;
+      }
+      const checked = checkRequestPatch(patch);
+      if (!checked.ok) return checked;
+      return changeRequest(id, commitMessages.updateRequest(id), (waiting) =>
+        updateRequestIn(waiting, id, checked.value, deps.now().toISOString(), options.requestLinkRules));
     },
 
     async logDecision(input) {

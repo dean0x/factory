@@ -37,7 +37,7 @@ import type { RequestDecider, RequestField, RequestGroup, RequestKind, RequestLi
 import { docPathIssue, isDecider } from './edit.js';
 import { jsonText, type DecisionRecordOption, type DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
-import { approvalLinkFault, hasNoInformationOptions, linkOfFields, storedLinkOf, type RequestLinkRules } from './requests.js';
+import { approvalLinkFault, hasNoInformationOptions, linkOfFields, requestEntryRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { storedTimeOf } from './stored-time.js';
 import { shown, visibleLineIssue } from './text.js';
 
@@ -55,11 +55,13 @@ type Stored = Readonly<Record<string, unknown>>;
 
 /**
  * A request that passed the strict read, with its canonical text and the hash of that text. Missing context stays absent: the
- * open time, group, kind and fields are null, and docs is an empty list. The canonical text keeps the stored form.
+ * open time, change time, group, kind and fields are null, and docs is an empty list. The canonical text keeps the stored form.
  */
 export interface DecideRequest extends DecisionRecordRequest {
   /** The time at which the request was added, as the row holds it, or null for a row with no such key. */
   readonly openedAt: string | null;
+  /** The time of the last change, as the row holds it, or null for a request that never changed. */
+  readonly changedAt: string | null;
   /** The group of the request, or null for a row with no such key. */
   readonly group: RequestGroup | null;
   /** Checked paths only. The request and its hash do not cover the text of a doc. */
@@ -90,6 +92,7 @@ const REQUEST_KEYS: readonly string[] = [
   decisionKeys.question,
   decisionKeys.options,
   decisionKeys.openedAt,
+  decisionKeys.changedAt,
   decisionKeys.group,
   decisionKeys.kind,
   decisionKeys.fields,
@@ -101,12 +104,8 @@ const FIELD_KEYS: readonly string[] = [requestFieldKeys.label, requestFieldKeys.
 /** The words as a phrase: "a, b or c". */
 const listOf = (words: readonly string[]): string => `${words.slice(0, -1).join(', ')} or ${words.at(-1) ?? ''}`;
 
-/** The remedy of a fault of the entry: restore the entry, or, when it was never changed, close it and add it again. */
-const strictRemedy = (id: string): string =>
-  `Restore the entry in ${files.waiting} from the last commit. If the ${requestWords.request} is not changed, close it with "${commandText(commandLines.requestClose)} ${id}" and add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`;
-
 /** A fault of the entry of a request (exit 1). The phrase names a part of the entry and never repeats its text. */
-const strictFault = (id: string, phrase: string): Err<CliError> => failure(`${files.waiting}: ${id} ${phrase}`, strictRemedy(id));
+const strictFault = (id: string, phrase: string): Err<CliError> => failure(`${files.waiting}: ${id} ${phrase}`, requestEntryRemedy(id));
 
 /** Why a text can not be one line of at most `max` characters that the display shows as it is, as a phrase, or null. The text is not trimmed. */
 const textIssue = (text: string, max: number): string | null => {
@@ -158,11 +157,11 @@ const optionsOf = (id: string, value: unknown, kind: RequestKind | null = null):
   return ok(options);
 };
 
-/** The open time of the row: null when the row has no such key, else an exact stored time. A key with any other value is a fault. */
-const openedAtOf = (id: string, record: Stored): CliResult<string | null> => {
-  if (!Object.hasOwn(record, decisionKeys.openedAt)) return ok(null);
-  const time = storedTimeOf(record[decisionKeys.openedAt]);
-  return time === null ? strictFault(id, `has an "${decisionKeys.openedAt}" that is not an exact ISO time in UTC`) : ok(time);
+/** One time of the row: null when the row has no such key, else an exact stored time. A key with any other value is a fault. */
+const timeOf = (id: string, record: Stored, key: typeof decisionKeys.openedAt | typeof decisionKeys.changedAt): CliResult<string | null> => {
+  if (!Object.hasOwn(record, key)) return ok(null);
+  const time = storedTimeOf(record[key]);
+  return time === null ? strictFault(id, `has the key "${key}" with a value that is not an exact ISO time in UTC`) : ok(time);
 };
 
 /** The group of the row: null when the row has no such key, else a value of `requestGroups`. A key with any other value is a fault. */
@@ -245,8 +244,10 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
   if (!kind.ok) return kind;
   const options = optionsOf(id, record[decisionKeys.options], kind.value);
   if (!options.ok) return options;
-  const openedAt = openedAtOf(id, record);
+  const openedAt = timeOf(id, record, decisionKeys.openedAt);
   if (!openedAt.ok) return openedAt;
+  const changedAt = timeOf(id, record, decisionKeys.changedAt);
+  if (!changedAt.ok) return changedAt;
   const group = groupOf(id, record);
   if (!group.ok) return group;
   const fields = fieldsOf(id, record);
@@ -261,6 +262,7 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
     question: question.value,
     options: options.value,
     openedAt: openedAt.value,
+    changedAt: changedAt.value,
     group: group.value,
     kind: kind.value,
     fields: fields.value,
@@ -640,6 +642,7 @@ export const decideLogRow = (request: DecideRequest, option: string, date: strin
 const LABEL_TITLE = 'Title:    ';
 const LABEL_QUESTION = 'Question: ';
 const LABEL_OPENED = 'Opened:   ';
+const LABEL_CHANGED = 'Changed:  ';
 const LABEL_GROUP = 'Group:    ';
 const LABEL_KIND = 'Kind:     ';
 const LABEL_FIELD = 'Field:    ';
@@ -687,6 +690,7 @@ export const requestBlockLines = (request: DecideRequest, chosen: string, note: 
     ...labeled(LABEL_TITLE, request.title),
     ...labeled(LABEL_QUESTION, question),
     ...(request.openedAt === null ? [] : labeled(LABEL_OPENED, request.openedAt)),
+    ...(request.changedAt === null ? [] : labeled(LABEL_CHANGED, request.changedAt)),
     ...(request.group === null ? [] : labeled(LABEL_GROUP, request.group)),
     ...(request.kind === null ? [] : labeled(LABEL_KIND, request.kind)),
     ...(request.fields ?? []).flatMap((field) => labeled(LABEL_FIELD, `${jsonText(field.label)}: ${field.text}`)),

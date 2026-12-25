@@ -161,10 +161,10 @@ export const trackCommands = { add: 'add', list: 'list', update: 'update', remov
 export const epicCommands = { add: 'add', update: 'update', list: 'list', remove: 'remove' } as const;
 
 /**
- * The subcommands of `request`. `log` records a decision that no request asked for. The command has no subcommand that changes the
- * options of a request that is open. The one context change is `doc`, which adds a path before the owner answers.
+ * The subcommands of `request`. `log` records a decision that no request asked for. `doc` adds a path and `update`
+ * corrects the other parts, both before the owner answers.
  */
-export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc' } as const;
+export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc', update: 'update' } as const;
 
 /** The subcommands of `queue`. */
 export const queueCommands = { set: 'set', show: 'show', remove: 'remove' } as const;
@@ -227,6 +227,7 @@ export const commandLines = {
   requestClose: `${commands.request} ${requestCommands.close}`,
   requestLog: `${commands.request} ${requestCommands.log}`,
   requestDoc: `${commands.request} ${requestCommands.doc}`,
+  requestUpdate: `${commands.request} ${requestCommands.update}`,
   queueSet: `${commands.queue} ${queueCommands.set}`,
   queueShow: `${commands.queue} ${queueCommands.show}`,
   queueRemove: `${commands.queue} ${queueCommands.remove}`,
@@ -295,6 +296,7 @@ export const flags = {
   option: 'option',
   recommend: 'recommend',
   later: 'later',
+  now: 'now',
   item: 'item',
   note: 'note',
   reason: 'reason',
@@ -1160,6 +1162,8 @@ export const decisionKeys = {
   options: 'options',
   /** The time at which a request was added: an exact ISO time in UTC, as `toISOString` writes it. */
   openedAt: 'opened_at',
+  /** The time of the last change of an open request, in the same form. A request that never changed has no such key. */
+  changedAt: 'changed_at',
   /** The group of a request: one of `requestGroups`. */
   group: 'group',
   kind: 'kind',
@@ -1173,7 +1177,7 @@ export const requestFieldKeys = { label: 'label', text: 'text' } as const;
 /** A request kind is display data. Every kind needs the same options and owner answer. */
 export const requestKinds = { decision: 'decision', command: 'command', information: 'information' } as const;
 
-/** The groups of a request. A new request is in `now`, and the asker puts it in `later` with the `later` flag. */
+/** The groups of a request. A new request is in `now`, and the asker puts it in `later` with the `later` flag. An update takes both. */
 export const requestGroups = { now: 'now', later: 'later' } as const;
 
 /**
@@ -1857,7 +1861,7 @@ export const workerRowKeys = {
   hold: 'hold',
 } as const;
 export const workItemDisplayKeys = { title: 'title', stage: 'stage', stageAt: 'stageAt', status: 'status' } as const;
-export const requestRowKeys = { openedAt: 'openedAt', group: 'group', kind: 'kind', question: 'question' } as const;
+export const requestRowKeys = { openedAt: 'openedAt', group: 'group', kind: 'kind', question: 'question', changedAt: 'changedAt' } as const;
 export const powerKeys = { power: 'power', source: 'source', percent: 'percent' } as const;
 export const powerSources = { ac: 'ac', battery: 'battery', unknown: 'unknown' } as const;
 
