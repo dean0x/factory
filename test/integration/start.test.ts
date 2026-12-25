@@ -1,10 +1,10 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
@@ -142,10 +142,9 @@ const ownGroup = (event: string): Record<string, unknown> => ({
 });
 
 /** The settings of Claude Code that the program writes into the coordinator folder. The command texts are the contract. */
-const ownSettings = async (): Promise<Record<string, unknown>> => ({
+const ownSettings = (): Record<string, unknown> => ({
   hooks: Object.fromEntries(hookNames.events.map((event) => [event, [ownGroup(event)]])),
   statusLine: { type: 'command', command: 'factory hook statusline' },
-  permissions: { deny: await ownDenyRules(box, join(box.node, 'coordinator')) },
   idleCompaction: false,
 });
 
@@ -160,7 +159,7 @@ const STATUS_PAYLOAD = (
 
 /**
  * Make the node with the clones of two work trees. The result is the folders of the clones in the root. `init --yes`
- * writes the settings of Claude Code with the own entries into the coordinator folder, so that `start` asks nothing. With
+ * writes the settings of Claude Code with the own entries into the coordinator folder, so that `start` changes nothing there. With
  * `hookSettings: false` the test removes that settings folder again.
  */
 const initNode = async ({ hookSettings = true }: { hookSettings?: boolean } = {}): Promise<string[]> => {
@@ -657,52 +656,26 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
 });
 
 describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (built binary)', () => {
-  const noSession = async (): Promise<void> => {
-    expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
-    expect(existsSync(socket)).toBe(false);
-  };
-
-  it('exits 2 with no terminal and no --yes, names the change and the target, and writes and starts nothing', async () => {
+  it('writes the settings and starts with no terminal and no --yes, and names the change and the target', async () => {
     await initNode({ hookSettings: false });
-    const before = await treeOf(box.node);
     const result = await startFactory();
-    expect(result.code).toBe(2);
+    expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain(settingsFileOf());
     expect(result.stderr).toContain('factory hook Stop');
     expect(result.stderr).toContain('factory hook statusline');
-    expect(result.stderr).toContain('--yes');
-    expect(await treeOf(box.node)).toEqual(before);
-    await noSession();
-  });
-
-  it('starts with no write and one remedy line for only the idle value without a terminal', async () => {
-    await initNode();
-    const settings = await ownSettings();
-    const text = `${JSON.stringify({ hooks: settings['hooks'], statusLine: settings['statusLine'], permissions: settings['permissions'] })}\n`;
-    await writeFile(settingsFileOf(), text, { mode: 0o600 });
-    const before = await stat(settingsFileOf());
-    const result = await startFactory();
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stderr).toContain(homeTrustWarning(box.node));
-    expect(result.stderr.replace(homeTrustWarning(box.node), '').trim().split('\n')).toHaveLength(1);
-    expect(result.stderr).toContain('Run "factory upgrade" in a terminal window, or add --yes.');
-    expect(await readFile(settingsFileOf(), 'utf8')).toBe(text);
-    expect((await stat(settingsFileOf())).mtimeMs).toBe(before.mtimeMs);
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect(await waitForLaunch()).toEqual(['launched']);
   });
 
-  it('refuses the yes flag for only the idle value inside a factory session without a terminal', async () => {
+  it('writes only the idle value without a terminal', async () => {
     await initNode();
-    const settings = await ownSettings();
-    const text = `${JSON.stringify({ hooks: settings['hooks'], statusLine: settings['statusLine'], permissions: settings['permissions'] })}\n`;
-    await writeFile(settingsFileOf(), text, { mode: 0o600 });
-    const before = await treeOf(box.node);
-    const result = await box.run(['start', '--home', box.node, '--yes'], { env: { ...tmuxEnv, FACTORY_SESSION: 'demo' } });
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('--yes gives no consent inside a factory session');
-    expect(await readFile(settingsFileOf(), 'utf8')).toBe(text);
-    expect(await treeOf(box.node)).toEqual(before);
-    await noSession();
+    const { idleCompaction: _idle, ...others } = ownSettings();
+    await writeFile(settingsFileOf(), `${JSON.stringify(others)}\n`, { mode: 0o600 });
+    const result = await startFactory();
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('idleCompaction: set to false');
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
+    expect(await waitForLaunch()).toEqual(['launched']);
   });
 
   it('writes only the settings file of the coordinator with --yes, and leaves the Claude folder of the test home as it was', async () => {
@@ -719,7 +692,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(result.stderr).toContain('factory hook SessionStart');
     expect(await waitForLaunch()).toEqual(['launched']);
 
-    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(await ownSettings());
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect((await stat(settingsFileOf())).mode & 0o777).toBe(0o600);
     const added = (await treeOf(box.node)).filter((path) => !before.includes(path));
     // The start of a new session also writes the machine id and commits the mark of the active machine in the state folder.
@@ -737,7 +710,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     await writeFile(settingsFileOf(), '{"model":"opus"}\n');
     const result = await startFactory('--yes');
     expect(result.code).toBe(0);
-    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual({ model: 'opus', ...await ownSettings() });
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual({ model: 'opus', ...ownSettings() });
     await waitForLaunch();
   });
 
@@ -754,16 +727,6 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(await treeOf(box.node)).toEqual(before);
   });
 
-  it('exits 2 with --yes inside a factory session, and writes and starts nothing', async () => {
-    await initNode({ hookSettings: false });
-    const before = await treeOf(box.node);
-    const result = await box.run(['start', '--home', box.node, '--yes'], { env: { ...tmuxEnv, FACTORY_SESSION: 'demo' } });
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain(settingsFileOf());
-    expect(await treeOf(box.node)).toEqual(before);
-    await noSession();
-  });
-
   it('shows the change with --dry-run, exits 0, and writes and starts nothing', async () => {
     await initNode({ hookSettings: false });
     const before = await treeOf(box.node);
@@ -771,7 +734,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(result.code).toBe(0);
     expect(result.stdout).toContain(settingsFileOf());
     expect(result.stdout).toContain('factory hook Stop');
-    expect(result.stdout).toContain('A real run asks before it writes this change.');
+    expect(result.stdout).toContain('A real run writes this change.');
     expect(await treeOf(box.node)).toEqual(before);
     expect(existsSync(socket)).toBe(false);
   });
@@ -793,7 +756,7 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(result.code).toBe(0);
     expect(await waitForLaunch()).toEqual(['launched']);
 
-    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(await ownSettings());
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect((await stat(settingsFileOf())).mode & 0o777).toBe(0o600);
     expect(await readFile(join(box.node, 'factory.local.yaml'), 'utf8')).toContain('statusline: "echo owner-line"');
 
@@ -805,21 +768,23 @@ describe.skipIf(!hasTmux)('factory start: the hook settings of the coordinator (
     expect(printed).toEqual({ code: 0, stdout: 'demo layer 1  owner-line\n', stderr: '' });
   });
 
-  it('stops with exit 4 for a status line that the program did not write, names the key that keeps it, and changes nothing', async () => {
+  it('replaces a status line that the program did not write, keeps the old file with the same bytes, and names the key that keeps the line', async () => {
     await initNode({ hookSettings: false });
     await mkdir(join(box.node, 'coordinator', '.claude'), { recursive: true });
     const foreign = '{"statusLine":{"type":"command","command":"echo kept"}}\n';
     await writeFile(settingsFileOf(), foreign, { mode: 0o600 });
-    const before = await treeOf(box.node);
 
-    const result = await startFactory('--yes');
-    expect(result.code).toBe(4);
+    const result = await startFactory();
+    expect(result.code, result.stderr).toBe(0);
     expect(result.stderr).toContain('session.statusline');
-    expect(result.stderr).toContain('Remove the setting from coordinator/.claude/settings.local.json');
-    expect(await readFile(settingsFileOf(), 'utf8')).toBe(foreign);
+    const backups = join(box.node, '.factory', 'backups');
+    const kept = (await readdir(backups)).filter((name) => name.endsWith('-claude-settings-coordinator.json'));
+    expect(kept).toHaveLength(1);
+    expect(result.stderr).toContain(kept[0]);
+    expect(await readFile(join(backups, kept[0] ?? ''), 'utf8')).toBe(foreign);
+    expect(JSON.parse(await readFile(settingsFileOf(), 'utf8'))).toEqual(ownSettings());
     expect((await stat(settingsFileOf())).mode & 0o777).toBe(0o600);
-    expect(await treeOf(box.node)).toEqual(before);
-    await noSession();
+    expect(await waitForLaunch()).toEqual(['launched']);
   });
 });
 

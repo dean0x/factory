@@ -85,29 +85,15 @@ describe.skipIf(!hasTmux)('factory restart (built binary, separate tmux server)'
     for (const fact of before) expect(isAlive(fact.pid)).toBe(true);
   }, LIFECYCLE_CASE_MS);
 
-  it('exits 4 and stops nothing when the settings file of the work copy is wrong', async () => {
+  it('exits 1 and stops nothing when the settings file of the work copy is no JSON object', async () => {
     await lab.node();
     const before = await lab.workerPanes();
     const settings = join(lab.box.node, 'work-copies', 'web', 'alpha', '.claude', 'settings.local.json');
-    await writeFile(settings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://other.example' } }));
+    await writeFile(settings, '[]\n');
 
     const result = await lab.factory('restart', ['alpha']);
-    expect(result.code, result.stderr).toBe(4);
+    expect(result.code, result.stderr).toBe(1);
     expect(result.stderr).toContain('work-copies/web/alpha/.claude/settings.local.json');
-    expect(await lab.workerPanes()).toEqual(before);
-    for (const fact of before) expect(isAlive(fact.pid)).toBe(true);
-    expect(await lab.launchCount('alpha')).toBe(1);
-  }, LIFECYCLE_CASE_MS);
-
-  it('exits 4 and stops nothing when the settings of the work copy turn off every hook', async () => {
-    await lab.node();
-    const before = await lab.workerPanes();
-    const settings = join(lab.box.node, 'work-copies', 'web', 'alpha', '.claude', 'settings.local.json');
-    await writeFile(settings, JSON.stringify({ disableAllHooks: true }));
-
-    const result = await lab.factory('restart', ['alpha']);
-    expect(result.code, result.stderr).toBe(4);
-    expect(result.stderr).toContain('turns off every hook');
     expect(await lab.workerPanes()).toEqual(before);
     for (const fact of before) expect(isAlive(fact.pid)).toBe(true);
     expect(await lab.launchCount('alpha')).toBe(1);

@@ -292,9 +292,9 @@ describe('the agent version check of factory doctor (built binary)', () => {
 });
 
 describe('the root checks of factory doctor and factory start (built binary)', () => {
-  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths', 'permission-mode'];
+  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths'];
 
-  it('has the four root checks, all ok, on a fresh node with a real git repo', async () => {
+  it('has the three root checks, all ok, on a fresh node with a real git repo', async () => {
     await initNode();
     const result = await box.run(['doctor', '--home', box.node, '--json']);
     const document = JSON.parse(result.stdout) as { checks: { id: string; level: string; text: string }[] };

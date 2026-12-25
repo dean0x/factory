@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -786,31 +786,14 @@ describe('factory init: a received factory (built binary)', () => {
     expect(existsSync(join(received, '.factory'))).toBe(false);
   });
 
-  /** True when `target` is a path below `root`. */
-  const isBelow = (root: string, target: string): boolean => {
-    const below = relative(root, target);
-    return below !== '' && !isAbsolute(below) && below.split(sep)[0] !== '..';
-  };
-
   /**
-   * The four prompts of `init` for a received factory with a setup text, in the order that the program asks them, with the
-   * answer to each. The answer to the last prompt is yes only for a settings file inside the received factory, under its
-   * written path or its real path.
+   * The three prompts of `init` for a received factory with a setup text, in the order that the program asks them, with the
+   * answer to each.
    */
-  const receivedAnswers = (roots: readonly string[]): readonly Exchange[] => [
+  const RECEIVED_ANSWERS: readonly Exchange[] = [
     { prompt: /Your name(?: \[[^\]]*\])?: $/, answer: 'Second Owner' },
     { prompt: /Your GitHub login(?: \[[^\]]*\])?: $/, answer: 'second-owner' },
     { prompt: /Accept these files\? \[y\/N\] $/, answer: 'y' },
-    {
-      prompt: /Write this change\? \[y\/N\] $/,
-      answer: (shown) => {
-        const target = /This changes the settings of Claude Code in (\S+):/.exec(shown)?.[1];
-        if (target === undefined || !roots.some((root) => isBelow(root, target))) {
-          throw new Error(`the settings file to change is not inside the received factory: ${target ?? 'no target shown'}`);
-        }
-        return 'y';
-      },
-    },
   ];
 
   it.runIf(gate === 'fail')('needs the program script, because the variable CI is set', () => {
@@ -818,7 +801,7 @@ describe('factory init: a received factory (built binary)', () => {
   });
 
   it.skipIf(gate !== 'run')(
-    'starts a received factory after one init in a fake terminal: four answers, a recorded acceptance, then doctor and start --dry-run exit 0',
+    'starts a received factory after one init in a fake terminal: three answers, a recorded acceptance, then doctor and start --dry-run exit 0',
     async () => {
       const received = await receivedFactory({ keepSetup: true });
       const realReceived = await realpath(received);
@@ -827,13 +810,14 @@ describe('factory init: a received factory (built binary)', () => {
       const result = await runInTerminal(box, [process.execPath, DIST, 'init'], {
         cwd: received,
         env: second(),
-        exchanges: receivedAnswers([received, realReceived]),
+        exchanges: RECEIVED_ANSWERS,
         promptMs: PROMPT_MS,
         totalMs: TOTAL_MS,
       });
 
       expect(result.code, result.screen).toBe(0);
       expect(result.screen).toContain('Registered the received node "demo"');
+      expect(result.screen).toContain('This changes the settings of Claude Code in ');
       const entries = JSON.parse(await box.read(store('homes.json'))) as { homes: { id: string; origin: string; home: string }[] };
       expect(entries.homes).toEqual([expect.objectContaining({ id: 'demo', origin: 'received', home: realReceived })]);
       expect(await box.read(join(received, 'factory.yaml'))).toBe(shared);

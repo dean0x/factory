@@ -100,7 +100,7 @@ export const writeFakeAgent = async (root: string, name: string, version: string
   return folder;
 };
 
-/** The notice that the yes flag prints: the change of the hook settings, with its target. */
+/** The notice of the change of the hook settings, with its target. */
 const HOOK_NOTICE = /warning: This changes the settings of Claude Code in [^\n]*:\n(?: {2}[^\n]*\n)+/;
 
 /** The text of stderr without the notice of the hook change. */
@@ -108,23 +108,6 @@ export const withoutHookNotice = (stderr: string): string => stderr.replace(HOOK
 
 export const homeTrustWarning = (home: string): string =>
   `warning: Run "claude" once in ${home} and choose "Yes, I trust this folder".\n`;
-
-/** The exact own rules for the written sandbox paths and their real paths. */
-export const ownDenyRules = async (box: Sandbox, folder: string): Promise<readonly string[]> => {
-  const root = await realpath(box.root);
-  const state = join(box.env['HOME'] ?? '', '.local', 'state', 'factory');
-  const paths = [
-    join(box.node, 'factory.yaml'),
-    join(box.node, 'factory.local.yaml'),
-    join(state, 'owner-records.json'),
-    join(state, 'owner-decisions.json'),
-    join(state, 'guard-records.json'),
-    join(state, 'setup-acceptances.json'),
-    join(state, 'apply-records.json'),
-    join(folder, '.claude', 'settings.local.json'),
-  ];
-  return [...new Set(paths.flatMap((path) => [path, root + path.slice(box.root.length)]))].map((path) => `Edit(/${path})`);
-};
 
 const SANDBOX_PREFIX = 'factory-it-';
 const OWNER_PID = 'owner.pid';

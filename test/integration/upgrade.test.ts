@@ -9,7 +9,7 @@ import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptanc
 import { boardKeys, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { oldWordsIn } from '../helpers/old-words.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, withoutHookNotice, type Sandbox } from './harness.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, withoutHookNotice, type Sandbox } from './harness.js';
 
 let box: Sandbox;
 
@@ -1401,13 +1401,7 @@ describe('factory upgrade of the hook settings (built binary)', () => {
     const result = await box.run(['upgrade', '--home', box.node, '--yes']);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain(`Changed the hook settings in ${copyFile}.`);
-    const coordinatorRules = await ownDenyRules(box, join(box.node, 'coordinator'));
-    const copyRules = await ownDenyRules(box, join(box.node, 'work-copies', 'web', WORKER_ID));
-    expect(JSON.parse(await box.read(copyFile))).toEqual({
-      ...current,
-      permissions: { deny: [...new Set([...coordinatorRules, ...copyRules])] },
-    });
-    expect(JSON.parse(await box.read(coordinatorFile))).toEqual(current);
+    for (const file of [coordinatorFile, copyFile]) expect(JSON.parse(await box.read(file))).toEqual(current);
 
     const again = await box.run(['upgrade', '--home', box.node, '--yes']);
     expect(again.code).toBe(0);
@@ -1435,28 +1429,20 @@ describe('factory upgrade of the hook settings (built binary)', () => {
     const result = await box.run(['upgrade', '--home', box.node, '--yes', '--json']);
     expect(result.code).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ changed: true, hookSettings: [coordinatorFile, copyFile] });
-    const coordinatorRules = await ownDenyRules(box, join(box.node, 'coordinator'));
-    const copyRules = await ownDenyRules(box, join(box.node, 'work-copies', 'web', WORKER_ID));
-    expect(JSON.parse(await box.read(coordinatorFile))).toEqual(current);
-    expect(JSON.parse(await box.read(copyFile))).toEqual({
-      ...current,
-      permissions: { deny: [...new Set([...coordinatorRules, ...copyRules])] },
-    });
+    for (const file of [coordinatorFile, copyFile]) expect(JSON.parse(await box.read(file))).toEqual(current);
 
     const again = await box.run(['upgrade', '--home', box.node, '--yes', '--json']);
     expect(again.code).toBe(0);
     expect(JSON.parse(again.stdout)).toMatchObject({ changed: false, hookSettings: [] });
   });
 
-  it('with no terminal and no --yes, it writes no hook settings, warns with the remedy and exits 0', async () => {
+  it('with no terminal and no --yes, it writes the hook settings and exits 0', async () => {
     await initNode();
     const coordinatorFile = join(box.node, 'coordinator', '.claude', 'settings.local.json');
-    const older = jsonText(withFourEvents(JSON.parse(await box.read(coordinatorFile)) as Record<string, unknown>));
-    await writeFile(coordinatorFile, older);
+    const current = JSON.parse(await box.read(coordinatorFile)) as Record<string, unknown>;
+    await writeFile(coordinatorFile, jsonText(withFourEvents(current)));
     const result = await box.run(['upgrade', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('no consent');
-    expect(result.stderr).toContain('--yes');
-    expect(await box.read(coordinatorFile)).toBe(older);
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(await box.read(coordinatorFile))).toEqual(current);
   });
 });
