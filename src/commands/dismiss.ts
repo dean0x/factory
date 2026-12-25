@@ -466,7 +466,8 @@ const prepare = async (
   if (!isPushed(inspected.value.check)) return ok({ ...worker, ignored: NO_IGNORED, inbox: NO_IGNORED });
   const ignored = await ignoredIn(deps, inspected.value.plan);
   if (!ignored.ok) return ignored;
-  if (shown !== undefined && !isDeepStrictEqual(shown, ignored.value)) {
+  // A table with no count showed no file that the free deletes.
+  if (!isDeepStrictEqual(shown ?? NO_IGNORED, ignored.value)) {
     return failure(`the list of ignored files of the ${roles.worker} ${entry.id} changed`, `Run "${commandText(IDLE_LINE)}" again.`);
   }
   const inbox = await inboxFilesIn(deps, home, entry.id);

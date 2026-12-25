@@ -22,7 +22,7 @@ import { boardText, itemRecord } from '../helpers/board-node.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { createFakeDeps, exited, registerRoot, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
-import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
+import { sampleBoard, sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
@@ -655,6 +655,18 @@ describe('dismiss ID: the work must be pushed', () => {
     expect(await recordState(made, 'alpha')).toBe('absent');
   });
 
+  it('gives a warning for a stash that git can not read, and frees the worker', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    const deps: FakeDeps = {
+      ...made.deps,
+      run: async (command, args, options) => (command === 'git' && args.includes('stash') ? exited(128, '', 'fatal: bad object') : made.deps.run(command, args, options)),
+    };
+    const output = await outputOf({ ...made, deps }, { words: ['alpha'], yes: true });
+    expect(output.failed).toBe(false);
+    expect(output.warnings).toEqual([expect.stringContaining(`cannot read the stash of ${cloneOf('web')}`)]);
+    expect(await recordState(made, 'alpha')).toBe('absent');
+  });
+
   it('frees a worker that has no commit of its own and was never pushed, because its head is below the default branch of the remote', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], git: onDefault });
     const dry = await outputOf(made, { words: ['alpha'] });
@@ -1262,6 +1274,50 @@ describe('dismiss --idle', () => {
       await expectNothingChanged(made, ['alpha', 'beta']);
     });
 
+    describe('for a worker with no count', () => {
+      /** The work of beta is not pushed at the table, and it is pushed when the user gave the pick. */
+      const pushedLate = (files: readonly string[]): Promise<Made> => {
+        const status: Record<string, string> = { [copyOf('beta')]: ' M b.ts\0' };
+        return idleFleet({
+          git: { status, ignoredFiles: { [copyOf('beta')]: files } },
+          terminal: { answer: 'alpha beta' },
+          atPrompt: () => { delete status[copyOf('beta')]; },
+        });
+      };
+
+      it('stops before the first change when the free deletes a file that the table did not count', async () => {
+        const made = await pushedLate(['first.log']);
+        const error = await errorOf(made, { idle: true }, portOf(items));
+        expect(rowsOf(made, 3)[2]).toEqual(['beta', 'web', 'at prompt', 'no', '-']);
+        expect(exitCodeOf[error.kind]).toBe(1);
+        expect(error.message).toBe('the list of ignored files of the worker beta changed');
+        expect(error.hint).toBe('Run "factory dismiss --idle" again.');
+        await expectNothingChanged(made, ['alpha', 'beta']);
+      });
+
+      it('stops in the same way when the list of the table was not readable', async () => {
+        const fails: Record<string, string> = { [copyOf('beta')]: 'fatal: unable to read the index' };
+        const made = await idleFleet({
+          git: { ignoredFiles: { [copyOf('beta')]: ['first.log'] }, ignoredReadFails: fails },
+          terminal: { answer: 'alpha beta' },
+          atPrompt: () => { delete fails[copyOf('beta')]; },
+        });
+        const error = await errorOf(made, { idle: true }, portOf(items));
+        expect(rowsOf(made, 3)[2]).toEqual(['beta', 'web', 'at prompt', 'yes', '-']);
+        expect(error.message).toBe('the list of ignored files of the worker beta changed');
+        await expectNothingChanged(made, ['alpha', 'beta']);
+      });
+
+      it('frees the worker when there is no ignored file', async () => {
+        const made = await pushedLate([]);
+        const output = await outputOf(made, { idle: true }, portOf(items));
+        expect(rowsOf(made, 3)[2]).toEqual(['beta', 'web', 'at prompt', 'no', '-']);
+        expect(output.failed).toBe(false);
+        expect(await recordState(made, 'alpha')).toBe('absent');
+        expect(await recordState(made, 'beta')).toBe('absent');
+      });
+    });
+
     it('shows the count of the ignored files that the free of each worker deletes', async () => {
       const made = await idleFleet({ git: { ignoredFiles: { [copyOf('alpha')]: FILES } } });
       const output = await outputOf(made, { idle: true }, portOf(items));
@@ -1412,6 +1468,14 @@ describe('dismiss --idle', () => {
     const output = await outputOf(made, { idle: true }, port);
     expect(output.failed).toBe(false);
     expect(output.json).toMatchObject({ freed: true, workers: [{ id: 'alpha', pushed: true }] });
+  });
+
+  it('refuses the pick of its own pane before the first change, also as the second worker of the pick', async () => {
+    const made = await idleFleet({ terminal: { answer: 'alpha beta' } });
+    const own: FakeDeps = { ...made.deps, env: { ...made.deps.env, FACTORY_SESSION: 'demo', TMUX_PANE: paneOf(made, 'beta').id } };
+    const error = await errorOf({ ...made, deps: own }, { idle: true }, portOf(items));
+    expect(error.message).toContain('from its own pane');
+    await expectNothingChanged(made, ['alpha', 'beta']);
   });
 
   it('checks each picked worker again right before its removal', async () => {
@@ -1892,6 +1956,12 @@ describe('dismiss ID --yes: the check right before the removal', () => {
 
   it('stops when the board cannot be read the second time', async () => {
     await expectStopped(await world(), ({ deps }) => deps.seed(BOARD_FILE, 'not json'), 'cannot read the board');
+  });
+
+  it('stops when the config no longer names the worker field at the second read of the board', async () => {
+    const { worker_field: _field, ...board } = sampleBoard();
+    await expectStopped(await world(), ({ deps }) => seedConfig(deps, HOME, sampleConfigWithBoard(board)),
+      'the board no longer says what work the worker alpha has');
   });
 
   it('frees a worker when the board cannot be read in both checks', async () => {
