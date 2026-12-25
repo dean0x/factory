@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+### Added
+
+- Local items can hold issue references, parent IDs and results. Item lists can filter by track, epic and parent.
+- `item update` can set state, stage and other fields in one commit. Use `--clear` to remove an optional value. `item add` can choose a state and ID. An add without `--id` creates a new item each time.
+- `epic add`, `epic update`, `epic list` and `epic remove` manage optional epic records. Each `epic add --title` creates a new record. Use `epic add --from-label` to move items with an exact label to one record.
+- `item doc` can add an HTTPS address or a file from a named local doc folder. Use `--remove` to remove a link by exact text. Linked files can hold up to 10 MiB. The board file limit stays at 1 MiB.
+- `track update` renames a track. `track remove` removes a track with no open items. `queue remove` removes a row by name.
+
+### Changed
+
+- Item JSON adds `issues`, `result` and `unreadable`. List rows also add `docs`. `board --json` and `item record --json` keep their forms.
+- `item record` adds the result on a changed record when the item has no stored result. Epic IDs, issues and results give no proof.
+- For example, the new data can add about 0.2 to 0.3 KB for a usual closed item, about 5 KB for an item with full lists, or about 20 KB for 100 epics.
+
+### Return to 0.7.0
+
+A read or a command that makes no change keeps the old board bytes. Upgrade needs no board conversion. Version 0.7.0 refuses `epics` in the board file, fields of kind `item` in the shared config, and `doc_folders` in the local config. Before you go back, use this version to do the following in order:
+
+1. For each open or closed item that names an epic record, run `factory item update ID --clear epic`. Use `factory item list --all --json` to find the items.
+2. Run `factory epic remove ID` for each record. The last removal deletes the `epics` key. If the file has a manually added empty `epics` list, delete that key.
+3. Remove each field of kind `item` from the `board` block of `factory.yaml`.
+4. Remove `doc_folders` from `factory.local.yaml`.
+
+Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name. If a write stops because the state hook differs, run `factory upgrade` with 0.7.0 to restore its hook.
+
 ## [0.7.0] - 2026-12-23
 
 `factory upgrade` now also brings new package text for the decision profile format and the roadmaps README. Your own edits stay. If you and the package changed the same lines, your text wins, and the list shows the new package lines that were skipped.

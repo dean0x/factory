@@ -26,7 +26,7 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **work item**: A work item is one unit of work on the board.
 - **track**: A track is a named stream of work with its own roadmap. A worker is not a track.
 - **stage**: A stage is where a work item is on the board. It is not a step of the work cycle. It does not prove approval.
-- **epic**: An epic is a group of work items under one goal of the owner. Each work item belongs to one epic.
+- **epic**: An epic groups work items under one goal of the owner. A work item can belong to one epic or none.
 - **approval point**: An approval point is a step of the work that needs an approval. The owner sets the mode of each point.
 - **delegated**: Delegated is a mode of an approval point: the coordinator approves for the owner. The other mode is owner.
 - **delegate**: A delegate is another session that decides for the owner outside an approval point, with no owner authority. It is not the mode delegated.
