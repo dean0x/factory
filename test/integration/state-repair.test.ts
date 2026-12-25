@@ -111,8 +111,11 @@ it('hashes the existing repair paths in one Git call without line feeds in path 
   const listed = await repair(false, target);
   expect(listed.code, listed.err).toBe(0);
   expect(JSON.parse(listed.out)).toMatchObject({ changed: [RECORD, `${PROFILE}/decisions/2026-02-01-d-2.md`], other: [unrelated] });
-  expect(hashes).toEqual([{ args: expect.arrayContaining(['--no-filters', '--stdin-paths']), input: expect.any(String) }]);
-  const paths = hashes[0]?.input?.trimEnd().split('\n');
+  // The two owner files are also hashed as text, a fixed number of calls. The records are not.
+  const fileHashes = hashes.filter(({ args }) => args.includes('--no-filters'));
+  expect(fileHashes).toEqual([{ args: expect.arrayContaining(['--stdin-paths']), input: expect.any(String) }]);
+  expect(hashes.filter(({ args }) => !args.includes('--no-filters'))).toHaveLength(4);
+  const paths = fileHashes[0]?.input?.trimEnd().split('\n');
   expect(paths).toEqual(expect.arrayContaining([BOARD, RECORD, `${PROFILE}/decisions/2026-02-01-d-2.md`]));
   expect(paths).not.toContain('not');
   expect(paths).not.toContain('a-record');
