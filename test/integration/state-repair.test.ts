@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, readdir, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, mkdir, readFile, readdir, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { repairAnswerCheck } from '../../src/board/repair-answers.js';
 import { failure } from '../../src/cli/errors.js';
@@ -14,6 +14,7 @@ import { layoutOf } from '../../src/state/layout.js';
 import { undoRepair } from '../../src/state/repair.js';
 import { captureSink } from '../helpers/sink.js';
 import { DIST, makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
+import { scaled } from './load.js';
 
 const BOARD = 'board.json';
 const WAITING = 'waiting.json';
@@ -73,7 +74,7 @@ beforeEach(async () => {
   for (const name of ['HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT']) vi.stubEnv(name, box.env[name]);
   deps = { ...createNodeDeps(), cwd: box.node, env: box.env, programArgv: [process.execPath, DIST] };
   state = join(box.node, '.factory');
-}, 15_000);
+});
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -249,6 +250,39 @@ it('keeps a late staged entry and reports the copies without a work tree change'
   expect(await repair(true)).toMatchObject({ code: 0 });
 });
 
+it.each(['commit', 'lock'])('does not reset the index when the %s changes after the copies', async (change) => {
+  await dirtyPair();
+  const index = await git('ls-files', '--stage');
+  let head = await git('rev-parse', 'HEAD');
+  let count = 0;
+  const warnings: string[] = [];
+  const target: Deps = { ...deps, warn: (message) => void warnings.push(message), fs: { ...deps.fs, writeTextExclusive: async (...args) => {
+    const created = await deps.fs.writeTextExclusive(...args);
+    if (created.ok && created.value && inCopy(args[0]) && ++count === 2) {
+      if (change === 'commit') {
+        const next = await git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'late');
+        await git('update-ref', 'HEAD', next.trim(), head.trim());
+        head = next;
+      } else {
+        await put('locks/state.lock', 'another process\n');
+      }
+    }
+    return created;
+  } } };
+
+  const result = await repair(true, target);
+
+  expect(result.code).toBe(1);
+  expect(warnings.join('\n')).toContain(change === 'commit' ? 'The last state commit changed before the index reset.' : 'this run no longer holds it');
+  expect(JSON.parse(result.out)).toMatchObject({ left: [BOARD, `${PROFILE}/log.md`] });
+  expect((await copyTexts()).sort()).toEqual([BOARD_EDIT, LOG_EDIT]);
+  expect(await git('ls-files', '--stage')).toBe(index);
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  expect(await text(BOARD)).toBe(BOARD_EDIT);
+  expect(await text(`${PROFILE}/log.md`)).toBe(LOG_EDIT);
+  if (change === 'lock') expect(await text('locks/state.lock')).toBe('another process\n');
+});
+
 it('does not overwrite a file that changes after the copies and completes on the next run', async () => {
   await dirtyPair();
   let count = 0;
@@ -375,6 +409,49 @@ it.each(['first copy', 'second copy', 'index reset', 'first file'] as const)('co
   expect((await snapshot()).head).toBe(before.head);
   expect(await Promise.all(cut.copies.map((name) => text(`backups/${name}`)))).toContain(BOARD_EDIT);
 });
+
+it('completes the undo after the process is killed at the index reset', async () => {
+  const original = await text(BOARD);
+  const head = await git('rev-parse', 'HEAD');
+  await dirtyPair();
+  const bin = join(box.root, 'git-bin');
+  await mkdir(bin);
+  await writeFile(join(bin, 'git'), `#!/bin/sh
+real_git=$(PATH="$FACTORY_TEST_GIT_PATH" command -v git) || exit 1
+case "$real_git" in /*) ;; *) exit 1 ;; esac
+"$real_git" "$@" || exit $?
+case " $* " in *" --index-info "*) kill -s KILL "$PPID";; esac
+`, { mode: 0o755 });
+  const words = ['state', 'repair', '--undo', '--home', box.node];
+  const originalPath = box.env['PATH'] ?? '';
+  const limits = { timeout: 60_000, killSignal: 'SIGKILL' } as const;
+
+  const stopped = await box.run(words, {
+    env: { PATH: `${bin}${delimiter}${originalPath}`, FACTORY_TEST_GIT_PATH: originalPath }, limits,
+  });
+
+  expect(stopped.code, stopped.stderr).toBe(-1);
+  const lock = path('locks/state.lock');
+  expect((await stat(lock)).isFile()).toBe(true);
+  expect(await git('diff', '--cached', '--name-only')).toBe('');
+  const saved = await copies();
+  expect(saved).toHaveLength(2);
+  expect((await copyTexts()).sort()).toEqual([BOARD_EDIT, LOG_EDIT]);
+  expect(await text(BOARD)).toBe(BOARD_EDIT);
+  expect(await text(`${PROFILE}/log.md`)).toBe(LOG_EDIT);
+
+  const stale = new Date(Date.now() - 300_001);
+  await utimes(lock, stale, stale);
+  const recovered = await box.run(words, { limits });
+
+  expect(recovered.code, recovered.stderr).toBe(0);
+  expect(existsSync(lock)).toBe(false);
+  expect(await text(BOARD)).toBe(original);
+  expect(existsSync(path(`${PROFILE}/log.md`))).toBe(false);
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  expect(await copies()).toEqual(expect.arrayContaining(saved));
+  expect(await copyTexts()).toEqual(expect.arrayContaining([BOARD_EDIT, LOG_EDIT]));
+}, scaled(130_000));
 
 it('keeps every edit when a second undo follows a stop after the first restore', async () => {
   const original = await text(BOARD);
@@ -523,6 +600,62 @@ it('refuses broken waiting JSON when the last commit lacks an answered request',
     err: expect.stringContaining('cannot undo D-2: the last commit does not hold the request or complete owner answer for the saved choice. ' +
       'The saved record can be older than this edit. Keep the board files as they are. ' +
       'Look for the request in waiting.json and decision-log.json in the last commit.'),
+  });
+  expect(await snapshot()).toEqual(before);
+  expect(await readFile(ownerFile())).toEqual(proof);
+});
+
+it('refuses when the owner store can not be read', async () => {
+  await ask();
+  await cutDecision('waiting');
+  await writeFile(ownerFile(), '{');
+  const before = await snapshot();
+  const proof = await readFile(ownerFile());
+
+  const result = await repair(true);
+
+  expect(result).toMatchObject({ code: 1, err: expect.stringContaining('cannot read the owner store for D-1:') });
+  expect(await snapshot()).toEqual(before);
+  expect(await readFile(ownerFile())).toEqual(proof);
+});
+
+it('refuses when the last commit holds broken waiting JSON and the store holds an answer', async () => {
+  await answerFirst();
+  const original = await readFile(path(WAITING));
+  await put(WAITING, BROKEN_JSON);
+  await stage(WAITING);
+  await commit();
+  await put(WAITING, original);
+  const before = await snapshot();
+  const proof = await readFile(ownerFile());
+
+  const result = await repair(true);
+
+  expect(result).toMatchObject({
+    code: 1,
+    err: expect.stringContaining('cannot check the changed requests for owner answers in waiting.json or decision-log.json'),
+  });
+  expect(await snapshot()).toEqual(before);
+  expect(await readFile(ownerFile())).toEqual(proof);
+});
+
+it('refuses when the last commit holds another option than the store', async () => {
+  await answerFirst();
+  const original = await text(LOG);
+  const other = original.replace(/("decision"\s*:\s*)"a"/, '$1"b"');
+  expect(other).not.toBe(original);
+  await put(LOG, other);
+  await stage(LOG);
+  await commit();
+  await put(LOG, original);
+  const before = await snapshot();
+  const proof = await readFile(ownerFile());
+
+  const result = await repair(true);
+
+  expect(result).toMatchObject({
+    code: 1,
+    err: expect.stringContaining('cannot undo D-1: the last commit does not hold the request or complete owner answer for the saved choice.'),
   });
   expect(await snapshot()).toEqual(before);
   expect(await readFile(ownerFile())).toEqual(proof);
