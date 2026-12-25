@@ -1105,7 +1105,7 @@ export const usageNames = {
   oneLineWidth: 100,
   maxModels: 16,
   maxJoinedModels: 32,
-  maxProviders: 7,
+  maxProviders: 8,
   maxTokens: 1e15,
   maxPct: 1e6,
   maxBurnPctPerHour: 1e6,
@@ -1134,6 +1134,10 @@ export const usageNames = {
     together: 'Together',
     proxy_other: 'Other proxy',
   },
+  /** The providers that give no percent of their limit. The meter counts their prompts, and their token counts can be null. */
+  noPercentLabels: { devin: 'Devin' },
+  noPercentReason: 'no_percent',
+  noPercentText: '(gives no percent)',
   errorLines: {
     node_too_old: 'Use Node 22 or newer for tokenmeter.',
     usage_error: 'Tokenmeter refused the call. Check the usage options.',

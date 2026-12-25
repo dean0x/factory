@@ -31,7 +31,7 @@ const usage = {
     { id: 'claude', fiveHour: quota, sevenDay: { ...quota, pct: 42 }, forecast: unknownForecast },
     { id: 'codex', fiveHour: quota, sevenDay: { ...quota, pct: 81 }, forecast: unknownForecast },
   ],
-  noLimit: ['cursor', 'kimi'], skippedProviders: 0,
+  noLimit: ['cursor', 'kimi'], noPercent: [], skippedProviders: 0,
   d7: expectWindow(rolling.d7), d30: expectWindow(rolling.d30),
   cache: { claude: { hitRate: 0.75 }, codex: { hitRate: 0.5 } },
 };
@@ -120,7 +120,7 @@ describe('board', () => {
     const result = await boardCommand(deps, ['board', '--json']);
     expect(result).toMatchObject({ code: 0, stderr: '' });
     expect(result.json).toEqual({ ...expected, usage: {
-      state, reason: state, collect: null, limits: null, noLimit: null,
+      state, reason: state, collect: null, limits: null, noLimit: null, noPercent: null,
       skippedProviders: null, d7: null, d30: null, cache: null,
     } });
     const text = await boardCommand(deps, ['board']);
