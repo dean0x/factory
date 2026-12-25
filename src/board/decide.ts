@@ -34,12 +34,12 @@ import {
 } from '../names.js';
 import type { ApprovalMode } from '../recipes/entry.js';
 import type { RequestDecider, RequestField, RequestGroup, RequestKind, RequestLink } from './contract.js';
-import { docPathIssue, isDecider, shown } from './edit.js';
+import { docPathIssue, isDecider } from './edit.js';
 import { jsonText, type DecisionRecordOption, type DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
 import { approvalLinkFault, linkOfFields, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { storedTimeOf } from './stored-time.js';
-import { visibleLineIssue } from './text.js';
+import { shown, visibleLineIssue } from './text.js';
 
 /**
  * The pure steps of `decide` (design 4.10). Each step reads texts that the caller

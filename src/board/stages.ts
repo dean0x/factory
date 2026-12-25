@@ -3,9 +3,10 @@ import { displayLine } from '../cli/output.js';
 import { ok } from '../core/result.js';
 import { allOn, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
-import { commandLines, commandText, flags, flagText, guardIds, maxEchoChars, roles } from '../names.js';
+import { commandLines, commandText, flags, flagText, guardIds, roles } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
 import { storedTimeOf } from './stored-time.js';
+import { shown } from './text.js';
 
 /**
  * The stages of an item. The recipe gives the list, the first stage of a new item and the stages that only a flow sets. The core
@@ -31,7 +32,7 @@ export const requireStage = (board: RecipeBoard, stage: string): CliResult<strin
   const stages = stagesOf(board);
   if (stages.length === 0) return usageError('this setup has no stage list');
   if (!stages.includes(stage)) {
-    return usageError(`unknown stage ${JSON.stringify(displayLine(stage, maxEchoChars))}; the stages are: ${stages.join(', ')}`);
+    return usageError(`unknown stage ${shown(stage)}; the stages are: ${stages.join(', ')}`);
   }
   return ok(stage);
 };

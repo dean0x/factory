@@ -1,13 +1,12 @@
 import type { FieldValues } from '../board/contract.js';
+import { shown } from '../board/text.js';
 import { usageError, type CliResult } from '../cli/errors.js';
-import { displayLine } from '../cli/output.js';
 import { ok } from '../core/result.js';
-import { commandText, flags, flagText, itemWords, maxEchoChars, type CommandName } from '../names.js';
+import { commandText, flags, flagText, itemWords, type CommandName } from '../names.js';
+
+export { shown };
 
 /** The words that the commands of the board share: a usage error with its hint, typed text in a message, and the field words. */
-
-/** Typed text for a message: cleaned, cut and quoted. */
-export const shown = (text: string): string => JSON.stringify(displayLine(text, maxEchoChars));
 
 /** A usage error (exit 2) of one command. Its hint tells the person to run the help of the command. */
 export type NeedsUsage = (what: string) => CliResult<never>;

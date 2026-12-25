@@ -2,13 +2,14 @@ import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import { isPlainPath } from '../core/git.js';
 import { projectFolderKey } from '../core/project-path.js';
 import { plainHostPattern } from '../core/clone-url.js';
+import { maxPathParts } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
-import { allOn } from '../guards/effective.js';
+import { allOn, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
-import { boardTextLimits, commandLines, docFolderLimits, files } from '../names.js';
+import { boardTextLimits, commandLines, commandText, docFolderLimits, files, guardIds } from '../names.js';
 import { visibleLineIssue } from './text.js';
 import { DOC_FOLDER_LINK_REMEDY } from './doc-folders.js';
-import { checkFileTokens } from '../safety/secrets.js';
+import { hasKnownTokenShape, pathHasToken, textHasToken } from '../safety/secrets.js';
 import { checkDocPath } from './edit.js';
 
 export type DocEntry =
@@ -20,6 +21,10 @@ const HTTPS = 'https://';
 const URL_MARK = '://';
 const WEB_CHAR_FAULT = /[^\x21-\x7e]|\\/;
 const COMMIT_PART = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+/** The usual link to a document of these hosts holds a long random file ID in its path. */
+const FILE_ID_HOST = /^(?:docs|drive)\.google\.com$|\.sharepoint\.com$/i;
+/** A chat webhook address is a secret as a whole, also when its random part is short. */
+const WEBHOOK = /^(?:hooks\.slack(?:-gov)?\.com\/(?:services|triggers|workflows)|(?:[a-z]+\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks)\/./i;
 
 const webEntryOf = (text: string): CliResult<DocEntry> => {
   if (!text.startsWith(HTTPS)) return usageError('the web address must start with https://');
@@ -44,8 +49,10 @@ const folderEntryOf = (text: string, name: string): CliResult<DocEntry> => {
   if (visibleLineIssue(path) !== null || path.length > boardTextLimits.maxDocPathChars || path.includes('\\')) {
     return usageError(`the doc folder path must use one visible line of at most ${boardTextLimits.maxDocPathChars} characters and no backslash`);
   }
+  const parts = path.split('/');
+  if (parts.length > maxPathParts) return usageError(`the doc folder path has more than ${maxPathParts} parts`);
   const config = projectFolderKey(files.localConfig);
-  if (path.split('/').some((part) => part.startsWith('.') || projectFolderKey(part) === config)) {
+  if (parts.some((part) => part.startsWith('.') || projectFolderKey(part) === config)) {
     return safetyRefusal('the doc folder path has a refused part', DOC_FOLDER_LINK_REMEDY);
   }
   return isPlainPath(path) ? ok({ kind: 'folder', text, name, path }) : usageError('the doc folder path must be a plain relative path');
@@ -60,13 +67,27 @@ export const docEntryOf = (text: string, guards: GuardValues = allOn): CliResult
   return path.ok ? ok({ kind: 'factory-path', text }) : path;
 };
 
-/** Only a complete path part can be a commit id. Keep the host, query and fragment in the check. */
-export const checkWebDocTokens = (text: string, guards: GuardValues): CliResult<void> => {
+/**
+ * Only a complete path part can be a commit id. Keep the host, query and fragment in the check. A query or a fragment is no
+ * path, so the rule for the text of a file counts there too.
+ */
+const webHasToken = (text: string): boolean => {
   const tailAt = text.search(/[?#]/);
   const main = tailAt < 0 ? text : text.slice(0, tailAt);
-  const parts = main.slice(HTTPS.length).split('/');
-  const host = parts.shift() ?? '';
-  const path = parts.filter((part) => !COMMIT_PART.test(part)).map((part) => `/${part}`).join('');
+  const [host = '', ...parts] = main.slice(HTTPS.length).split('/');
+  const address = [host, ...parts.filter((part) => !COMMIT_PART.test(part))].join('/');
   const tail = tailAt < 0 ? '' : text.slice(tailAt);
-  return checkFileTokens(`${HTTPS}${host}${path}${tail}`, guards, 'Remove the token from the web address.', 'the web address looks like a token');
+  const inAddress = FILE_ID_HOST.test(host) ? hasKnownTokenShape(address) : pathHasToken(address);
+  return inAddress || WEBHOOK.test(address) || textHasToken(tail) || pathHasToken(tail);
+};
+
+/** Check the text of a web link or a folder link for tokens. The message never repeats the text. */
+export const checkDocEntryTokens = (entry: Exclude<DocEntry, { kind: 'factory-path' }>, guards: GuardValues): CliResult<void> => {
+  const web = entry.kind === 'web';
+  return isGuardOn(guards, guardIds.secrets) && (web ? webHasToken(entry.text) : pathHasToken(entry.text))
+    ? safetyRefusal(
+        `the ${web ? 'web address' : 'doc entry'} looks like a token`,
+        `Use a text with no token. Then run "${commandText(commandLines.itemDoc)} ID TEXT" again.`,
+      )
+    : ok(undefined);
 };

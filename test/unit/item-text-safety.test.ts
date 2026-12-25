@@ -94,7 +94,12 @@ describe('parent IDs', () => {
   const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
   const board = boardText([itemRecord('B-1'), itemRecord('B-2')]);
 
-  it.each(['--parent', '--field'])('checks text from %s without echoing it', async (flag) => {
+  it.each([
+    ['update', '--parent', ['B-1']],
+    ['update', '--field', ['B-1']],
+    ['add', '--parent', ['--title', 'New', '--field', 'priority=P1']],
+    ['add', '--field', ['--title', 'New', '--field', 'priority=P1']],
+  ])('checks text from item %s %s without echoing it', async (action, flag, words) => {
     for (const [text, code, reason] of [
       ['B-2\u200b', 2, 'screen does not show'],
       [`ghp_${'a'.repeat(36)}`, 4, 'parent ID looks like a token'],
@@ -106,7 +111,7 @@ describe('parent IDs', () => {
         seedGuardedHome(repo.deps, HOME, { off: ['secrets', 'board-edits'], config: { ...config, core: { ...config.core, owner } } });
       }
       const sink = captureSink();
-      expect(await runCli(['item', 'update', 'B-1', flag, flag === '--field' ? `part-of=${text}` : text, '--home', HOME], repo.deps, sink)).toBe(code);
+      expect(await runCli(['item', action, ...words, flag, flag === '--field' ? `part-of=${text}` : text, '--home', HOME], repo.deps, sink)).toBe(code);
       expect(sink.errors.join('')).toContain(reason);
       expect(sink.errors.join('')).not.toContain(text);
       expect(repo.textOf('board.json')).toBe(board);
@@ -191,14 +196,17 @@ describe('new issue text', () => {
   const ordinary = 'Repo#12';
   const token = 'a1b2c3d4e5'.repeat(4);
 
-  it.each(['issue', 'remove-issue'])('refuses a token or a hidden character in --%s', async (flag) => {
+  const update = ['update', 'B-1'];
+  const add = ['add', '--title', 'New', '--field', 'priority=P1'];
+
+  it.each([['issue', update], ['remove-issue', update], ['issue', add]])('refuses a token or a hidden character in --%s with %j', async (flag, words) => {
     for (const [text, expected, message] of [
       [`${token}#12`, 4, 'the issue reference looks like a token'],
       [`${ordinary}\u200b`, 2, 'an issue reference must look like'],
     ] as const) {
       const repo = await boardNode({ board: BOARD });
       const sink = captureSink();
-      expect(await runCli(['item', '--home', HOME, 'update', 'B-1', `--${flag}`, text], repo.deps, sink)).toBe(expected);
+      expect(await runCli(['item', '--home', HOME, ...words, `--${flag}`, text], repo.deps, sink)).toBe(expected);
       expect(sink.errors.join('')).toContain(message);
       expect(sink.errors.join('')).not.toContain(text);
       expect(repo.textOf('board.json')).toBe(BOARD);
@@ -206,13 +214,13 @@ describe('new issue text', () => {
     }
   });
 
-  it('refuses an issue reference that includes the owner prefix with secrets off', async () => {
+  it.each([['issue', update], ['remove-issue', update], ['issue', add]])('refuses the owner prefix in --%s with %j and secrets off', async (flag, words) => {
     const repo = await boardNode({ board: BOARD });
     const sample = sampleConfigWithBoard();
     const owner = { ...sample.core.owner, display: 'Ada', prefix: '{owner}/' };
     seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...sample, core: { ...sample.core, owner } } });
     const sink = captureSink();
-    expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--issue', `Ada/${ordinary}`], repo.deps, sink)).toBe(2);
+    expect(await runCli(['item', '--home', HOME, ...words, `--${flag}`, `Ada/${ordinary}`], repo.deps, sink)).toBe(2);
     expect(sink.errors.join('')).toContain('the issue reference must not include the owner prefix');
     expect(repo.textOf('board.json')).toBe(BOARD);
     expect(repo.commits).toEqual([]);
@@ -222,10 +230,12 @@ describe('new issue text', () => {
 describe('result text', () => {
   const token = 'a1b2c3d4e5'.repeat(4);
 
-  it.each(['result', 'ref', 'result-version', 'text'])('checks tokens and hidden characters in --%s', async (flag) => {
+  it.each(['result', 'ref', 'result-version', 'at', 'text'])('checks tokens and hidden characters in --%s', async (flag) => {
     for (const [text, expected, message] of [
       [token, 4, 'the item result looks like a token'],
-      ['shipped\u200b', 2, flag === 'result' ? 'the result kind must be a token' : 'holds a character that the screen does not show'],
+      ['shipped\u200b', 2, {
+        result: 'the result kind must be a token', at: 'the result time must be a UTC time with Z',
+      }[flag] ?? 'holds a character that the screen does not show'],
     ] as const) {
       const repo = await boardNode({ board: BOARD });
       const sink = captureSink();
@@ -256,11 +266,77 @@ describe('result text', () => {
 describe('doc links', () => {
   const hex = 'a1b2c3d4e5'.repeat(4);
   const page = 'https://example.test';
+  const random = 'k7Qz2Lm9Xw4Rt8Vb3Nc6Hj1Pf5Gd0Ys7Ua2Ke9Wq4Zx1';
+  const withFolder = async (off: readonly string[] = []) => {
+    const repo = await boardNode({ board: BOARD, env: { PATH: '/bin', HOME: '/person', XDG_STATE_HOME: '/local/state' } });
+    const sample = sampleConfigWithBoard();
+    const owner = { ...sample.core.owner, display: 'guides', prefix: '{owner}:' };
+    const core = { ...sample.core, doc_folders: { guides: '/exports/guides' }, ...(off.length === 0 ? {} : { owner }) };
+    seedGuardedHome(repo.deps, HOME, { off: [...off], config: { ...sample, core } });
+    return repo;
+  };
+
+  it.each([
+    `${page}/Acme/Service2/blob/main/docs/architecture/Overview.md`,
+    'https://github.com/Work/Project2024/DesignNotes2/PlanForReview.md',
+    'https://github.com/acme/Shop/blob/main/docs/Architecture2025/Overview.md#Goals-For-2025',
+    `${page}/pages/Design-Notes-For-The-2025-Release-Of-The-Platform`,
+    `${page}/Team-Meeting-Notes-0a1b2c3d4e5f60718293a4b5c6d7e8f9`,
+    `https://docs.google.com/document/d/${random}/edit?usp=sharing#heading=h.1`,
+    `https://drive.google.com/file/d/${random}/view`,
+    `https://acme.sharepoint.com/:w:/s/Team/${random}?e=a1B2c3`,
+  ])('accepts the ordinary address %s', async (text) => {
+    const repo = await boardNode({ board: BOARD });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', text], repo.deps, sink), sink.errors.join('')).toBe(0);
+    expect(JSON.parse(repo.textOf('board.json') ?? '')).toMatchObject({ items: [{ docs: [text] }] });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it.each([
+    'Documents/Reports/2025/Quarter4/FinalVersion/summary.md',
+    'Work/Project2024/DesignNotes2/PlanForReview.md',
+    'Notes/MeetingNotes_ProductReview2025Q4Planning_Final.md',
+  ])('accepts the ordinary folder path %s', async (path) => {
+    const repo = await withFolder();
+    repo.deps.seed(`/exports/guides/${path}`, '# Plan');
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `guides:${path}`], repo.deps, sink), sink.errors.join('')).toBe(0);
+    expect(JSON.parse(repo.textOf('board.json') ?? '')).toMatchObject({ items: [{ docs: [`guides:${path}`] }] });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it.each([
+    [`${hex}.md`, [], 4, 'the doc entry looks like a token'],
+    [`${random}.md`, [], 4, 'the doc entry looks like a token'],
+    ['plan\u200b.md', [], 2, 'the doc folder path must use one visible line'],
+    ['plan.md', ['secrets'], 2, 'the doc entry must not include the owner prefix'],
+  ] as const)('refuses the folder path %j without echoing it', async (path, off, expected, message) => {
+    const repo = await withFolder(off);
+    repo.deps.seed(`/exports/guides/${path}`, '# Plan');
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `guides:${path}`, '--json'], repo.deps, sink)).toBe(expected);
+    const shown = sink.errors.join('') + sink.out.join('');
+    expect(shown).toContain(message);
+    expect(shown).not.toContain(`guides:${path}`);
+    expect(repo.textOf('board.json')).toBe(BOARD);
+    expect(repo.commits).toEqual([]);
+  });
 
   it.each([
     [`${page}/guides/pre-${hex}`, 4, 'the web address looks like a token'],
     [`${page}?ref=${hex}`, 4, 'the web address looks like a token'],
     [`${page}#${hex}`, 4, 'the web address looks like a token'],
+    [`${page}/share-link/${random}`, 4, 'the web address looks like a token'],
+    [`${page}/links/${random.slice(0, 21)}-${random.slice(21)}/show`, 4, 'the web address looks like a token'],
+    [`${page}/guide?next=/team-pages/${random}`, 4, 'the web address looks like a token'],
+    [`${page}/guide?key=${random}`, 4, 'the web address looks like a token'],
+    [`${page}/guide#${random}`, 4, 'the web address looks like a token'],
+    [`https://docs.google.com/document/d/pre-${hex}/edit`, 4, 'the web address looks like a token'],
+    [`https://docs.google.com/document/d/one?key=${random}`, 4, 'the web address looks like a token'],
+    [`https://docs.google.com.example.test/d/${random}`, 4, 'the web address looks like a token'],
+    [`https://${['hooks', 'slack', 'com'].join('.')}/services/T0/B0/x1`, 4, 'the web address looks like a token'],
+    [`https://${['discord', 'com'].join('.')}/api/webhooks/1/x1`, 4, 'the web address looks like a token'],
     [`http://example.test/${hex}`, 2, 'the web address must start with https://'],
     [`${page}/guides/one\u200b`, 2, 'the web address must use visible ASCII and no backslash'],
   ])('refuses an address without echoing it', async (text, expected, message) => {
@@ -305,6 +381,47 @@ describe('doc links', () => {
     expect(sink.errors.join('')).not.toContain(hex);
     expect(repo.textOf('board.json')).toBe(BOARD);
     expect(repo.commits).toEqual([]);
+  });
+});
+
+describe('a refused value that looks like a token', () => {
+  const token = `ghp_${'a'.repeat(36)}`;
+
+  it.each([
+    ['epic', token],
+    ['item', token],
+    ['track', token],
+    ['queue', token],
+    ['item', 'update', token, '--title', 'New'],
+    ['item', 'update', 'B-1', '--track', token],
+    ['item', 'update', 'B-1', '--field', token],
+    ['item', 'update', 'B-1', '--field', `${token}=x`],
+    ['item', 'move', 'B-1', '--state', token],
+    ['item', 'move', 'B-1', '--stage', token],
+    ['item', 'doc', 'B-1', token],
+    ['item', 'doc', 'B-1', `../${token}`],
+    ['item', 'list', '--track', token],
+    ['epic', 'update', token, '--title', 'New'],
+    ['epic', 'remove', token],
+    ['track', 'remove', token],
+  ])('is not repeated by %s %s %s', async (...words) => {
+    for (const json of [[], ['--json']]) {
+      const repo = await boardNode({ board: BOARD });
+      const sink = captureSink();
+      expect(await runCli([...words, '--home', HOME, ...json], repo.deps, sink)).not.toBe(0);
+      const shown = sink.errors.join('') + sink.out.join('');
+      expect(shown).not.toBe('');
+      expect(shown).not.toContain(token.slice(0, 12));
+      expect(repo.textOf('board.json')).toBe(BOARD);
+      expect(repo.commits).toEqual([]);
+    }
+  });
+
+  it('is still shown when it is an ordinary value', async () => {
+    const repo = await boardNode({ board: BOARD });
+    const sink = captureSink();
+    expect(await runCli(['epic', 'rename', '--home', HOME], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('unknown subcommand "rename"');
   });
 });
 

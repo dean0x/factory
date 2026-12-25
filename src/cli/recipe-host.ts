@@ -1,8 +1,9 @@
-import { checkClose, headConflictIn, shown } from '../board/edit.js';
+import { checkClose, headConflictIn } from '../board/edit.js';
 import { readDecisionLog, readWaiting } from '../board/files.js';
 import { requireLocalKind } from '../board/local.js';
 import { branchesOf, checkInputOf, findWorkItem, openRequestsOf, recordWork, workerOf } from '../board/record-flow.js';
 import type { RequestLinkRules } from '../board/requests.js';
+import { shown } from '../board/text.js';
 import { localBoardOf, openNodeConfig, requestLinkRulesOf, type OpenBoard } from '../commands/board-open.js';
 import { syncUsageAfterChange } from '../commands/usage-trigger.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';

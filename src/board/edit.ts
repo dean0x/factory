@@ -73,7 +73,7 @@ import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { approvalLinkRemedy, linkOfFields, optionKeysOf, requestTitleOf, type RequestLinkRules } from './requests.js';
 import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
-import { holdsBreak, lineIssue, visibleLineIssue } from './text.js';
+import { holdsBreak, lineIssue, shown, visibleLineIssue } from './text.js';
 import { trackIdIssue, trackNameIssue } from './tracks.js';
 
 /**
@@ -96,9 +96,6 @@ export interface Edit<T> {
   readonly top: Stored | null;
   readonly value: T;
 }
-
-/** Typed text for a message: cleaned, cut and quoted. */
-export const shown = (text: string): string => JSON.stringify(displayLine(text, maxEchoChars));
 
 const NO_STATES = 'the setup declares no item states, so it can not add, move or close an item; see the sample setup in examples/';
 

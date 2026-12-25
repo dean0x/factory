@@ -6,7 +6,7 @@ import type { Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { decisionIdsOf, decisionPlaceOf, readDecisionProof, readDecisionStore, readScopedDecisions, type DecisionPlace, type DecisionWrite } from '../core/owner-record.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
-import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
+import { LINK_REMEDY, maxPathParts, requireNoLinks } from '../core/root-paths.js';
 import { allOn, guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
 import {
@@ -37,7 +37,7 @@ import type { RecipeBoard } from '../recipes/entry.js';
 import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { checkFileTokens } from '../safety/secrets.js';
 import { addEpicIn, checkEpicInput, epicOf, findEpic, listEpicsIn, removeEpicIn, updateEpicIn } from './epics.js';
-import { visibleLineIssue } from './text.js';
+import { shown, visibleLineIssue } from './text.js';
 import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts } from '../state/board-commit.js';
 import { requireGuardOn } from '../state/guard.js';
 import { stateRel, type Layout } from '../state/layout.js';
@@ -63,7 +63,7 @@ import {
   requireLogRoom, requireOpen, strictRequestOf, type ApprovalCheck, type RequestState,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
-import { checkWebDocTokens, docEntryOf, type DocEntry } from './doc-entry.js';
+import { checkDocEntryTokens, docEntryOf, type DocEntry } from './doc-entry.js';
 import { DOC_FOLDER_LINK_REMEDY, DOC_FOLDER_REMEDY, docFolderOf, factoryDocExists } from './doc-folders.js';
 
 import {
@@ -109,7 +109,6 @@ import {
   updateTrackIn,
   setRowIn,
   settleRequestIn,
-  shown,
   unassignIn,
   type BoardSetup,
   type Edit,
@@ -234,17 +233,24 @@ export const requireLocalKind = (kind: string, command: CommandName, guards: Gua
 /** True while a record of an item needs its approval check: the owner-go guard is on in `guards`. */
 const recordNeedsApproval = (guards: GuardValues): boolean => isGuardOn(guards, guardIds.ownerGo);
 
+/** The errors of the file calls hold the path of the machine. A link refusal names only a path below the root, so it stays. */
+const withoutMachinePath = <T>(result: CliResult<T>, path: string): CliResult<T> =>
+  result.ok || result.error.kind === 'safety'
+    ? result
+    : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(commandLines.itemDoc)}" again.`);
+
 /**
  * Each file link needs a plain file below the chosen root. Refuse a link on the way (exit 4) or a file over `maxDocBytes`
  * (exit 2). The root and size rules hold with every guard value.
  */
 const requireDocFile = async (deps: Deps, root: string, path: string, folderName?: string): Promise<CliResult<void>> => {
   const remedy = folderName === undefined ? LINK_REMEDY : DOC_FOLDER_LINK_REMEDY;
+  if (path.split('/').length > maxPathParts) return usageError(`the doc path has more than ${maxPathParts} parts`);
   const full = join(root, path);
-  const linked = await requireNoLinks(deps, root, [full], remedy);
+  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path);
   if (!linked.ok) return linked;
   const info = await deps.fs.lstatInfo(full);
-  if (!info.ok) return info;
+  if (!info.ok) return withoutMachinePath(info, path);
   const shownPath = shown(path);
   const place = folderName === undefined ? `the ${places.folder}` : `doc folder ${folderName}`;
   if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of ${place}`);
@@ -256,13 +262,13 @@ const checkDocTokens = async (deps: Deps, root: string, path: string, guards: Gu
   if (!isGuardOn(guards, guardIds.secrets)) return ok(undefined);
   const full = join(root, path);
   const read = await deps.fs.openChecked(full, { uid: null, maxBytes: maxDocBytes, access: 'content' });
-  if (!read.ok) return read;
+  if (!read.ok) return withoutMachinePath(read, path);
   const { value } = read;
   const shownPath = shown(path);
   if (value.state === 'link') return safetyRefusal(`${shownPath} is a link, so ${program} does not use it`, remedy);
   if (value.state === 'refused' && value.fault === 'size') return usageError(`${shownPath} is larger than ${maxDocBytes} bytes`);
   if (value.state !== 'opened' || value.text === null) return failure(`cannot read ${shownPath}`);
-  const linked = await requireNoLinks(deps, root, [full], remedy);
+  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path);
   if (!linked.ok) return linked;
   return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(commandLines.itemDoc)}" again.`);
 };
@@ -270,7 +276,7 @@ const checkDocTokens = async (deps: Deps, root: string, path: string, guards: Gu
 const checkFolderDoc = async (
   deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<DocEntry, { kind: 'folder' }>, guards: GuardValues,
 ): Promise<CliResult<string>> => {
-  const token = checkFileTokens(entry.text, guards, 'Remove the token from the doc entry.', 'the doc entry looks like a token');
+  const token = checkDocEntryTokens(entry, guards);
   if (!token.ok) return token;
   const legacy = await factoryDocExists(deps, factory, entry.text);
   if (!legacy.ok) return legacy;
@@ -659,6 +665,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (input.title === undefined && fromLabel !== undefined && fromLabel.length > epicLimits.maxTitleChars) {
         return usageError(`the label is longer than ${epicLimits.maxTitleChars} characters; use ${flagText(flags.title)} TEXT`);
       }
+      const labelIssue = input.title === undefined && fromLabel !== undefined ? visibleLineIssue(fromLabel) : null;
+      if (labelIssue !== null) return usageError(`the label ${labelIssue}; use ${flagText(flags.title)} TEXT`);
       const title = input.title ?? fromLabel;
       if (title === undefined) return usageError(`epic add needs ${flagText(flags.title)} TEXT`);
       const patch = await checkedEpic(
@@ -1112,7 +1120,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         const entry = docEntryOf(input.path, guards);
         if (!entry.ok) return entry;
         if (entry.value.kind === 'web') {
-          const tokens = checkWebDocTokens(entry.value.text, guards);
+          const tokens = checkDocEntryTokens(entry.value, guards);
           if (!tokens.ok) return tokens;
         } else if (entry.value.kind === 'folder') {
           const file = await checkFolderDoc(deps, layout.home, options.docFolders ?? {}, entry.value, guards);

@@ -199,6 +199,7 @@ const secretRows: readonly GuardRow[] = [
     harm: true,
     sites: [
       ...at('src/safety/secrets.ts', 'checkFileTokens'),
+      ...at('src/board/doc-entry.ts', 'checkDocEntryTokens'),
       ...at('src/commands/node.ts', 'checkedTask'),
       ...at('src/commands/worker.ts', 'runNew'),
       ...at('src/board/local.ts', 'checkDocTokens', 'checkItemTokens'),
@@ -212,6 +213,7 @@ const secretRows: readonly GuardRow[] = [
     harm: true,
     sites: [
       ...at('src/safety/secrets.ts', 'hideTokenKey'),
+      ...at('src/board/text.ts', 'shown'),
       ...at('src/core/zod.ts', 'describeIssues', 'joinPath'),
       ...at('src/comms/report-schema.ts', 'parseReport'),
     ],
