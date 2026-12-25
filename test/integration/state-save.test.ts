@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
+import { notOwnLocalFile } from '../../src/core/own-local.js';
 import type { Deps } from '../../src/core/deps.js';
 import { hasStateIdentity, requireStateRepoReady } from '../../src/core/git.js';
 import { landSave, prepareSave, saveState, undoSave, writeSave, type SaveJournal } from '../../src/state/save.js';
@@ -179,6 +180,14 @@ it('A save stops if Git tracks a state file under another letter case below a mo
   });
   expect(await git('rev-parse', 'HEAD')).toBe(head);
   expect(await git('status', '--porcelain')).toBe('');
+});
+
+it.each([undefined, '1'])('finds a tracked local config under another letter case (GIT_LITERAL_PATHSPECS: %s)', async (literal) => {
+  vi.stubEnv('GIT_LITERAL_PATHSPECS', literal);
+  await init([file('Factory.local.yaml')]);
+  expect(await notOwnLocalFile(deps, stateDir)).toContain('Git tracks factory.local.yaml.');
+  await git('rm', '-q', '--cached', '--', 'Factory.local.yaml');
+  expect(await notOwnLocalFile(deps, stateDir)).toBeNull();
 });
 
 it.each([

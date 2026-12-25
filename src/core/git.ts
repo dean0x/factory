@@ -424,7 +424,9 @@ const TRACKED_NAME_TIMEOUT_MS = 1_000;
  * of the repo. The words of `path` are plain text for git, with no pattern.
  */
 export const trackedNamesOf = async (deps: Deps, dir: string, path: string): Promise<CliResult<readonly string[]>> => {
-  const result = await gitAt(deps, dir, { timeoutMs: TRACKED_NAME_TIMEOUT_MS })(['ls-files', '-z', '--', `:(top,icase,literal)${path}`]);
+  const result = await gitAt(deps, dir, { timeoutMs: TRACKED_NAME_TIMEOUT_MS })(
+    ['--no-literal-pathspecs', 'ls-files', '-z', '--', `:(top,icase,literal)${path}`],
+  );
   if (!result.ok) return result;
   if (result.value.exitCode !== 0) return failure(`git exited with ${result.value.exitCode}`);
   return ok([...new Set(result.value.stdout.split('\0').filter((name) => name !== ''))]);
