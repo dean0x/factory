@@ -214,7 +214,6 @@ describe('free text input', () => {
     expect(callOrder(world)).toEqual(calls);
     expect(outcome).toMatchObject({ kind: FOR_NOW, error: { message: expect.stringContaining(reason) } });
     expect(JSON.stringify(outcome)).not.toContain(SAMPLE_TEXT);
-    if (command === '#{pane_synchronized}') expect(outcome).toMatchObject({ error: { hint: expect.stringContaining(AGAIN) } });
   });
 
   it('rejects a malformed pane id before any tmux call', async () => {
@@ -288,7 +287,7 @@ describe('fixed text with a second check', () => {
       throw new Error('a refused target cannot reach the second check');
     } });
     expectNoKeys(world);
-    expect(outcome).toMatchObject({ kind: FOR_NOW, error: { hint: expect.stringContaining(AGAIN) } });
+    expect(outcome).toMatchObject({ kind: FOR_NOW, error: { message: expect.stringContaining('single-pane input') } });
     expect(callOrder(world)).toEqual(['#{pane_synchronized}']);
   });
 });

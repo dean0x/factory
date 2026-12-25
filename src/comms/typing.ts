@@ -188,16 +188,11 @@ const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string)
 };
 
 /** An absent or unreadable flag gives no assurance that only one pane gets the keys. */
-const requireSingleInput = async (read: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
+const requireSingleInput = async (read: ReadTmux, pane: string): Promise<CliResult<void>> => {
   const args = paneSyncArgs(pane);
   if (!args.ok) return failure(args.error);
   const synced = await read(args.value);
-  return synced.ok && synced.value.trim() === '0'
-    ? ok(undefined)
-    : safetyRefusal(
-        `cannot confirm single-pane input for pane ${pane}`,
-        `Check that synchronize-panes is off for pane ${pane}. ${thenAgain}`,
-      );
+  return synced.ok && synced.value.trim() === '0' ? ok(undefined) : failure(`cannot confirm single-pane input for pane ${pane}`);
 };
 
 const notTyped = (error: CliError): TypingOutcome => ({ kind: 'not-typed', error });
@@ -261,7 +256,7 @@ const typeWithRebind = async (
   const target = requirePaneId(pane);
   if (!target.ok) return notTyped(target.error);
   const read = (args: TmuxArgs) => quietStep(deps, args, options.timeoutMs);
-  const single = await requireSingleInput(read, pane, thenAgain);
+  const single = await requireSingleInput(read, pane);
   if (!single.ok) return notTyped(single.error);
   const ready = await requireTypedPane(read, pane, thenAgain);
   return ready.ok ? submitChecked(deps, pane, input, options) : notTyped(ready.error);
@@ -315,8 +310,13 @@ export const typeRelayLine = async (
   const read = (args: TmuxArgs) => tmuxStep(deps, args);
   const ready = await requireTypedPane(read, pane, thenAgain);
   if (!ready.ok) return ready;
-  const single = await requireSingleInput(read, pane, `Then retry with "${commandText(commandLines.workerRelay)}".`);
-  if (!single.ok) return single;
+  const single = await requireSingleInput(read, pane);
+  if (!single.ok) {
+    return safetyRefusal(
+      single.error.message,
+      `Check that synchronize-panes is off for pane ${pane}. Then retry with "${commandText(commandLines.workerRelay)}".`,
+    );
+  }
   const typed = await submitChecked(deps, pane, { kind: 'buffered', text: line }, { rebind });
   return typed.kind === 'typed' ? ok(typed.typedAt) : err(typed.error);
 };
