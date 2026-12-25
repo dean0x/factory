@@ -9,7 +9,7 @@ import { MAX_ADDRESS_LENGTH } from './address.js';
  * The report of a node (design 5.4) as a contract between two nodes. This one schema has two jobs. A node writes only a
  * document that passes it, so the schema is the list of fields that may leave the node: every object is strict, so a key that is
  * not in the list (an owner name, a proxy, a session id, a pane) can not enter a report. A parent node
- * reads the report file of a child with the same schema, so the file of a child is data to check and never a thing to trust.
+ * reads the report file of a child with the same schema, so a file that does not fit the schema gives no field to a row.
  * Every text and every list has a cap, so a file of a child can not grow without a bound.
  *
  * The child row is final in this version of the report: `id`, `address`, `state`, `reason`, `counts` and `age`. A later change

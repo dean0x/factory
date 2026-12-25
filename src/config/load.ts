@@ -10,8 +10,10 @@ import {
   inspectFile,
   inspectParsed,
   isRecord,
+  readFileState,
   refuse,
   type DocState,
+  type FileRead,
   type VersionSpec,
 } from '../migrate/inspect.js';
 import { commands, commandText, files, flags, flagText, keys, localFileModes, places, program, roles } from '../names.js';
@@ -164,12 +166,16 @@ export const settleLocalMode = async (deps: Deps, home: string, fix: boolean): P
   return changed.ok ? ok([wideModeNote(access.value.mode, true)]) : changed;
 };
 
-/** The shared file alone. A ping needs only the id and the layer of a node, and it reads no local file. */
-export const inspectSharedConfig = (
+/** The shared file alone, with its text. A ping needs only the id and the layer of a node, and it reads no local file. */
+export const readSharedConfig = (deps: Deps, home: string, registry: RecipeRegistry): Promise<FileRead<SharedConfig>> =>
+  readFileState(deps, layoutOf(home).configFile, parseYamlText, sharedSpecFor(registry));
+
+/** The state of the shared file, as `readSharedConfig` gives it, with no text. */
+export const inspectSharedConfig = async (
   deps: Deps,
   home: string,
   registry: RecipeRegistry,
-): Promise<DocState<SharedConfig>> => inspectFile(deps, layoutOf(home).configFile, parseYamlText, sharedSpecFor(registry));
+): Promise<DocState<SharedConfig>> => (await readSharedConfig(deps, home, registry)).state;
 
 /** The node id of an older layout of the shared file, or null when the value holds none that is a valid id. */
 const nodeIdOfRaw = (raw: unknown): string | null => {

@@ -118,11 +118,27 @@ describe('child report reader: no file', () => {
   });
 });
 
-describe('child report reader: a path that must not be trusted', () => {
-  it.each(PATHS)('gives reportLink, and no age, when %s is a link', async (_name, path) => {
+describe('child report reader: the paths of the report', () => {
+  it.each(PATHS)('reads the report when %s has another owner and others can write it', async (_name, path) => {
+    const deps = childWith();
+    deps.owners.set(path, OTHER_USER);
+    deps.modes.set(path, 0o777);
+    expect(await readChildReport(deps, ADDRESS, BIG)).toMatchObject({ state: 'read', report: REPORT, age: AGE_SECONDS });
+  });
+
+  it.each(PATHS)('follows a link at %s, and names the path of the child as the source', async (_name, path) => {
+    const real = LAYOUT.reportFile.replace(path, '/elsewhere');
     const deps = childWith(REPORT_TEXT, { links: { [path]: '/elsewhere' } });
-    const result = unknownOf(await readChildReport(deps, ADDRESS, BIG));
-    expect(result).toMatchObject({ reason: childReasons.reportLink, age: null, bytes: 0, source: LAYOUT.reportFile });
+    deps.seed(real, REPORT_TEXT);
+    deps.mtimes.set(real, NOW.getTime() - AGE_SECONDS * 1000);
+    const result = await readChildReport(deps, ADDRESS, BIG);
+    expect(result).toEqual({ state: 'read', report: REPORT, age: AGE_SECONDS, bytes: BYTES, source: LAYOUT.reportFile });
+  });
+
+  it('keeps the byte cap for a report file behind a link', async () => {
+    const deps = childWith(REPORT_TEXT, { links: { [LAYOUT.reportFile]: '/elsewhere' } });
+    deps.seed('/elsewhere', REPORT_TEXT);
+    expect(unknownOf(await readChildReport(deps, ADDRESS, BYTES - 1))).toMatchObject({ reason: childReasons.reportTooLarge, bytes: 0 });
   });
 
   it('gives reportWrongKind, and no age, when the report file is a folder', async () => {
@@ -136,99 +152,6 @@ describe('child report reader: a path that must not be trusted', () => {
     deps.seedDir(LAYOUT.stateDir);
     deps.seed(LAYOUT.outboxDir, 'text');
     expect(unknownOf(await readChildReport(deps, ADDRESS, BIG)).reason).toBe(childReasons.reportWrongKind);
-  });
-
-  it.each(PATHS)('gives reportOtherOwner, with the age and no report, when another account owns %s', async (_name, path) => {
-    const deps = childWith();
-    deps.owners.set(path, OTHER_USER);
-    const result = unknownOf(await readChildReport(deps, ADDRESS, BIG));
-    expect(result).toMatchObject({ reason: childReasons.reportOtherOwner, age: AGE_SECONDS, source: LAYOUT.reportFile });
-    expect(result).not.toHaveProperty('report');
-  });
-
-  it.each(PATHS)('gives reportOtherOwner when %s has another owner and the file is not valid JSON', async (_name, path) => {
-    const deps = childWith('{ not json');
-    deps.owners.set(path, OTHER_USER);
-    expect(unknownOf(await readChildReport(deps, ADDRESS, BIG)).reason).toBe(childReasons.reportOtherOwner);
-  });
-
-  it.each(PATHS.flatMap(([name, path]) => [0o020, 0o002, 0o022, 0o666].map((mode) => [name, path, mode] as const)))(
-    'gives reportWritable, with the age and no report, when %s has the mode %o',
-    async (_name, path, mode) => {
-      const deps = childWith();
-      deps.modes.set(path, mode);
-      const result = unknownOf(await readChildReport(deps, ADDRESS, BIG));
-      expect(result).toMatchObject({ reason: childReasons.reportWritable, age: AGE_SECONDS });
-      expect(result).not.toHaveProperty('report');
-    },
-  );
-
-  it('skips the owner check on a platform with no user ids, and keeps the mode check', async () => {
-    const owned = childWith(REPORT_TEXT, { uid: null });
-    owned.owners.set(LAYOUT.reportFile, OTHER_USER);
-    expect((await readChildReport(owned, ADDRESS, BIG)).state).toBe('read');
-    const writable = childWith(REPORT_TEXT, { uid: null });
-    writable.modes.set(LAYOUT.reportFile, 0o666);
-    expect(unknownOf(await readChildReport(writable, ADDRESS, BIG)).reason).toBe(childReasons.reportWritable);
-  });
-});
-
-describe('child report reader: the config file of the child', () => {
-  const CONFIG = LAYOUT.configFile;
-  const withConfig = (options: Parameters<typeof createFakeDeps>[0] = {}): FakeDeps => {
-    const deps = childWith(REPORT_TEXT, options);
-    deps.seed(CONFIG, 'schema: 2\n');
-    return deps;
-  };
-  const unsafe: readonly (readonly [what: string, options: Parameters<typeof createFakeDeps>[0], change: (deps: FakeDeps) => void])[] = [
-    ['a link', { links: { [CONFIG]: '/elsewhere/factory.yaml' } }, () => undefined],
-    ['another owner', {}, (deps) => void deps.owners.set(CONFIG, OTHER_USER)],
-    ['the mode 664', {}, (deps) => void deps.modes.set(CONFIG, 0o664)],
-    ['the mode 646', {}, (deps) => void deps.modes.set(CONFIG, 0o646)],
-  ];
-
-  it('reads the report of a child whose config is safe, also when others can read the config', async () => {
-    const deps = withConfig();
-    deps.modes.set(CONFIG, 0o644);
-    expect((await readChildReport(deps, ADDRESS, BIG)).state).toBe('read');
-  });
-
-  it.each(unsafe)('gives configUnsafe, and touches no path of the report, for a config with %s', async (_what, options, change) => {
-    const base = withConfig(options);
-    change(base);
-    const touched: string[] = [];
-    const deps = withFsWatch(base, (_method, path) => void touched.push(path));
-    const result = await readChildReport(deps, ADDRESS, BIG);
-    expect(result).toEqual({ state: 'unknown', reason: childReasons.configUnsafe, age: null, bytes: 0, source: LAYOUT.reportFile });
-    expect(touched.filter((path) => path !== CONFIG)).toEqual([]);
-  });
-
-  it('looks at the metadata of the config only, and reads no text of it', async () => {
-    const reads: string[] = [];
-    const deps = withFsWatch(withConfig(), (method, path) => void (path === CONFIG && reads.push(method)));
-    await readChildReport(deps, ADDRESS, BIG);
-    expect(reads).toEqual(['openChecked']);
-  });
-
-  it('gives configUnsafe, and no text of the fault, when the look at the config fails', async () => {
-    const base = withConfig();
-    const deps: Deps = {
-      ...base,
-      fs: { ...base.fs, openChecked: async (path, request) => (path === CONFIG ? failure('EACCES on /secret/place') : base.fs.openChecked(path, request)) },
-    };
-    const result = await readChildReport(deps, ADDRESS, BIG);
-    expect(result).toMatchObject({ state: 'unknown', reason: childReasons.configUnsafe });
-    expect(JSON.stringify(result)).not.toContain('/secret/place');
-  });
-
-  it('reads the report when the child has no config, as it did before', async () => {
-    expect((await readChildReport(childWith(), ADDRESS, BIG)).state).toBe('read');
-  });
-
-  it('reads the report when the config path is a folder, as it did before', async () => {
-    const deps = childWith();
-    deps.seedDir(CONFIG);
-    expect((await readChildReport(deps, ADDRESS, BIG)).state).toBe('read');
   });
 });
 
@@ -298,7 +221,7 @@ describe('child report reader: a file that does not read', () => {
 
   it('gives reportUnreadable, and does not throw, when the look at a folder fails', async () => {
     const base = childWith();
-    const deps: Deps = { ...base, fs: { ...base.fs, lstatInfo: async () => failure('EACCES on /secret/place') } };
+    const deps: Deps = { ...base, fs: { ...base.fs, stat: async () => failure('EACCES on /secret/place') } };
     const result = await readChildReport(deps, ADDRESS, BIG);
     expect(unknownOf(result).reason).toBe(childReasons.reportUnreadable);
     expect(JSON.stringify(result)).not.toContain('/secret/place');
@@ -306,36 +229,20 @@ describe('child report reader: a file that does not read', () => {
 });
 
 describe('child report reader: one open of the report file', () => {
-  it('opens the report file once, and looks at its path by no other call', async () => {
-    const calls: string[] = [];
-    const deps = withFsWatch(childWith(), (method, path) => void (path === LAYOUT.reportFile && calls.push(method)));
+  it('opens the report file once, with the byte cap, and reads it by no other call', async () => {
+    const requests: unknown[] = [];
+    const reads: string[] = [];
+    const base = childWith();
+    const watched = withFsWatch(base, (method, path) => {
+      if (method.startsWith('read') || method === 'digestFile') reads.push(path);
+    });
+    const deps: Deps = {
+      ...watched,
+      fs: { ...watched.fs, openChecked: async (path, request) => (requests.push([path, request]), base.fs.openChecked(path, request)) },
+    };
     expect((await readChildReport(deps, ADDRESS, BIG)).state).toBe('read');
-    expect(calls).toEqual(['openChecked']);
-  });
-
-  it('takes the age and the owner of the report from the open, and asks for the owner of the process', async () => {
-    const requests: unknown[] = [];
-    const base = childWith();
-    const open = base.fs.openChecked;
-    const deps: Deps = {
-      ...base,
-      fs: { ...base.fs, openChecked: async (path, request) => (path === LAYOUT.reportFile && requests.push(request), open(path, request)) },
-    };
-    await readChildReport(deps, ADDRESS, BIG);
-    expect(requests).toEqual([{ uid: base.uid, maxBytes: Math.min(BIG, reportLimits.maxBytes), decode: 'fatal' }]);
-  });
-
-  it('gives the facts of a file in a folder that another account owns, and reads no byte of it', async () => {
-    const base = childWith();
-    base.owners.set(LAYOUT.outboxDir, OTHER_USER);
-    const requests: unknown[] = [];
-    const open = base.fs.openChecked;
-    const deps: Deps = {
-      ...base,
-      fs: { ...base.fs, openChecked: async (path, request) => (path === LAYOUT.reportFile && requests.push(request), open(path, request)) },
-    };
-    expect(await readChildReport(deps, ADDRESS, BIG)).toMatchObject({ reason: childReasons.reportOtherOwner, age: AGE_SECONDS, bytes: 0 });
-    expect(requests).toEqual([{ uid: base.uid, maxBytes: null, decode: 'fatal' }]);
+    expect(requests).toEqual([[LAYOUT.reportFile, { uid: null, access: 'content', maxBytes: reportLimits.maxBytes, decode: 'fatal' }]]);
+    expect(reads).toEqual([]);
   });
 });
 

@@ -1,14 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import type { NodeReport } from '../../src/comms/report-schema.js';
-import type { PingResult, Transport } from '../../src/comms/transport.js';
+import type { Transport } from '../../src/comms/transport.js';
 import type { Deps } from '../../src/core/deps.js';
 import { fileTransport } from '../helpers/package-registry.js';
 import { renderConfig } from '../../src/config/render.js';
 import { childReasons, layers, reportLimits, schemaIds } from '../../src/names.js';
-import { createFakeDeps, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
 import { sampleConfig } from '../helpers/sample-config.js';
-import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 
 const CHILD = '/srv/web-factory';
@@ -79,7 +78,7 @@ describe('file transport: ping', () => {
     const { transport } = withConfig(`${childConfig()}# ${'x'.repeat(1_048_577)}\n`);
     const result = await transport.ping(`file://${CHILD}`);
     expect(result.kind).toBe('unknown');
-    if (result.kind === 'unknown') expect(result.reason).toContain('larger than 1048576 bytes');
+    if (result.kind === 'unknown') expect(result.reason).toBe('factory.yaml is larger than 1048576 bytes');
   });
 
   it('is unknown for a newer schema, reports the schema, and says that this factory needs the upgrade', async () => {
@@ -134,45 +133,12 @@ describe('file transport: ping', () => {
   });
 });
 
-describe('file transport: ping, the checks of the config file', () => {
-  const pingWatched = async (deps: FakeDeps): Promise<{ result: PingResult; touched: string[] }> => {
-    const touched: string[] = [];
-    const watched = withFsWatch(deps, (method, path) => {
-      if (path === CONFIG) touched.push(method);
-    });
-    return { result: await fileTransport(watched).ping(`file://${CHILD}`), touched };
-  };
-
-  it('is unknown, and reads no text, when the config is a link', async () => {
-    const { deps } = withConfig(childConfig(), { links: { [CONFIG]: '/elsewhere/factory.yaml' } });
-    const { result, touched } = await pingWatched(deps);
-    expect(result).toEqual({ kind: 'unknown', reason: childReasons.configUnsafe });
-    expect(touched).toEqual(['openChecked']);
-  });
-
-  it('is unknown, and reads no text, when another account owns the config', async () => {
-    const { deps } = withConfig(childConfig());
+describe('file transport: ping, the config file', () => {
+  it('answers for a config that is a link, has another owner and can be written by others', async () => {
+    const { deps, transport } = withConfig(childConfig(), { links: { [CONFIG]: '/elsewhere/factory.yaml' } });
     deps.owners.set(CONFIG, OTHER_USER);
-    const { result, touched } = await pingWatched(deps);
-    expect(result).toEqual({ kind: 'unknown', reason: childReasons.configUnsafe });
-    expect(touched).not.toContain('readTextLimited');
-  });
-
-  it.each([
-    ['a group', 0o664],
-    ['other users', 0o646],
-  ])('is unknown, and reads no text, when %s can write the config', async (_who, mode) => {
-    const { deps } = withConfig(childConfig());
-    deps.modes.set(CONFIG, mode);
-    const { result, touched } = await pingWatched(deps);
-    expect(result).toEqual({ kind: 'unknown', reason: childReasons.configUnsafe });
-    expect(touched).not.toContain('readTextLimited');
-  });
-
-  it('answers for a config that a group and other users can read but not write', async () => {
-    const { deps } = withConfig(childConfig());
-    deps.modes.set(CONFIG, 0o644);
-    expect((await pingWatched(deps)).result.kind).toBe('known');
+    deps.modes.set(CONFIG, 0o666);
+    expect((await transport.ping(`file://${CHILD}`)).kind).toBe('known');
   });
 
   it('gives the reason of a missing config for a folder at the config path', async () => {
@@ -181,12 +147,11 @@ describe('file transport: ping, the checks of the config file', () => {
     expect(await transport.ping(`file://${CHILD}`)).toEqual({ kind: 'unknown', reason: 'no factory.yaml found there' });
   });
 
-  it('gives a fixed reason, and no text of the fault, when the look at the config fails', async () => {
+  it.each(['stat', 'readTextLimited'] as const)('gives a fixed reason, and no text of the fault, when %s of the config fails', async (method) => {
     const { deps } = withConfig(childConfig());
-    const failing: Deps = { ...deps, fs: { ...deps.fs, openChecked: async () => failure('cannot look at /secret/path: EACCES') } };
+    const failing: Deps = { ...deps, fs: { ...deps.fs, [method]: async () => failure('cannot use /secret/path: EACCES') } };
     const result = await fileTransport(failing).ping(`file://${CHILD}`);
     expect(result).toEqual({ kind: 'unknown', reason: 'factory.yaml could not be read' });
-    if (result.kind === 'unknown') expect(result.reason).not.toContain('secret');
   });
 });
 
@@ -243,7 +208,7 @@ describe('file transport: deliver', () => {
     const { deps, transport } = withConfig(
       childConfig((config) => ({ ...config, core: { ...config.core, node: { id: 'web', layer: 1 } } })),
     );
-    deps.seed(`${CHILD}/.factory/.gitignore`, STATE_GITIGNORE);
+    deps.seedDir(`${CHILD}/.factory`);
     const result = await transport.deliver(`file://${CHILD}`, input);
     expect(result).toEqual({ kind: 'written', path: `${CHILD}/.factory/inbox/2030-01-02T03-04-05-678Z-root-00000001.md` });
     expect(deps.files.get(result.kind === 'written' ? result.path : '')).toContain('Target node id: web');
