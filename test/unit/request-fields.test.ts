@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { requestBlockLines, strictRequestOf } from '../../src/board/decide.js';
+import { checkRequestFields } from '../../src/board/fields.js';
 import { parseWaiting } from '../../src/board/files.js';
 import { freeRequestOf } from '../../src/board/free-request.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
@@ -138,6 +139,15 @@ describe('the own fields of a request', () => {
         expect(JSON.stringify(error)).not.toContain(FAKE_GITHUB_TOKEN);
       }
     }
+  });
+
+  it('refuses a break at the end of a text in the field rule itself, before the trim', () => {
+    const board = OWNED.core.board;
+    for (const text of ['end\n', '\nstart']) {
+      const fields = [{ label: 'risk', text: 'low' }, { label: 'remark', text }];
+      expect(checkRequestFields(board, fields)).toMatchObject({ ok: false, error: { kind: 'usage', message: expect.stringContaining('line break') } });
+    }
+    expect(checkRequestFields(board, [{ label: 'risk', text: 'low' }, { label: 'remark', text: 'end' }]).ok).toBe(true);
   });
 
   it('refuses the owner prefix in a text field of a new request', async () => {
