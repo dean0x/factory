@@ -29,6 +29,7 @@ import type { Deps } from '../core/deps.js';
 import { GIT_ENTRY, gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
 import { locateHomeFolder, type LocateOptions } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
+import { notOwnLocalFile } from '../core/own-local.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
@@ -748,10 +749,12 @@ const REMOTE_PROXY_FIX = `Use only a proxy that you control, or set ${keys.sessi
 /**
  * One health request for each proxy in use. The home passed the registration check of the lookup, so its config
  * counts as chosen by the user, whatever way the lookup found it. A proxy in use whose host is not loopback is a
- * warning at least: a proxy that answers is never ok then, and a proxy that is down keeps its level.
+ * warning at least: a proxy that answers is never ok then, and a proxy that is down keeps its level. The proxies of a local file
+ * that is not the own file of the user get no request, because no session uses them.
  */
 export const checkProxies = async (
   deps: Deps,
+  home: string,
   state: DocState<FactoryConfig>,
   healthOf: typeof checkProxyHealth = checkProxyHealth,
 ): Promise<readonly CheckResult[]> => {
@@ -761,6 +764,8 @@ export const checkProxies = async (
   inUse.delete(values.noProxy);
   const used = core.proxies.filter((proxy) => inUse.has(proxy.id));
   if (used.length === 0) return [check(checkIds.proxy, 'ok', 'no proxy is in use')];
+  const reason = await notOwnLocalFile(deps, home);
+  if (reason !== null) return [check(checkIds.proxy, 'warn', `sessions start without a proxy. ${reason}`)];
 
   return Promise.all(
     used.map(async (proxy): Promise<CheckResult> => {
@@ -1169,7 +1174,7 @@ const runChecks = async (
     checkRoleDelivery(deps, home, config),
     checkIdleCompaction(deps, home, config),
     checkChildLinks(deps, home, config, tree?.ping ?? fileTransport(deps, registry).ping),
-    checkProxies(deps, config, machine?.health),
+    checkProxies(deps, home, config, machine?.health),
     machine?.tools() ?? checkTools(deps),
     machine?.agent(config) ?? checkAgentVersion(deps, config),
     checkStateRepo(deps, home),

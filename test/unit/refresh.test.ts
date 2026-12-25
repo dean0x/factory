@@ -40,6 +40,8 @@ interface Setup {
   readonly inside?: boolean;
   readonly claim?: boolean;
   readonly terminal?: boolean;
+  /** True: the config names a proxy for each session. */
+  readonly proxy?: boolean;
   readonly workerEvent?: HookEvent;
 }
 
@@ -79,8 +81,12 @@ const make = async (origin: 'own' | 'received', setup: Setup = {}) => {
     },
   };
   const sample = sampleConfig();
+  const proxied = setup.proxy === true ? {
+    session: { ...sample.core.session, proxy: 'local' },
+    proxies: [{ id: 'local', base_url: 'http://127.0.0.1:8080', health: '/health', on_fail: 'direct' as const }],
+  } : {};
   const config = {
-    ...sample, core: { ...sample.core, owner: { display: 'factory' } },
+    ...sample, core: { ...sample.core, owner: { display: 'factory' }, ...proxied },
   };
   seedListedNode(deps, HOME, { origin, config });
   for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
@@ -205,6 +211,21 @@ it('renders start files before it starts one detached runner with argument words
   expect(lab.renderedBeforeWindow[0]).toContain('"statusLine"');
   expect(record).toMatchObject({ ...CALLER, state: 'waiting', workerIds: ['alpha'] });
   expect(lab.deps.terminated).toEqual([]);
+});
+
+it.each([['does not track', false], ['tracks', true]])('asks the proxy in the runner only from an own local file: git %s it', async (_case, tracked) => {
+  const lab = await make('own', { proxy: true });
+  lab.deps.seedDir(join(HOME, '.git'));
+  const { run } = lab.deps;
+  Object.assign(lab.deps, {
+    run: ((command, args, options) => (tracked && args.at(-1) === ':(top,icase,literal)factory.local.yaml'
+      ? Promise.resolve(exited(0, 'factory.local.yaml\0'))
+      : run(command, args, options))) satisfies FakeDeps['run'],
+  });
+  const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER, { workerIds: ['alpha'], skipped: [] }));
+  await lab.run('--runner', token);
+  expect(value(await readRefreshRun(lab.deps, HOME))?.state).toBe('done');
+  expect(lab.deps.fetched.length > 0).toBe(!tracked);
 });
 
 it('saves a failed run when the runner does not claim in time', async () => {

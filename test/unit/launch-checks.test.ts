@@ -134,6 +134,36 @@ const isIgnoreCommit = (args: readonly string[]): boolean =>
   args[1] === layout.stateDir && args.includes('update-ref') && args.includes('chore: update the state ignore file');
 const ignoreCommits = (deps: FakeDeps) => deps.calls.filter(({ command, args }) => command === 'git' && isIgnoreCommit(args));
 
+describe.each(launches)('%s with a proxy in a local file that git tracks', (command) => {
+  it('asks no proxy, starts the session without it, and warns once', async () => {
+    const base = sampleConfig();
+    const { deps, tmux } = await make('own', {
+      ...base,
+      core: {
+        ...base.core,
+        session: { ...base.core.session, proxy: 'local' },
+        proxies: [{ id: 'local', base_url: 'http://127.0.0.1:8080', health: '/health', on_fail: 'stop' }],
+      },
+    }, command !== 'start');
+    deps.seedDir(`${HOME}/.git`);
+    const { run } = deps;
+    const asked: string[] = [];
+    const tracking: FakeDeps = Object.assign(deps, {
+      run: ((program, args, options) => {
+        if (args.at(-1) !== ':(top,icase,literal)factory.local.yaml') return run(program, args, options);
+        asked.push(program);
+        return Promise.resolve(exited(0, 'factory.local.yaml\0'));
+      }) satisfies FakeDeps['run'],
+    });
+    must(await launch(tracking, command));
+    expect(asked).toEqual(['git']);
+    expect(deps.fetched).toEqual([]);
+    expect(deps.warned.filter((line) => line.startsWith('The sessions start without a proxy.'))).toHaveLength(1);
+    expect(paneStarts(tmux).length).toBeGreaterThan(0);
+    expect(JSON.stringify(paneStarts(tmux))).not.toContain('ANTHROPIC_BASE_URL=');
+  });
+});
+
 describe('start coordinator render limits', () => {
   it.each([
     ['too many bytes', `larger than ${maxFileBytes} bytes`],

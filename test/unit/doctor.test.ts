@@ -612,27 +612,36 @@ describe('doctor: proxies', () => {
 
   it('says that no proxy is in use when the session names none', async () => {
     const deps = await initialized();
-    const results = await checkProxies(deps, await inspectConfig(deps, HOME));
+    const results = await checkProxies(deps, HOME, await inspectConfig(deps, HOME));
     expect(results).toEqual([{ id: 'proxy', level: 'ok', text: 'no proxy is in use' }]);
   });
 
   it('is ok when the proxy answers below 500, and sends one request to the health URL', async () => {
     const deps = makeDeps({ fetch: () => ok({ status: 404 }) });
-    const results = await checkProxies(deps, await stateOf(deps, withProxies('stop')));
+    const results = await checkProxies(deps, HOME, await stateOf(deps, withProxies('stop')));
     expect(results).toEqual([{ id: 'proxy:local', level: 'ok', text: 'local (127.0.0.1:8787) answers' }]);
     expect(deps.fetched).toEqual(['http://127.0.0.1:8787/v1/health']);
   });
 
+  it('sends no request and warns when git tracks the local file, because no session uses the proxy', async () => {
+    const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
+    const state = await stateOf(deps, withProxies('stop'));
+    deps.seedDir(`${HOME}/.git`);
+    const results = await checkProxies({ ...deps, run: async () => exited(0, 'factory.local.yaml\0') }, HOME, state);
+    expect(results).toEqual([{ id: 'proxy', level: 'warn', text: expect.stringMatching(/^sessions start without a proxy\. Git tracks factory\.local\.yaml\./) }]);
+    expect(deps.fetched).toEqual([]);
+  });
+
   it('fails when the proxy is down and on_fail is stop', async () => {
     const deps = makeDeps();
-    const [result] = await checkProxies(deps, await stateOf(deps, withProxies('stop')));
+    const [result] = await checkProxies(deps, HOME, await stateOf(deps, withProxies('stop')));
     expect(result?.level).toBe('fail');
     expect(result?.text).toContain('local (127.0.0.1:8787) does not answer');
   });
 
   it('warns when the proxy is down and on_fail is direct', async () => {
     const deps = makeDeps({ fetch: () => ok({ status: 500 }) });
-    const [result] = await checkProxies(deps, await stateOf(deps, withProxies('direct')));
+    const [result] = await checkProxies(deps, HOME, await stateOf(deps, withProxies('direct')));
     expect(result?.level).toBe('warn');
     expect(result?.text).toContain('local (127.0.0.1:8787) does not answer, so sessions start without it.');
   });
@@ -675,7 +684,7 @@ describe('doctor: proxies', () => {
     const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
     const used = withProxies('stop', { 'web-search': { proxy: 'spare' } });
     const config = { ...used, core: { ...used.core, session: { ...sampleConfig().core.session } } };
-    const results = await checkProxies(deps, await stateOf(deps, config));
+    const results = await checkProxies(deps, HOME, await stateOf(deps, config));
     expect(results.map((result) => result.id)).toEqual(['proxy:spare']);
   });
 
@@ -693,7 +702,7 @@ describe('doctor: proxies', () => {
 
     it('warns with the fix when the host of a proxy in use is not loopback', async () => {
       const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
-      const results = await checkProxies(deps, await stateOf(deps, withBaseUrl('https://proxy.example.com/secret-path')));
+      const results = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl('https://proxy.example.com/secret-path')));
       expect(results).toHaveLength(1);
       const [result] = results;
       expect(result?.id).toBe('proxy:local');
@@ -716,7 +725,7 @@ describe('doctor: proxies', () => {
       'gives no host warning for the loopback proxy %s',
       async (baseUrl) => {
         const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
-        const [result] = await checkProxies(deps, await stateOf(deps, withBaseUrl(baseUrl)));
+        const [result] = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl(baseUrl)));
         expect(result?.level).toBe('ok');
         expect(result?.text).not.toContain('is not 127.0.0.1');
       },
@@ -726,7 +735,7 @@ describe('doctor: proxies', () => {
       'warns for the host of %s, which only looks local',
       async (baseUrl) => {
         const deps = makeDeps({ fetch: () => ok({ status: 200 }) });
-        const [result] = await checkProxies(deps, await stateOf(deps, withBaseUrl(baseUrl)));
+        const [result] = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl(baseUrl)));
         expect(result?.level).toBe('warn');
         expect(result?.text).toContain('is not 127.0.0.1, ::1 or localhost');
       },
@@ -734,7 +743,7 @@ describe('doctor: proxies', () => {
 
     it('still fails a proxy that is down with on_fail stop, and adds the host warning', async () => {
       const deps = makeDeps();
-      const [result] = await checkProxies(deps, await stateOf(deps, withBaseUrl('http://10.0.0.5:8787')));
+      const [result] = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl('http://10.0.0.5:8787')));
       expect(result?.level).toBe('fail');
       expect(result?.text).toContain('local (10.0.0.5:8787) does not answer');
       expect(result?.text).toContain('is not 127.0.0.1, ::1 or localhost');
@@ -743,7 +752,7 @@ describe('doctor: proxies', () => {
 
     it('keeps the warning of a proxy that is down with on_fail direct, and adds the host warning', async () => {
       const deps = makeDeps();
-      const [result] = await checkProxies(deps, await stateOf(deps, withBaseUrl('http://10.0.0.5:8787', 'direct')));
+      const [result] = await checkProxies(deps, HOME, await stateOf(deps, withBaseUrl('http://10.0.0.5:8787', 'direct')));
       expect(result?.level).toBe('warn');
       expect(result?.text).toContain('sessions start without it. The host is not 127.0.0.1');
       expect(result?.text).toContain('is not 127.0.0.1, ::1 or localhost');
@@ -759,7 +768,7 @@ describe('doctor: proxies', () => {
           proxies: config.core.proxies.map((proxy) => (proxy.id === 'spare' ? { ...proxy, base_url: 'https://proxy.example.com' } : proxy)),
         },
       };
-      const results = await checkProxies(deps, await stateOf(deps, remoteSpare));
+      const results = await checkProxies(deps, HOME, await stateOf(deps, remoteSpare));
       expect(results).toEqual([{ id: 'proxy:local', level: 'ok', text: 'local (127.0.0.1:8787) answers' }]);
     });
   });
@@ -767,7 +776,7 @@ describe('doctor: proxies', () => {
   it('warns that it did not check when the config is not valid', async () => {
     const deps = makeDeps();
     deps.seed(`${HOME}/factory.yaml`, 'schema: 1\n');
-    const results = await checkProxies(deps, await inspectConfig(deps, HOME));
+    const results = await checkProxies(deps, HOME, await inspectConfig(deps, HOME));
     expect(results).toEqual([{ id: 'proxy', level: 'warn', text: 'not checked: factory.yaml is not valid' }]);
   });
 

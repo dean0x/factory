@@ -169,7 +169,8 @@ const KEEP_REMEDY = 'Stop tracking them with "git rm --cached", or keep them on 
 /** The remedy for the tracked files that must stay on this machine. The values of a tracked local file can come from another person. */
 const privateRemedy = (problems: readonly TrackedProblem[]): string =>
   problems.some((problem) => problem.kind === 'local-file')
-    ? `${REMOVE_REMEDY} Then check the values in ${files.localConfig}, because they can come from the commit.`
+    ? `While git tracks ${files.localConfig}, ${program} does not use its status line command and its proxies. ` +
+      `First check the values in this file, because they can come from the commit. ${REMOVE_REMEDY}`
     : REMOVE_REMEDY;
 
 const scanRepo = async (deps: Deps, home: string, projectPaths: readonly string[]): Promise<RepoScan> => {

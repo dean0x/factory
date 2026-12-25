@@ -27,6 +27,7 @@ import { layoutOf } from '../state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import { planBlock, type BlockPlan } from '../upgrade/plan.js';
 import { writeBlockPlans } from '../upgrade/render.js';
+import { withOwnProxies } from '../workers/launch.js';
 import { reportRoot, scanRoot } from './root-content.js';
 
 /**
@@ -169,8 +170,8 @@ export interface Prepared {
 
 /**
  * The checks of a command that starts a pane, up to the tmux session, in this order: the config, the local mode, the root and the
- * tools. A command that has no session to check yet
- * (`reboot` with no session) uses this one, and `prepareLaunch` adds the session check.
+ * tools. The config that it gives names a proxy only when the local file is the own file of the user (`withOwnProxies`). A command that
+ * has no session to check yet (`reboot` with no session) uses this one, and `prepareLaunch` adds the session check.
  */
 export const prepareRoot = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<Prepared>> => {
   const loaded = await loadConfig(deps, home, registry);
@@ -180,7 +181,7 @@ export const prepareRoot = async (deps: Deps, home: string, registry: RecipeRegi
   if (!notes.ok) return notes;
   const ready = await requireLaunchReady(deps, home, config);
   if (!ready.ok) return ready;
-  return ok({ config, launchNotes: ready.value, notes: notes.value });
+  return ok({ config: await withOwnProxies(deps, home, config), launchNotes: ready.value, notes: notes.value });
 };
 
 /**

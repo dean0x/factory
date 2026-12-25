@@ -411,6 +411,20 @@ export const trackedFilesOf = async (
   return ok({ paths: paths.slice(0, maxCount), reachedCap: paths.length > maxCount });
 };
 
+/** The most time that git gets to look for one tracked name. The status line waits for the answer. */
+const TRACKED_NAME_TIMEOUT_MS = 1_000;
+
+/**
+ * The tracked paths that are `path` when the letter case does not count, as git writes them. `path` starts at `dir`, the top folder
+ * of the repo. The words of `path` are plain text for git, with no pattern.
+ */
+export const trackedNamesOf = async (deps: Deps, dir: string, path: string): Promise<CliResult<readonly string[]>> => {
+  const result = await gitAt(deps, dir, { timeoutMs: TRACKED_NAME_TIMEOUT_MS })(['ls-files', '-z', '--', `:(top,icase,literal)${path}`]);
+  if (!result.ok) return result;
+  if (result.value.exitCode !== 0) return failure(`git exited with ${result.value.exitCode}`);
+  return ok([...new Set(result.value.stdout.split('\0').filter((name) => name !== ''))]);
+};
+
 /** The git mode of a link. */
 export const LINK_MODE = '120000';
 

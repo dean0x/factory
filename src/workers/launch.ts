@@ -3,6 +3,7 @@ import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig, ProxyConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
+import { notOwnLocalFile } from '../core/own-local.js';
 import { ok } from '../core/result.js';
 import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
 import { toolNames } from '../core/tools.js';
@@ -42,6 +43,31 @@ export interface ProxyWish {
   /** The command that a person runs again after the fix, without the program name: for example `start`. */
   readonly retry: string;
 }
+
+/** The config with proxy `none` for the session and for each worker, or null when it uses no proxy. */
+const withoutProxies = (config: FactoryConfig): FactoryConfig | null => {
+  const { session, workers } = config.core;
+  const ids = [session.proxy, ...Object.values(workers).map(({ proxy }) => proxy)];
+  if (ids.every((id) => id === values.noProxy)) return null;
+  const direct = Object.entries(workers).map(([id, worker]) => [id, { ...worker, proxy: values.noProxy }]);
+  return {
+    ...config,
+    core: { ...config.core, session: { ...session, proxy: values.noProxy }, workers: Object.fromEntries(direct) },
+  };
+};
+
+/**
+ * The config for the launches of a run. The proxies count only in the own local file of the user (`notOwnLocalFile`). In another file
+ * each session starts with no proxy, and one warning gives the reason. A run calls this once, before its first launch.
+ */
+export const withOwnProxies = async (deps: Deps, home: string, config: FactoryConfig): Promise<FactoryConfig> => {
+  const direct = withoutProxies(config);
+  if (direct === null) return config;
+  const reason = await notOwnLocalFile(deps, home);
+  if (reason === null) return config;
+  deps.warn(`The sessions start without a proxy. ${reason}`);
+  return direct;
+};
 
 /**
  * The health answers of one run, by proxy id. A launch that gets the answers of its run asks each proxy once: the next launch of

@@ -42,7 +42,7 @@ import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import { renderSetupText, repairRootIgnore } from '../upgrade/render.js';
 import { keptSetupLine, removedSetupLine } from '../upgrade/retired-blocks.js';
-import { chooseProxy, newProxyAnswers, sessionProxyWish, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
+import { chooseProxy, newProxyAnswers, sessionProxyWish, withOwnProxies, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
 import {
   coordinatorResumeOf,
   noPaneWarning,
@@ -562,7 +562,8 @@ export const runStart = async (
   }
   // Only a new coordinator needs a launch plan. Worker recovery shares the proxy answers of the run.
   const answers = newProxyAnswers();
-  const plan = exists ? null : await planStart(deps, home, loaded.value, answers);
+  const config = exists ? loaded.value : await withOwnProxies(deps, home, loaded.value);
+  const plan = exists ? null : await planStart(deps, home, config, answers);
   if (plan !== null && !plan.ok) return plan;
   const planned = plan === null ? null : plan.value;
   const how = reachOf(deps);
@@ -577,7 +578,7 @@ export const runStart = async (
     if (!started.ok) return started;
   }
   // The recovery runs only for a session that this run made, and before the person is in the session.
-  const recoveryResult = planned === null ? ok(null) : await recoverSession(deps, home, loaded.value, answers);
+  const recoveryResult = planned === null ? ok(null) : await recoverSession(deps, home, config, answers);
   if (!recoveryResult.ok) return recoveryResult;
   const recovery = recoveryResult.value?.report ?? null;
   // A session that runs already claims the mark and names the workers that have no pane.

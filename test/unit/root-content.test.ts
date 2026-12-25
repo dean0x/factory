@@ -104,7 +104,7 @@ describe('root repo: tracked paths that must stay on this machine', () => {
     const text = textOf(found, checkIds.rootRepo);
     expect(text).toContain('factory.local.yaml');
     expect(text).toContain('git rm --cached');
-    expect(text).toContain('Then check the values in factory.local.yaml, because they can come from the commit.');
+    expect(text).toContain('First check the values in this file, because they can come from the commit.');
   });
 
   it('fails when git tracks a path under the state folder', async () => {

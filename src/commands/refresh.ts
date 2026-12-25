@@ -20,6 +20,7 @@ import {
   cancelRefreshRun, cleanRefreshText, failUnclaimedRefreshRun, readRefreshRun, refreshActingRemedy, refreshResultCommand, refreshRunIsLive, scheduleRefreshRun,
   type RefreshCaller, type RefreshFault, type RefreshRole, type RefreshRunRecord, type RefreshWorkerPlan,
 } from '../workers/refresh-record.js';
+import { withOwnProxies } from '../workers/launch.js';
 import { refreshExitCode, runRefresh, type RefreshTarget } from '../workers/refresh-run.js';
 import { readWorkerRecord } from '../workers/registry.js';
 import { requireOwnHooks } from '../workers/session-checks.js';
@@ -261,7 +262,7 @@ const runDetached = async (deps: Deps, home: string, token: string, registry: Re
   }
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
-  const ran = await runRefresh(deps, { home, config: loaded.value, token });
+  const ran = await runRefresh(deps, { home, config: await withOwnProxies(deps, home, loaded.value), token });
   return ran.ok ? ok(output([], {})) : ran;
 };
 

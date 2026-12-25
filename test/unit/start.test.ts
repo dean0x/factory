@@ -1982,7 +1982,7 @@ describe('start:the root checks', () => {
     expect((await succeeded(deps)).json).toMatchObject({ started: true });
     expect(deps.warned[0]).toContain('factory.local.yaml');
     expect(deps.warned[0]).toContain('git rm --cached');
-    expect(deps.warned[0]).toContain('Then check the values in factory.local.yaml, because they can come from the commit.');
+    expect(deps.warned[0]).toContain('First check the values in this file, because they can come from the commit.');
   });
 
   it.each([
