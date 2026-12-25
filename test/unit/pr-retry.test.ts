@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
+import { proveRetry } from '../../src/recipes/software/pr-retry.js';
 import { createFakeDeps, exited, registerRoot } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
@@ -43,6 +44,21 @@ const watch = async (detailsUrl: unknown = LINK, answers: Partial<typeof replies
 };
 
 describe('pr watch retry: the job proof', () => {
+  it('does not return proof when a stop comes during the final read', async () => {
+    let stopped = false;
+    const deps = createFakeDeps({ run: ({ args }) => {
+      const path = args.at(-1);
+      if (path?.includes('/jobs/')) return exited(0, replies.job);
+      if (path?.includes('/runs/')) return exited(0, replies.run);
+      stopped = true;
+      return exited(0, replies.annotations);
+    } });
+    const proof = await proveRetry(deps, { repo: 'acme/web', head: fixture.job.head_sha }, [
+      { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: LINK },
+    ], 3, () => stopped);
+    expect(proof.kind).toBe('pending');
+  });
+
   it('uses only the pinned repo and IDs for its reads and each write, and stops after three refused writes', async () => {
     const result = await watch();
     expect(result.calls.slice(1, 5).map(({ args }) => args)).toEqual([
@@ -52,7 +68,7 @@ describe('pr watch retry: the job proof', () => {
       ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/acme/web/actions/jobs/456/rerun'],
     ]);
     expect(result.posts).toHaveLength(3);
-    expect(result.out).toContain('Reruns: 3 of 3');
+    expect(result.out).toContain('Reruns: 3 of 3 (3 not confirmed)');
     expect(result.out).toContain('FAILED');
     expect(result.out).not.toContain(LINK);
   });

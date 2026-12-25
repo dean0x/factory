@@ -44,7 +44,9 @@ const statusContext = (state: string): Record<string, unknown> => ({
 
 const passing = checkRun('SUCCESS');
 const running = checkRun('', 'IN_PROGRESS');
-const cancelledJob = (id = 456) => ({ ...checkRun('CANCELLED'), detailsUrl: `https://github.com/acme/web/actions/runs/123/job/${id}` });
+const cancelledJob = (id = 456, runId = 123) => ({
+  ...checkRun('CANCELLED'), detailsUrl: `https://github.com/acme/web/actions/runs/${runId}/job/${id}`,
+});
 
 const snapshot = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   headRefOid: SHA,
@@ -66,7 +68,9 @@ const steps =
 type Script = (nth: number, deps: FakeDeps) => CliResult<RunOutput>;
 
 const answerJson = (value: unknown): CliResult<RunOutput> => exited(0, JSON.stringify(value), HOSTILE);
-const cancelled = (...ids: number[]) => good({ statusCheckRollup: ids.map(cancelledJob) });
+const cancelled = (...ids: number[]) => good({ statusCheckRollup: ids.map((id) => cancelledJob(id)) });
+const jobReply = (id: number, runId: number) =>
+  answerJson({ id, run_id: runId, head_sha: SHA, conclusion: 'cancelled', runner_id: 0, steps: [] });
 const retryScript = (
   snapshotAt: (read: number) => CliResult<RunOutput>,
   runAt: (read: number) => string | null = () => 'completed',
@@ -82,13 +86,21 @@ const retryScript = (
       const status = runAt(reads);
       return status === null ? exited(1, '', HOSTILE) : answerJson({ id: 123, status });
     }
-    if (path?.includes('/jobs/')) {
-      return answerJson({ id: Number(path.split('/').at(-1)), run_id: 123, head_sha: SHA, conclusion: 'cancelled', runner_id: 0, steps: [] });
-    }
+    if (path?.includes('/jobs/')) return jobReply(Number(path.split('/').at(-1)), 123);
     reads += 1;
     return snapshotAt(reads);
   };
 };
+
+const withRetryReply = (
+  script: Script,
+  reply: (path: string | undefined, deps: FakeDeps) => CliResult<RunOutput> | undefined,
+): Script => (nth, deps) => reply(deps.calls.at(-1)?.args.at(-1), deps) ?? script(nth, deps);
+
+const RUN_PATH = 'repos/acme/web/actions/runs/123';
+const jobPath = (id: number) => `repos/acme/web/actions/jobs/${id}`;
+const annotationsPath = (id: number) => `repos/acme/web/check-runs/${id}/annotations?per_page=100`;
+const personCancelled = () => answerJson([{ message: 'The operation was canceled.' }]);
 
 interface Options {
   readonly config?: ReturnType<typeof sampleConfig>;
@@ -300,6 +312,90 @@ describe('pr watch: retry', () => {
     expect(result.waits).toHaveLength(0);
   });
 
+  it.each([[456, 457], [457, 456]])('does not write for jobs %i and %i when a person cancelled job 457', async (first, second) => {
+    const script = retryScript(() => cancelled(first, second));
+    const result = await watch(['12', '--retry'], withRetryReply(script, (path) =>
+      path === annotationsPath(457) ? personCancelled() : undefined));
+    expect(result.gh.filter(({ args }) => args.includes('POST'))).toHaveLength(0);
+    expect(verdictOf(result.lines)).toBe(`FAILED 12 ${SHA}`);
+  });
+
+  it('ends with FAILED and makes no write when one job is unreadable and a person cancelled the other', async () => {
+    const script = retryScript(() => cancelled(456, 457));
+    const result = await watch(['12', '--retry'], withRetryReply(script, (path) => {
+      if (path === jobPath(456)) return exited(1, HOSTILE, HOSTILE);
+      return path === annotationsPath(457) ? personCancelled() : undefined;
+    }));
+    expect(result.gh.filter(({ args }) => args.includes('POST'))).toHaveLength(0);
+    expect(verdictOf(result.lines)).toBe(`FAILED 12 ${SHA}`);
+  });
+
+  it('reads a shared run once per proof and makes one write per PR read for two proven jobs', async () => {
+    const result = await watch(['12', '--retry'], retryScript((read) => read < 3 ? cancelled(456, 457) : good()));
+    expect(result.gh.map(({ args }) => args.at(-1))).toEqual([
+      '12', jobPath(456), RUN_PATH, annotationsPath(456), jobPath(457), annotationsPath(457), `${jobPath(456)}/rerun`,
+      '12', jobPath(457), RUN_PATH, annotationsPath(457), `${jobPath(457)}/rerun`,
+      '12', RUN_PATH,
+    ]);
+    expect(verdictOf(result.lines)).toBe(`PASSED 12 ${SHA}`);
+  });
+
+  it('makes no proof read or write when more jobs need a rerun than attempts remain', async () => {
+    const result = await watch(['12', '--retry'], retryScript((read) => read === 1 ? cancelled(456) : cancelled(457, 458, 459)));
+    expect(result.gh.map(({ args }) => args.at(-1))).toEqual([
+      '12', jobPath(456), RUN_PATH, annotationsPath(456), `${jobPath(456)}/rerun`, '12',
+    ]);
+    expect(verdictOf(result.lines)).toBe(`FAILED 12 ${SHA}`);
+  });
+
+  it.each([
+    ['12', 1],
+    [jobPath(456), 2],
+    [RUN_PATH, 3],
+    [annotationsPath(456), 4],
+  ])('exits 3 with STOPPED and makes no further call if a signal comes during %s', async (stopAt, calls) => {
+    const script = retryScript(() => cancelled(456, 457));
+    const result = await watch(['12', '--retry'], withRetryReply(script, (path, deps) => {
+      if (path === stopAt) deps.signals.emit('SIGINT');
+      return undefined;
+    }));
+    expect(result.gh.filter(({ args }) => args.includes('POST'))).toHaveLength(0);
+    expect(result.gh).toHaveLength(calls);
+    expect(verdictOf(result.lines)).toBe(`STOPPED 12 ${SHA}`);
+    expect(result.code).toBe(3);
+  });
+
+  it('exits 3 with STOPPED and makes no further call if a signal comes during a run read after reruns', async () => {
+    let reads = 0;
+    const script = retryScript((read) => {
+      reads = read;
+      if (read === 1) return cancelled(456);
+      return read === 2 ? good({ statusCheckRollup: [cancelledJob(457, 124)] }) : good();
+    });
+    const result = await watch(['12', '--retry'], withRetryReply(script, (path, deps) => {
+      if (path === jobPath(457)) return jobReply(457, 124);
+      if (path === 'repos/acme/web/actions/runs/124') return answerJson({ id: 124, status: 'completed' });
+      if (path === RUN_PATH && reads === 3) deps.signals.emit('SIGTERM');
+      return undefined;
+    }));
+    expect(result.gh.filter(({ args }) => args.includes('POST'))).toHaveLength(2);
+    expect(result.gh.slice(-2).map(({ args }) => args.at(-1))).toEqual(['12', RUN_PATH]);
+    expect(verdictOf(result.lines)).toBe(`STOPPED 12 ${SHA}`);
+    expect(result.code).toBe(3);
+  });
+
+  it('exits 3 with STOPPED when a signal comes during the last run read after a rerun', async () => {
+    const script = retryScript((read) => read === 1 ? cancelled(456) : good());
+    const result = await watch(['12', '--retry'], withRetryReply(script, (path, deps) => {
+      if (path === RUN_PATH && deps.calls.some(({ args }) => args.includes('POST'))) deps.signals.emit('SIGINT');
+      return undefined;
+    }));
+    expect(result.gh.filter(({ args }) => args.includes('POST'))).toHaveLength(1);
+    expect(result.gh.slice(-2).map(({ args }) => args.at(-1))).toEqual(['12', RUN_PATH]);
+    expect(verdictOf(result.lines)).toBe(`STOPPED 12 ${SHA}`);
+    expect(result.code).toBe(3);
+  });
+
   it('counts a failed proof and a failed PR read in the same series', async () => {
     const script = retryScript((read) => read === 2 ? exited(1) : cancelled(456), () => null);
     const result = await watch(['12', '--retry'], script);
@@ -366,9 +462,20 @@ describe('pr watch: retry', () => {
     ]);
   });
 
-  it('prints the rerun count in JSON with the flag', async () => {
+  it('prints the attempt and non-confirmation counts in JSON with the flag', async () => {
     const result = await watch(['12', '--retry', '--json'], retryScript((read) => read === 1 ? cancelled(456) : good()));
-    expect(JSON.parse(result.out)).toMatchObject({ result: 'passed', reads: 2, reruns: 1 });
+    expect(JSON.parse(result.out)).toMatchObject({ result: 'passed', reads: 2, reruns: 1, rerunsNotConfirmed: 0 });
+  });
+
+  it.each([false, true])('counts two attempts that gh did not confirm out of three (JSON: %s)', async (json) => {
+    const script = retryScript((read) => cancelled(456 + read), undefined, (read) => {
+      if (read === 1) return failure(HOSTILE);
+      return exited(read === 2 ? 1 : 0, HOSTILE, HOSTILE);
+    });
+    const result = await watch(['12', '--retry', ...(json ? ['--json'] : [])], script);
+    expect(result.gh.filter(({ args }) => args.includes('POST'))).toHaveLength(3);
+    if (json) expect(JSON.parse(result.out)).toMatchObject({ result: 'failed', reruns: 3, rerunsNotConfirmed: 2 });
+    else expect(result.lines[3]).toBe('Reruns: 3 of 3 (2 not confirmed)');
   });
 
   it('keeps the fixture output within the watch budget', async () => {

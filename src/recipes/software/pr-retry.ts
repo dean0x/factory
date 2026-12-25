@@ -83,13 +83,18 @@ export type RetryProof =
   | { readonly kind: 'proven'; readonly repo: string; readonly job: JobLink }
   | { readonly kind: 'failed' | 'pending' | 'unreadable' };
 
-const readProof = async (deps: Run, { repo, head }: Target, link: JobLink): Promise<RetryProof> => {
+const readProof = async (
+  deps: Run, { repo, head }: Target, link: JobLink, readRun: (runId: string) => Promise<RunState>, stopped: () => boolean,
+): Promise<RetryProof> => {
+  if (stopped()) return { kind: 'pending' };
   const job = await readApi(deps, repo, `actions/jobs/${link.jobId}`, jobSchema);
   if (job === null) return { kind: 'unreadable' };
   if (String(job.id) !== link.jobId || String(job.run_id) !== link.runId || job.head_sha !== head ||
       job.conclusion !== 'cancelled' || job.runner_id !== 0 || job.steps.length !== 0) return { kind: 'failed' };
-  const state = await readRunState(deps, repo, link.runId);
+  if (stopped()) return { kind: 'pending' };
+  const state = await readRun(link.runId);
   if (state === 'unreadable') return { kind: 'unreadable' };
+  if (stopped()) return { kind: 'pending' };
   const annotations = await readApi(deps, repo, `check-runs/${link.jobId}/annotations?per_page=${MAX_ANNOTATIONS}`, annotationsSchema);
   if (annotations === null) return { kind: 'unreadable' };
   if (!annotations.some(({ message }) => NOT_ACQUIRED.test(message))) return { kind: 'failed' };
@@ -97,7 +102,9 @@ const readProof = async (deps: Run, { repo, head }: Target, link: JobLink): Prom
 };
 
 /** Check every failed check before a write. One real failure ends the watch, even if another proof is unreadable. */
-export const proveRetry = async (deps: Run, target: Target, checks: readonly Check[]): Promise<RetryProof> => {
+export const proveRetry = async (
+  deps: Run, target: Target, checks: readonly Check[], rerunsLeft: number, stopped: () => boolean,
+): Promise<RetryProof> => {
   const links: JobLink[] = [];
   for (const check of checks) {
     if (classOf(check) !== 'failed') continue;
@@ -105,24 +112,37 @@ export const proveRetry = async (deps: Run, target: Target, checks: readonly Che
     if (link === null) return { kind: 'failed' };
     links.push(link);
   }
+  // Each job needs one rerun. The watch cannot pass if there are not enough attempts left.
+  if (links.length > rerunsLeft) return { kind: 'failed' };
+
+  const runStates = new Map<string, RunState>();
+  const readRun = async (runId: string): Promise<RunState> => {
+    const seen = runStates.get(runId);
+    if (seen !== undefined) return seen;
+    const state = await readRunState(deps, target.repo, runId);
+    runStates.set(runId, state);
+    return state;
+  };
   let ready: RetryProof | undefined;
   let wait = false;
   let unreadable = false;
   for (const link of links) {
-    const proof = await readProof(deps, target, link);
+    const proof = await readProof(deps, target, link, readRun, stopped);
     if (proof.kind === 'failed') return proof;
     if (proof.kind === 'unreadable') unreadable = true;
     if (proof.kind === 'pending') wait = true;
     if (proof.kind === 'proven') ready ??= proof;
   }
+  if (stopped()) return { kind: 'pending' };
   if (unreadable) return { kind: 'unreadable' };
   return wait ? { kind: 'pending' } : ready ?? { kind: 'failed' };
 };
 
 /** A pass needs each run that this watch changed to be complete. */
-export const rerunState = async (deps: Run, repo: string, runIds: ReadonlySet<string>): Promise<RunState> => {
+export const rerunState = async (deps: Run, repo: string, runIds: ReadonlySet<string>, stopped: () => boolean): Promise<RunState> => {
   let state: RunState = 'complete';
   for (const runId of runIds) {
+    if (stopped()) return 'pending';
     const run = await readRunState(deps, repo, runId);
     if (run === 'unreadable') return run;
     if (run === 'pending') state = run;

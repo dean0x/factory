@@ -150,6 +150,7 @@ export type PrWatchResult = keyof typeof prWatchWords;
 /** The labels of the lines under the first line of the text output. */
 export const prWatchLabels = {
   checks: 'Checks', passed: 'passed', failed: 'failed', pending: 'pending', reads: 'Reads', of: 'of', reruns: 'Reruns',
+  notConfirmed: 'not confirmed',
 } as const;
 
 /** The number of checks with one result, for example `2 checks failed`. */
