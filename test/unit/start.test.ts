@@ -1142,7 +1142,7 @@ describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the write of the 
   });
 });
 
-describe('start:the hook settings of the coordinator', () => {
+describe('start: the hook settings of the coordinator', () => {
   const noFile = { hookSettings: false } as const;
   const WRITE_CALLS = ['writeText', 'writeTextExclusive', 'writeTextAtomic', 'rename', 'remove', 'mkdir', 'chmod', 'copyTree', 'removeEmptyDir'];
   const settingsOf = (deps: FakeDeps): unknown => JSON.parse(deps.files.get(SETTINGS_FILE) ?? 'null');

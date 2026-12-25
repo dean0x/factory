@@ -414,7 +414,7 @@ describe('worker new: the work, in order', () => {
     expect(made.deps.files.get(COORDINATOR_SETTINGS)).toBe(OWN_SETTINGS);
   });
 
-  it('shows the change to the settings file before it writes it, when the yes flag agrees', async () => {
+  it('shows the change to the settings file before it writes it', async () => {
     const made = make();
     await succeeded(made);
     expect(made.deps.warned.join('\n')).toContain(`This changes the settings of Claude Code in ${SETTINGS_FILE}`);
