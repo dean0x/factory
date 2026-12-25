@@ -123,8 +123,23 @@ export const FILE_MONITOR_OFF_WORD = 'core.fsmonitor=';
 /** The repo and work tree of a state config read. The hook path stays as set. */
 export const STATE_READ_WORDS: readonly string[] = ['-c', FILE_MONITOR_OFF_WORD, '-c', 'core.bare=false', '--git-dir=.git', '--work-tree=.'];
 
+/** The words that turn off the hook files of a repo and the hooks that its config names. */
+const NO_HOOKS_WORDS: readonly string[] = [
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'hook.post-index-change.enabled=false',
+  '-c', 'hook.pre-commit.enabled=false',
+  '-c', 'hook.prepare-commit-msg.enabled=false',
+  '-c', 'hook.commit-msg.enabled=false',
+  '-c', 'hook.post-commit.enabled=false',
+  '-c', 'hook.reference-transaction.enabled=false',
+  '-c', 'hook.pre-auto-gc.enabled=false',
+];
+
+/** The same words as one text, for the commit of a command line. */
+export const NO_HOOKS = NO_HOOKS_WORDS.join(' ');
+
 /** The words that pin a state Git step and turn off hooks. */
-export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.hooksPath=/dev/null', ...STATE_READ_WORDS];
+export const STATE_GIT_WORDS: readonly string[] = [...NO_HOOKS_WORDS, ...STATE_READ_WORDS];
 
 /** The same words as one text, for the pin of a command line. */
 export const STATE_GIT = STATE_GIT_WORDS.join(' ');
