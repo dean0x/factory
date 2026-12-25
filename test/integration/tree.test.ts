@@ -93,6 +93,8 @@ describe('read-only tree commands (built binary)', () => {
     const childLocal = layoutOf(child).localConfigFile;
     await writeFile(childLocal, (await readFile(childLocal, 'utf8')).replace('Test Owner', 'Other Owner'));
     await writeFile(layoutOf(child).stateGitignoreFile, 'state/\nlocks/\nbackups/\n');
+    const { stateDir } = layoutOf(child);
+    expect((await box.git(stateDir, ['commit', '-q', '-m', 'drop the inbox line', '--', '.gitignore'])).code).toBe(0);
     const result = await box.run(['upgrade', '--tree', '--home', root, '--json']);
     expect(result.code, result.stdout).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [{ id: 'parent' }, { id: 'child', home: child, state: 'changed', reason: null }] });
