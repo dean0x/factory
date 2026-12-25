@@ -776,17 +776,19 @@ describe('the reset, watch and self commands in the command line', () => {
     expect(result.err).toContain('unknown subcommand "nope"');
   });
 
-  it.each([
-    ['worker reset with --clear', ['worker', 'reset', 'alpha', '--clear']],
-    ['worker reset with --compact', ['worker', 'reset', 'alpha', '--compact']],
-    ['self reset', ['self', 'reset']],
-  ])('reads the config, then exits 2 for %s outside the pane of the coordinator, with no tmux call', async (_name, argv) => {
-    const { deps, log } = made();
-    const result = await runOn(deps, [...argv, '--home', HOME]);
+  it.each([['--clear'], ['--compact']])('runs worker reset with %s for any caller, and exits 2 for an id that has no record', async (flag) => {
+    const result = await runOn(made().deps, ['worker', 'reset', 'ghost', flag, '--home', HOME]);
     expect(result.code).toBe(2);
-    expect(result.err).toContain('TMUX_PANE holds no pane id');
-    expect(deps.calls).toEqual([]);
-    expect(log.calls).toEqual([]);
+    expect(result.err).toContain('the worker ghost has no record');
+  });
+
+  it.each([
+    ['worker reset', ['worker', 'reset', 'alpha', '--clear']],
+    ['self reset', ['self', 'reset']],
+  ])('exits 3 for %s when no session of the node runs, and names factory start', async (_name, argv) => {
+    const result = await runOn(made(false).deps, [...argv, '--home', HOME]);
+    expect(result.code).toBe(3);
+    expect(result.err).toContain('"factory start"');
   });
 
   it('exits 3 for worker watch when no session of the node runs, and names factory start', async () => {

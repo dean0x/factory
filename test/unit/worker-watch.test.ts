@@ -84,8 +84,8 @@ interface World {
     readyIds?: readonly string[],
     since?: string | null,
   ) => Promise<CliResult<WatchOutcome>>;
-  /** The same watch, run from a shell outside every factory session: the environment holds no session marker. */
-  readonly watchOutside: (ids?: readonly string[], program?: Program) => Promise<CliResult<WatchOutcome>>;
+  /** The same watch, run by a process with `env` as its only session and pane words. An empty `env` is a shell outside every factory session. */
+  readonly watchFromEnv: (env: Readonly<Record<string, string>>, ids?: readonly string[], program?: Program) => Promise<CliResult<WatchOutcome>>;
   /** From now on, the file system gives no answer for the run marker: a read of it fails. */
   readonly breakMarkerReads: () => void;
 }
@@ -278,8 +278,8 @@ const make = async (setup: Setup = {}): Promise<World> => {
       markerReadsBroken = true;
     },
     watch: (workerIds = [], program, readyIds = [], since = null) => watchFrom(watchDeps, workerIds, program, readyIds, since),
-    watchOutside: (workerIds = [], program) =>
-      watchFrom({ ...watchDeps, env: { PATH: '/bin', XDG_STATE_HOME: '/state' } }, workerIds, program, [], null),
+    watchFromEnv: (env, workerIds = [], program) =>
+      watchFrom({ ...watchDeps, env: { PATH: '/bin', XDG_STATE_HOME: '/state', ...env } }, workerIds, program, [], null),
   };
 };
 
@@ -904,26 +904,35 @@ describe('one watch runs for each node', () => {
   });
 });
 
-describe('inside a factory session only the coordinator pane runs the watch', () => {
+describe('only a run in the live coordinator pane takes the run marker', () => {
   it('the coordinator pane takes the marker', async () => {
     const world = await make({ caller: 'coordinator', events: { [ALPHA]: 'Notification' } });
     changedOf(valueOf(await world.watch()));
     expect(world.deps.files.has(MARKER_FILE)).toBe(true);
   });
 
-  it('a worker pane is exit 2 before the marker is written', async () => {
-    const world = await make({ caller: 'worker' });
-    const error = errorOf(await world.watch());
-    expect(codeOf(error)).toBe(2);
-    expect(textOf(error)).toContain('factory worker watch');
+  it('a run in a worker pane watches, takes no token and leaves the marker as it is', async () => {
+    const world = await make({ caller: 'worker', events: { [ALPHA]: 'Notification' } });
+    world.deps.seed(MARKER_FILE, `${NEWER_TOKEN}\n`);
+    const before = world.deps.randomTexts.length;
+    expect(changedOf(valueOf(await world.watch())).changes).toEqual([{ workerId: ALPHA, kind: 'waits' }]);
+    expect(world.deps.files.get(MARKER_FILE)).toBe(`${NEWER_TOKEN}\n`);
+    expect(runTokens(world, before)).toEqual([]);
+  });
+
+  it.each<[string, Readonly<Record<string, string>>]>([
+    ['the env of the coordinator session in another pane', { FACTORY_SESSION: NODE, TMUX_PANE: '%1' }],
+    ['the coordinator pane id with the session word of a worker', { FACTORY_SESSION: ALPHA, TMUX_PANE: '%0' }],
+  ])('a run with %s takes no marker', async (_name, env) => {
+    const world = await make({ events: { [ALPHA]: 'Notification' } });
+    changedOf(valueOf(await world.watchFromEnv(env)));
     expect(world.deps.files.has(MARKER_FILE)).toBe(false);
-    expect(world.deps.sleeps).toEqual([]);
   });
 
   it('a shell outside the factory sessions writes no marker and takes no token', async () => {
     const world = await make({ events: { [ALPHA]: 'Notification' } });
     const before = world.deps.randomTexts.length;
-    changedOf(valueOf(await world.watchOutside()));
+    changedOf(valueOf(await world.watchFromEnv({})));
     expect(world.deps.files.has(MARKER_FILE)).toBe(false);
     expect(runTokens(world, before)).toEqual([]);
   });
@@ -935,7 +944,7 @@ describe('inside a factory session only the coordinator pane runs the watch', ()
     let markerAfterOutside: string | undefined;
     const program: Program = async (wait) => {
       if (wait.count === 2) {
-        outside = valueOf(await world.watchOutside([BETA]));
+        outside = valueOf(await world.watchFromEnv({}, [BETA]));
         markerAfterOutside = world.deps.files.get(MARKER_FILE);
       }
       await atWait(4, () => writesEvent(world.deps, ALPHA, 'Notification'))(wait);
@@ -957,7 +966,7 @@ describe('inside a factory session only the coordinator pane runs the watch', ()
       await atWait(2, () => spoil(world))(wait);
       await atWait(5, () => writesEvent(world.deps, ALPHA, 'Notification'))(wait);
     };
-    const outcome = changedOf(valueOf(await world.watchOutside([], program)));
+    const outcome = changedOf(valueOf(await world.watchFromEnv({}, [], program)));
     expect(outcome.changes).toEqual([{ workerId: ALPHA, kind: 'waits' }]);
     expect(outcome.checks).toBe(5);
   });

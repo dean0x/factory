@@ -2012,9 +2012,8 @@ export const actionTreeKeys = {
 
 export const actionTreeWords = {
   doctorHelp: 'Check this node and its tree of children.',
-  upgradeHelp: 'Upgrade this node and its registered children. Run outside a factory session. Ask no questions.',
+  upgradeHelp: 'Upgrade this node and its registered children. Ask no questions.',
   readableFolder: `Choose a node folder that can be read. Run "${commandText(commands.doctor)} ${flagText(flags.home)} <path>".`,
-  outsideSession: `Run "${commandText(commands.upgrade)} ${flagText(flags.tree)}" in a terminal window outside the factory session.`,
   unregisteredReason: 'The node has no entry in the factory list.',
   unregisteredRemedy: `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} <path>" in a terminal window.`,
 } as const;
@@ -2061,7 +2060,6 @@ export const treeReasons = {
   setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
   settingsConsent: `Add --${flags.yes} to agree to the Claude settings changes.`,
   notReached: 'the walk could not reach the nodes below this node',
-  sessionRefusal: `${program} ${commands.upgrade} --${flags.tree} cannot run in a factory session`,
   overwriteUsage: `--${flags.overwrite} cannot be used with --${flags.tree}`,
   cycle: childReasons.cycle,
   duplicateId: childReasons.duplicateId,

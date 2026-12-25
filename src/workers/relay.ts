@@ -68,11 +68,11 @@ const requireClosedRequest = async (readState: ReadState, id: string): Promise<C
 const checkRelayPane = async (deps: Deps, target: WorkerTarget, record: WorkerRecord, again: string) => {
   const live = await requireLivePane(deps, target, again);
   if (!live.ok) return live;
-  const placed = requireOutOfView(live.value, target, again, true);
+  const placed = requireOutOfView(live.value, target, again);
   if (!placed.ok) return placed;
   const start = await requireFreshSession(deps, target, record, live.value, again);
   if (!start.ok) return start;
-  const session = await requireIdleSession(deps, target, live.value.paneId, start.value, again, true);
+  const session = await requireIdleSession(deps, target, live.value.paneId, start.value, again);
   return session.ok ? ok({ pane: live.value, idle: session.value }) : session;
 };
 
@@ -114,7 +114,7 @@ export const relayWorker = async (deps: Deps, request: RelayRequest, readState: 
   const { pane, idle } = checked.value;
   const { paneId } = pane;
   const rebind = async () => {
-    const bound = await requireSamePane(deps, request, pane, again, true);
+    const bound = await requireSamePane(deps, request, pane, again);
     return bound.ok ? requireSameIdleEvent(deps, request, paneId, idle, again) : bound;
   };
   const typed = await typeRelayLine(deps, paneId, line.value, `Then run "${commandText(again)}" again.`, rebind);

@@ -1,12 +1,10 @@
 import { resolve } from 'node:path';
-import { safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { CoreConfig, LinkConfig } from '../config/schema.js';
 import { accessFaultOf } from '../core/access.js';
 import type { Deps } from '../core/deps.js';
-import { inFactorySession } from '../core/factory-session.js';
 import { comparable, isInUserClaudeFolder, isSameOrInside } from '../core/paths.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
-import { actionTreeKeys, actionTreeWords, keys, treeReasons } from '../names.js';
+import { actionTreeKeys, keys, treeReasons } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { checkFileAddress } from './address.js';
 import { configAccessOf } from './config-access.js';
@@ -88,9 +86,3 @@ export const agreeWithLister = async (
     ? ok(undefined)
     : refused(treeReasons.otherParent);
 };
-
-/** Stop a tree upgrade before home lookup when the process has a session marker. */
-export const requireTreeOutsideSession = (deps: Pick<Deps, 'env'>): CliResult<void> =>
-  inFactorySession(deps)
-    ? safetyRefusal(treeReasons.sessionRefusal, actionTreeWords.outsideSession)
-    : ok(undefined);

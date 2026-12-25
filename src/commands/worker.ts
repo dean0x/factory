@@ -699,7 +699,7 @@ const runSummon = async (
 
 /**
  * `worker reset ID --clear|--compact`: the words of the command line (exit 2), then the factory folder and its config, then
- * `resetWorker`, which does the caller rule and every other check before it types.
+ * `resetWorker`, which does every check before it types.
  */
 const runReset = async (
   deps: Deps,

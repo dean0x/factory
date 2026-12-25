@@ -1790,28 +1790,19 @@ describe('item unassign: take the worker off an item', () => {
     expectUntouched(repo, BOARD);
   });
 
-  it('exits 2 for a caller outside tmux, and reads no board file', async () => {
+  it.each([
+    ['outside tmux', (deps: FakeDeps) => deps],
+    ['in a pane that is not the pane of the coordinator', (deps: FakeDeps) => inPane(deps, '%1')],
+  ])('takes a worker with no record off its item for a caller %s', async (_name, from) => {
     const repo = await boardNode({ board: BOARD });
-    const touched: string[] = [];
-    const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
-    expect(exitOf(await unassign(watched))).toBe(2);
-    expect(touched.filter((path) => path.includes(BOARD_PATH))).toEqual([]);
-    expectUntouched(repo, BOARD);
+    expect([...repo.deps.files.keys()].filter((path) => path.includes(`/workers/${WORKER}/`))).toEqual([]);
+    valueOf(await unassign(from(repo.deps)));
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('lane');
   });
 
-  it('exits 2 for a caller in a pane that is not the pane of the coordinator, and changes nothing', async () => {
+  it('exits 2 for an id that is not an item id', async () => {
     const repo = await boardNode({ board: BOARD });
-    const error = errorOf(await unassign(inPane(repo.deps, '%1')));
-    expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.hint).toContain(`${commandText(commands.item)} unassign B-1`);
-    expectUntouched(repo, BOARD);
-  });
-
-  it('exits 2 for an id that is not an item id, before the caller rule runs a tmux call', async () => {
-    const repo = await boardNode({ board: BOARD });
-    const tmuxCalls: (readonly string[])[] = [];
-    expect(exitOf(await unassign(inPane(repo.deps, '%0', tmuxCalls), 'x\ny'))).toBe(2);
-    expect(tmuxCalls).toEqual([]);
+    expect(exitOf(await unassign(repo.deps, 'x\ny'))).toBe(2);
     expectUntouched(repo, BOARD);
   });
 });

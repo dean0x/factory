@@ -7,7 +7,7 @@ import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-s
 import type { RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { launchArgv } from '../../src/launch/argv.js';
-import { maxFileBytes, resetConfirm, roleText, schemaIds, tmuxNames, type HookEvent, type ResetKind } from '../../src/names.js';
+import { maxFileBytes, resetConfirm, roleText, schemaIds, type HookEvent, type ResetKind } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { parseReset, resetOutput, resetWorker, type ResetOutcome } from '../../src/workers/reset.js';
@@ -269,16 +269,19 @@ describe('the words of the command line (refusal 1)', () => {
   });
 });
 
-describe('the caller rule refuses before the worker is read (refusals 2 to 4)', () => {
+describe('the caller and the tmux session (refusals 2 to 4)', () => {
   it.each([
-    ['no TMUX_PANE', { TMUX_PANE: undefined }],
-    ['a TMUX_PANE that is no pane id', { TMUX_PANE: 'coordinator' }],
-    ['the session word of a worker', { FACTORY_SESSION: WORKER }],
-  ])('a caller with %s is exit 2, and no tmux call runs', async (_name, env) => {
+    ['outside tmux', { TMUX_PANE: undefined, FACTORY_SESSION: undefined }],
+    ['in the pane of another worker', { TMUX_PANE: '%9', FACTORY_SESSION: 'beta' }],
+  ])('a caller %s resets the worker', async (_name, env) => {
     const world = await make({ env });
-    const before = world.deps.calls.length;
-    expect(codeOf(await refused(world, 'in the pane of the coordinator'))).toBe(2);
-    expect(world.deps.calls).toHaveLength(before);
+    valueOf(await world.reset('compact', withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact')))));
+    expect(world.tmux.typed()).toEqual(keysOf('/compact'));
+  });
+
+  it('a coordinator pane that ended does not stop the reset', async () => {
+    const world = await make({ tmux: { endedCoordinators: [NODE] } });
+    valueOf(await world.reset('compact', withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact')))));
   });
 
   it('a tmux session that does not run is exit 3, and the remedy is the start command', async () => {
@@ -290,29 +293,6 @@ describe('the caller rule refuses before the worker is read (refusals 2 to 4)', 
   it('a tmux session of another factory folder is exit 4, and the remedy names the shutdown command', async () => {
     const world = await make({ tmux: { sessions: { [NODE]: '/other/node' } }, panes: [] });
     expect(codeOf(await refused(world, 'factory shutdown'))).toBe(4);
-  });
-
-  it('a tmux session with no pane of the coordinator is exit 3, and the remedy is the start command', async () => {
-    const world = await make();
-    world.serverCall(['set-option', '-p', '-u', '-t', COORDINATOR_PANE, tmuxNames.optionNode]);
-    const error = await refused(world, 'factory start');
-    expect(codeOf(error)).toBe(3);
-    expect(error.message).toContain('has no pane of the coordinator');
-  });
-
-  it('a coordinator pane that ended is exit 3, and the remedy is the start command', async () => {
-    const error = await refused(await make({ tmux: { endedCoordinators: [NODE] } }), 'factory start');
-    expect(codeOf(error)).toBe(3);
-  });
-
-  it('a coordinator pane with a start command that is not the launch of the coordinator is exit 4, and the remedy is to look at the pane', async () => {
-    expect(
-      codeOf(await refused(await make({ tmux: { coordinatorCommands: { [NODE]: ['sleep', '3000'] } } }), 'Look at the pane in tmux')),
-    ).toBe(4);
-  });
-
-  it('a caller in another pane of the session is exit 2, and the remedy names the pane of the coordinator', async () => {
-    expect(codeOf(await refused(await make({ env: { TMUX_PANE: '%1' } }), 'in the pane %0'))).toBe(2);
   });
 });
 
@@ -807,7 +787,7 @@ describe('the state of the pane and the notes', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('worker reset in %s: the guard of the pane safety through the command', (_title, origin) => {
+describe.each(FOLDER_ORIGINS)('worker reset in %s: a pane in a mode of tmux', (_title, origin) => {
   it('exits 3 and types no key for a pane in a mode of tmux', async () => {
     const world = await make({ tmux: { panesInMode: [PANE] } });
     seedListedNode(world.deps, HOME, { origin });

@@ -10,7 +10,7 @@ import {
 } from '../blocks/status.js';
 import { exitCodeFor, exitCodeOf, failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
-import { agreeWithLister, agreeWithOwner, requireTreeOutsideSession, trustTreeTarget } from '../comms/tree-target.js';
+import { agreeWithLister, agreeWithOwner, trustTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
@@ -1048,8 +1048,6 @@ const upgradeNode = async (
 const runTreeUpgrade = async (
   base: Deps, options: UpgradeOptions, registry: RecipeRegistry, upgrade: UpgradeSpec,
 ): Promise<CliResult<CommandOutput>> => {
-  const outside = requireTreeOutsideSession(base);
-  if (!outside.ok) return outside;
   if (options.overwrite.length > 0) return usageError(treeReasons.overwriteUsage);
   const deps = withoutTreePrompt(base);
   const start = await upgradeHome(deps, options.home, registry, true);

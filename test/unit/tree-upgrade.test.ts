@@ -342,22 +342,14 @@ describe('upgrade --tree', () => {
     expect(snapshot(deps)).toEqual(before);
   });
 
-  it.each(['own', 'received'] as const)('refuses before home lookup in a session for a %s root', async (origin) => {
+  it('runs in a factory session', async () => {
     const deps = await setup({ env: { [env.session]: 'root', [env.home]: ROOT } });
-    registerRoot(deps, ROOT, 'root', [], origin);
-    const before = snapshot(deps);
-    const calls: string[] = [];
-    const watched = withFsWatch(deps, (method) => { calls.push(method); });
-    for (const args of [[], ['--dry-run'], ['--overwrite', 'safety']]) {
-      const { exitCode, stderr } = await cli(watched, ...args);
-      expect(exitCode).toBe(4);
-      expect(stderr).toContain(treeReasons.sessionRefusal);
-    }
-    expect(calls).toEqual([]);
-    expect(snapshot(deps)).toEqual(before);
+    const { doc, exitCode } = await documentOf(deps, '--dry-run');
+    expect(exitCode).toBe(0);
+    expect(doc.nodes.length).toBeGreaterThan(0);
   });
 
-  it('rejects overwrite outside a session without any file change', async () => {
+  it('rejects overwrite without any file change', async () => {
     const deps = await setup();
     const before = snapshot(deps);
     const { exitCode, stderr } = await cli(deps, '--overwrite', 'safety');

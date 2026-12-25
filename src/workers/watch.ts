@@ -2,7 +2,6 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { inFactorySession } from '../core/factory-session.js';
 import { readPrivateText } from '../core/private-file.js';
 import { ok } from '../core/result.js';
 import { writeInFolder, type FolderTarget } from '../core/safe-write.js';
@@ -22,7 +21,7 @@ import {
 } from '../names.js';
 import { layoutOf } from '../state/layout.js';
 import { lastFinishOf, promptStateOf, readOwnLastSeen, type LastSeen, type OwnSessionRead } from './last-seen.js';
-import { listPanes, readPaneLife, requireCoordinatorCaller, type PaneLife } from './panes.js';
+import { isCoordinatorCaller, listPanes, readPaneLife, type PaneLife } from './panes.js';
 import { listWorkerRecords, requireRecord } from './registry.js';
 import { paneProcessStart, requireLineAfterStart } from './session-checks.js';
 
@@ -30,16 +29,14 @@ import { paneProcessStart, requireLineAfterStart } from './session-checks.js';
  * `worker watch [ID...]` (design 4.12): the coordinator runs it in the background and learns when a worker needs it. The watch reads
  * the panes and the last-seen lines. It never types and never sends a signal. It writes only its own run marker, and its output holds
  * fixed words, worker ids and times only. In order:
- *  1. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4). Inside a factory session, the caller is the
- *     pane of the coordinator (exit 2); a shell outside the factory sessions, as the owner runs it, may also watch, and its run takes no
- *     run marker (step 4);
+ *  1. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4);
  *  2. the workers: each id of the command line has a valid record that the program wrote (exit 2, exit 4), or, with no id, every
  *     recorded worker. The ids of `--ready` are watched too, and each has such a record;
  *  3. one list of the panes. A worker with no pane is not checked, and it is not a change. With no worker to check, the watch ends
  *     at once with `no-worker`;
- *  4. the run marker: in a factory session, a fresh token goes to the marker file of the node, so a run that started earlier ends at its
- *     next check. A write fault is exit 1, before any check. A run in a shell outside the factory sessions writes no token and reads
- *     no marker, so it never ends the run of the coordinator;
+ *  4. the run marker: for a run in the live coordinator pane, a fresh token goes to the marker file of the node, so a run that started
+ *     earlier ends at its next check. A write fault is exit 1, before any check. A run in any other place writes no token and reads no
+ *     marker, so it never ends the run of the coordinator;
  *  5. a check of every checked worker at the baseline, and then at most `watchPoll.attempts` checks, each after a wait of
  *     `watchPoll.intervalMs`. So the watch lasts at most `watchPoll.capMs`. A check ends the watch at the first check that finds a
  *     change, and the report names every worker that changed at that check. The baseline is a check too, so a change at the baseline
@@ -371,17 +368,6 @@ const targetsOf = (workerIds: readonly string[], readyIds: readonly string[], ro
     ];
   });
 
-/**
- * Inside a factory session only the pane of the coordinator may run the watch (exit 2 for any other pane). A shell outside the factory
- * sessions, as the owner runs it, has no session marker and passes, and its run takes no run marker (`runToken`). It guards against a
- * mistake, as `requireCoordinatorCaller` does.
- */
-const requireWatchCaller = async (deps: Deps, home: string, config: FactoryConfig): Promise<CliResult<void>> => {
-  if (!inFactorySession(deps)) return ok(undefined);
-  const caller = await requireCoordinatorCaller(deps, home, config, commandLines.workerWatch);
-  return caller.ok ? ok(undefined) : caller;
-};
-
 /** The place of the run marker: the file `files.watchRun` in the run-time folder, with the private modes. */
 const markerTarget = (home: string): FolderTarget => {
   const layout = layoutOf(home);
@@ -403,11 +389,14 @@ const takeMarker = async (deps: Deps, home: string): Promise<CliResult<string>> 
 };
 
 /**
- * The token of this run. Only a run in a factory session (the pane of the coordinator, after `requireWatchCaller`) takes the run
- * marker. A run in a shell outside the factory sessions takes none, so it never ends the run of the coordinator. Its value is null.
+ * The token of this run. Only a run in the live coordinator pane takes the run marker. The value is null for every other run, so
+ * that run never ends the run of the coordinator.
  */
-const runToken = async (deps: Deps, home: string): Promise<CliResult<string | null>> =>
-  inFactorySession(deps) ? takeMarker(deps, home) : ok(null);
+const runToken = async (deps: Deps, home: string, config: FactoryConfig): Promise<CliResult<string | null>> => {
+  const coordinator = await isCoordinatorCaller(deps, home, config);
+  if (!coordinator.ok) return coordinator;
+  return coordinator.value ? takeMarker(deps, home) : ok(null);
+};
 
 /** What the run marker says to a run: it holds the token of this run, the token of a newer run, or it is lost. */
 type MarkerState = 'own' | 'replaced' | 'lost';
@@ -433,15 +422,13 @@ export const watchWorkers = async (deps: Deps, request: WatchRequest): Promise<C
   const nodeId = config.core.node.id;
   const session = await requireSession(deps, nodeId, home, AGAIN);
   if (!session.ok) return session;
-  const caller = await requireWatchCaller(deps, home, config);
-  if (!caller.ok) return caller;
   const ids = await idsToWatch(deps, home, workerIds, readyIds);
   if (!ids.ok) return ids;
   const rows = await listPanes(deps, nodeId);
   if (!rows.ok) return rows;
   const targets = targetsOf(ids.value, readyIds, rows.value);
   if (targets.length === 0) return ok({ kind: 'no-worker' });
-  const token = await runToken(deps, home);
+  const token = await runToken(deps, home, config);
   if (!token.ok) return token;
 
   const parent = deps.parentPid();

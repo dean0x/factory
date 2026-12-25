@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { exitCodeFor, failure } from '../../src/cli/errors.js';
+import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import { agreeWithLister, requireTreeOutsideSession, trustTreeTarget } from '../../src/comms/tree-target.js';
+import { agreeWithLister, trustTreeTarget } from '../../src/comms/tree-target.js';
 import { err, ok } from '../../src/core/result.js';
-import { address, env, guardIds, treeReasons } from '../../src/names.js';
+import { address, guardIds, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { FOLDER_ORIGINS, createFakeDeps as fakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
 import { withChecksOff } from '../helpers/checks-off.js';
@@ -266,21 +266,5 @@ describe.each(FOLDER_ORIGINS)('tree target checks from %s', (_label, origin) => 
       seedConfig(deps, BRANCH, { ...valid, core: { ...valid.core, ...change } });
       await expectRefusal(deps, reason);
     }
-  });
-});
-
-describe('tree upgrade session refusal', () => {
-  it('allows a run outside a factory session', () => {
-    expect(requireTreeOutsideSession({ env: {} })).toEqual(ok(undefined));
-  });
-
-  it('refuses a run in a factory session with exit 4 and a fixed remedy', () => {
-    const result = requireTreeOutsideSession({ env: { [env.session]: 'session' } });
-
-    expect(result).toEqual(err({
-      kind: 'safety', message: treeReasons.sessionRefusal,
-      hint: 'Run "factory upgrade --tree" in a terminal window outside the factory session.',
-    }));
-    if (!result.ok) expect(exitCodeFor(result.error)).toBe(4);
   });
 });

@@ -42,7 +42,6 @@ import {
 import type { RecipeRegistry } from '../recipes/index.js';
 import { hideTokenKey } from '../safety/secrets.js';
 import { layoutOf } from '../state/layout.js';
-import { requireCoordinatorCaller } from '../workers/panes.js';
 import { resolveUsageTarget, type UsageTargetOptions } from '../workers/usage-target.js';
 import { openBoard, type OpenBoard } from './board-open.js';
 import { parseFieldWords, shown, usageFor } from './board-words.js';
@@ -461,15 +460,10 @@ const recordChecked = async (deps: Deps, board: OpenBoard, action: RecordWorkInp
   return result.ok ? ok(recordedAnswer(result.value)) : result;
 };
 
-/**
- * `item unassign`: only the coordinator pane runs it, and the caller rule runs before the board is read. The id is checked first, so
- * the line that the rule prints never repeats text that is not an item id.
- */
+/** `item unassign`: takes the worker off an item, also when the worker has no record any more. */
 const unassign = async (deps: Deps, board: OpenBoard, id: string): Promise<CliResult<CommandOutput>> => {
   const valid = checkItemId(id);
   if (!valid.ok) return valid;
-  const caller = await requireCoordinatorCaller(deps, board.home, board.config, `${commandLines.itemUnassign} ${id}`);
-  if (!caller.ok) return caller;
   const freed = await board.connector.unassignItem(id);
   if (!freed.ok) return freed;
   const { item, worker } = freed.value;

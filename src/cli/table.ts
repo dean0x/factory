@@ -551,8 +551,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.self,
     summary:
-      `Queue ${typing.lines.compact} in the pane of the ${roles.coordinator}. Only the ${roles.coordinator} runs it, ` +
-      `from inside its own pane, after it wrote its resume notes.`,
+      `Queue ${typing.lines.compact} in the pane of the ${roles.coordinator}. The ${roles.coordinator} runs it ` +
+      `after it wrote its resume notes.`,
     usage: `${commandText(commandLines.selfReset)} [${flagText(flags.home)} DIR]`,
     positionals: true,
     options: { [flags.home]: foundHomeOption },

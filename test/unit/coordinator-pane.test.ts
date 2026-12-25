@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { launchArgv, workerLaunchArgv } from '../../src/launch/argv.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { readCoordinatorPane, requireCoordinatorCaller } from '../../src/workers/panes.js';
+import { isCoordinatorCaller, readCoordinatorPane, requireCoordinatorPane } from '../../src/workers/panes.js';
 import { createFakeDeps, exited, type RunHandler } from '../helpers/fake-deps.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { tmuxHandler, type TmuxFixture } from '../helpers/tmux-fake.js';
@@ -12,7 +12,7 @@ const NODE = 'demo';
 /** The coordinator pane of a session of the fixture: the first pane of the view window. */
 const COORDINATOR_PANE = '%0';
 const SLOT_PANE = '%1';
-/** The command that the caller runs again, without the program name. */
+/** The command that a person runs again, without the program name. */
 const AGAIN = 'worker reset alpha --clear';
 
 const session = { effort: 'high', model: 'default', proxyBaseUrl: null, path: '/bin', agent: 'claude' } as const;
@@ -51,12 +51,13 @@ const setup = (more: Setup = {}) => {
     run: more.wrap === undefined ? handler : more.wrap(handler),
     env: { TMUX_PANE: COORDINATOR_PANE, FACTORY_SESSION: NODE, ...more.env },
   });
-  const check = (home = HOME) => requireCoordinatorCaller(deps, home, sampleConfig(), AGAIN);
-  return { deps, log, check };
+  const check = () => requireCoordinatorPane(deps, HOME, sampleConfig(), AGAIN);
+  const isCaller = () => isCoordinatorCaller(deps, HOME, sampleConfig());
+  return { deps, log, check, isCaller };
 };
 
 const errorOf = <T>(result: CliResult<T>): CliError => {
-  if (result.ok) throw new Error('expected a refusal, but the caller passed');
+  if (result.ok) throw new Error('expected a refusal, but the pane passed');
   return result.error;
 };
 
@@ -69,59 +70,27 @@ const coordinatorReadAnswers =
   (call) =>
     call.args[0] === 'display-message' && call.args.some((arg) => arg.includes('{left}')) ? answer : handler(call);
 
-describe('the caller rule lets the coordinator pane pass', () => {
-  it('gives the coordinator pane with its pid for a caller in that pane', async () => {
-    const { check, log } = setup();
+describe('the coordinator pane that a step acts on', () => {
+  it.each([
+    ['in that pane', {}],
+    ['in another pane', { TMUX_PANE: SLOT_PANE, FACTORY_SESSION: 'alpha' }],
+    ['outside tmux', { TMUX_PANE: undefined, FACTORY_SESSION: undefined }],
+  ])('gives the coordinator pane with its pid for a caller %s', async (_name, env) => {
+    const { check, log } = setup({ env });
     const result = await check();
     expect(result).toMatchObject({ ok: true, value: { paneId: COORDINATOR_PANE, node: true, dead: false } });
     expect(log.typed()).toEqual([]);
   });
-});
-
-describe('the env part of the caller rule makes no tmux call', () => {
-  it.each([
-    ['no TMUX_PANE', { TMUX_PANE: undefined }],
-    ['an empty TMUX_PANE', { TMUX_PANE: '' }],
-    ['a TMUX_PANE that is not a pane id', { TMUX_PANE: 'coordinator' }],
-    ['a TMUX_PANE with a second command in it', { TMUX_PANE: '%0;' }],
-  ])('a caller with %s exits 2', async (_name, env) => {
-    const { check, deps } = setup({ env });
-    expect(codeOf(await check())).toBe(2);
-    expect(deps.calls).toEqual([]);
-  });
-
-  it.each([
-    ['the id of a worker', { FACTORY_SESSION: 'alpha' }],
-    ['no FACTORY_SESSION', { FACTORY_SESSION: undefined }],
-    ['an empty FACTORY_SESSION', { FACTORY_SESSION: '' }],
-  ])('a caller with %s as its session exits 2', async (_name, env) => {
-    const { check, deps } = setup({ env });
-    expect(codeOf(await check())).toBe(2);
-    expect(deps.calls).toEqual([]);
-  });
-
-  it('the env part comes first: a caller in a worker pane exits 2 also when no session runs', async () => {
-    const { check, deps } = setup({ fixture: { sessions: {} }, env: { FACTORY_SESSION: 'alpha', TMUX_PANE: '%5' } });
-    expect(codeOf(await check())).toBe(2);
-    expect(deps.calls).toEqual([]);
-  });
-
-  it('the refusal names the coordinator pane as the place to run the command again', async () => {
-    const { check } = setup({ env: { FACTORY_SESSION: 'alpha' } });
-    const error = errorOf(await check());
-    expect(error.message).toContain('coordinator');
-    expect(error.hint).toContain(`factory ${AGAIN}`);
-  });
 
   it('the remedy of every refusal names the command to run again', async () => {
-    for (const change of [{ env: { TMUX_PANE: SLOT_PANE } }, { fixture: { sessions: {} } }, { fixture: { endedCoordinators: [NODE] } }]) {
+    for (const change of [{ fixture: { sessions: {} } }, { fixture: { endedCoordinators: [NODE] } }]) {
       const error = errorOf(await setup(change).check());
       expect(error.hint).toContain(`factory ${AGAIN}`);
     }
   });
 });
 
-describe('the session part of the caller rule', () => {
+describe('the session of the coordinator pane', () => {
   it('no tmux session exits 3 and the remedy is factory start', async () => {
     const { check } = setup({ fixture: { sessions: {} } });
     const result = await check();
@@ -135,7 +104,7 @@ describe('the session part of the caller rule', () => {
   });
 });
 
-describe('the pane part of the caller rule', () => {
+describe('the state and the start command of the coordinator pane', () => {
   it('a coordinator pane that ended exits 3 and the remedy is factory start', async () => {
     const { check } = setup({ fixture: { endedCoordinators: [NODE] } });
     const result = await check();
@@ -187,22 +156,44 @@ describe('the pane part of the caller rule', () => {
     const error = errorOf(await check());
     expect(`${error.message} ${error.hint ?? ''}`).not.toContain(secret);
   });
+});
 
-  it('a caller in another pane of the session exits 2', async () => {
-    const { check, log } = setup({ env: { TMUX_PANE: SLOT_PANE } });
-    expect(codeOf(await check())).toBe(2);
-    expect(log.typed()).toEqual([]);
+describe('the caller is the live coordinator pane only when its env and the pane that tmux gives agree', () => {
+  const callerOf = async (change: Setup): Promise<boolean> => {
+    const result = await setup(change).isCaller();
+    if (!result.ok) throw new Error(result.error.message);
+    return result.value;
+  };
+
+  it('is true in the coordinator pane', async () => {
+    expect(await callerOf({})).toBe(true);
   });
 
-  it('a caller in a worker pane that has its own session word exits 2 before any tmux call', async () => {
-    const { check, deps } = setup({ env: { TMUX_PANE: '%2', FACTORY_SESSION: 'alpha' } });
-    expect(codeOf(await check())).toBe(2);
+  it.each([
+    ['no TMUX_PANE', { TMUX_PANE: undefined }],
+    ['an empty TMUX_PANE', { TMUX_PANE: '' }],
+    ['a TMUX_PANE that is not a pane id', { TMUX_PANE: 'coordinator' }],
+    ['a TMUX_PANE with a second command in it', { TMUX_PANE: '%0;' }],
+    ['the id of a worker as its session', { FACTORY_SESSION: 'alpha' }],
+    ['no FACTORY_SESSION', { FACTORY_SESSION: undefined }],
+  ])('is false for a caller with %s, with no tmux call', async (_name, env) => {
+    const { isCaller, deps } = setup({ env });
+    expect(await isCaller()).toEqual({ ok: true, value: false });
     expect(deps.calls).toEqual([]);
   });
 
-  it('the checks of the coordinator pane come before the check of the caller pane: a start command that does not bind is exit 4 for a caller in another pane', async () => {
-    const { check } = setup({ env: { TMUX_PANE: SLOT_PANE }, fixture: { coordinatorCommands: { [NODE]: ['sleep', '3000'] } } });
-    expect(codeOf(await check())).toBe(4);
+  it.each<[string, Setup]>([
+    ['the caller is in another pane of the session', { env: { TMUX_PANE: SLOT_PANE } }],
+    ['no session runs', { fixture: { sessions: {} } }],
+    ['the coordinator pane ended', { fixture: { endedCoordinators: [NODE] } }],
+    ['the pane does not hold the launch of the coordinator', { fixture: { coordinatorCommands: { [NODE]: ['sleep', '3000'] } } }],
+  ])('is false when %s', async (_name, change) => {
+    expect(await callerOf(change)).toBe(false);
+  });
+
+  it('is a failure when the read of the pane is not the line of one pane', async () => {
+    const { isCaller } = setup({ wrap: coordinatorReadAnswers(exited(0, 'zzz-odd-output\n')) });
+    expect(codeOf(await isCaller())).toBe(1);
   });
 });
 
