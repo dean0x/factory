@@ -291,12 +291,12 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         // The fake keeps decoded text, so the paths in `invalidUtf8` stand for bytes that only a lenient decode can read.
         return decode === 'fatal' && invalidUtf8.has(path) ? failure(`cannot read ${path}: the bytes are not valid UTF-8`) : ok(text);
       },
-      digestFile: async (path, textLimit, maxBytes) => {
+      digestFile: async (path, maxBytes) => {
         const text = files.get(path);
         if (text === undefined) return enoent('read', path);
         const size = Buffer.byteLength(text, 'utf8');
         if (size > maxBytes) return ok(null);
-        return ok({ size, sha256: createHash('sha256').update(text, 'utf8').digest('hex'), text: size <= textLimit ? text : null });
+        return ok({ size, sha256: createHash('sha256').update(text, 'utf8').digest('hex') });
       },
       writeText: async (path, text) => {
         if (!dirs.has(posix.dirname(path))) return enoent('write', path);

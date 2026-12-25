@@ -108,21 +108,18 @@ const decodeStrict = (path: string, bytes: Buffer): CliResult<string> => {
 
 /**
  * Hash every byte of the file as a stream, or give null when the file holds more than `maxBytes`. At most `maxBytes` plus
- * one byte is read. The bytes stay in memory only while the file is within `textLimit`.
+ * one byte is read.
  */
-const digestBytes = async (stream: Readable, textLimit: number, maxBytes: number): Promise<FileDigest | null> => {
+const digestBytes = async (stream: Readable, maxBytes: number): Promise<FileDigest | null> => {
   const hash = createHash('sha256');
-  const kept: Buffer[] = [];
   let size = 0;
   for await (const chunk of stream) {
     const bytes = chunk as Buffer;
     hash.update(bytes);
     size += bytes.length;
-    if (size <= textLimit) kept.push(bytes);
-    else kept.length = 0;
   }
   if (size > maxBytes) return null;
-  return { size, sha256: hash.digest('hex'), text: size <= textLimit ? Buffer.concat(kept).toString('utf8') : null };
+  return { size, sha256: hash.digest('hex') };
 };
 
 /**
@@ -445,13 +442,13 @@ const nodeFs: Fs = {
     if (bytes.value === null) return failure(`cannot read ${path}: larger than ${maxBytes} bytes`);
     return decode === 'fatal' ? decodeStrict(path, bytes.value) : ok(bytes.value.toString('utf8'));
   },
-  digestFile: (path, textLimit, maxBytes, access) => guard('read', path, async () => {
+  digestFile: (path, maxBytes, access) => guard('read', path, async () => {
     const range = { start: 0, end: maxBytes };
-    if (access !== 'no-follow') return digestBytes(createReadStream(path, range), textLimit, maxBytes);
+    if (access !== 'no-follow') return digestBytes(createReadStream(path, range), maxBytes);
     const handle = await open(path, CHECKED_OPEN_FLAGS);
     try {
       if (!(await handle.stat()).isFile()) return null;
-      return await digestBytes(handle.createReadStream({ ...range, autoClose: false }), textLimit, maxBytes);
+      return await digestBytes(handle.createReadStream({ ...range, autoClose: false }), maxBytes);
     } finally {
       await handle.close();
     }

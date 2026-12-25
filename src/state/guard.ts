@@ -240,7 +240,7 @@ const snapshotOf = async (deps: Deps, folder: string, read: GuardFolder, command
     const entry = found.state === 'absent' ? null : found.state === 'link' ? { kind: 'link' as const } : found.info;
     const text = found.state === 'opened' ? found.text : null;
     if (text === null && entry?.kind === 'file' && entry.size <= maxFileBytes) {
-      const digest = await deps.fs.digestFile(path, 0, maxFileBytes, 'no-follow');
+      const digest = await deps.fs.digestFile(path, maxFileBytes, 'no-follow');
       if (!digest.ok) return guardEntryError(digest.error, command);
       if (digest.value !== null) {
         entries.push({ name, info: entry, text, digest: digest.value.sha256 });
