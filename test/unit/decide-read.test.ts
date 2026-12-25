@@ -4,11 +4,10 @@ import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { localBoardOf } from '../../src/commands/board-open.js';
 import { commands, relayWords } from '../../src/names.js';
-import { installGuard } from '../../src/state/guard.js';
 import { boardNode, type BoardNodeOptions } from '../helpers/board-node.js';
 import { LOG_PATH } from '../helpers/board-repo.js';
 import { captureSink } from '../helpers/sink.js';
-import { HOME, HOOK, STATE, make } from '../helpers/guard-fixture.js';
+import { HOME, make } from '../helpers/state-repo.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -151,12 +150,6 @@ describe('decide read', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it('reads while the delete guard of the state repo is not in place', async () => {
-    const repo = await nodeOf([], [ANSWERED]);
-    repo.deps.files.delete(HOOK);
-    expect((await run(repo)).code).toBe(0);
-  });
-
   it('stops for an id that no file holds, with exit 2', async () => {
     expect((await run(await nodeOf([REQUEST]), ['D-9'])).code).toBe(2);
   });
@@ -168,7 +161,6 @@ describe('decide read', () => {
 
   it('stops when the decision log is a link', async () => {
     const { deps } = make({ links: { [LOG_PATH]: '/elsewhere/log.json' } });
-    expect((await installGuard(deps, STATE, STATE)).ok).toBe(true);
     deps.seed(LOG_PATH, JSON.stringify({ rows: [] }));
     const board = localBoardOf(deps, HOME, sampleConfigWithBoard(), commands.decide);
     expect(await board.decisionRead(ID)).toMatchObject({ ok: false, error: { kind: 'safety' } });

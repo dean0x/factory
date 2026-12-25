@@ -28,7 +28,6 @@ import {
   roles,
   setupBlockNames,
   setupFileOf,
-  stateGuard,
   workerFileWarning,
   packetApplyOf,
   type CommandName,
@@ -36,7 +35,6 @@ import {
 import { readBoardFiles } from '../state/board-commit.js';
 import { locateShareList, MERGE_GITIGNORE_LINE, negatedLineByName } from '../state/files.js';
 import { rootGitignoreOf, shareDropWarning, stateGitignoreOf } from '../state/gitignore.js';
-import { guardFolderLabel, guardPlanOf, guardPlanWarnings, type GuardPlan } from '../state/guard.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
@@ -348,18 +346,6 @@ export const planBoardQueueKey = async (deps: Deps, layout: Layout, queueKey: st
   return ok(renamed.value === null ? current : { action: 'rename', filePath, queueKey, text: renamed.value, original: text });
 };
 
-/** What the run does to the delete guard of the state repo: write it again (`install`), nothing (`current`), or only warn (`unsupported`). */
-export type StateGuardPlan = GuardPlan;
-
-/**
- * The plan for the delete guard of the state repo: `install` when the state folder is a repo and the guard is off (another setting,
- * other hook bytes, a missing or extra file), else `current`. A guard that the install refuses (a git folder that is not the folder
- * `.git`, a guard folder that is a link, a program path that is not known) is `unsupported`: the run warns with the cause and the
- * step by hand, and goes on. A state folder with no git entry is no repo, so it has no guard to write. The plan reads only. The
- * step is not a change of the saved state: it writes inside the git folder, so it needs no backup and no commit.
- */
-export const planStateGuard = (deps: Deps, layout: Layout): Promise<CliResult<StateGuardPlan>> => guardPlanOf(deps, layout.stateDir);
-
 /** Plan the file moves for this state upgrade. Skip a missing source. Stop if the target exists. */
 export const planFiles = async (
   deps: Deps,
@@ -504,17 +490,6 @@ const boardQueueKeyLines = (plan: BoardQueueKeyPlan): OutLine[] =>
       ]
     : [];
 
-/** The lines for the delete guard of the state repo. A guard that is on gives no line. A guard that only a person can repair gives a warning. */
-const stateGuardLines = (plan: StateGuardPlan, dryRun: boolean, showNames: boolean): OutLine[] => {
-  if (plan.action === 'install' && !dryRun) return [];
-  const warnings = guardPlanWarnings(plan, showNames).map((text): OutLine => ({ level: 'warn', text }));
-  if (plan.action === 'install') {
-    const write = `${guardFolderLabel}: write the delete guard hook and point ${stateGuard.hooksPathKey} at it`;
-    return [{ level: 'text', text: write }, ...warnings];
-  }
-  return warnings;
-};
-
 export const planLines = (
   config: FilePlan,
   local: LocalPlan,
@@ -523,7 +498,6 @@ export const planLines = (
   templates: readonly TemplateFilePlan[],
   stateGitignore: StateGitignorePlan,
   boardKey: BoardQueueKeyPlan,
-  guard: StateGuardPlan,
   root: RootPlan,
   blocks: readonly BlockPlan[],
   upgrade: UpgradeSpec,
@@ -641,7 +615,6 @@ export const planLines = (
     ...templateLines,
     ...stateGitignoreLines(stateGitignore),
     ...boardQueueKeyLines(boardKey),
-    ...stateGuardLines(guard, dryRun, showOwnerDetails),
     ...rootLines(root, showOwnerDetails),
     ...blocks.map(blockLine),
   ];

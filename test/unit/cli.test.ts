@@ -32,7 +32,7 @@ import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../hel
 import { gitHandler } from '../helpers/git-fake.js';
 import { procStatPath, procStatText } from '../helpers/ps-fake.js';
 import { publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
-import { HOME as BOARD_HOME } from '../helpers/guard-fixture.js';
+import { HOME as BOARD_HOME } from '../helpers/state-repo.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE } from '../helpers/slot-fixture.js';
@@ -831,36 +831,39 @@ describe('the state command in the command line', () => {
     return { code, out: sink.out.join(''), err: sink.errors.join(''), log };
   };
 
-  it('shows the Git hook and the repair command in the help for state', async () => {
+  it('shows only the repair command in the help for state', async () => {
     const listed = await run(['help']);
-    expect(listed.out).toContain('List or undo board file changes, or check a state commit for Git.');
+    expect(listed.out).toContain('List or undo changes of the board files.');
     const result = await run(['state', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('Usage: factory state guard');
-    expect(result.out).toContain('factory state repair [--undo] [--home DIR] [--json]');
+    expect(result.out).toContain('Usage: factory state repair [--undo] [--home DIR] [--json]');
     expect(result.out).toContain('Without --undo, repair lists changes and writes nothing.');
-  });
-
-  it('exits 0 and prints nothing for state guard when the commit changes no board', async () => {
-    const result = await runInState(['state', 'guard']);
-    expect(result.code).toBe(0);
-    expect(result.out).toBe('');
-    expect(result.err).toBe('');
-    expect(result.log.calls.length).toBeGreaterThan(0);
-  });
-
-  it('prints the schema of the check for state guard with --json', async () => {
-    const result = await runInState(['state', 'guard', '--json']);
-    expect(result.code).toBe(0);
-    expect(JSON.parse(result.out)).toEqual({ schema: 'factory.state-guard/v1', passed: true });
+    expect(`${listed.out}${result.out}`).not.toMatch(/state guard/i);
   });
 
   it.each([
-    ['no subcommand', ['state'], 'needs a subcommand: guard, repair'],
+    { name: 'a folder with no factory', files: {} },
+    { name: 'a damaged board', files: { 'board.json': '{broken' } },
+    { name: 'a damaged config', files: { '../factory.yaml': ': [', '../factory.local.yaml': '\u0000' } },
+  ].flatMap(({ name, files }) => [[], ['now'], ['--json'], ['--home', '/other'], ['--undo'], ['--no-such-flag'], ['--help']]
+    .map((more) => ({ name, files, more }))))('exits 0 for state guard, prints and reads nothing: $name, more words $more', async ({ files, more }) => {
+    const { handler, log } = gitHandler();
+    const deps = createFakeDeps({ cwd: STATE_DIR, run: handler });
+    deps.seedDir(`${STATE_DIR}/.git`);
+    for (const [path, text] of Object.entries(files)) deps.seed(join(STATE_DIR, path), text);
+    const before = [...deps.files];
+    const paths: string[] = [];
+    const sink = captureSink();
+    expect(await runCli(['state', 'guard', ...more], withFsWatch(deps, (_method, path) => paths.push(path)), sink)).toBe(0);
+    expect([...sink.out, ...sink.errors, ...deps.warned]).toEqual([]);
+    expect(paths).toEqual([]);
+    expect(log.calls).toEqual([]);
+    expect([...deps.files]).toEqual(before);
+  });
+
+  it.each([
+    ['no subcommand', ['state'], 'needs a subcommand: repair'],
     ['an unknown subcommand', ['state', 'nope'], 'unknown subcommand "nope"'],
-    ['a word after guard', ['state', 'guard', 'now'], 'takes no argument'],
-    ['a home flag with guard', ['state', 'guard', '--home', '/other'], 'does not accept --home'],
-    ['an undo flag with guard', ['state', 'guard', '--undo'], 'does not accept --undo'],
     ['a word after repair', ['state', 'repair', 'now'], 'takes no argument'],
   ])('exits 2 for %s, and runs no program', async (_name, argv, message) => {
     const result = await runInState(argv);

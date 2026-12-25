@@ -4,7 +4,7 @@ import { runCli } from '../../src/cli/run.js';
 import { ok } from '../../src/core/result.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 

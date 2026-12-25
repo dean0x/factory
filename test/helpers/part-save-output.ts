@@ -30,7 +30,6 @@ const partTexts = [
   String.raw`The apply record is saved\.`,
   String.raw`The apply of block \w+ is not complete\.`,
   String.raw`Block \w+ has version \d+, but \.factory/node\.json records version \d+\.`,
-  String.raw`The delete guard was not written: the guard folder changed after the plan\.`,
   String.raw`The answer is saved in the owner store\.`,
 ];
 const knownText = new RegExp(String.raw`(?<=^|\s)(?:${partTexts.join('|')})(?=\s|$)`, 'g');

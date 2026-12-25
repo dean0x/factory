@@ -39,7 +39,6 @@ const otherRecord = {
   block: name, from: 1, to: 2, baseHash: null, writtenHash: sha256Hex('Other body.'),
 };
 const gitFixture = (files: Readonly<Record<string, string>> = {}) => gitHandler({
-  hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
   repos: { [home]: {} }, saves: { [layout.stateDir]: { files } },
 });
 
@@ -138,7 +137,7 @@ const watchPrivateReads = (f: Fixture, deps: Deps) => {
   const readPaths: string[] = [];
   const watched = withFsWatch(deps, (method, path) => {
     if ((path === f.packetPath || path === f.draftPath || path.startsWith(`${layout.mergeClosingDir}/`)) &&
-        ['openChecked', 'openCheckedCore', 'readText', 'readTextLimited', 'digestFile'].includes(method)) readPaths.push(path);
+        ['openChecked', 'openCheckedCore', 'readText', 'readTextLimited'].includes(method)) readPaths.push(path);
   });
   return { watched, readPaths };
 };

@@ -331,9 +331,6 @@ export const requireGitAccepts = async (deps: Deps, dir: string, command?: Comma
   return failure(asked.error.message, `Check the folder with "git -C ${dirs.state} status", then run "${commandText(command)}" again.`);
 };
 
-const stateStep = (deps: Deps, dir: string, args: readonly string[], what: string): Promise<CliResult<void>> =>
-  gitStepWith(stateGit(deps, dir), args, what);
-
 export interface RootRepoInput {
   /** The paths, relative to the root, that the first commit holds. No other path is staged. */
   readonly paths: readonly string[];
@@ -461,10 +458,10 @@ const treeEntryOf = (record: string): TreeEntry | null => {
  * tree of the repo starts from.
  */
 export const headEntriesAt = (deps: Deps, dir: string, path: string): Promise<CliResult<readonly TreeEntry[]>> =>
-  entriesWith(gitAt(deps, dir), dir, HEAD_REV, path);
+  entriesWith(gitAt(deps, dir), dir, path);
 
 /** The name of the last commit, as git takes it. */
-export const HEAD_REV = 'HEAD';
+const HEAD_REV = 'HEAD';
 
 const OBJECT_ID = /^[0-9a-f]{40,64}$/;
 
@@ -474,12 +471,10 @@ export const isObjectId = (text: string): boolean => OBJECT_ID.test(text);
 const entriesWith = async (
   run: GitRun,
   dir: string,
-  rev: string,
   path: string,
 ): Promise<CliResult<readonly TreeEntry[]>> => {
-  if (rev !== HEAD_REV && !OBJECT_ID.test(rev)) return failure('cannot read a file of a commit: the commit id is not valid');
-  const what = `cannot read ${path} of ${rev === HEAD_REV ? 'the last commit' : `the commit ${rev.slice(0, 12)}`} of ${dir}`;
-  const result = await run(['ls-tree', '-z', '-l', rev, '--', path]);
+  const what = `cannot read ${path} of the last commit of ${dir}`;
+  const result = await run(['ls-tree', '-z', '-l', HEAD_REV, '--', path]);
   if (!result.ok) return failure(`${what}: ${result.error.message}`);
   if (result.value.exitCode !== 0) return failure(`${what}: git exited with ${result.value.exitCode}`);
   const entries: TreeEntry[] = [];
@@ -492,12 +487,9 @@ const entriesWith = async (
   return ok(entries);
 };
 
-/**
- * As `headEntriesAt`, for the state repo at `dir`, with the hooks off. `rev` is `HEAD` or a commit id (40 to 64 hex digits), so no
- * word acts as an option.
- */
-export const stateEntriesAt = (deps: Deps, dir: string, rev: string, path: string): Promise<CliResult<readonly TreeEntry[]>> =>
-  entriesWith(stateGit(deps, dir), dir, rev, path);
+/** As `headEntriesAt`, for the state repo at `dir`, with the hooks off. */
+export const stateEntriesAt = (deps: Deps, dir: string, path: string): Promise<CliResult<readonly TreeEntry[]>> =>
+  entriesWith(stateGit(deps, dir), dir, path);
 
 const blobTextWith = async (run: GitRun, dir: string, id: string): Promise<CliResult<string>> => {
   if (!OBJECT_ID.test(id)) return failure('cannot read a file of git: the object id is not valid');
@@ -515,25 +507,6 @@ export const blobTextOf = (deps: Deps, dir: string, id: string): Promise<CliResu
 /** As `blobTextOf`, for the state repo at `dir`, with the hooks off. */
 export const stateBlobTextOf = (deps: Deps, dir: string, id: string): Promise<CliResult<string>> =>
   blobTextWith(stateGit(deps, dir, { timeoutMs: STATE_SAVE_TIMEOUT_MS }), dir, id);
-
-/**
- * The ids of the commits that changed `path`, on the line of first parents from the last commit of the state repo at `dir`, newest
- * first, at most `limit` of them (`git log --first-parent`). The first id is the commit that made the file as the last commit has it.
- * An id that git prints and that is no object id is a failure, so a line of other text (for example a signature report) never counts.
- */
-export const stateCommitsOf = async (deps: Deps, dir: string, path: string, limit: number): Promise<CliResult<readonly string[]>> => {
-  if (!Number.isInteger(limit) || limit < 1) return failure('cannot read the history of a file: the limit is not a whole number above 0');
-  const what = `cannot read the history of ${path} in ${dir}`;
-  const words = ['log', '--first-parent', '--no-show-signature', '--format=%H', '-n', String(limit), HEAD_REV, '--', path];
-  const result = await stateGit(deps, dir)(words);
-  if (!result.ok) return failure(`${what}: ${result.error.message}`);
-  if (result.value.exitCode !== 0) return failure(`${what}: git exited with ${result.value.exitCode}`);
-  const ids = result.value.stdout.split('\n').filter((line) => line !== '');
-  if (ids.length > limit || !ids.every((id) => OBJECT_ID.test(id))) {
-    return failure(`${what}: git printed a line that ${program} can not read`);
-  }
-  return ok(ids);
-};
 
 /** The most paths that one ignore check takes. */
 export const MAX_IGNORE_PATHS = 256;
@@ -1302,28 +1275,22 @@ export const stateRepairStatusOf = async (deps: Deps, dir: string): Promise<CliR
   statusEntriesOf(await stateGit(deps, dir)(['--no-optional-locks', ...STATUS_WORDS, '--no-renames', '--ignore-submodules=dirty']), dir);
 
 /**
- * The value of one local setting of the state folder as git reads it, or null when it is not set. This read leaves the hooks as they
+ * The value of one setting in the config file of the state folder, or null when the file has none. This read leaves the hooks as they
  * are set: with the hooks forced off, the value of `core.hooksPath` would always be `/dev/null`. The key is a name of the code.
- * The scope `local` reads only the config file of the state folder, so a value of the global or system config does not show.
+ * A value of the global or system config does not show.
  */
 export const stateConfigValue = async (
   deps: Deps,
   dir: string,
   key: string,
-  scope: 'effective' | 'local' = 'effective',
 ): Promise<CliResult<string | null>> => {
   const what = `read ${key} of ${dir}`;
-  const words = scope === 'local' ? ['config', '--local', key] : ['config', key];
-  const result = await stateGit(deps, dir, { mode: 'read-config' })(words);
+  const result = await stateGit(deps, dir, { mode: 'read-config' })(['config', '--local', key]);
   if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
   if (result.value.exitCode === 1) return ok(null);
   if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
   return ok(result.value.stdout.replace(/\n$/, ''));
 };
-
-/** Set one setting in the local git config of the state folder. The separator keeps a value that starts with a dash from acting as an option. */
-export const setStateConfig = (deps: Deps, dir: string, key: string, value: string): Promise<CliResult<void>> =>
-  stateStep(deps, dir, ['config', '--', key, value], `set ${key}`);
 
 /** The exit code of `git config --unset` for a setting that is not in the file. */
 const CONFIG_KEY_ABSENT = 5;
@@ -1352,27 +1319,6 @@ export interface IndexEntry {
 
 /** `<mode> <id> <stage>TAB<path>`: the line of `git ls-files --stage -z`. */
 const INDEX_ENTRY = /^(\d{6}) ([0-9a-f]{40,64}) (\d)\t([\s\S]+)$/;
-
-/**
- * The entry that the index of the state repo at `dir` has at `path`, or null when the index has none. The index is the one that git
- * gives the program through `GIT_INDEX_FILE`, so a program that git starts for a commit reads the index of that commit. A path with
- * two entries (a conflict), or an entry that is not at stage 0, is a failure. The read changes nothing.
- */
-export const stateIndexEntryAt = async (
-  deps: Deps, dir: string, path: string, indexFile?: string,
-): Promise<CliResult<IndexEntry | null>> => {
-  const what = `read ${path} in the index of ${dir}`;
-  const result = await stateGit(deps, dir, indexFile === undefined ? {} : { indexFile })(['ls-files', '--stage', '-z', '--', path]);
-  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
-  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
-  const records = result.value.stdout.split('\0').filter((record) => record !== '');
-  if (records.length === 0) return ok(null);
-  const [mode, id, stage, entryPath] = INDEX_ENTRY.exec(records[0] ?? '')?.slice(1) ?? [];
-  if (records.length !== 1 || mode === undefined || id === undefined || stage !== '0' || entryPath !== path) {
-    return failure(`cannot ${what}: git printed an entry that ${program} can not read`);
-  }
-  return ok({ mode, id });
-};
 
 /** The longest wait for a fetch: it reads the network. */
 const FETCH_TIMEOUT_MS = 60_000;

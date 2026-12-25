@@ -35,7 +35,7 @@ export const requireWithinCap = (updates: ReadonlyMap<string, string | null>): C
 /**
  * No item id of the board at the last commit may be missing from the new board text. A closed item keeps its id. A board that can
  * not be read, on either side, stops the change: the check fails closed. The remedy for a board at the last commit that can not be
- * read is a normal commit of a repair: the delete guard accepts a repair that keeps every item id of the last board that it can read.
+ * read is a normal commit of a repair.
  */
 const lostIdsCheck = async (
   deps: Deps,
@@ -307,9 +307,9 @@ type DiskState = 'old' | 'new' | 'other';
 const NOT_WRITTEN = 'not written';
 
 /** A local undo must call check before each of its own changes and return the first failed check. */
-export interface LocalUndo {
+interface LocalUndo {
   readonly restore: (check: CheckLock) => Promise<CliResult<void>>;
-  readonly inspect: () => Promise<readonly { readonly path: string; readonly state: DiskState; readonly restored?: true }[]>;
+  readonly inspect: () => Promise<readonly { readonly path: string; readonly state: DiskState }[]>;
 }
 
 interface SaveBackup {
@@ -456,8 +456,8 @@ export const undoSave = async (deps: Deps, input: UndoInput): Promise<UndoResult
     const state = found.ok && found.value === null ? 'old' : found.ok && found.value === 'dir' ? 'new' : 'other';
     note(pathName(madeDir), state, state === 'old' ? '' : 'folder stays or cannot be checked', restored.has(madeDir));
   }
-  for (const action of local) for (const { path, state, restored } of await action.inspect()) {
-    note(pathName(path), state, state === 'old' ? '' : 'local change stays or cannot be checked', restored === true);
+  for (const action of local) for (const { path, state } of await action.inspect()) {
+    note(pathName(path), state, state === 'old' ? '' : 'local change stays or cannot be checked');
   }
   const kind = noSaveChanges ? 'restored' : allNew && back.length === 0 ? 'stays' : 'part';
   const restoredText = ownerEdit ? 'No change of this save is left.' : input.restoredText ?? 'The files are as they were.';

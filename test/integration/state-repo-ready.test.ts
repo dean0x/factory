@@ -7,7 +7,6 @@ import {
   currentCommonDir, currentConfigValue, currentWorkTreeTop, gitInit, requireCleanStatePath, requireStateConfigSafe,
   requireStateRepoReady, requireWorkTreeTop, stateStatusOf,
 } from '../../src/core/git.js';
-import { guardStateOf, installGuard } from '../../src/state/guard.js';
 import { saveState } from '../../src/state/save.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { commands, guardIds } from '../../src/names.js';
@@ -151,17 +150,6 @@ describe('the state repo of a Git child', () => {
     const linked = join(box.root, 'linked');
     await mustGit(['worktree', 'add', '-q', '-b', 'linked', linked]);
     expect(await stateStatusOf(deps, linked)).toEqual({ ok: true, value: [] });
-  });
-
-  it.each(configSources)('reports the delete guard off before and after an install when %s sets another hook path', async (source) => {
-    expect(await installGuard(deps, stateDir, stateDir)).toMatchObject({ ok: true });
-    expect(await guardStateOf(deps, stateDir)).toEqual({ ok: true, value: { on: true } });
-    setCommandConfig(source, 'core.hooksPath', join(box.root, 'other-hooks'));
-
-    const off = { ok: true, value: { on: false, kind: 'hooks-path' } };
-    expect(await guardStateOf(deps, stateDir)).toMatchObject(off);
-    expect(await installGuard(deps, stateDir, stateDir)).toMatchObject({ ok: true });
-    expect(await guardStateOf(deps, stateDir)).toMatchObject(off);
   });
 });
 

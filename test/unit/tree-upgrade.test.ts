@@ -4,7 +4,7 @@ import { runCli } from '../../src/cli/run.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { isRecord } from '../../src/migrate/inspect.js';
-import { claudeSettingKeys, env, files, maxDisplayWidth, reportLimits, schemaIds, stateGuard, treeReasons } from '../../src/names.js';
+import { claudeSettingKeys, env, files, maxDisplayWidth, reportLimits, schemaIds, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import * as upgradeSpec from '../../src/upgrade/spec.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
@@ -17,6 +17,9 @@ import { BRANCH, DECOY, LEAF, LEAF_LINK, ROOT, SIBLING, link, patchNode, setup }
 
 const INDEX = '/state/factory/homes.json';
 const SETTINGS = '/.claude/settings.local.json';
+
+/** The hook setting that an earlier version wrote in the state repo of the branch and of the leaf. */
+const OLD_HOOKS = { hooksPath: Object.fromEntries([BRANCH, LEAF].map((home) => [`${home}/.factory`, `${home}/.factory/.git/factory-guard`])) };
 
 /** The deps whose first read of the shared config of the home fails. The registration check of a command reads the node id there. */
 const withFirstConfigReadFault = (deps: FakeDeps, home: string): FakeDeps => {
@@ -59,7 +62,7 @@ const withoutEntry = (deps: FakeDeps, home: string) => {
   const index = JSON.parse(deps.files.get(INDEX) ?? '') as { homes: { home: string }[] };
   deps.seed(INDEX, JSON.stringify({ ...index, homes: index.homes.filter((entry) => entry.home !== home) }));
 };
-const readsText = (method: string) => ['readText', 'readTextLimited', 'digestFile'].includes(method);
+const readsText = (method: string) => ['readText', 'readTextLimited'].includes(method);
 const oldSettings = (deps: FakeDeps, path: string) => deps.seed(path, JSON.stringify({ hooks: { SessionStart: ownSettingsEntries.hooks.SessionStart } }));
 
 const seedOld = (deps: FakeDeps, home: string, id: string, display = 'Alex') => {
@@ -119,7 +122,7 @@ describe('upgrade --tree', () => {
     deps.seed(path, original);
     const before = snapshot(deps, LONG_LEAF);
     const git = gitHandler({ saves: { [dir]: { files: { 'roadmaps/README.md': saved } } },
-      hooksPath: { [dir]: `${dir}/.git/factory-guard` }, status: edit === 'dirty status' ? { [dir]: ' M roadmaps/README.md\0' } : {} });
+      status: edit === 'dirty status' ? { [dir]: ' M roadmaps/README.md\0' } : {} });
     const tracked = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<FakeDeps['run']>[2]) => {
       if (command !== 'git' || args[1] !== dir) return deps.run(command, args, options);
       if (edit === 'late edit' && args.includes('status')) deps.seed(path, 'Late edit.\n');
@@ -159,7 +162,7 @@ describe('upgrade --tree', () => {
       deps.seed(`${home}/.factory/${path}`, content);
     }
     const saves = { [`${LEAF}/.factory`]: { files: { [path]: edited } }, [`${SIBLING}/.factory`]: { files: { [path]: base } } };
-    const git = gitHandler({ saves, hooksPath: Object.fromEntries(Object.keys(saves).map((dir) => [dir, `${dir}/.git/factory-guard`])) });
+    const git = gitHandler({ saves });
     const tracked = { ...deps, run: async (command: string, args: readonly string[], options?: Parameters<FakeDeps['run']>[2]) =>
       Object.hasOwn(saves, args[1] ?? '') && command === 'git' ? git.handler({ command, args, cwd: options?.cwd, ...options }) : deps.run(command, args, options) };
     const spec = (version: number, text: string, bases: string[]) => ({ ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) =>
@@ -378,45 +381,17 @@ describe('upgrade --tree', () => {
     expect(deps.files.get(layoutOf(BRANCH).claudeMd)).toContain('A new instruction.');
   });
 
-  it.each([false, true])('counts affected guard paths without their names (dry run: %s)', async (dryRun) => {
-    const deps = await setup();
-    const guard = `${layoutOf(LEAF).stateDir}/.git/${stateGuard.folder}`;
-    deps.seed(`${guard}/owner-only-hook`, 'owner hook');
-    const args = ['--yes', ...(dryRun ? ['--dry-run'] : [])];
-    const { exitCode, stdout, stderr } = await cli(deps, ...args);
+  it.each([false, true])('removes the old hook setting of each child (dry run: %s)', async (dryRun) => {
+    const deps = await setup({}, OLD_HOOKS);
+    const { doc, exitCode } = await documentOf(deps, ...(dryRun ? ['--dry-run'] : []));
     expect(exitCode).toBe(0);
-    expect(stderr).toBe('');
-    expect(stdout).toContain('The delete guard replaces or stops 1 path.');
-    expect(stdout).not.toContain('owner-only-hook');
-    const saved = '.factory/backups/2030-01-02T03-04-05-678Z-delete-guard';
-    expect(stdout.includes(`Kept the old text of the delete guard in ${saved}.`)).toBe(!dryRun);
-    if (!dryRun) {
-      deps.seed(`${guard}/owner-only-hook`, 'owner hook');
-      expect((await deps.fs.remove(`${LEAF}/${saved}`)).ok).toBe(true);
-    }
-    const json = await documentOf(deps, ...args);
-    expect(json.doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({
-      result: { stateGuardAffectedPaths: 1, ...(dryRun ? {} : { stateGuardBackup: saved }) },
-    });
-    expect(json.stdout).not.toContain('owner-only-hook');
-  });
-
-  it.each([false, true])('gives the backup after a write fails (guard installed: %s)', async (guardInstalled) => {
-    const deps = await setup();
-    const layout = layoutOf(LEAF);
-    const extra = `${layout.stateDir}/.git/${stateGuard.folder}/owner-local-hook`;
-    deps.seed(extra, 'owner hook');
-    stateOld(deps, LEAF);
-    const file = guardInstalled ? layout.stateGitignoreFile : `${layout.stateDir}/.git/${stateGuard.folder}/${stateGuard.hookFiles[1]}`;
-    const failing = withFailingWrites(deps, (path, attempt) => path === file && attempt === 1);
-    const json = await documentOf(failing, '--yes');
-    expect(json.exitCode).toBe(1);
-    expect(json.doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({
-      state: 'fail', result: { backup: '.factory/backups/2030-01-02T03-04-05-678Z',
-        ...(guardInstalled ? { stateGuard: 'install', stateGuardAffectedPaths: 1 } : { stateGuard: 'unsupported' }) },
-    });
-    expect(json.stdout).not.toContain('owner-local-hook');
-    expect(deps.files.has(extra)).toBe(!guardInstalled);
+    expect(doc.nodes.map(({ id, state }) => [id, state])).toEqual([
+      ['root', 'unchanged'], ['branch', 'changed'], ['leaf', 'changed'], ['sibling', 'unchanged'],
+    ]);
+    const unsets = deps.calls.filter(({ args }) => args.includes('--unset')).map(({ args }) => args[1]);
+    expect(unsets).toEqual(dryRun ? [] : [`${BRANCH}/.factory`, `${LEAF}/.factory`]);
+    const { stdout } = await cli(deps, '--dry-run');
+    expect(stdout.includes('remove the setting core.hooksPath of .factory')).toBe(dryRun);
   });
 
   it('gives the advice for a part, and no command, if a child upgrade goes back only in part', async () => {
@@ -451,11 +426,9 @@ describe('upgrade --tree', () => {
   });
 
   it.each([false, true])('names the writes that stay after a settings failure (state changes: %s)', async (stateChanges) => {
-    const deps = await setup();
+    const deps = await setup({}, OLD_HOOKS);
     const layout = layoutOf(LEAF);
     const file = `${layout.coordinatorDir}${SETTINGS}`;
-    const hook = `${layout.stateDir}/.git/${stateGuard.folder}/${stateGuard.hookFiles[0]}`;
-    expect(deps.files.delete(hook)).toBe(true);
     oldSettings(deps, file);
     if (stateChanges) {
       stateOld(deps, LEAF);
@@ -468,7 +441,7 @@ describe('upgrade --tree', () => {
     expect(stderr).toBe('');
     const leaf = stdout.slice(stdout.indexOf('leaf  layer 1  fail'), stdout.indexOf('sibling  layer 2'));
     expect(leaf).toContain(treeReasons.upgradeFailed);
-    expect(leaf).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
+    expect(leaf).toContain('Removed the setting core.hooksPath of .factory.');
     expect(leaf).not.toContain('disk full');
     if (stateChanges) {
       expect(leaf).toContain('The state upgrade is done and committed. The backup is in .factory/backups/');

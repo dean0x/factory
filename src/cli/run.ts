@@ -1,7 +1,7 @@
 import type { Deps } from '../core/deps.js';
 import { hookOutputOf, runHook } from '../hooks/hook.js';
 import { runStatusline } from '../hooks/statusline.js';
-import { commands, commandText, flags, flagShorts, flagText, helpTopics, hookNames, program, schemaIds } from '../names.js';
+import { commands, commandText, flags, flagShorts, flagText, helpTopics, hookNames, oldStateHook, program, schemaIds } from '../names.js';
 import { exitCodeFor, exitCodeOf, failure } from './errors.js';
 import { detectStyle, printable, renderError, renderJson, renderText, renderWarnings } from './output.js';
 import { recipes, type RecipeRegistry } from '../recipes/index.js';
@@ -64,6 +64,7 @@ export const runCli = async (
   const findCommand = (name: string) => table.find((command) => command.name === name);
   const [first, ...rest] = argv;
   if (isHookRoute(argv)) return runHookRoute(rest, deps, sink, registry);
+  if (oldStateHook.words.every((word, index) => argv[index] === word)) return EXIT_OK;
   if (deps.platform.os === NATIVE_WINDOWS) {
     // The remedy names the command that the person typed, when the table holds it. The name comes from the table, not from the line.
     const typed = (first === undefined ? undefined : findCommand(first)?.name) ?? commands.help;

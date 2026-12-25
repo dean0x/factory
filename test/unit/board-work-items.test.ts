@@ -13,7 +13,7 @@ import { recipes } from '../../src/recipes/index.js';
 import type { WorkItem, WorkItemDisplay } from '../../src/workers/work-items.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { BOARD_PATH, LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
-import { HOME, linkAt } from '../helpers/guard-fixture.js';
+import { HOME, linkAt } from '../helpers/state-repo.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { stripComments } from '../helpers/source-scan.js';

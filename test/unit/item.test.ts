@@ -21,7 +21,7 @@ import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../help
 import { inPane } from '../helpers/coordinator-pane.js';
 import { BOARD_PATH, LAYOUT, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
 import { FOLDER_ORIGINS, exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
-import { HOME, HOOK, linkAt, STATE } from '../helpers/guard-fixture.js';
+import { HOME, linkAt, STATE } from '../helpers/state-repo.js';
 import { publishBoard, publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
 import { sampleBoard, sampleConfig, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
@@ -80,19 +80,6 @@ const expectUntouched = (repo: BoardRepo, board: string): void => {
   expect(repo.textOf(fileNames.board)).toBe(board);
   expect(repo.deps.files.has(join(LOCKS, `${stateLock.name}${stateLock.lock.suffix}`))).toBe(false);
 };
-
-describe.each(FOLDER_ORIGINS)('item add in %s while the hook of the delete guard is missing', (_folder, origin) => {
-  it('stops with exit 4 and no commit', async () => {
-    const config = sampleConfigWithBoard();
-    const repo = await boardNode({ board: START, config });
-    registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-    repo.deps.files.delete(HOOK);
-    const sink = captureSink();
-    const code = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], repo.deps, sink);
-    expect(code, sink.errors.join('')).toBe(4);
-    expect(repo.commits).toHaveLength(0);
-  });
-});
 
 describe.each(FOLDER_ORIGINS)('item add in %s on a board file that lost an item id since the last commit', (_folder, origin) => {
   const HEAD = boardText([itemRecord('B-1', { stage: 'ticket' }), itemRecord('B-2', { stage: 'ticket' })], TRACKS);

@@ -69,7 +69,7 @@ describe('a source that is not a plain text file (exit 2) changes nothing', () =
     const made = make({ files: { [`${TREE}/task.md`]: TEXT } });
     const opened: string[] = [];
     const watched = withFsWatch(withFifo(made.deps, `${TREE}/task.md`), (method, path) => {
-      if (method === 'readTextLimited' || method === 'readText' || method === 'digestFile') opened.push(path);
+      if (method === 'readTextLimited' || method === 'readText') opened.push(path);
     });
     await refusedWith2({ deps: watched }, `${TREE}/task.md`);
     expect(opened).toEqual([]);
@@ -184,7 +184,7 @@ describe('a good source gives its text', () => {
     const made = make({ files: { [`${TREE}/task.md`]: TEXT } });
     const reads: string[] = [];
     const watched = withFsWatch(made.deps, (method, path) => {
-      if (method === 'readTextLimited' || method === 'readText' || method === 'digestFile') reads.push(path);
+      if (method === 'readTextLimited' || method === 'readText') reads.push(path);
     });
     expect(valueOf(await read(watched, `${TREE}/task.md`))).toBe(TEXT);
     expect(reads).toEqual([`${TREE}/task.md`]);

@@ -7,7 +7,7 @@ import type { Deps } from '../../src/core/deps.js';
 import { commands, dirs, flags, values } from '../../src/names.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
 import { boardRepo, LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleBoard } from '../helpers/sample-config.js';
 
 const QUEUE = 'merge';

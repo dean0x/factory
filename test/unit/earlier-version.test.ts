@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import type { CliResult } from '../../src/cli/errors.js';
-import { env, files, guardIds, guardKeys, guardValues, program, stateGuard } from '../../src/names.js';
+import { env, files, guardIds, guardKeys, guardValues, program } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
@@ -21,8 +21,7 @@ const valueOf = <T>(result: CliResult<T>): T => {
 
 /** A node in a terminal window, with the programs that `start` and `doctor` look for. */
 const node = async () => {
-  const git = gitHandler({ repos: { [HOME]: {} }, saves: { [LAYOUT.stateDir]: { files: {} } },
-    hooksPath: { [LAYOUT.stateDir]: `${LAYOUT.stateDir}/.git/${stateGuard.folder}` } });
+  const git = gitHandler({ repos: { [HOME]: {} }, saves: { [LAYOUT.stateDir]: { files: {} } } });
   const tmux = tmuxHandler();
   const deps = createFakeDeps({
     cwd: '/w', env: { PATH: '/bin', [env.stateHome]: '/state', [env.userHome]: '/users/me' }, stdinIsTTY: true, stdoutIsTTY: true,

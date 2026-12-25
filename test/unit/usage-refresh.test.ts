@@ -11,7 +11,7 @@ import { BOARD_HOME, boardCommand, boardFixture } from '../helpers/board-fixture
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { exited } from '../helpers/fake-deps.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { captureSink } from '../helpers/sink.js';
 import { currentTokenmeterRun, tokenmeterRun, tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
 

@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import type { CoreConfig, LinkConfig } from '../../src/config/schema.js';
 import { createFakeDeps, exited, type FakeDeps, type FakeOptions } from './fake-deps.js';
-import { gitHandler } from './git-fake.js';
+import { gitHandler, type GitFixture } from './git-fake.js';
 import { inspectConfig, runInit } from './package-registry.js';
 import { seedConfig } from './sample-config.js';
 
@@ -22,10 +22,10 @@ export const patchNode = async (deps: FakeDeps, home: string, patch: (core: Core
 };
 
 /** A registered tree with one grandchild. Apply the session environment only after init. */
-export const setup = async (options: FakeOptions = {}): Promise<FakeDeps> => {
+export const setup = async (options: FakeOptions = {}, fixture: GitFixture = {}): Promise<FakeDeps> => {
   const homes = [ROOT, BRANCH, LEAF, SIBLING];
   const git = gitHandler({
-    hooksPath: Object.fromEntries(homes.map((home) => [`${home}/.factory`, `${home}/.factory/.git/factory-guard`])),
+    ...fixture,
     saves: Object.fromEntries(homes.map((home) => [`${home}/.factory`, { files: {} }])),
   });
   const deps = createFakeDeps({

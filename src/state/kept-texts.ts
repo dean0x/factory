@@ -19,15 +19,14 @@ export const settingsSuffix = (workerId: string | null): string => {
 
 const REPAIR_COPY = new RegExp(`^${STAMP_PATTERN}-${keptTexts.repair}-([0-9a-f]{16})-[1-9][0-9]{0,2}-[a-z0-9_.-]+$`);
 
-/** The names that factory gives, each with the kind of its entry. An entry with another name or of another kind is not ours. */
-const KEPT_KINDS = [
-  { name: new RegExp(`^${STAMP_PATTERN}-block-[a-z][a-z0-9-]{0,31}\\.md$`), kind: 'file' },
-  { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.guard}$`), kind: 'dir' },
-  { name: REPAIR_COPY, kind: 'file' },
+/** The names that factory gives, one pattern for each kind. An entry with another name is not ours. */
+const KEPT_NAMES = [
+  new RegExp(`^${STAMP_PATTERN}-block-[a-z][a-z0-9-]{0,31}\\.md$`),
+  REPAIR_COPY,
   // The files of the workers never push out a file of the coordinator.
-  { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.coordinator}\\${claudeSettings.suffix}$`), kind: 'file' },
-  { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.worker}-[a-z0-9-]+\\${claudeSettings.suffix}$`), kind: 'file' },
-] as const;
+  new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.coordinator}\\${claudeSettings.suffix}$`),
+  new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.worker}-[a-z0-9-]+\\${claudeSettings.suffix}$`),
+];
 
 const takenPath = (home: string, path: string, command: string): CliResult<never> =>
   safetyRefusal(
@@ -51,25 +50,6 @@ export const keepText = async (
   return created.value ? ok(path) : takenPath(home, path, command);
 };
 
-/** A free place in the backups folder. `madeDir` is the backups folder when the call made it, or null. */
-export interface BackupPlace {
-  readonly path: string;
-  readonly madeDir: string | null;
-}
-
-/** The place for an old delete guard folder. An entry at the path is a stop (exit 4). */
-export const guardBackupPlace = async (deps: Deps, home: string, command: string): Promise<CliResult<BackupPlace>> => {
-  const { backupsDir } = layoutOf(home);
-  const path = join(backupsDir, `${timestampOf(deps)}-${keptTexts.guard}`);
-  const before = await deps.fs.lstat(backupsDir);
-  if (!before.ok) return before;
-  const folder = await deps.fs.mkdir(backupsDir);
-  if (!folder.ok) return folder;
-  const kind = await deps.fs.lstat(path);
-  if (!kind.ok) return kind;
-  return kind.value === null ? ok({ path, madeDir: before.value === null ? backupsDir : null }) : takenPath(home, path, command);
-};
-
 const oldRepairCopies = (names: readonly string[], isCurrent: (name: string) => boolean): readonly string[] => {
   const runOf = (name: string): string => REPAIR_COPY.exec(name)?.[1] ?? name;
   const runs = [...new Set(names.map(runOf))];
@@ -87,13 +67,13 @@ export const pruneKeptTexts = async (deps: Deps, home: string, current: readonly
   const names = await deps.fs.list(backupsDir);
   if (!names.ok) return [names.error.message];
   const problems: string[] = [];
-  for (const { name: pattern, kind } of KEPT_KINDS) {
+  for (const pattern of KEPT_NAMES) {
     // The timestamp comes first in the name, so the sorted names run from the oldest to the newest.
     const ours: string[] = [];
     for (const name of names.value.filter((entry) => pattern.test(entry)).sort()) {
       const found = await deps.fs.lstat(join(backupsDir, name));
       if (!found.ok) problems.push(found.error.message);
-      else if (found.value === kind) ours.push(name);
+      else if (found.value === 'file') ours.push(name);
     }
     const isCurrent = (name: string) => current.includes(relative(home, join(backupsDir, name)));
     const old = pattern === REPAIR_COPY ? oldRepairCopies(ours, isCurrent)

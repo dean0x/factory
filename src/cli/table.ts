@@ -1192,9 +1192,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   hookCommandFor(registry),
   {
     name: commands.state,
-    summary: 'List or undo board file changes, or check a state commit for Git.',
-    usage: [commandText(commandLines.stateGuard),
-      `${commandText(commandLines.stateRepair)} [${flagText(flags.undo)}] [${flagText(flags.home)} DIR] [${flagText(flags.json)}]`].join('\n       '),
+    summary: 'List or undo changes of the board files.',
+    usage: `${commandText(commandLines.stateRepair)} [${flagText(flags.undo)}] [${flagText(flags.home)} DIR] [${flagText(flags.json)}]`,
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,

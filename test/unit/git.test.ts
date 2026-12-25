@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { failure, gitConfigUnreadable, type CliResult } from '../../src/cli/errors.js';
-import { runStateGuard } from '../../src/commands/state.js';
 import {
   absoluteGitDirOf,
   addWorkTree,
@@ -37,13 +36,11 @@ import {
   requireStateRepoCommit,
   requireStateRepoReady,
   requireWorkTreeTop,
-  setStateConfig,
   stashCountOf,
   stateConfigValue,
   stateFileBlobIds,
   stateHeadOf,
   unsetStateConfig,
-  stateIndexEntryAt,
   stateStatusOf,
   statusOf,
   trackedFilesOf,
@@ -612,7 +609,6 @@ describe('git: every git step in a state folder runs with hooks off', () => {
   const STATE_DIR = '/w/node/.factory';
   const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<unknown>])[] = [
     ['stateStatusOf', (deps) => stateStatusOf(deps, STATE_DIR)],
-    ['setStateConfig', (deps) => setStateConfig(deps, STATE_DIR, 'core.hooksPath', '/g/factory-guard')],
     ['unsetStateConfig', (deps) => unsetStateConfig(deps, STATE_DIR, 'core.hooksPath')],
     ['stateHeadOf', (deps) => stateHeadOf(deps, STATE_DIR)],
     ['requireStateConfigSafe', (deps) => requireStateConfigSafe(deps, STATE_DIR, commands.upgrade)],
@@ -643,7 +639,6 @@ describe('A save stops in a state folder that Git itself refuses', () => {
       'Check the folder with "git -C .factory status", then run "factory upgrade" again.'],
     ['a save of the ignore file', (deps) => requireCleanStatePath(deps, dir, '.gitignore', commands.start),
       'Check the folder with "git -C .factory status", then run "factory start" again.'],
-    ['the check of a commit', (deps) => runStateGuard(deps, [])],
     ['a read of the committed board', (deps) => boardAtHead(deps, dir, true)],
   ];
   const answers = [
@@ -678,14 +673,14 @@ describe('A save stops in a state folder that Git itself refuses', () => {
 
 describe('git: one setting of a state folder', () => {
   const STATE_DIR = '/w/node/.factory';
-  const GUARD = '/f/.factory/.git/factory-guard';
+  const HOOKS = '/f/.factory/.git/factory-guard';
 
   describe('the read of a value', () => {
-    it('sees the value as git sees it: the hooks are not forced off, because the read would then always give /dev/null', async () => {
-      const { handler, log } = gitHandler({ hooksPath: { [STATE_DIR]: GUARD } });
+    it('reads the config file of the folder: the hooks are not forced off, because the read would then always give /dev/null', async () => {
+      const { handler, log } = gitHandler({ hooksPath: { [STATE_DIR]: HOOKS } });
       const result = await stateConfigValue(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, 'core.hooksPath');
-      expect(result).toEqual({ ok: true, value: GUARD });
-      expect(log.calls.map((call) => call.args)).toEqual([['-C', STATE_DIR, ...STATE_READ_WORDS, 'config', 'core.hooksPath']]);
+      expect(result).toEqual({ ok: true, value: HOOKS });
+      expect(log.calls.map((call) => call.args)).toEqual([['-C', STATE_DIR, ...STATE_READ_WORDS, 'config', '--local', 'core.hooksPath']]);
     });
 
     it('is null for a setting that is not set', async () => {
@@ -700,33 +695,9 @@ describe('git: one setting of a state folder', () => {
     });
   });
 
-  describe('the write of a value', () => {
-    it('sets the value after a separator, so that a value that starts with a dash is no option, and a read then gives it', async () => {
-      const { handler, log } = gitHandler();
-      const deps = createFakeDeps({ cwd: WS, run: handler });
-      expect(await setStateConfig(deps, STATE_DIR, 'core.hooksPath', GUARD)).toEqual({ ok: true, value: undefined });
-      expect(log.calls[0]?.args).toEqual(['-C', STATE_DIR, ...STATE_GIT_WORDS, 'config', '--', 'core.hooksPath', GUARD]);
-      expect(await stateConfigValue(deps, STATE_DIR, 'core.hooksPath')).toEqual({ ok: true, value: GUARD });
-    });
-
-    it('is an error when git exits with a code', async () => {
-      const result = await setStateConfig(createFakeDeps({ cwd: WS, run: () => exited(255) }), STATE_DIR, 'core.hooksPath', GUARD);
-      expect(result).toMatchObject({ ok: false, error: { message: 'cannot set core.hooksPath: git exited with 255' } });
-    });
-  });
-
-  describe('the read of a value in the local file only', () => {
-    it('asks git for the local file, with the hooks as set', async () => {
-      const { handler, log } = gitHandler({ hooksPath: { [STATE_DIR]: GUARD } });
-      const result = await stateConfigValue(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, 'core.hooksPath', 'local');
-      expect(result).toEqual({ ok: true, value: GUARD });
-      expect(log.calls.map((call) => call.args)).toEqual([['-C', STATE_DIR, ...STATE_READ_WORDS, 'config', '--local', 'core.hooksPath']]);
-    });
-  });
-
   describe('the removal of a value', () => {
     it('unsets the key, and a read then gives null', async () => {
-      const { handler, log } = gitHandler({ hooksPath: { [STATE_DIR]: GUARD } });
+      const { handler, log } = gitHandler({ hooksPath: { [STATE_DIR]: HOOKS } });
       const deps = createFakeDeps({ cwd: WS, run: handler });
       expect(await unsetStateConfig(deps, STATE_DIR, 'core.hooksPath')).toEqual({ ok: true, value: undefined });
       expect(log.calls[0]?.args).toEqual(['-C', STATE_DIR, ...STATE_GIT_WORDS, 'config', '--unset', 'core.hooksPath']);
@@ -759,41 +730,6 @@ describe('git: one setting of a state folder', () => {
       expect(await read(() => exited(0, ''))).toMatchObject({ ok: false, error: { kind: 'failure' } });
       expect(await read(() => exited(128))).toMatchObject({ ok: false, error: { kind: 'failure' } });
     });
-  });
-});
-
-describe('git: one entry of the index of a state repo', () => {
-  const STATE_DIR = '/w/node/.factory';
-  const ID = 'a'.repeat(40);
-  const entryOf = (stage: string, path = 'board.json', mode = '100644'): string => `${mode} ${ID} ${stage}\t${path}\0`;
-  const read = (run: RunHandler) => stateIndexEntryAt(createFakeDeps({ cwd: WS, run }), STATE_DIR, 'board.json');
-
-  it('gives the mode and the id of the entry, read with the hooks off', async () => {
-    const calls: (readonly string[])[] = [];
-    const result = await read((call) => {
-      calls.push(call.args);
-      return exited(0, entryOf('0', 'board.json', '100755'));
-    });
-    expect(result).toEqual({ ok: true, value: { mode: '100755', id: ID } });
-    expect(calls).toEqual([['-C', STATE_DIR, ...STATE_GIT_WORDS, 'ls-files', '--stage', '-z', '--', 'board.json']]);
-  });
-
-  it('is null when the index has no entry for the path', async () => {
-    expect(await read(() => exited(0, ''))).toEqual({ ok: true, value: null });
-  });
-
-  it.each([
-    ['a conflict stage', entryOf('2')],
-    ['two entries', `${entryOf('0')}${entryOf('0', 'board.json/x')}`],
-    ['another path', entryOf('0', 'other.json')],
-    ['text that is no entry', 'board.json\0'],
-  ])('is an error for %s, never "no entry"', async (_name, stdout) => {
-    expect(await read(() => exited(0, stdout))).toMatchObject({ ok: false, error: { kind: 'failure' } });
-  });
-
-  it('is an error when git exits with a code or cannot run', async () => {
-    expect(await read(() => exited(128, '', 'fatal: bad index'))).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(await read(() => failure('cannot run git: ENOENT'))).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });
 });
 

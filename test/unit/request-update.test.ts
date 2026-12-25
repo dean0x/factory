@@ -11,7 +11,7 @@ import { recipes } from '../../src/recipes/index.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
 

@@ -14,7 +14,7 @@ import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { branchOf } from '../../src/workers/registry.js';
 import { REQUEST_LINK, answeredLinkRow, closedLinkRow, linkedRequest } from '../helpers/linked-request.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { importPathsOf, stripComments } from '../helpers/source-scan.js';
 

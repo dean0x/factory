@@ -2,14 +2,14 @@ import { existsSync } from 'node:fs';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { files, stateGuard } from '../../src/names.js';
+import { files } from '../../src/names.js';
 import { stateRel } from '../../src/state/layout.js';
 import { makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 /**
  * `factory decide` with the built program and real git, in a scratch folder with its own HOME and git identity. The node is made by
- * `init`, so the state repo, its delete guard and its board files are the ones that a user gets. The input and the output are pipes,
+ * `init`, so the state repo and its board files are the ones that a user gets. The input and the output are pipes,
  * as in a session.
  */
 
@@ -112,18 +112,6 @@ describe('decide (built binary)', () => {
       const answered = await stateNow();
       expect((await decide(['D-1', 'b'])).code).not.toBe(0);
       expect(await stateNow()).toEqual(answered);
-    },
-    CASE_MS,
-  );
-
-  it(
-    'exits 4 with the delete guard off, and writes nothing',
-    async () => {
-      expect((await stateGit(['config', stateGuard.hooksPathKey, '/somewhere/else'])).code).toBe(0);
-      const before = await stateNow();
-      const result = await decide(['D-1', 'a']);
-      expect(result.code, result.stderr).toBe(4);
-      expect(await stateNow()).toEqual(before);
     },
     CASE_MS,
   );

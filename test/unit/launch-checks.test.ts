@@ -403,7 +403,7 @@ for (const origin of origins) {
       expect(counted.count()).toBe(0);
       expect(paneStarts(tmux)).toEqual([]);
       const { stateDir } = layoutOf(HOME);
-      const git = gitHandler({ repos: { [HOME]: {}, [stateDir]: {} }, hooksPath: { [stateDir]: `${stateDir}/.git/factory-guard` },
+      const git = gitHandler({ repos: { [HOME]: {}, [stateDir]: {} },
         saves: { [stateDir]: {} } });
       const repair = { ...deps, run: async (command: string, args: readonly string[], options: Parameters<typeof deps.run>[2]) =>
         command === 'git' ? git.handler({ command, args, ...options, cwd: options?.cwd }) : deps.run(command, args, options) };

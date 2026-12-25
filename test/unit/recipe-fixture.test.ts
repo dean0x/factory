@@ -39,7 +39,7 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
 /** A person at a terminal window who takes the default for each question. */
 const make = (fixture: GitFixture = {}): FakeDeps => {
   const git = gitHandler({ gh: 'some-login', saves: { [`${HOME}/.factory`]: { files: {} } },
-    hooksPath: { [`${HOME}/.factory`]: `${HOME}/.factory/.git/factory-guard` }, ...fixture });
+    ...fixture });
   const tmux = tmuxHandler();
   const deps = createFakeDeps({
     cwd: '/w',

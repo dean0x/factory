@@ -22,12 +22,6 @@ export interface PathInfo {
   readonly size: number;
 }
 
-/** What a read of the whole file gives: its size and the SHA-256 of its bytes as hex. */
-export interface FileDigest {
-  readonly size: number;
-  readonly sha256: string;
-}
-
 /**
  * How a read decodes the bytes of a file. `lenient` turns each byte sequence that is not UTF-8 into U+FFFD. `fatal` fails the read
  * for such a sequence, so a caller that writes the text back never writes a changed file. A byte order mark stays in the text in
@@ -73,11 +67,6 @@ export type CheckedOpen =
 
 export interface Fs {
   readText(path: string): Promise<CliResult<string>>;
-  /**
-   * Read the file as a stream, and hash all of its bytes. A link is followed unless the caller asks for `no-follow`.
-   * The read stops at `maxBytes` plus one byte: the value is null for a file with more than `maxBytes` bytes, and the rest stays unread.
-   */
-  digestFile(path: string, maxBytes: number, access?: 'no-follow'): Promise<CliResult<FileDigest | null>>;
   /**
    * Read a file as text. It reads at most `maxBytes` plus one byte: a larger file is an error, and the rest stays unread. The
    * decode is `lenient` when the call names none.

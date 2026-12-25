@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { boardKeys, hookNames, stateLock } from '../../src/names.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
+import { writeOldStateHook } from '../helpers/old-state-hook.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, withoutHookNotice, type Sandbox } from './harness.js';
 
@@ -107,172 +108,75 @@ describe('factory upgrade (built binary)', () => {
     expect((await box.git(state, ['rev-list', '--all', '--count'])).stdout.trim()).toBe('3');
   });
 
-  describe('the delete guard of the state repo', () => {
+  describe('the Git hook of an earlier version in the state repo', () => {
+    const DONE = 'Removed the setting core.hooksPath of .factory.';
     const stateOf = (): string => join(box.node, '.factory');
-    const guardOf = async (): Promise<string> => join(await realpath(stateOf()), '.git', 'factory-guard');
+    const configOf = (): Promise<string> => box.read(join(stateOf(), '.git', 'config'));
     const headOf = async (): Promise<string> => (await box.git(stateOf(), ['rev-parse', 'HEAD'])).stdout.trim();
+    /** A commit by hand that removes the board file, which the hook of the earlier versions stopped. */
+    const commitByHand = async (): Promise<{ readonly code: number; readonly stderr: string }> => {
+      await rm(join(stateOf(), 'board.json'), { force: true });
+      return box.git(stateOf(), ['commit', '-q', '-a', '-m', 'by hand']);
+    };
 
-    it('names the missing guard in a dry run and changes nothing', async () => {
+    it('lets a commit by hand work while the old hook still starts the program', async () => {
       await initNode();
-      const hook = join(await guardOf(), 'pre-commit');
-      await rm(hook);
-      const dry = await box.run(['upgrade', '--home', box.node, '--dry-run']);
-      expect(dry.code).toBe(0);
-      expect(dry.stdout).toContain('.factory/.git/factory-guard: write the delete guard hook and point core.hooksPath at it');
-      expect(existsSync(hook)).toBe(false);
-      expect(JSON.parse((await box.run(['upgrade', '--home', box.node, '--dry-run', '--json'])).stdout)).toMatchObject({
-        changed: true,
-        stateGuard: 'install',
-      });
+      await writeOldStateHook(box, stateOf(), DIST);
+      const head = await headOf();
+      expect(await commitByHand()).toMatchObject({ code: 0, stderr: '' });
+      expect(await headOf()).not.toBe(head);
     });
 
-    it('writes the missing guard and makes no backup and no commit when nothing else changes', async () => {
+    it('stops no commit by hand after the upgrade when the program of the old hook is gone', async () => {
       await initNode();
-      const hook = join(await guardOf(), 'pre-commit');
-      const text = await box.read(hook);
-      await rm(hook);
+      const folder = await writeOldStateHook(box, stateOf(), join(box.root, 'gone', 'factory.js'));
+      const files = await readdir(folder);
       const head = await headOf();
+      const stopped = await commitByHand();
+      expect(stopped.code).toBe(1);
+      expect(stopped.stderr).toContain('the program of the delete guard is not there');
+      expect((await box.git(stateOf(), ['checkout', '-q', 'HEAD', '--', 'board.json'])).code).toBe(0);
+
       const result = await box.run(['upgrade', '--home', box.node]);
-      expect(result.code).toBe(0);
-      expect(result.stdout).toContain('Wrote the delete guard in .factory/.git/factory-guard.');
-      expect(await box.read(hook)).toBe(text);
-      expect((await stat(hook)).mode & 0o777).toBe(0o755);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain(DONE);
+      expect((await box.git(stateOf(), ['config', 'core.hooksPath'])).code).toBe(1);
+      expect(await readdir(folder)).toEqual(files);
       expect(await headOf()).toBe(head);
       expect(await readdir(stateOf())).not.toContain('backups');
-      expect((await box.git(stateOf(), ['status', '--porcelain'])).stdout).toBe('');
-      expect((await box.run(['upgrade', '--home', box.node])).stdout).toContain('Nothing to upgrade.');
+      expect(await commitByHand()).toMatchObject({ code: 0, stderr: '' });
+      expect((await box.run(['upgrade', '--home', box.node])).stdout).not.toContain('core.hooksPath');
     });
 
-    it('keeps an edited hook, an extra hook and a link of the guard folder in the backups folder', async () => {
+    it('names the step in a dry run and writes nothing', async () => {
       await initNode();
-      const guard = await guardOf();
-      const hook = join(guard, 'pre-commit');
-      const text = await box.read(hook);
-      await writeFile(hook, `${text}echo mine\n`);
-      await writeFile(join(guard, 'post-commit'), 'my hook');
-      await symlink('post-commit', join(guard, 'post-merge'));
-      const result = await box.run(['upgrade', '--home', box.node, '--json']);
-      expect(result.code, result.stderr).toBe(0);
-      const { stateGuardBackup } = JSON.parse(result.stdout) as { stateGuardBackup: string };
-      expect(stateGuardBackup).toMatch(/^\.factory\/backups\/[0-9TZ-]+-delete-guard$/);
-      const saved = join(box.node, stateGuardBackup);
-      expect(await box.read(join(saved, 'pre-commit'))).toBe(`${text}echo mine\n`);
-      expect(await box.read(join(saved, 'post-commit'))).toBe('my hook');
-      expect(await readlink(join(saved, 'post-merge'))).toBe('post-commit');
-      expect(await box.read(hook)).toBe(text);
-      expect((await box.git(stateOf(), ['status', '--porcelain'])).stdout).toBe('');
-      expect((await readdir(join(stateOf(), '.git'))).filter((name) => name.includes('.old-'))).toEqual([]);
-    });
-
-    it('repairs a setting that points elsewhere', async () => {
-      await initNode();
-      expect((await box.git(stateOf(), ['config', 'core.hooksPath', '/nonexistent'])).code).toBe(0);
-      const result = await box.run(['upgrade', '--home', box.node]);
-      expect(result.code).toBe(0);
-      expect((await box.git(stateOf(), ['config', 'core.hooksPath'])).stdout.trim()).toBe(await guardOf());
-    });
-
-    it('changes neither the setting, nor the guard folder, nor a backup when the ready check of the state repo refuses', async () => {
-      await initNode();
-      const state = stateOf();
-      const guard = await guardOf();
-      // The guard is off in two ways: another setting, and a missing hook file.
-      expect((await box.git(state, ['config', '--local', 'core.hooksPath', '/nonexistent'])).code).toBe(0);
-      await rm(join(guard, 'pre-commit'));
-      // The state repo lacks a line of its .gitignore, so the upgrade has a file to commit, and a staged file stops the upgrade.
-      await writeFile(join(state, '.gitignore'), 'state/\nlocks/\nbackups/\n');
-      expect((await box.git(state, ['add', '.gitignore'])).code).toBe(0);
-      expect((await box.git(state, ['commit', '-q', '-m', 'drop a line'])).code).toBe(0);
-      await writeFile(join(state, 'note.txt'), 'staged');
-      expect((await box.git(state, ['add', 'note.txt'])).code).toBe(0);
-      const hooksBefore = await readdir(guard);
-
-      const refused = await box.run(['upgrade', '--home', box.node]);
-      expect(refused.code).toBe(1);
-      expect(refused.stderr).toContain('staged changes');
-      expect((await box.git(state, ['config', '--local', 'core.hooksPath'])).stdout.trim()).toBe('/nonexistent');
-      expect(await readdir(guard)).toEqual(hooksBefore);
-      expect(await readdir(state)).not.toContain('backups');
-      expect((await box.git(state, ['log', '--format=%s'])).stdout.trim().split('\n')[0]).toBe('drop a line');
-    });
-
-    it('names a hook file that stops, runs no hook, and the stopped hook does not run at a later commit', async () => {
-      await initNode();
-      const state = stateOf();
-      const marker = join(box.root, 'old-hook-ran');
-      const hooks = join(await realpath(state), '.git', 'hooks');
-      await mkdir(hooks, { recursive: true });
-      await writeFile(join(hooks, 'pre-commit'), `#!/bin/sh\n: > '${marker}'\n`);
-      await chmod(join(hooks, 'pre-commit'), 0o755);
-      expect((await box.git(state, ['config', '--local', '--unset', 'core.hooksPath'])).code).toBe(0);
-
-      // Before the upgrade the hook runs at a commit.
-      await writeFile(join(state, 'first.txt'), 'first');
-      expect((await box.git(state, ['add', 'first.txt'])).code).toBe(0);
-      expect((await box.git(state, ['commit', '-q', '-m', 'first'])).code).toBe(0);
-      expect(existsSync(marker)).toBe(true);
-      await rm(marker);
-
+      await writeOldStateHook(box, stateOf(), DIST);
+      const before = await configOf();
       const dry = await box.run(['upgrade', '--home', box.node, '--dry-run']);
       expect(dry.code).toBe(0);
-      expect(dry.stderr).toContain('.factory/.git/hooks/pre-commit');
-      expect(dry.stderr).toContain('stop running');
-      const result = await box.run(['upgrade', '--home', box.node]);
-      expect(result.code).toBe(0);
-      expect(result.stderr).toContain('.factory/.git/hooks/pre-commit');
-      expect(existsSync(marker)).toBe(false);
-
-      await writeFile(join(state, 'second.txt'), 'second');
-      expect((await box.git(state, ['add', 'second.txt'])).code).toBe(0);
-      expect((await box.git(state, ['commit', '-q', '-m', 'second'])).code).toBe(0);
-      expect(existsSync(marker)).toBe(false);
+      expect(dry.stdout).toContain('remove the setting core.hooksPath of .factory');
+      expect(await configOf()).toBe(before);
     });
 
-    it('names the folder of a core.hooksPath of the global config, which the guard replaces', async () => {
+    it('keeps another hook folder byte for byte, and says nothing', async () => {
       await initNode();
-      const state = stateOf();
-      const global = join(box.root, 'global-hooks');
-      await mkdir(global);
-      expect((await box.git(box.root, ['config', '--global', 'core.hooksPath', global])).code).toBe(0);
-      expect((await box.git(state, ['config', '--local', '--unset', 'core.hooksPath'])).code).toBe(0);
+      expect((await box.git(stateOf(), ['config', '--local', 'core.hooksPath', '/own/factory-guard'])).code).toBe(0);
+      const before = await configOf();
       const result = await box.run(['upgrade', '--home', box.node]);
       expect(result.code).toBe(0);
-      expect(result.stderr).toContain(`the hooks in ${global}, which core.hooksPath names`);
-      expect((await box.git(state, ['config', 'core.hooksPath'])).stdout.trim()).toBe(await guardOf());
+      expect(`${result.stdout}${result.stderr}`).not.toContain('core.hooksPath');
+      expect(await configOf()).toBe(before);
     });
 
-    it('warns, exits 0 and leaves the folder of the link as it was when the guard folder is a link', async () => {
+    it('goes on with a warning when the setting has two values, and keeps both', async () => {
       await initNode();
-      const guard = await guardOf();
-      const elsewhere = join(box.root, 'elsewhere');
-      await mkdir(elsewhere);
-      await writeFile(join(elsewhere, 'keep.txt'), 'keep');
-      await writeFile(join(elsewhere, 'pre-commit'), 'other hook');
-      await rm(guard, { recursive: true });
-      await symlink(elsewhere, guard);
-      const dry = JSON.parse((await box.run(['upgrade', '--home', box.node, '--dry-run', '--json'])).stdout);
-      expect(dry.stateGuard).toBe('unsupported');
+      const folder = await writeOldStateHook(box, stateOf(), DIST);
+      expect((await box.git(stateOf(), ['config', '--local', '--add', 'core.hooksPath', folder])).code).toBe(0);
+      const before = await configOf();
       const result = await box.run(['upgrade', '--home', box.node]);
       expect(result.code).toBe(0);
-      expect(result.stderr).toContain('The delete guard of .factory is off');
-      expect(result.stderr).toContain('Move .factory/.git/factory-guard away.');
-      expect(result.stderr).not.toContain('factory upgrade');
-      expect((await readdir(elsewhere)).sort()).toEqual(['keep.txt', 'pre-commit']);
-      expect(await box.read(join(elsewhere, 'pre-commit'))).toBe('other hook');
-      expect((await lstat(guard)).isSymbolicLink()).toBe(true);
-    });
-
-    it('warns, exits 0 and leaves the .git file as it was when the .git entry of the state folder is a file', async () => {
-      await initNode();
-      const git = join(stateOf(), '.git');
-      const moved = join(box.root, 'moved-git');
-      await rename(git, moved);
-      await writeFile(git, `gitdir: ${moved}\n`);
-      const result = await box.run(['upgrade', '--home', box.node]);
-      expect(result.code).toBe(0);
-      expect(result.stderr).toContain('Make .factory/.git the git folder of .factory.');
-      expect(result.stderr).not.toContain('factory upgrade');
-      expect(await box.read(git)).toBe(`gitdir: ${moved}\n`);
+      expect(`${result.stdout}${result.stderr}`).toContain('core.hooksPath has more than one value');
+      expect(await configOf()).toBe(before);
     });
   });
 
@@ -284,7 +188,7 @@ describe('factory upgrade (built binary)', () => {
       await chmod(path, 0o755);
     };
 
-    it('commits the upgrade with no file monitor program, no hook file and no guard program started', async () => {
+    it('commits the upgrade with no file monitor program and no hook file started', async () => {
       await initNode();
       const state = stateOf();
       // A read of the test uses the file monitor off, so that it leaves no marker of its own.
@@ -305,19 +209,13 @@ describe('factory upgrade (built binary)', () => {
       await writeProgram(join(hooks, 'pre-commit'), markerOf('pre-commit'));
       await writeProgram(join(hooks, 'post-commit'), markerOf('post-commit'));
 
-      // A copy of the built program that marks each start of the guard: git starts the guard only when the hooks are on.
-      const source = await box.read(DIST);
-      const lineEnd = source.indexOf('\n') + 1;
-      const copy = join(box.root, 'factory-marked.js');
-      const mark = `import { writeFileSync as markStart } from 'node:fs';\nif (process.argv.includes('guard')) markStart(${JSON.stringify(markerOf('guard'))}, '');\n`;
-      await writeFile(copy, `${source.slice(0, lineEnd)}${mark}${source.slice(lineEnd)}`);
 
-      const upgraded = await box.run(['upgrade', '--home', box.node], { program: copy });
+      const upgraded = await box.run(['upgrade', '--home', box.node]);
       expect(upgraded.code, upgraded.stderr).toBe(0);
 
       expect(Number((await quiet(['rev-list', '--count', 'HEAD'])).stdout.trim())).toBe(before + 1);
       expect((await quiet(['show', '--name-only', '--format=', 'HEAD'])).stdout.split('\n')).toContain('.gitignore');
-      for (const name of ['file-monitor', 'pre-commit', 'post-commit', 'guard']) {
+      for (const name of ['file-monitor', 'pre-commit', 'post-commit']) {
         expect(existsSync(markerOf(name)), `${name} ran`).toBe(false);
       }
     });
@@ -1008,12 +906,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect(await box.read(join(state, '.gitignore'))).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\n');
     expect(changes.stdout).toContain('.gitignore');
     expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
-    // The old state repo had no guard: the run wrote it into the git folder, and git does not track it.
-    const guard = join(await realpath(state), '.git', 'factory-guard');
-    expect(upgraded.stdout).toContain('Wrote the delete guard in .factory/.git/factory-guard.');
-    expect((await box.git(state, ['config', 'core.hooksPath'])).stdout.trim()).toBe(guard);
-    expect(await readdir(guard)).toEqual(['pre-applypatch', 'pre-commit', 'pre-merge-commit']);
-    expect(changes.stdout).not.toContain('factory-guard');
+    expect((await box.git(state, ['config', 'core.hooksPath'])).code).toBe(1);
 
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);

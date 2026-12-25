@@ -26,7 +26,7 @@ import { inspectConfig, localFileAccess, readNodeIdentity, wideModeNote } from '
 import { folderKey } from '../config/primitives.js';
 import { CONFIG_SCHEMA_VERSION, type FactoryConfig, type LinkConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { GIT_ENTRY, gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
+import { gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRoot, requireGitAccepts } from '../core/git.js';
 import { locateHomeFolder, type LocateOptions } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
 import { notOwnLocalFile } from '../core/own-local.js';
@@ -82,7 +82,6 @@ import {
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import { locateShareList } from '../state/files.js';
-import { guardWarning } from '../state/guard.js';
 import { layoutOf } from '../state/layout.js';
 import { inspectState, STATE_LABEL } from '../state/load.js';
 import { STATE_SCHEMA_VERSION, type NodeState } from '../state/schema.js';
@@ -864,22 +863,6 @@ export const checkStateRepo = async (deps: Deps, home: string): Promise<CheckRes
 };
 
 /**
- * The delete guard of the state repo. An off guard is a warning with the remedy, never a failure: a factory with the guard off keeps
- * working, and only the commands that change the board refuse. The state-repo check names a folder that is no repo, and a missing git.
- * With the delete guard of the node off, the line says that the check did not run, at the ok level.
- */
-export const checkStateGuard = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const stateDir = layoutOf(home).stateDir;
-  const repo = await deps.fs.stat(join(stateDir, GIT_ENTRY));
-  if (!repo.ok || repo.value === null) return notChecked(checkIds.stateGuard, `${dirs.state} is not a git repository`);
-  if (!(await onPath(deps, 'git'))) return notChecked(checkIds.stateGuard, 'git is missing');
-  const warning = await guardWarning(deps, stateDir);
-  return warning === null
-    ? check(checkIds.stateGuard, 'ok', `the delete guard of ${dirs.state} is on`)
-    : check(checkIds.stateGuard, 'warn', warning);
-};
-
-/**
  * The size of the board, the waiting file and the decision log against the read cap. A file that reaches `boardWarnPercent` of
  * `maxFileBytes` is a warning that names it: a command refuses to read a file above the cap, and a write that would make one is
  * refused. A file that is not there is no fault. The check is a warning at most, and it writes nothing.
@@ -1157,7 +1140,6 @@ const runChecks = async (
     tools,
     agentVersion,
     stateRepo,
-    stateGuard,
     boardSize,
     docFolders,
 
@@ -1178,7 +1160,6 @@ const runChecks = async (
     machine?.tools() ?? checkTools(deps),
     machine?.agent(config) ?? checkAgentVersion(deps, config),
     checkStateRepo(deps, home),
-    checkStateGuard(deps, home),
     checkBoardSize(deps, home),
     checkDocFolders(deps, home, config),
 
@@ -1210,7 +1191,6 @@ const runChecks = async (
     tools,
     agentVersion,
     stateRepo,
-    stateGuard,
     boardSize,
     ...(docFolders === null ? [] : [docFolders.result]),
     lessons,

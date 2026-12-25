@@ -12,7 +12,7 @@ import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { boardNode, boardText } from '../helpers/board-node.js';
 import { LOG_PATH, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
 import { exited, withFsWatch } from '../helpers/fake-deps.js';
-import { HOME, HOOK } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -334,12 +334,5 @@ describe('decide: a failure of the save', () => {
     expect(error.message).toContain(String(maxFileBytes));
     expect(repo.commits).toEqual([]);
     expect(waitingIds(repo)).toEqual(['D-1']);
-  });
-
-  it('refuses to write while the delete guard of the state repo is not in place', async () => {
-    const repo = await nodeOf();
-    repo.deps.files.set(HOOK, '#!/bin/sh\nexit 0\n');
-    expect(exitCodeOf[errorOf(await decide(repo)).kind]).toBe(4);
-    expect(repo.commits).toEqual([]);
   });
 });

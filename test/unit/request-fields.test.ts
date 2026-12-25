@@ -10,7 +10,7 @@ import { files as fileNames } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { boardNode } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 type Entry = Record<string, unknown>;

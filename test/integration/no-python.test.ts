@@ -11,7 +11,7 @@ import { scaled } from './load.js';
 /**
  * No command needs python3, jq or glow. The built program runs with a PATH of one folder. The folder holds links to
  * node, git, sh, grep and tmux, and to nothing else. `init`, `item`, `track`, `request`, `decide`, `queue` and `status`
- * must work, and so must a manual commit that the delete guard reads.
+ * must work, and so must a manual commit in the state repo.
  */
 
 /** The programs that the PATH of the test holds. */
@@ -82,8 +82,6 @@ const restrictedGit = (cwd: string, args: readonly string[]): Promise<RunResult>
 const stateDir = (): string => join(box.node, '.factory');
 
 const commitCount = async (): Promise<number> => Number((await restrictedGit(stateDir(), ['rev-list', '--count', 'HEAD'])).stdout.trim());
-
-const headId = async (): Promise<string> => (await restrictedGit(stateDir(), ['rev-parse', 'HEAD'])).stdout.trim();
 
 /** A node made by `init` with the restricted PATH, and a `board` block that declares the item states. */
 const makeNode = async (): Promise<void> => {
@@ -170,7 +168,7 @@ describe.skipIf(!hasTools)('the commands with a PATH of node, git, sh, grep, scr
   );
 
   it(
-    'passes a manual commit that keeps every item id, and stops a manual commit that removes an item id',
+    'passes a manual commit that changes the board file',
     async () => {
       await makeNode();
       await mustRun(['item', 'add', '--title', 'One']);
@@ -183,18 +181,9 @@ describe.skipIf(!hasTools)('the commands with a PATH of node, git, sh, grep, scr
       const renamed = { ...parsed, items: parsed.items.map((item) => ({ ...item, title: `${item.title} by hand` })) };
       await writeFile(board, `${JSON.stringify(renamed, null, 2)}\n`);
       expect((await restrictedGit(stateDir(), ['add', files.board])).code).toBe(0);
-      const kept = await restrictedGit(stateDir(), ['commit', '-q', '-m', 'manual: keep the ids']);
+      const kept = await restrictedGit(stateDir(), ['commit', '-q', '-m', 'manual: change the titles']);
       expect(kept.code, kept.stderr).toBe(0);
       expect(await commitCount()).toBe(before + 1);
-
-      const head = await headId();
-      await writeFile(board, `${JSON.stringify({ ...parsed, items: parsed.items.slice(0, 1) }, null, 2)}\n`);
-      expect((await restrictedGit(stateDir(), ['add', files.board])).code).toBe(0);
-      const lost = await restrictedGit(stateDir(), ['commit', '-q', '-m', 'manual: drop an id']);
-      expect(lost.code).not.toBe(0);
-      expect(lost.stderr).toContain('B-2');
-      expect(lost.stderr).toContain('Mark an item closed, never remove it.');
-      expect(await headId()).toBe(head);
     },
     CASE_MS,
   );

@@ -12,7 +12,6 @@ import { boardKeys, commands, env, eventFile, files } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { mergeCheck } from '../../src/recipes/software/github-pr.js';
 import type { ReadinessPr } from '../../src/recipes/software/merge-ready.js';
-import { installGuard } from '../../src/state/guard.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
@@ -98,7 +97,6 @@ const setup = async ({ runGh, realGit = false }: Setup = {}) => {
     await git('config', '--local', 'commit.gpgsign', 'false');
     await git('add', '--', files.board, files.waiting, files.decisionLog);
     await git('-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'Set up the board');
-    valueOf(await installGuard(deps, layout.stateDir, layout.stateDir));
   };
   return { deps, home, open, writeWaiting, writeLog, writeState, board, calls: calls.calls, git, commitBase };
 };

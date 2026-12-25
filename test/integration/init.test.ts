@@ -241,30 +241,14 @@ describe('factory init (built binary)', () => {
     expect(status.stdout).toBe('');
   });
 
-  it('writes the delete guard into the git folder of the state repository, which git does not track', async () => {
+  it('makes a state repository with no hook setting and no hook folder of its own, where upgrade finds no work', async () => {
     expect((await box.run(initArgs())).code).toBe(0);
     const state = join(box.node, '.factory');
-    const guard = join(await realpath(state), '.git', 'factory-guard');
-    expect((await box.git(state, ['config', 'core.hooksPath'])).stdout.trim()).toBe(guard);
-    expect(await readdir(guard)).toEqual(['pre-applypatch', 'pre-commit', 'pre-merge-commit']);
-    for (const name of await readdir(guard)) {
-      expect((await stat(join(guard, name))).mode & 0o777).toBe(0o755);
-      expect(await box.read(join(guard, name))).toMatch(
-        /^#!\/bin\/sh\n# .*\nif \[ ! -x .* \] \|\| \[ ! -f .* \]; then\n  printf .* >&2\n  exit 1\nfi\nexec .* state guard\n$/,
-      );
-    }
-    expect((await stat(guard)).mode & 0o777).toBe(0o755);
-    expect((await box.git(state, ['ls-files'])).stdout).not.toContain('factory-guard');
-    expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
-    expect((await readdir(join(state, '.git'))).includes('hooks')).toBe(true);
-    expect(await readdir(join(state, '.git', 'hooks'))).not.toContain('pre-commit');
-  });
-
-  it('writes a guard that upgrade finds current: the setting and the hook survive the rename of the staging folder', async () => {
-    expect((await box.run(initArgs())).code).toBe(0);
+    expect((await box.git(state, ['config', 'core.hooksPath'])).code).toBe(1);
+    expect(await readdir(join(state, '.git'))).not.toContain('factory-guard');
     const dry = await box.run(['upgrade', '--home', box.node, '--dry-run', '--json']);
     expect(dry.code).toBe(0);
-    expect(JSON.parse(dry.stdout)).toMatchObject({ changed: false, stateGuard: 'current' });
+    expect(JSON.parse(dry.stdout)).toMatchObject({ changed: false });
   });
 
   it('makes the root a git repo of its own with a first commit of the three shared paths, and doctor exits 0', async () => {

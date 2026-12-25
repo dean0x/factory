@@ -91,10 +91,8 @@ export interface GitFixture {
   readonly version?: string;
   /** The exit code of `git --version`. Default: 0. */
   readonly versionExit?: number;
-  /** The value of `core.hooksPath` that git reads, by folder. A folder with no entry has none, and git exits with 1. */
+  /** The value of `core.hooksPath` in the config file of a folder. A folder with no entry has none, and git exits with 1. */
   readonly hooksPath?: Readonly<Record<string, string>>;
-  /** The value of `core.hooksPath` at a level other than the local file (global or system), by folder. The local value wins over it. */
-  readonly otherLevelHooksPath?: Readonly<Record<string, string>>;
   /** What `git rev-parse --absolute-git-dir` prints, by folder. Default: the folder `.git` inside the folder. */
   readonly gitDirs?: Readonly<Record<string, string>>;
   /** What git prints on stderr for a folder that no work tree holds. Default: the form that names the parent folders. */
@@ -211,11 +209,9 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
     copies.set(dir, found);
     return found;
   };
-  /**
-   * The local settings that a `git config -- <key> <value>` call wrote, by folder and key, or null for a `git config --unset <key>` call.
-   * A write wins over the fixture.
-   */
-  const written = new Map<string, string | null>();
+  /** The folders whose `core.hooksPath` a `git config --unset` call removed. */
+  const unsetHooksPath = new Set<string>();
+  const hooksPathOf = (dir: string): string | undefined => (unsetHooksPath.has(dir) ? undefined : fixture.hooksPath?.[dir]);
   const handler: RunHandler = (call) => {
     calls.push(call);
     if (call.command === 'gh') {
@@ -259,22 +255,14 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       if (code !== 0) return exited(code, '', "error: unknown option `show-scope'");
       return exited(0, fixture.configList?.[dir] ?? PLAIN_CONFIG_LIST);
     }
-    if (args[2] === 'config' && args[3] === '--' && args.length === 6) {
-      written.set(`${dir}\0${args[4]}`, args[5] ?? '');
-      return exited(0);
+    if (rest === 'config --unset core.hooksPath') {
+      const present = hooksPathOf(dir) !== undefined;
+      unsetHooksPath.add(dir);
+      return exited(present ? 0 : 5);
     }
-    if (args[2] === 'config' && args[3] === '--unset' && args.length === 5) {
-      const key = `${dir}\0${args[4]}`;
-      const current = written.has(key) ? written.get(key) : fixture.hooksPath?.[dir];
-      written.set(key, null);
-      return exited(current === undefined || current === null ? 5 : 0);
-    }
-    // The fixture value counts as a local setting, so a read of the local file and a read of every level agree.
-    if (rest === 'config core.hooksPath' || rest === 'config --local core.hooksPath') {
-      const local = written.has(`${dir}\0core.hooksPath`) ? written.get(`${dir}\0core.hooksPath`) : fixture.hooksPath?.[dir];
-      // A level other than the local file (global or system) shows only in a read of every level, and the local file wins.
-      const value = local ?? (rest === 'config core.hooksPath' ? fixture.otherLevelHooksPath?.[dir] : undefined);
-      return value === undefined || value === null ? exited(1) : exited(0, `${value}\n`);
+    if (rest === 'config --local core.hooksPath') {
+      const value = hooksPathOf(dir);
+      return value === undefined ? exited(1) : exited(0, `${value}\n`);
     }
     if (rest === 'rev-parse --git-dir') return exited(0, '.git\n');
     if (rest === 'rev-parse --absolute-git-dir') return exited(0, `${fixture.gitDirs?.[dir] ?? `${dir}/.git`}\n`);

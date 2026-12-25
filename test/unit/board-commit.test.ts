@@ -11,11 +11,10 @@ import {
   type BoardCommitError,
   type BoardTexts,
 } from '../../src/state/board-commit.js';
-import { installGuard } from '../../src/state/guard.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { exited, withFailingWrites, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
-import { HAND_KINDS, HOME, installed, make, OFF_CASES, STATE } from '../helpers/guard-fixture.js';
+import { HOME, make, STATE } from '../helpers/state-repo.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 
 const LAYOUT = layoutOf(HOME);
@@ -38,7 +37,7 @@ interface Repo {
   readonly headMode?: string;
 }
 
-/** A state repo with the delete guard on, and with the saved texts in the Git fixture. */
+/** A state repo with the saved texts in the Git fixture. */
 const setup = async (config: Repo = {}, fixture: GitFixture = {}) => {
   const oldBoard = config.board === undefined ? board(['B-1', 'B-2']) : config.board;
   const initial = {
@@ -67,7 +66,6 @@ const setup = async (config: Repo = {}, fixture: GitFixture = {}) => {
     return result;
   };
   const { deps } = make({ answer });
-  expect((await installGuard(deps, STATE, STATE)).ok).toBe(true);
   for (const [path, text] of Object.entries(initial)) deps.seed(join(STATE, path), text);
   return { deps, seen, saved: () => log.saves(STATE) };
 };
@@ -319,26 +317,6 @@ describe('the board commit helper: a change that stops before any write', () => 
     expect(error.message).toContain('board.json is a link');
     expect(error.hint).toContain('Replace the link');
     expect(got).toEqual([]);
-  });
-});
-
-describe('the board commit helper: a guard that is off', () => {
-  it.each(OFF_CASES)('refuses with exit 4 and the remedy for %s, and writes nothing', async (_name, kind, mutate) => {
-    const made = await installed();
-    made.deps.seed(BOARD, board(['B-1']));
-    const before = stateFiles(made.deps);
-    const changed = await mutate(made);
-    const { change, got } = changing(ok(texts({ 'board.json': board(['B-1', 'B-2']) })));
-    const error = errorOf(await commitBoardChange(changed, LAYOUT, request({ change })));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('the delete guard');
-    // The install repairs most cases. The cases that it refuses name a step by hand, and not the command that stops at them.
-    if (HAND_KINDS.has(kind)) expect(error.hint).not.toContain('factory upgrade');
-    else expect(error.hint).toBe('Run "factory upgrade".');
-    expect(got).toEqual([]);
-    expect(stateFiles(made.deps)).toEqual(before);
-    expect(made.gitCommands().filter((command) => /^update-(index|ref) /.test(command))).toEqual([]);
-    expect(made.deps.files.has(LOCK_FILE)).toBe(false);
   });
 });
 

@@ -34,7 +34,7 @@ export const itemIdsOf = (text: string): Result<readonly string[], string> => {
 };
 
 /** Why a change could not be compared: which text was not usable, and the reason. */
-export interface LostIdsFault {
+interface LostIdsFault {
   /** `before` is the text of the last commit. `after` is the new text. */
   readonly side: 'before' | 'after';
   readonly reason: string;

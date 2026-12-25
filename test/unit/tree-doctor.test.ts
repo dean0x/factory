@@ -60,7 +60,7 @@ const withProxy = (core: CoreConfig): CoreConfig => ({
   proxies: [{ id: 'local', base_url: 'http://127.0.0.1:8787/v1', health: '/health', on_fail: 'stop' }],
 });
 
-const readsText = (method: string): boolean => ['readText', 'readTextLimited', 'digestFile'].includes(method);
+const readsText = (method: string): boolean => ['readText', 'readTextLimited'].includes(method);
 
 describe('doctor --tree', () => {
   it('walks config links depth first in config order, even without a child report', async () => {

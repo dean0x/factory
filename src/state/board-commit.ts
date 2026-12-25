@@ -7,15 +7,14 @@ import { LINK_REMEDY } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { commandLines, commandText, dirs, maxFileBytes, type CommandText } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
-import { requireGuardOn } from './guard.js';
 import { isRepairPath } from './repair.js';
 import { saveState, type SaveFile, type UndoKind } from './save.js';
 import type { Layout } from './layout.js';
 import { withStateLock } from './state-lock.js';
 
 /**
- * The board commit helper: the one way that a command changes files of the state repo that hold the board. It checks that the delete
- * guard is on, runs the change of the caller on the text that it commits, checks that each new text is within the size cap and that
+ * The board commit helper: the one way that a command changes files of the state repo that hold the board. It runs
+ * the change of the caller on the text that it commits, checks that each new text is within the size cap and that
  * no item id is lost, writes the files and makes exactly one commit of them. The caller does not write or commit these files by
  * itself. A reader of these files uses `readBoardFiles`, which takes no lock.
  */
@@ -135,9 +134,6 @@ const commitLocked = async (
       ? `Run "${commandText(commandLines.stateRepair)}" to check the changed board files.` : undefined,
   });
   if (!ready.ok) return ready;
-  // The refusal for a guard that is off comes before any write, and before the change of the caller runs.
-  const guarded = await requireGuardOn(deps, layout.stateDir);
-  if (!guarded.ok) return guarded;
   const now = await currentTexts(deps, layout, touched);
   if (!now.ok) return now;
 

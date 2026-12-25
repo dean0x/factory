@@ -63,7 +63,7 @@ import { describeBoardContract } from '../contract/board-contract.js';
 import { LINKED_ID, REQUEST_LINK, linkedRequest } from '../helpers/linked-request.js';
 import { boardRepo, type BoardRepo } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, withFailingWrites, withFsWatch } from '../helpers/fake-deps.js';
-import { linkAt } from '../helpers/guard-fixture.js';
+import { linkAt } from '../helpers/state-repo.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { publishBoard } from '../helpers/publish-recipe.js';
 import { sampleBoard } from '../helpers/sample-config.js';

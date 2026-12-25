@@ -174,7 +174,7 @@ export const lockCommands = { run: 'run' } as const;
 export const selfCommands = { reset: 'reset' } as const;
 
 /** The subcommands of `state`. */
-export const stateCommands = { guard: 'guard', repair: 'repair' } as const;
+export const stateCommands = { repair: 'repair' } as const;
 
 export const stateRepair = {
   maxRecords: 10_000,
@@ -232,7 +232,6 @@ export const commandLines = {
   queueRemove: `${commands.queue} ${queueCommands.remove}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
-  stateGuard: `${commands.state} ${stateCommands.guard}`,
   stateRepair: `${commands.state} ${stateCommands.repair}`,
   stateRepairUndo: `${commands.state} ${stateCommands.repair} --${stateRepair.undo}`,
 } as const;
@@ -1926,7 +1925,7 @@ export const dismissWords = {
 export const workCopyGit = { linkPrefix: 'gitdir:', adminFolder: 'worktrees', backPointer: 'gitdir', maxBytes: 4096 } as const;
 
 /** The names after the timestamp of the old text that a run keeps in the backups folder, and the most entries of each kind that stay. */
-export const keptTexts = { guard: 'delete-guard', settings: 'claude-settings', repair: 'state-repair', maxEntries: 10 } as const;
+export const keptTexts = { settings: 'claude-settings', repair: 'state-repair', maxEntries: 10 } as const;
 
 /** The command of a settings entry for an event, for example `factory hook Stop`. */
 export const hookCommandOf = (event: string): string => commandText(`${hookNames.command} ${event}`);
@@ -2284,8 +2283,6 @@ export const checkIds = {
   /** The version of the agent program: the messages between sessions need 2.1.224 or newer. */
   agentVersion: 'agent-version',
   stateRepo: 'state-repo',
-  /** The delete guard of the state repo: a warning when it is off, with the remedy. */
-  stateGuard: 'state-guard',
   /** The size of the board, the waiting file and the decision log against the read cap: a warning from `boardWarnPercent` on. */
   boardSize: 'board-size',
   docFolders: 'doc-folders',
@@ -2504,7 +2501,6 @@ export const schemaIds = {
   decideRead: `${program}.${commands.decide}-read/v1`,
   queue: `${program}.${commands.queue}/v1`,
   queueShow: `${program}.${commands.queue}-show/v1`,
-  stateGuard: `${program}.state-guard/v1`,
   stateRepair: `${program}.state-repair/v1`,
   lock: `${program}.${commands.lock}/v1`,
   version: `${program}.version/v1`,
@@ -2573,45 +2569,10 @@ export const lockNote = (detail: string): string => `${commandText(commandLines.
 export const lockLine = (word: string, detail: string): string => lockNote(`${word}. ${detail}`);
 
 /**
- * The delete guard of the state repo: hooks that git runs before it makes a commit. `init` and `upgrade` write them from the text
- * below into a folder of the git folder of the state repo (never the folder `hooks`), and set the key `core.hooksPath` to that
- * folder. The git folder is not part of the tracked files, so the repo never holds a hook. The folder holds the hook files and
- * nothing else. Every hook file has the same text, which starts `state guard`: `pre-commit` is for `git commit`,
- * `pre-merge-commit` is for the commit of `git merge`, and `pre-applypatch` is for `git am`.
+ * The Git hook that an earlier version wrote into the git folder of the state repo. The hook runs `words` before each commit, so
+ * these words stay as a silent command with exit 0 that no help text shows. `upgrade` removes the setting that names the folder.
  */
-export const stateGuard = {
-  folder: 'factory-guard',
-  hookFiles: ['pre-commit', 'pre-merge-commit', 'pre-applypatch'],
-  hookMode: 0o755,
-  folderMode: 0o755,
-  hooksPathKey: 'core.hooksPath',
-  /** The most entries that an install removes from the guard folder; a folder with more is left alone. */
-  maxEntries: 64,
-  /** The most bytes to read as text from each file in a guard folder plan. */
-  maxPlanFileBytes: 16_384,
-  changed: 'the guard folder changed after the plan',
-  /** The folder of the git folder that git reads hook files from when `core.hooksPath` is not set. */
-  defaultHooksFolder: 'hooks',
-  /** The end of the name of an example file in the default hooks folder: git does not run it. */
-  sampleSuffix: '.sample',
-  /** The most hooks that a warning names; it counts the rest. */
-  maxShownStops: 5,
-  /** The most older commits of board.json that the guard reads back to find the last board that can be read. */
-  historyBound: 100,
-  /**
-   * The most older commits of board.json that the guard reads when the walk back ends at `historyBound` with no board that can be
-   * read: it looks in the commits after the first `historyBound` for the board that a person put back. It counts from the last commit.
-   */
-  restoreBound: 500,
-  /** The word between the folder name and the pid in the name of the copy that an install keeps of an old guard folder. */
-  copyWord: '.old-',
-  interpreter: '#!/bin/sh',
-  comment: `# Written by ${program} from the text of the package. Git does not track this file. Run "${commandText(commands.upgrade)}" to write it again.`,
-  /** The line that a hook prints, with a stop, when the node program or the script that it names is gone. */
-  programMissing: `${program}: the program of the delete guard is not there. Run "${commandText(commands.upgrade)}" to write the guard again.`,
-  /** The remedy of every case of an off guard. */
-  remedy: `Run "${commandText(commands.upgrade)}".`,
-} as const;
+export const oldStateHook = { words: [commands.state, 'guard'], folder: 'factory-guard', configKey: 'core.hooksPath' } as const;
 
 /** A subcommand of `worker` as a person types it, for example `factory worker watch`. */
 const workerCommandText = (subcommand: string): string => commandText(`${commands.worker} ${subcommand}`);

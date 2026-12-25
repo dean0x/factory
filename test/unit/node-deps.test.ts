@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { getEventListeners } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -871,61 +870,6 @@ describe('node deps: fs', () => {
       const file = fresh('lenient-named.json');
       await writeFile(file, BAD_BYTES);
       expect(await deps.fs.readTextLimited(file, 100, 'lenient')).toEqual({ ok: true, value: 'a�b' });
-    });
-  });
-
-  describe('a digest of the bytes of a file', () => {
-    const sha256Of = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
-    const BOUND = 1_000_000;
-
-    it('gives the size and the SHA-256 of the bytes of a file', async () => {
-      const file = fresh('digest-small.txt');
-      await writeFile(file, 'abc\n', 'utf8');
-      expect(await deps.fs.digestFile(file, BOUND)).toEqual({ ok: true, value: { size: 4, sha256: sha256Of('abc\n') } });
-    });
-
-    it('hashes all bytes of a file over many chunks', async () => {
-      const file = fresh('digest-big.bin');
-      const bytes = Buffer.alloc(300_000, 7);
-      await writeFile(file, bytes);
-      expect(await deps.fs.digestFile(file, BOUND)).toEqual({ ok: true, value: { size: 300_000, sha256: sha256Of(bytes) } });
-    });
-
-    it('hashes the bytes and not the text: bytes that are not valid text still give their own hash', async () => {
-      const file = fresh('digest-binary.bin');
-      const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x80]);
-      await writeFile(file, bytes);
-      expect(await deps.fs.digestFile(file, BOUND)).toMatchObject({ ok: true, value: { size: 4, sha256: sha256Of(bytes) } });
-    });
-
-    it('hashes a file with no byte', async () => {
-      const file = fresh('digest-empty.txt');
-      await writeFile(file, '');
-      expect(await deps.fs.digestFile(file, BOUND)).toEqual({ ok: true, value: { size: 0, sha256: sha256Of('') } });
-    });
-
-    it('hashes a file that is exactly as large as the byte bound', async () => {
-      const file = fresh('digest-bound-exact.txt');
-      await writeFile(file, 'abcde', 'utf8');
-      expect(await deps.fs.digestFile(file, 5)).toEqual({ ok: true, value: { size: 5, sha256: sha256Of('abcde') } });
-    });
-
-    it('gives no digest for a file that is one byte over the byte bound', async () => {
-      const file = fresh('digest-bound-over.txt');
-      await writeFile(file, 'abcdef', 'utf8');
-      expect(await deps.fs.digestFile(file, 5)).toEqual({ ok: true, value: null });
-    });
-
-    it('gives no digest for a file over the byte bound that has many chunks', async () => {
-      const file = fresh('digest-bound-big.bin');
-      await writeFile(file, Buffer.alloc(300_000, 7));
-      expect(await deps.fs.digestFile(file, 100)).toEqual({ ok: true, value: null });
-    });
-
-    it('returns an error with the code for a missing file', async () => {
-      const result = await deps.fs.digestFile(fresh('digest-missing.txt'), BOUND);
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.message).toContain('ENOENT');
     });
   });
 

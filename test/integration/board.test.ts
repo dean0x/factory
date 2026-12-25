@@ -1,15 +1,13 @@
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { launchArgv } from '../../src/launch/argv.js';
-import { files, stateGuard } from '../../src/names.js';
-import { startCommandText } from '../helpers/tmux-fake.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { files } from '../../src/names.js';
 import { makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 /**
  * The board commands with the built program and real git, in a scratch folder with its own HOME and git identity. The `board` block
- * of the setup declares three item states, and the node is made by `init`, so the state repo, its delete guard and its board files
+ * of the setup declares three item states, and the node is made by `init`, so the state repo and its board files
  * are the ones that a user gets.
  */
 
@@ -19,11 +17,6 @@ let box: Sandbox;
 const CASE_MS = scaled(120_000);
 
 const BOARD_BLOCK = ['board:', '  states: [open, doing, done]', '  in_progress: doing', '  closed: done', ''].join('\n');
-
-const BOARD_FILES = [files.board, files.waiting, files.decisionLog];
-
-/** A file of the factory folder that an item can link. */
-const DOC = 'docs/plan.md';
 
 const factory = (args: readonly string[]): Promise<RunResult> => box.run([...args, '--home', box.node]);
 
@@ -41,8 +34,6 @@ const stateGit = (args: readonly string[]): Promise<RunResult> => box.git(stateD
 const commitCount = async (): Promise<number> => Number((await stateGit(['rev-list', '--count', 'HEAD'])).stdout.trim());
 
 const textOf = (file: string): Promise<string> => readFile(join(stateDir(), file), 'utf8');
-
-const boardFilesNow = (): Promise<string[]> => Promise.all(BOARD_FILES.map(textOf));
 
 /** The names of the files that each of the last `count` commits holds, one name for each file. */
 const filesOfLastCommits = async (count: number): Promise<string[]> =>
@@ -64,88 +55,6 @@ afterEach(async () => {
 });
 
 afterAll(removeOpenSandboxes);
-
-/** A tmux boundary fake lets the doc command reach the state guard from its required caller. */
-const requestCaller = async (): Promise<Readonly<Record<string, string>>> => {
-  const command = launchArgv({
-    effort: 'high', model: 'default', proxyBaseUrl: null, path: box.env['PATH'] ?? '/bin', agent: 'claude',
-    home: box.node, coordinatorDir: join(box.node, 'coordinator'), stateDir: stateDir(), sessionId: 'demo', projects: [],
-  });
-  expect(command.ok).toBe(true);
-  if (!command.ok) throw new Error(command.error);
-  const bin = join(box.root, 'caller-bin');
-  await mkdir(bin);
-  await writeFile(join(bin, 'tmux'), [
-    '#!/bin/sh',
-    'case "$1" in',
-    '  has-session) exit 0 ;;',
-    '  show-options) printf "%s\\n" "$FACTORY_HOME" ;;',
-    '  display-message) printf "%s\\n" "%0|123|0|1|$TEST_COORDINATOR_COMMAND" ;;',
-    '  *) exit 1 ;;',
-    'esac', '',
-  ].join('\n'));
-  await chmod(join(bin, 'tmux'), 0o755);
-  return {
-    PATH: `${bin}:${box.env['PATH'] ?? '/bin'}`, FACTORY_HOME: box.node, FACTORY_SESSION: 'demo', TMUX_PANE: '%0',
-    TEST_COORDINATOR_COMMAND: startCommandText(command.value),
-  };
-};
-
-describe('the board commands with the delete guard off', () => {
-  it(
-    'exits 4 for item, track, request context and doc writes and queue set, writes nothing, and the lists still work',
-    async () => {
-      await mustRun(['item', 'add', '--title', 'First']);
-      await mustRun(['item', 'add', '--title', 'Second']);
-      await mustRun(['track', 'add', 'core', '--name', 'Core']);
-      await mustRun(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes']);
-      await mustRun(['queue', 'set', 'Docs', '--item', 'B-1']);
-      await mkdir(join(box.node, 'docs'));
-      await writeFile(join(box.node, DOC), '# Plan\n');
-      expect((await stateGit(['config', stateGuard.hooksPathKey, '/somewhere/else'])).code).toBe(0);
-      const filesBefore = await boardFilesNow();
-      const commitsBefore = await commitCount();
-      const caller = await requestCaller();
-      const run = vi.spyOn(box, 'run');
-
-      const writes: readonly (readonly string[])[] = [
-        ['item', 'add', '--title', 'Third'],
-        ['item', 'update', 'B-1', '--title', 'Changed'],
-        ['item', 'update', 'B-1', '--epic', 'Launch'],
-        ['item', 'move', 'B-1', '--state', 'doing'],
-        ['item', 'rank', 'B-2', '--first'],
-        ['item', 'close', 'B-1'],
-        ['item', 'doc', 'B-1', DOC],
-        ['track', 'add', 'docs', '--name', 'Docs'],
-        ['request', 'add', '--title', 'Other', '--question', 'Why?', '--option', 'a=Yes'],
-        ['request', 'add', '--title', 'Context', '--question', 'Why?', '--option', 'a=Yes',
-          '--kind', 'information', '--field', 'Scope=Web', '--why', 'a=Fits', '--doc', DOC],
-        ['request', 'doc', 'D-1', DOC],
-        ['queue', 'set', 'Docs', '--note', 'Changed'],
-        ['queue', 'set', 'Docs', '--release-group', 'Launch'],
-      ];
-      for (const args of writes) {
-        const result = args[0] === 'request' && args[1] === 'doc'
-          ? await box.run([...args, '--home', box.node], { env: caller })
-          : await factory(args);
-        expect(result.code, `${args.join(' ')}: ${result.stderr}`).toBe(4);
-        expect(result.stderr).toContain('the delete guard of .factory is off');
-      }
-      expect(run.mock.calls.map(([, options]) => options?.env === undefined)).toEqual(
-        writes.map(([command, action]) => command !== 'request' || action !== 'doc'),
-      );
-      run.mockRestore();
-      expect(await boardFilesNow()).toEqual(filesBefore);
-      expect(await commitCount()).toBe(commitsBefore);
-
-      for (const args of [['item', 'list'], ['track', 'list'], ['request', 'list'], ['queue', 'show']]) {
-        const result = await factory(args);
-        expect(result.code, `${args.join(' ')}: ${result.stderr}`).toBe(0);
-      }
-    },
-    CASE_MS,
-  );
-});
 
 describe('an owner commit during a save', () => {
   it('makes one item if the reader follows the advice', async () => {

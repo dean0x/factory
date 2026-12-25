@@ -2,7 +2,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { boardRepo, type BoardRepo, type BoardRepoOptions } from './board-repo.js';
 import { registerRoot } from './fake-deps.js';
-import { HOME } from './guard-fixture.js';
+import { HOME } from './state-repo.js';
 import { sampleConfigWithBoard, seedConfig } from './sample-config.js';
 
 /**

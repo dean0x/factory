@@ -62,14 +62,14 @@ const specWith = (body: string, at: Layout = layout, name: string = target, vers
 });
 
 const makeNode = async (terminal = false) => {
-  const git = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` } });
+  const git = gitHandler();
   let run = git.handler;
   const deps = createFakeDeps({ cwd: HOME, env: { [env.stateHome]: '/state' }, run: (call) => run(call), stdinIsTTY: terminal, stdoutIsTTY: terminal });
   const init = await runInit(deps, {
     home: HOME, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined,
   });
   expect(init.ok).toBe(true);
-  run = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
+  run = gitHandler({
     saves: { [layout.stateDir]: { files: { 'node.json': read(deps, layout.nodeJson) } } } }).handler;
   return deps;
 };

@@ -17,7 +17,7 @@ import { REQUEST_LINK } from '../helpers/linked-request.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { LAYOUT } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, missingProgram, type RunHandler } from '../helpers/fake-deps.js';
-import { HOME } from '../helpers/guard-fixture.js';
+import { HOME } from '../helpers/state-repo.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { budgetRow, tokensOf } from '../helpers/token-budget.js';

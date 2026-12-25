@@ -6,12 +6,10 @@ import { renderConfig } from '../../src/config/render.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { env, guardKeys, stateGuard, trackedFiles } from '../../src/names.js';
-import { guardHookText } from '../../src/state/guard.js';
+import { env, guardKeys, trackedFiles } from '../../src/names.js';
 import {
   createFakeDeps,
   exited,
-  FAKE_PROGRAM_ARGV,
   registerRoot,
   withFailingWrites,
   type FakeDeps,
@@ -170,30 +168,6 @@ describe('init: a received factory', () => {
     expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
     const board = JSON.parse(deps.files.get(`${ROOT}/.factory/board.json`) ?? 'null') as Record<string, unknown>;
     expect(board).toEqual({ merge: [], items: [], tracks: [] });
-  });
-
-  it('writes the delete guard into the state repo that it makes, with the setting for the final path', async () => {
-    const { deps, log } = received({}, terminal);
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    const guard = `${ROOT}/.factory/.git/${stateGuard.folder}`;
-    const text = guardHookText(FAKE_PROGRAM_ARGV);
-    for (const name of stateGuard.hookFiles) {
-      expect(deps.files.get(`${guard}/${name}`)).toBe(text.ok ? text.value : null);
-      expect(deps.modes.get(`${guard}/${name}`)).toBe(0o755);
-    }
-    expect(log.commands()).toContain(`config -- core.hooksPath ${guard}`);
-  });
-
-  it('makes the state folder without a guard, and warns with the cause, when the guard can not be written', async () => {
-    const { deps } = received({}, { ...terminal, programArgv: [] });
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok).toBe(true);
-    expect(result.ok ? result.value.warnings : []).toEqual(
-      expect.arrayContaining([expect.stringContaining('can not write it: factory does not know the absolute path of its own program')]),
-    );
-    expect(deps.files.has(INDEX)).toBe(true);
-    expect(deps.files.has(`${ROOT}/.factory/node.json`)).toBe(true);
-    expect([...deps.files.keys()].some((path) => path.includes(stateGuard.folder))).toBe(false);
   });
 
   it.each([['own'], ['received'], [undefined]])('keeps the origin %s of an old entry of the folder in the factory list', async (origin) => {

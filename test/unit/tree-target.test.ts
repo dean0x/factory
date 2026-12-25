@@ -28,10 +28,9 @@ const depsWithTarget = (options?: FakeOptions) => {
 const contentReads = (deps: ReturnType<typeof depsWithTarget>) => {
   const text = vi.spyOn(deps.fs, 'readText');
   const limited = vi.spyOn(deps.fs, 'readTextLimited');
-  const digest = vi.spyOn(deps.fs, 'digestFile');
   const checked = vi.spyOn(deps.fs, 'openChecked');
   return () => [
-    ...text.mock.calls, ...limited.mock.calls, ...digest.mock.calls,
+    ...text.mock.calls, ...limited.mock.calls,
     ...checked.mock.calls.filter(([, request]) => request.maxBytes !== null),
   ];
 };

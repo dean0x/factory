@@ -234,7 +234,7 @@ describe('child report reader: one open of the report file', () => {
     const reads: string[] = [];
     const base = childWith();
     const watched = withFsWatch(base, (method, path) => {
-      if (method.startsWith('read') || method === 'digestFile') reads.push(path);
+      if (method.startsWith('read')) reads.push(path);
     });
     const deps: Deps = {
       ...watched,

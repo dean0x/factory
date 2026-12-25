@@ -2,7 +2,7 @@ import { join, relative } from 'node:path';
 import { linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
 import type { CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { HEAD_REV, requireGitAccepts, stateBlobTextOf, stateEntriesAt, stateHeadOf } from '../core/git.js';
+import { requireGitAccepts, stateBlobTextOf, stateEntriesAt, stateHeadOf } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
 import { dirs, files, maxFileBytes, retiredBlockNames, stateKeys } from '../names.js';
@@ -67,7 +67,7 @@ export const stoppedRunFiles = async (
   if (!head.ok) return head;
   if (head.value === null) return ok([]);
   const committedText = async (path: string): Promise<CliResult<string | null>> => {
-    const entries = await stateEntriesAt(deps, layout.stateDir, HEAD_REV, path);
+    const entries = await stateEntriesAt(deps, layout.stateDir, path);
     if (!entries.ok) return entries;
     const [entry] = entries.value;
     if (entry === undefined || entry.kind !== 'blob' || entry.size === null || entry.size > maxFileBytes) return ok(null);

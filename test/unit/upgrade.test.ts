@@ -12,16 +12,15 @@ import { checkNodeBlocks } from '../../src/commands/doctor.js';
 import { parseYamlText } from '../../src/config/load.js';
 import { CONFIG_SCHEMA_VERSION, mixConfigValue } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { setStateConfig, stateConfigValue, unsetStateConfig } from '../../src/core/git.js';
+import { stateConfigValue } from '../../src/core/git.js';
 import {
-  applyRecords, blockNames, boardKeys, commands, env, files, guardIds, guardKeys, hookNames, roleText, setupBlockNames, stateGuard,
+  applyRecords, blockNames, boardKeys, commands, env, files, guardIds, guardKeys, hookNames, roleText, setupBlockNames,
   maxFileBytes, mergeLimits, stateLock,
 } from '../../src/names.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import type { Migration } from '../../src/migrate/runner.js';
 import { jsonText, SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
-import { guardHookText } from '../../src/state/guard.js';
 import { parseJsonText } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { backup, restoreWithOutcome, writeAll, type Written } from '../../src/upgrade/apply.js';
@@ -38,7 +37,6 @@ import { layer1Blocks, layer2Blocks } from '../helpers/blocks.js';
 import {
   FOLDER_ORIGINS, createFakeDeps,
   exited,
-  FAKE_PROGRAM_ARGV,
   registerRoot,
   withFailingRemoves,
   withFailingWrites,
@@ -111,16 +109,11 @@ const makingGitFolders =
     return inner(call);
   };
 
-/**
- * The guard folder of the state repo of the test node. The fake git keeps a setting by the folder that it was written in, and `init`
- * writes the setting in the staging folder, so the fixture gives the setting that real git keeps after the rename.
- */
-const NODE_GUARD_FOLDER = `${HOME}/.factory/.git/factory-guard`;
-
 const makeNode = async (
-  options: { repo?: boolean; run?: (inner: RunHandler) => RunHandler; links?: Record<string, string>; stateFiles?: Readonly<Record<string, string>> | null } = {},
+  options: { repo?: boolean; hooksPath?: string; run?: (inner: RunHandler) => RunHandler; links?: Record<string, string>; stateFiles?: Readonly<Record<string, string>> | null } = {},
 ): Promise<Node> => {
-  const git = (files?: Readonly<Record<string, string>>) => gitHandler({ repos: { [HOME]: {} }, hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER },
+  const git = (files?: Readonly<Record<string, string>>) => gitHandler({ repos: { [HOME]: {} },
+    ...(options.hooksPath === undefined ? {} : { hooksPath: { [`${HOME}/.factory`]: options.hooksPath } }),
     saves: { [`${HOME}/.factory`]: files === undefined ? {} : { files } } }).handler;
   const handler = git();
   let run = handler;
@@ -185,8 +178,8 @@ const gitWrites = (commands: readonly string[]): string[] =>
 const settingWrites = (commands: readonly string[]): string[] =>
   commands.filter((command) => command.startsWith('config -- ') || command.startsWith('config --unset'));
 
-/** A git command that is neither a read of a setting nor the read of the git folder, which the plan of the delete guard makes. */
-const notAGuardRead = (command: string): boolean => !command.startsWith('config') && !command.startsWith('rev-parse --absolute-git-dir');
+/** A git command that is neither a read of a setting nor the read of the git folder, which the check for an old Git hook makes. */
+const notAHookRead = (command: string): boolean => !command.startsWith('config') && !command.startsWith('rev-parse --absolute-git-dir');
 
 const text = (deps: FakeDeps, path: string): string => deps.files.get(path) ?? '';
 const snapshot = (deps: FakeDeps): Map<string, string> => new Map(deps.files);
@@ -407,7 +400,7 @@ describe('upgrade: when nothing changes', () => {
     });
     expect(output.failed).toBe(false);
     expect(snapshot(deps)).toEqual(before);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAHookRead)).toEqual([]);
   });
 
   it('skips a missing block with a warning, and does not create it', async () => {
@@ -583,489 +576,143 @@ describe('upgrade: the root .gitignore', () => {
   });
 });
 
-describe('upgrade: the delete guard of the state repo', () => {
-  const GUARD = `${HOME}/.factory/.git/${stateGuard.folder}`;
-  const HOOK = `${GUARD}/${stateGuard.hookFiles[0]}`;
-  const HOOKS = stateGuard.hookFiles.map((name) => `${GUARD}/${name}`);
-  const SETTING = `config -- core.hooksPath ${GUARD}`;
-  const COMMIT = 'update-ref chore: upgrade the state';
-  const GUARD_BACKUP = `${HOME}/.factory/backups/2030-01-02T03-04-05-678Z-delete-guard`;
-  const KEPT_LINE = `Kept the old text of the delete guard in ${relative(HOME, GUARD_BACKUP)}.`;
-  const GUARD_LINE = '.factory/.git/factory-guard: write the delete guard hook and point core.hooksPath at it';
+describe('upgrade: the Git hook of an earlier version in the state repo', () => {
+  const STATE_DIR = `${HOME}/.factory`;
+  const FOLDER = `${STATE_DIR}/.git/factory-guard`;
+  const UNSET = 'config --unset core.hooksPath';
+  const DUE = 'remove the setting core.hooksPath of .factory, because it names the old Git hook in .factory/.git/factory-guard';
+  const DONE = 'Removed the setting core.hooksPath of .factory. The old Git hook in .factory/.git/factory-guard does not run now.';
   const newer = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
-
-  const hookText = (): string => {
-    const made = guardHookText(FAKE_PROGRAM_ARGV);
-    if (!made.ok) throw new Error(made.error.message);
-    return made.value;
+  const settingOf = async (deps: FakeDeps): Promise<string | null> => {
+    const value = await stateConfigValue(deps, STATE_DIR, 'core.hooksPath');
+    if (!value.ok) throw new Error(value.error.message);
+    return value.value;
   };
-  /** A node whose guard is off: its hook file is gone. */
-  const unguarded = async (options: Parameters<typeof makeNode>[0] = {}): Promise<Node> => {
-    const node = await makeNode(options);
-    expect(node.deps.files.delete(HOOK)).toBe(true);
+  /** A node of an earlier version: the hook file is there, and the config of the state repo names its folder. */
+  const oldNode = async (options: Parameters<typeof makeNode>[0] = {}): Promise<Node> => {
+    const node = await makeNode({ hooksPath: FOLDER, ...options });
+    node.deps.seed(`${FOLDER}/pre-commit`, '#!/bin/sh\nexit 1\n');
     return node;
   };
-  const backupsOf = (deps: FakeDeps): string[] => [...deps.files.keys()].filter((path) => path.startsWith(`${HOME}/.factory/backups/`));
+  const hookLinesOf = (output: CommandOutput): string[] => lineTexts(output).filter((line) => line.includes('core.hooksPath'));
 
-  it('plans no step and names no line when the guard is on', async () => {
-    const { deps } = await makeNode();
+  it('removes the setting when that is the only work, keeps the hook file, and makes no backup and no commit', async () => {
+    const { deps, gitSince } = await oldNode();
+    const before = snapshot(deps);
     const output = success(await upgrade(deps));
-    expect(output.json).toMatchObject({ changed: false, stateGuard: 'current' });
-    expect(lineTexts(output).join('\n')).not.toContain('delete guard');
+    expect(hookLinesOf(output)).toEqual([DONE]);
+    expect(output.json).toMatchObject({ changed: true, dryRun: false, backup: null, committed: false });
+    expect(output.warnings).toEqual([]);
+    expect(await settingOf(deps)).toBeNull();
+    expect(snapshot(deps)).toEqual(before);
+    expect(gitWrites(gitSince())).toEqual([]);
+
+    const again = success(await upgrade(deps));
+    expect(hookLinesOf(again)).toEqual([]);
+    expect(again.json).toMatchObject({ changed: false });
+    expect(settingWrites(gitSince())).toEqual([UNSET]);
   });
 
-  it('plans the install for a factory with no guard: the dry run names it, changes nothing and the JSON holds stateGuard', async () => {
-    const { deps, gitSince } = await unguarded();
+  it('names the step in a dry run and writes nothing', async () => {
+    const { deps, gitSince } = await oldNode();
     const before = snapshot(deps);
     const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-    expect(lineTexts(output)).toContain(GUARD_LINE);
-    expect(output.json).toMatchObject({ changed: true, dryRun: true, stateGuard: 'install', committed: false, backup: null });
-    expect(snapshot(deps)).toEqual(before);
-    expect(gitSince().filter((command) => command.startsWith('config --'))).toEqual([]);
-  });
-
-  it('plans the install for each way that the guard is off: other hook bytes, an extra file, another mode, a missing hook file', async () => {
-    for (const change of [
-      (deps: FakeDeps) => deps.files.set(HOOK, '#!/bin/sh\nexit 0\n'),
-      (deps: FakeDeps) => deps.seed(`${GUARD}/post-commit`, 'x'),
-      (deps: FakeDeps) => deps.modes.set(HOOK, 0o644),
-      (deps: FakeDeps) => deps.files.delete(HOOKS[1] ?? ''),
-      (deps: FakeDeps) => deps.files.delete(HOOKS[2] ?? ''),
-    ]) {
-      const { deps } = await makeNode();
-      change(deps);
-      const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-      expect(output.json).toMatchObject({ stateGuard: 'install' });
-    }
-  });
-
-  it('stops before the guard changes if the run loses its lock in the backup', async () => {
-    const { deps, gitSince } = await unguarded();
-    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
-    const list = text(deps, INDEX);
-    const error = refusal(await upgrade(editAfterBackup(deps, lock, 'Other command\n'), newer));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('this run no longer holds it');
-    expect(error.message).toContain(relative(HOME, BACKUP));
-    expect(error.message).toContain('This run did not change the factory list.');
-    expect(deps.files.has(HOOK)).toBe(false);
-    expect(text(deps, INDEX)).toBe(list);
-    expect(text(deps, lock)).toBe('Other command\n');
+    expect(hookLinesOf(output)).toEqual([DUE]);
+    expect(output.json).toMatchObject({ changed: true, dryRun: true });
     expect(settingWrites(gitSince())).toEqual([]);
-    expect(gitWrites(gitSince())).toEqual([]);
+    expect(await settingOf(deps)).toBe(FOLDER);
+    expect(snapshot(deps)).toEqual(before);
   });
 
-  it('writes the guard and makes no backup and no commit when the guard is the only change', async () => {
-    const { deps, gitSince } = await unguarded();
-    const output = success(await upgrade(deps));
-    expect(output.json).toMatchObject({ changed: true, stateGuard: 'install', backup: null, committed: false, blockBackups: [] });
-    for (const hook of HOOKS) {
-      expect(text(deps, hook)).toBe(hookText());
-      expect(deps.modes.get(hook)).toBe(0o755);
-    }
-    expect(gitSince()).toContain(SETTING);
-    expect(gitSince().some((command) => command.startsWith('add') || command.includes('commit'))).toBe(false);
-    expect(backupsOf(deps)).toEqual([]);
-    expect(lineTexts(output)).toContain('Wrote the delete guard in .factory/.git/factory-guard.');
-  });
-
-  it('keeps each edited hook and each extra entry before it writes only the guard', async () => {
-    const { deps } = await makeNode();
-    const edited = `${hookText()}echo mine\n`;
-    deps.seed(HOOK, edited);
-    deps.seed(`${GUARD}/post-commit`, 'my hook');
-    const output = success(await upgrade(deps));
-    expect(output.json).toMatchObject({ stateGuard: 'install', backup: null, committed: false, stateGuardBackup: relative(HOME, GUARD_BACKUP) });
-    expect(lineTexts(output)).toContain(KEPT_LINE);
-    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe(edited);
-    expect(text(deps, `${GUARD_BACKUP}/post-commit`)).toBe('my hook');
-    expect(text(deps, HOOK)).toBe(hookText());
-    expect([...deps.files.keys()].some((path) => path.includes(stateGuard.copyWord))).toBe(false);
-  });
-
-  it('keeps the edited hook also when the state changes in the same run', async () => {
-    const { deps } = await makeNode();
-    deps.seed(HOOK, 'my hook');
+  it('removes the setting in a run that also upgrades and commits the state files', async () => {
+    const { deps } = await oldNode();
     const output = success(await upgrade(deps, newer));
-    expect(output.json).toMatchObject({ committed: true, stateGuardBackup: relative(HOME, GUARD_BACKUP) });
-    expect(lineTexts(output)).toContain(KEPT_LINE);
-    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('my hook');
+    expect(hookLinesOf(output)).toEqual([DONE]);
+    expect(output.json).toMatchObject({ changed: true, committed: true });
+    expect(text(deps, CLAUDE)).toContain('New coordinator text.');
+    expect(await settingOf(deps)).toBeNull();
   });
 
   it.each([
-    ['a plain path', ['/old/bin/node', '/old/lib/cli.js']],
-    ['a path with a space and a quote', ['/old bin/node', "/old/it's/cli.js"]],
-  ])('makes no backup of the hooks of the package for another program: %s', async (_name, argv) => {
-    const { deps } = await makeNode();
-    const old = guardHookText(argv);
-    if (!old.ok) throw new Error(old.error.message);
-    for (const hook of HOOKS) deps.seed(hook, old.value);
-    const output = success(await upgrade(deps));
-    expect(output.json).toMatchObject({ stateGuard: 'install' });
-    expect(output.json).not.toHaveProperty('stateGuardBackup');
-    expect(backupsOf(deps)).toEqual([]);
-    expect(text(deps, HOOK)).toBe(hookText());
+    '/team/hooks', '.git/factory-guard', `${FOLDER}/`, `${FOLDER}-2`, '/other/.factory/.git/factory-guard',
+  ])('leaves the value %s as it is and says nothing', async (value) => {
+    for (const dryRun of [true, false]) {
+      const { deps, gitSince } = await oldNode({ hooksPath: value });
+      const output = success(await upgrade(deps, currentSpec, { dryRun }));
+      expect(hookLinesOf(output)).toEqual([]);
+      expect(output.json).toMatchObject({ changed: false });
+      expect(settingWrites(gitSince())).toEqual([]);
+      expect(await settingOf(deps)).toBe(value);
+    }
   });
 
-  it('stops with exit 4 and changes nothing when an entry stands at the backup path', async () => {
-    const { deps } = await makeNode();
-    deps.seed(HOOK, 'my hook');
-    deps.seed(`${GUARD_BACKUP}/mine`, 'mine');
-    const before = snapshot(deps);
-    const error = refusal(await upgrade(deps));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(relative(HOME, GUARD_BACKUP));
-    expect(snapshot(deps)).toEqual(before);
+  it('does nothing for a state folder that is no repo, so a change of the config only still works', async () => {
+    const { deps, gitSince } = await oldNode({ repo: false });
+    await deps.fs.remove(`${STATE_DIR}/.git`);
+    const spec: UpgradeSpec = { ...currentSpec, config: configAt(C + 1, [step('schema', C)]), ...fixedBlocks(layer1Blocks) };
+    const output = success(await upgrade(deps, spec));
+    expect(output.json).toMatchObject({ changed: true, committed: false });
+    expect(hookLinesOf(output)).toEqual([]);
+    expect(gitSince().filter((command) => command.includes('hooksPath'))).toEqual([]);
   });
 
-  it('keeps the 10 newest guard backups and the one of this run, and leaves each entry that is not ours', async () => {
-    const { deps } = await makeNode();
-    deps.seed(HOOK, 'my hook');
-    const folder = `${HOME}/.factory/backups`;
-    // Each of these backups is newer than the one of this run, because the clock of the machine went back.
-    const names = Array.from({ length: 10 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-delete-guard`);
-    for (const name of names) deps.seed(`${folder}/${name}/pre-commit`, 'old');
-    const file = `${folder}/2028-01-01T00-00-00-000Z-delete-guard`;
-    const foreign = [file, `${folder}/my-delete-guard/pre-commit`, `${file}.keep/pre-commit`];
-    for (const path of foreign) deps.seed(path, 'mine');
-    success(await upgrade(deps));
-    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('my hook');
-    for (const path of foreign) expect(text(deps, path)).toBe('mine');
-    const left = names.filter((name) => deps.files.has(`${folder}/${name}/pre-commit`));
-    // The file with the name of a guard backup is not ours, so it does not count.
-    expect(left).toEqual(names.slice(1));
-  });
-
-  it('finds nothing to upgrade the second time', async () => {
-    const { deps } = await unguarded();
-    success(await upgrade(deps));
-    const again = success(await upgrade(deps));
-    expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
-    expect(again.json).toMatchObject({ changed: false, stateGuard: 'current' });
-  });
-
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it('writes the missing hook', async () => {
-      const { deps } = await unguarded();
-      registerRoot(deps, HOME, 'demo', [], origin);
-      const sink = captureSink();
-      expect(await runCli(['upgrade', '--home', HOME, '--json'], deps, sink), sink.errors.join('')).toBe(0);
-      expect(JSON.parse(sink.out.join(''))).toMatchObject({ stateGuard: 'install' });
-      expect(deps.files.has(HOOK)).toBe(true);
-    });
-
-  });
-
-  it('writes the guard after the ready check and before the commit of the state files, and the commit holds no guard path', async () => {
-    const { deps, gitSince } = await unguarded();
+  it.each([
+    ['the read of the setting', (call: RunCall) => call.args.includes('--local'), 'git exited with 128'],
+    ['the read of the git folder', (call: RunCall) => call.args.includes('--absolute-git-dir'), 'git exited with 128'],
+    ['the removal', (call: RunCall) => call.args.includes('--unset'), 'git exited with 128'],
+  ])('goes on with a warning after a fault of %s', async (_name, matches, cause) => {
+    const { deps } = await oldNode({ run: (inner) => (call) => (matches(call) ? exited(128) : inner(call)) });
     const output = success(await upgrade(deps, newer));
-    const git = gitSince();
-    const [setting, ready, commit] = [git.indexOf(SETTING), git.findIndex((command) => command.startsWith('status')), git.indexOf(COMMIT)];
-    expect(output.json).toMatchObject({ stateGuard: 'install', committed: true });
-    expect(ready).toBeGreaterThanOrEqual(0);
-    expect(setting).toBeGreaterThan(ready);
-    expect(setting).toBeLessThan(commit);
-    expect(git.filter((command) => command.startsWith('update-index')).join('\n')).not.toContain(stateGuard.folder);
-    expect(text(deps, HOOK)).toBe(hookText());
+    expect(output.json).toMatchObject({ changed: true, committed: true });
+    expect(output.lines.filter(({ level }) => level === 'warn').map((line) => line.text)).toEqual([
+      expect.stringMatching(/^The check for an old Git hook of \.factory did not finish: .*Look at "git -C \.factory config --get-all core\.hooksPath"\.$/),
+    ]);
+    expect(lineTexts(output).join('\n')).toContain(cause);
+    expect(hookLinesOf(output)).not.toContain(DONE);
   });
 
-  describe('a refusal before the first change leaves the guard as it was', () => {
-    const STATE_DIR = `${HOME}/.factory`;
-    const OTHER = '/other/hooks';
-    const localSetting = async (deps: FakeDeps): Promise<string | null> => {
-      const value = await stateConfigValue(deps, STATE_DIR, stateGuard.hooksPathKey, 'local');
-      if (!value.ok) throw new Error(value.error.message);
-      return value.value;
-    };
-    /** A node whose guard is off in three ways: another setting, a missing hook file, and an extra entry in the guard folder. */
-    const offThreeWays = async (options: Parameters<typeof makeNode>[0] = {}): Promise<Node & { readonly writes: number }> => {
-      const node = await unguarded(options);
-      expect((await setStateConfig(node.deps, STATE_DIR, stateGuard.hooksPathKey, OTHER)).ok).toBe(true);
-      node.deps.seed(`${GUARD}/post-commit`, 'x');
-      return { ...node, writes: settingWrites(node.gitSince()).length };
+  it('warns when git keeps the setting, because it has more than one value', async () => {
+    const { deps } = await oldNode({ run: (inner) => (call) => (call.args.includes('--unset') ? exited(5) : inner(call)) });
+    const output = success(await upgrade(deps));
+    expect(hookLinesOf(output)).toEqual([expect.stringContaining('core.hooksPath has more than one value')]);
+    expect(output.json).toMatchObject({ changed: false });
+    expect(await settingOf(deps)).toBe(FOLDER);
+  });
+
+  describe('a refusal before the first change leaves the setting as it was', () => {
+    const refused = async (options: Parameters<typeof makeNode>[0]): Promise<CliError> => {
+      const { deps, gitSince } = await oldNode(options);
+      const before = wholeState(deps);
+      const error = refusal(await upgrade(deps, newer));
+      expect(wholeState(deps)).toEqual(before);
+      expect(settingWrites(gitSince())).toEqual([]);
+      expect(await settingOf(deps)).toBe(FOLDER);
+      return error;
     };
 
-    it('changes no file, no folder, no mode and no setting when the ready check of the state repo refuses', async () => {
-      const staged = (inner: RunHandler): RunHandler => (call) => (call.args.includes('status') ? exited(0, 'M  board.md\0') : inner(call));
-      const { deps, gitSince, writes } = await offThreeWays({ run: staged });
-      const before = wholeState(deps);
-      expect(refusal(await upgrade(deps, newer)).message).toContain('staged changes');
-      expect(wholeState(deps)).toEqual(before);
-      expect(await localSetting(deps)).toBe(OTHER);
-      expect(settingWrites(gitSince())).toHaveLength(writes);
+    it('when the ready check of the state repo refuses', async () => {
+      const error = await refused({ run: (inner) => (call) => (call.args.includes('status') ? exited(0, 'M  board.md\0') : inner(call)) });
+      expect(error.message).toContain('staged changes');
     });
 
-    it('changes nothing when a link appears at a path of the factory folder after the plan, and names the link', async () => {
+    it('when a link appears at a path of the factory folder after the plan, and names the link', async () => {
       const links: Record<string, string> = {};
-      const appears = (inner: RunHandler): RunHandler => (call) => {
+      const error = await refused({ links, run: (inner) => (call) => {
         // The ready check of the state repo runs `status`; the link check that follows it finds the link.
         if (call.args.includes('status')) links[WORKER] = '/outside/worker.md';
         return inner(call);
-      };
-      const { deps, gitSince, writes } = await offThreeWays({ links, run: appears });
-      const before = wholeState(deps);
-      const error = refusal(await upgrade(deps, newer));
+      } });
       expect(error.kind).toBe('safety');
       expect(error.message).toContain('is a link');
-      expect(wholeState(deps)).toEqual(before);
-      expect(await localSetting(deps)).toBe(OTHER);
-      expect(settingWrites(gitSince())).toHaveLength(writes);
     });
 
-    it('changes nothing when the local git config names a program, and the guard run alone is no exception', async () => {
-      const withKey = (inner: RunHandler): RunHandler => (call) =>
-        call.args.includes('--show-scope') ? exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0') : inner(call);
-      for (const spec of [newer, currentSpec]) {
-        const { deps, gitSince, writes } = await offThreeWays({ run: withKey });
-        const before = wholeState(deps);
-        const error = refusal(await upgrade(deps, spec));
-        expect(exitCodeOf[error.kind]).toBe(4);
-        expect(wholeState(deps)).toEqual(before);
-        expect(await localSetting(deps)).toBe(OTHER);
-        expect(settingWrites(gitSince())).toHaveLength(writes);
-      }
+    it('when the local git config names a program, and names the key', async () => {
+      const error = await refused({ run: (inner) => (call) =>
+        call.args.includes('--show-scope') ? exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0') : inner(call) });
+      expect(exitCodeOf[error.kind]).toBe(4);
+      expect(error.message).toContain('filter.lfs.clean');
     });
   });
-
-  it.each([false, true])('puts the old guard back after a hook write fails (state changes: %s)', async (stateChanges) => {
-    const { deps } = await makeNode();
-    const extra = `${GUARD}/owner-hook`;
-    deps.seed(extra, 'extra hook');
-    deps.seed(HOOK, 'old hook');
-    const before = HOOKS.map((path) => text(deps, path));
-    const failing = withFailingWrites(deps, (path) => path === HOOKS[1]);
-    const error = refusal(await upgrade(failing, stateChanges ? newer : currentSpec));
-    expect(error.message).toContain('The old guard folder is back.');
-    expect(error.message.includes('The backup is in .factory/backups/2030-01-02T03-04-05-678Z.')).toBe(stateChanges);
-    expect(HOOKS.map((path) => text(deps, path))).toEqual(before);
-    expect(text(deps, extra)).toBe('extra hook');
-  });
-
-  it('keeps the new guard and backup after a refused inner undo', async () => {
-    const { deps, gitSince } = await makeNode();
-    const lock = join(layoutOf(HOME).locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
-    const before = text(deps, NODE_JSON);
-    const { list, records } = seedPriorStores(deps);
-    let atLoss: ReturnType<typeof filesAndFolders> | undefined;
-    deps.seed(HOOK, 'old hook');
-    const failing = withFailingWrites(deps, (path) => {
-      if (path !== HOOKS[1]) return false;
-      deps.seed(lock, 'Other command\n');
-      atLoss = filesAndFolders(deps);
-      return true;
-    });
-    const error = refusal(await upgrade(failing, newer));
-    expect(error.message).toContain('A guard folder stays in place.');
-    expect(error.message).toContain('This run did not change the factory list.');
-    expect(text(deps, HOOK)).toBe(hookText());
-    expect(text(deps, `${GUARD_BACKUP}/${stateGuard.hookFiles[0]}`)).toBe('old hook');
-    expect(text(deps, NODE_JSON)).toBe(before);
-    expect(deps.files).toEqual(atLoss?.files);
-    expect(deps.dirs).toEqual(atLoss?.dirs);
-    expect(deps.files.get(APPLY_RECORDS)).toBe(records);
-    expect(deps.files.get(INDEX)).toBe(list);
-    expect(gitSince().some((command) => command.startsWith('update-ref'))).toBe(false);
-  });
-
-  it('names both folders when an undo cannot move the old guard back', async () => {
-    const { deps } = await makeNode();
-    deps.seed(HOOK, 'old hook');
-    const copy = GUARD_BACKUP;
-    const broken = withFailingWrites(deps, (path) => path === HOOKS[1]);
-    const rename: FakeDeps['fs']['rename'] = async (from, to) =>
-      from === copy ? failure('cannot move the old guard back') : deps.fs.rename(from, to);
-    const error = refusal(await upgrade({ ...broken, fs: { ...broken.fs, rename } }, currentSpec));
-    expect(error.message).toContain(`Putting the guard back failed. The new guard folder is absent. The old guard folder stays in ${copy}.`);
-    expect(deps.dirs.has(GUARD)).toBe(false);
-    expect(text(deps, `${copy}/${stateGuard.hookFiles[0]}`)).toBe('old hook');
-  });
-
-  it('names the guard changes when a later state write fails, and keeps the guard', async () => {
-    const { deps } = await makeNode();
-    const extra = `${GUARD}/post-commit`;
-    deps.seed(extra, 'old hook');
-    const failing = withFailingWrites(deps, (path, attempt) => path === CLAUDE && attempt === 1);
-    const error = refusal(await upgrade(failing, newer));
-    expect(error.message).toContain('The files covered by the undo are as they were.');
-    expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard. It stays.');
-    expect(error.message).toContain(KEPT_LINE);
-    expect(error.message).toContain('The delete guard replaces or stops 1 path.');
-    expect(error.message).not.toContain('post-commit');
-    expect(JSON.stringify(error)).not.toContain('post-commit');
-    expect(deps.files.has(extra)).toBe(false);
-    expect(text(deps, `${GUARD_BACKUP}/post-commit`)).toBe('old hook');
-    for (const hook of HOOKS) expect(text(deps, hook)).toBe(hookText());
-  });
-
-  it('keeps working in a factory whose guard is off: the upgrade of the state files runs and commits', async () => {
-    const { deps } = await unguarded();
-    const output = success(await upgrade(deps, newer));
-    expect(output.json).toMatchObject({ changed: true, committed: true });
-    expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-  });
-
-  it('plans no guard step for a state folder that is no repo, so a change of the config only still works', async () => {
-    const { deps } = await makeNode({ repo: false });
-    const spec: UpgradeSpec = { ...currentSpec, config: configAt(C + 1, [step('schema', C)]), ...fixedBlocks(layer1Blocks) };
-    expect(success(await upgrade(deps, spec)).json).toMatchObject({ changed: true, stateGuard: 'current', committed: false });
-  });
-
-  describe('the hooks that stop running when the guard is written', () => {
-    const STATE_DIR = `${HOME}/.factory`;
-    const DEFAULT_HOOK = `${STATE_DIR}/.git/hooks/pre-push`;
-    const stopWarnings = (output: CommandOutput): string[] => output.warnings.filter((line) => line.includes('stop running when'));
-
-    /** A node with a hook file in the default hooks folder and no setting, so that git runs that hook until the guard is written. */
-    const withDefaultHook = async (): Promise<Node> => {
-      const node = await unguarded();
-      expect((await unsetStateConfig(node.deps, STATE_DIR, stateGuard.hooksPathKey)).ok).toBe(true);
-      node.deps.seed(DEFAULT_HOOK, '#!/bin/sh\n');
-      node.deps.seed(`${STATE_DIR}/.git/hooks/pre-commit.sample`, 'x');
-      return node;
-    };
-
-    it('names a hook file of the default hooks folder in the dry run, and changes nothing', async () => {
-      const { deps } = await withDefaultHook();
-      const before = snapshot(deps);
-      const output = success(await upgrade(deps, currentSpec, { dryRun: true }));
-      expect(stopWarnings(output)).toEqual([expect.stringContaining('.factory/.git/hooks/pre-push')]);
-      expect(stopWarnings(output)[0]).not.toContain('pre-commit.sample');
-      expect(output.lines.filter((line) => line.level === 'warn').map((line) => line.text)).toEqual(stopWarnings(output));
-      expect(snapshot(deps)).toEqual(before);
-    });
-
-    it('names the same hook in the real run, writes the guard and leaves the hook file as it was', async () => {
-      const { deps, gitSince } = await withDefaultHook();
-      const output = success(await upgrade(deps));
-      expect(stopWarnings(output)).toEqual([expect.stringContaining('.factory/.git/hooks/pre-push')]);
-      expect(output.json).toMatchObject({ stateGuard: 'install' });
-      expect(gitSince()).toContain(SETTING);
-      expect(text(deps, DEFAULT_HOOK)).toBe('#!/bin/sh\n');
-    });
-
-    it.each(['new entry', 'changed hook'] as const)('does not install the guard after a late %s', async (change) => {
-      let current: FakeDeps | undefined;
-      const { deps, gitSince } = await makeNode({ run: (inner) => (call) => {
-        if (call.args.includes('--show-scope')) {
-          if (change === 'new entry') current?.seed(`${GUARD}/late`, 'new entry');
-          else current?.files.set(HOOK, 'new hook body');
-        }
-        return inner(call);
-      } });
-      current = deps;
-      deps.seed(`${GUARD}/old`, 'old entry');
-      const output = success(await upgrade(deps));
-      expect(output.warnings).toEqual([expect.stringMatching(/guard folder changed.*factory upgrade/)]);
-      expect(output.json).toMatchObject({ changed: false, stateGuard: 'unsupported', committed: false });
-      expect(lineTexts(output)).not.toContain(GUARD_LINE);
-      expect(deps.files.get(`${GUARD}/old`)).toBe('old entry');
-      const late = change === 'new entry' ? `${GUARD}/late` : HOOK;
-      expect(deps.files.get(late)).toBe(change === 'new entry' ? 'new entry' : 'new hook body');
-      expect(settingWrites(gitSince())).toEqual([]);
-    });
-
-    it('names the entry of the guard folder that the install removes, and the entry is gone after the run', async () => {
-      const { deps } = await makeNode();
-      deps.seed(`${GUARD}/post-commit`, 'x');
-      const output = success(await upgrade(deps));
-      expect(stopWarnings(output)).toEqual([expect.stringContaining('.factory/.git/factory-guard/post-commit')]);
-      expect(deps.files.has(`${GUARD}/post-commit`)).toBe(false);
-    });
-
-    it('names the folder that a core.hooksPath of the state repo sets, which the install replaces', async () => {
-      const { deps } = await makeNode();
-      expect((await setStateConfig(deps, STATE_DIR, stateGuard.hooksPathKey, '/team/hooks')).ok).toBe(true);
-      const output = success(await upgrade(deps));
-      expect(stopWarnings(output)).toEqual([expect.stringContaining('the hooks in /team/hooks')]);
-    });
-
-    it('names the hooks once when the run also upgrades other files', async () => {
-      const { deps } = await withDefaultHook();
-      const output = success(await upgrade(deps, newer));
-      expect(output.json).toMatchObject({ stateGuard: 'install', committed: true });
-      expect(stopWarnings(output)).toHaveLength(1);
-    });
-
-    it('names no hook when the guard is the only change and no hook stops', async () => {
-      const { deps } = await unguarded();
-      const output = success(await upgrade(deps));
-      expect(output.json).toMatchObject({ stateGuard: 'install' });
-      expect(stopWarnings(output)).toEqual([]);
-    });
-  });
-
-  describe('a guard that the install can not repair', () => {
-    const GIT_DIR = `${HOME}/.factory/.git`;
-    const unsupportedWarnings = (output: CommandOutput): string[] => output.warnings.filter((line) => line.includes('can not write it'));
-
-    it('goes on with a warning that names the link, and writes nothing into the folder of the link, when the guard folder is a link', async () => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      links[GUARD] = '/elsewhere/folder';
-      deps.seed('/elsewhere/folder/keep.txt', 'keep');
-      const output = success(await upgrade(deps, newer));
-      expect(output.json).toMatchObject({ changed: true, stateGuard: 'unsupported', committed: true });
-      expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-      expect(unsupportedWarnings(output)).toEqual([expect.stringContaining(`${GUARD} is a link`)]);
-      expect([...deps.files.keys()].filter((path) => path.startsWith('/elsewhere/'))).toEqual(['/elsewhere/folder/keep.txt']);
-    });
-
-    it('goes on with a warning that names the program, and writes no hook, when the program path is not known', async () => {
-      const { deps } = await makeNode();
-      const hooksBefore = HOOKS.map((hook) => text(deps, hook));
-      const output = success(await upgrade({ ...deps, programArgv: [] }, newer));
-      expect(output.json).toMatchObject({ stateGuard: 'unsupported', committed: true });
-      expect(unsupportedWarnings(output)).toEqual([expect.stringContaining('absolute path of its own program')]);
-      expect(HOOKS.map((hook) => text(deps, hook))).toEqual(hooksBefore);
-    });
-
-    it.each([
-      ['a git file, as a submodule has', (deps: FakeDeps) => deps.seed(GIT_DIR, 'gitdir: ../.git/modules/.factory\n'), {}],
-      ['a link', () => undefined, { [GIT_DIR]: '/elsewhere/.git' }],
-    ])('goes on with a warning that names the manual step when the .git entry of the state folder is %s', async (_name, change, linked) => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      if (Object.keys(linked).length === 0) await deps.fs.remove(GIT_DIR);
-      change(deps);
-      Object.assign(links, linked);
-
-      const dry = success(await upgrade(deps, currentSpec, { dryRun: true }));
-      expect(dry.json).toMatchObject({ changed: false, dryRun: true, stateGuard: 'unsupported' });
-      expect(unsupportedWarnings(dry)).toEqual([expect.stringContaining('Make .factory/.git the git folder of .factory.')]);
-      expect(unsupportedWarnings(dry)[0]).not.toContain('upgrade');
-
-      const output = success(await upgrade(deps, newer));
-      expect(output.json).toMatchObject({ changed: true, stateGuard: 'unsupported', committed: true });
-      expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-      expect(unsupportedWarnings(output)).toEqual(unsupportedWarnings(dry));
-      expect(HOOKS.every((hook) => !deps.files.has(hook) || text(deps, hook) === hookText())).toBe(true);
-    });
-
-    it('keeps the warning on a second run, and does not say that there is nothing to upgrade without it', async () => {
-      const links: Record<string, string> = {};
-      const { deps } = await makeNode({ links });
-      links[GUARD] = '/elsewhere/folder';
-      success(await upgrade(deps, newer));
-      const again = success(await upgrade(deps, newer));
-      expect(again.json).toMatchObject({ changed: false, stateGuard: 'unsupported' });
-      expect(unsupportedWarnings(again)).toHaveLength(1);
-      expect(again.lines.at(-1)?.text).toBe('Nothing to upgrade.');
-    });
-  });
-
-  it('stops with exit 4 before it writes the guard when the local git config names a program, and names the key', async () => {
-    const withKey = (inner: RunHandler): RunHandler => (call) =>
-      call.args.includes('--show-scope') ? exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0') : inner(call);
-    const { deps, gitSince } = await unguarded({ run: withKey });
-    const before = snapshot(deps);
-    const error = refusal(await upgrade(deps, newer));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('filter.lfs.clean');
-    expect(gitSince()).not.toContain(SETTING);
-    expect(snapshot(deps)).toEqual(before);
-    expect(backupsOf(deps)).toEqual([]);
-  });
-
 });
 
 describe('upgrade: the state lock', () => {
@@ -1423,7 +1070,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(text(deps, STATE_IGNORE)).toBe(`${BEFORE_WORKERS}${LINE}`);
     expect(snapshot(deps)).toEqual(after);
     expect(deps.atomicWrites).toHaveLength(writes);
-    expect(gitSince().slice(commands).filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().slice(commands).filter(notAHookRead)).toEqual([]);
   });
 
   it.each([
@@ -1441,7 +1088,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(output.json).toMatchObject({ changed: false, stateGitignore: 'current' });
     expect(text(deps, STATE_IGNORE)).toBe(mine);
     expect(deps.atomicWrites).toHaveLength(writes);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAHookRead)).toEqual([]);
   });
 
   it('does not take a comment or a longer name for the line', async () => {
@@ -1513,7 +1160,7 @@ describe('upgrade: the .gitignore of the state repo', () => {
     }
     expect(wholeState(deps)).toEqual(before);
     expect(text(deps, '/outside/ignore')).toBe(BEFORE_WORKERS);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAHookRead)).toEqual([]);
   });
 
   it('exits 1 for a .gitignore with a change that is not committed, and writes nothing', async () => {
@@ -2615,19 +2262,11 @@ describe('upgrade: when a step fails after the backup', () => {
     expect(text(deps, `${BACKUP}/coordinator/CLAUDE.md`)).toBe(before.get(CLAUDE));
   });
 
-  it('gives no next command after a part went back and the guard folder changed', async () => {
-    const folder = `${HOME}/.factory/.git/${stateGuard.folder}`;
-    let current: FakeDeps | undefined;
-    const { deps } = await makeNode({ run: (inner) => (call) => {
-      if (call.args.includes('--show-scope')) current?.seed(`${folder}/late`, 'new entry');
-      return inner(call);
-    } });
-    current = deps;
-    deps.seed(`${folder}/old`, 'old entry');
+  it('gives no next command after only a part went back', async () => {
+    const { deps } = await makeNode();
     deps.files.set(CLAUDE, text(deps, CLAUDE).replace(COORDINATOR_LINE, `${COORDINATOR_LINE} Owner words.`));
     const failing = withFailingWrites(deps, (path, attempt) => (path === NODE_JSON && attempt === 1) || (path === CLAUDE && attempt === 2));
     const error = refusal(await upgrade(failing, newer, { overwrite: ['coordinator'] }));
-    expect(error.message).toContain('The delete guard was not written: the guard folder changed after the plan.');
     expect(error.message).toMatch(/Backup \.factory\/backups\/\S+block-coordinator\.md holds the old text of block coordinator\./);
     expect(error.hint).toBe(
       'Do not commit yet. Make the files fit together with all the old text or all the new text. Keep each of your edits. ' +
@@ -2832,7 +2471,7 @@ describe('upgrade: before it changes anything', () => {
     const inside = createFakeDeps({
       cwd: `${HOME}/deep`,
       env: INDEX_ENV,
-      run: gitHandler({ hooksPath: { [`${HOME}/.factory`]: NODE_GUARD_FOLDER }, saves: { [`${HOME}/.factory`]: {} } }).handler,
+      run: gitHandler({ saves: { [`${HOME}/.factory`]: {} } }).handler,
     });
     for (const [path, body] of deps.files) inside.seed(path, body);
     for (const dir of deps.dirs) inside.seedDir(dir);
@@ -3020,7 +2659,6 @@ describe('upgrade: template files', () => {
       const uncheckedSave = fault === 'dirty without the save check' || fault === 'named overwrite' || checked === road || late;
       if (absent) deps.files.delete(file);
       if (dirty || fault === 'ignored' || fault === 'record only' || fault === 'index fault' || fault === 'named overwrite' || fault === 'second file edit') deps.seed(file, owner);
-      deps.seed(`${NODE_GUARD_FOLDER}/${stateGuard.hookFiles[0]}`, 'Old hook.\n');
       const before = snapshot(deps);
       const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
         ? { ...item, text: 'New rule.\nShared line.\nOld end.\nLast line.\n' } : item) } : spec;
@@ -3172,14 +2810,13 @@ describe('upgrade: a node of schema 1', () => {
   };
 
   /**
-   * The files of the node, without the backups and without the git folder of the state repo. The delete guard lives in the git
-   * folder, and a run that stops after the guard write leaves it in place: a second run finds it current. A refusal before the first
+   * The files of the node, without the backups and without the git folder of the state repo. A refusal before the first
    * change compares the git folder apart, with `gitFolderOf`.
    */
   const live = (deps: FakeDeps): Map<string, string> =>
     new Map([...deps.files].filter(([path]) => !path.startsWith(BACKUPS_DIR) && !path.startsWith(`${HOME}/.factory/.git/`)));
 
-  /** The files of the git folder of the state repo, which `live` leaves out. The guard folder is among them. */
+  /** The files of the git folder of the state repo, which `live` leaves out. */
   const gitFolderOf = (deps: FakeDeps): Map<string, string> =>
     new Map([...deps.files].filter(([path]) => path.startsWith(`${HOME}/.factory/.git/`)));
   it.each(['briefs', 'orders'])('refuses a filter on a moved file at %s before status', async (folder) => {
@@ -3204,8 +2841,8 @@ describe('upgrade: a node of schema 1', () => {
     const { run, steps } = traceGitLimits(deps.run, () => deps.files.has(lock));
     const error = refusal(await upgrade({ ...deps, run }));
     expect(error.message).toContain('cannot advance the state commit');
-    expect(steps).toHaveLength(51);
-    expect(steps.filter((ms) => ms === 15_000)).toHaveLength(11);
+    expect(steps).toHaveLength(47);
+    expect(steps.filter((ms) => ms === 15_000)).toHaveLength(7);
     expect(steps.every((ms) => ms === 3_000 || ms === 15_000)).toBe(true);
     expect(steps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(297_000);
   });
@@ -4060,7 +3697,7 @@ describe('upgrade: a node of schema 1', () => {
     it('does not check the home when nothing is upgraded', async () => {
       const { deps, gitSince } = await makeNode();
       expect(success(await upgrade(deps)).warnings).toEqual([]);
-      expect(gitSince().filter(notAGuardRead)).toEqual([]);
+      expect(gitSince().filter(notAHookRead)).toEqual([]);
     });
   });
 
@@ -4575,7 +4212,7 @@ describe('upgrade: the two config files', () => {
     expect(snapshot(deps)).toEqual(before);
     expect(deps.files.has(LOCAL)).toBe(false);
     expect(deps.atomicWrites.slice(written)).toEqual([]);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAHookRead)).toEqual([]);
   });
 
   it('plans the shared file and the local file apart: only the local file migrates, and it is written with mode 600', async () => {
@@ -4687,7 +4324,7 @@ describe('upgrade: the two config files', () => {
       }
       expect(deps.modes.get(LOCAL)).toBe(mode);
       expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().filter(notAGuardRead)).toEqual([]);
+      expect(gitSince().filter(notAHookRead)).toEqual([]);
     });
 
     it('stops with exit 4 and one remedy line for a local file that is a link, before the mode fix, and changes nothing', async () => {
@@ -4704,7 +4341,7 @@ describe('upgrade: the two config files', () => {
       }
       expect(deps.modes.get(LOCAL)).toBe(0o644);
       expect(snapshot(deps)).toEqual(before);
-      expect(gitSince().filter(notAGuardRead)).toEqual([]);
+      expect(gitSince().filter(notAHookRead)).toEqual([]);
     });
   });
 });
@@ -4747,7 +4384,7 @@ describe('upgrade: the link rule', () => {
     }
     expect(wholeState(deps)).toEqual(before);
     expect([...deps.files.keys()].some((file) => file.includes('/backups/'))).toBe(false);
-    expect(gitSince().filter(notAGuardRead)).toEqual([]);
+    expect(gitSince().filter(notAHookRead)).toEqual([]);
   });
 
   it('stops for a link in an overwrite run too, and does not follow it to add a block', async () => {
@@ -5601,7 +5238,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   };
 
   /** A node whose coordinator and two work copies have the settings of a factory from before the two new events. */
-  const olderFactory = async (options: { links?: Record<string, string> } = {}): Promise<Node> => {
+  const olderFactory = async (options: { links?: Record<string, string>; hooksPath?: string } = {}): Promise<Node> => {
     const node = await makeNode(options);
     node.deps.seed(COORDINATOR_SETTINGS, OLD_TEXT);
     await seedWorker(node.deps, 'alpha', OLD_TEXT);
@@ -5956,29 +5593,12 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(error.message).toContain('changed before the stop: none');
   });
 
-  it('names the replaced guard hook when only the hook settings write fails', async () => {
-    const { deps } = await olderFactory();
-    const hook = `.factory/.git/${stateGuard.folder}/${stateGuard.hookFiles[0]}`;
-    deps.seed(`${HOME}/${hook}`, 'old hook');
+  it('names the removed setting of the old Git hook when only the hook settings write fails', async () => {
+    const { deps } = await olderFactory({ hooksPath: `${HOME}/.factory/.git/factory-guard` });
     const error = refusal(await upgrade(renameFailing(deps, COORDINATOR_SETTINGS), currentSpec, { yes: true }));
+    expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain('disk full');
-    expect(error.message).toContain('It stays.');
-    expect(error.message).toContain('The delete guard replaces or stops 1 path.');
-    expect(JSON.stringify(error)).not.toContain(hook);
-    const fresh = (await olderFactory()).deps;
-    fresh.seed(`${HOME}/${hook}`, 'old hook');
-    const sink = captureSink();
-    expect(await runCli(['upgrade', '--home', HOME, '--yes'], renameFailing(fresh, COORDINATOR_SETTINGS), sink)).toBe(1);
-    expect(sink.errors.join('')).toContain(`writes the delete guard: ${hook}.`);
-    const jsonNode = (await olderFactory()).deps;
-    jsonNode.seed(`${HOME}/${hook}`, 'old hook');
-    const json = captureSink();
-    expect(await runCli(['upgrade', '--home', HOME, '--yes', '--json'], renameFailing(jsonNode, COORDINATOR_SETTINGS), json)).toBe(1);
-    expect(json.errors.join('')).not.toContain(hook);
-    expect(JSON.parse(json.out.join(''))).toMatchObject({ error: { message: expect.stringContaining('The delete guard replaces or stops 1 path.') } });
-    expect(json.out.join('')).not.toContain(hook);
-    expect(text(deps, `${HOME}/${hook}`)).not.toBe('old hook');
-    expect([...deps.files.keys()].some((file) => file.startsWith(`${BACKUP}/`))).toBe(false);
+    expect(error.message).toContain('Removed the setting core.hooksPath of .factory.');
   });
 
   const STATE_BACKUP = '.factory/backups/2030-01-02T03-04-05-678Z';
@@ -6007,20 +5627,6 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     );
     expect(error.message).toContain(`The state upgrade is done. The backup is in ${STATE_BACKUP}.`);
     expect(error.message).not.toContain('committed');
-  });
-
-  it('a write failure after the state upgrade names the delete guard that the run wrote', async () => {
-    const { deps } = await olderFactory();
-    expect(deps.files.delete(`${HOME}/.factory/.git/${stateGuard.folder}/${stateGuard.hookFiles[0]}`)).toBe(true);
-    edit(deps, CLAUDE, COORDINATOR_LINE, 'Do as you like.');
-    const error = refusal(
-      await upgrade(renameFailing(deps, copySettings('alpha')), blocksSpec(withBlock('coordinator', 'New coordinator text.')), {
-        yes: true,
-        overwrite: ['coordinator'],
-      }),
-    );
-    expect(error.message).toContain(`The state upgrade is done and committed. The backup is in ${STATE_BACKUP}.`);
-    expect(error.message).toContain('Wrote the delete guard in .factory/.git/factory-guard.');
   });
 
   it('a stop for safety after the state upgrade is still exit 4, and names the backup', async () => {

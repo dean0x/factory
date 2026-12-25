@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { constants, createReadStream, fstatSync, realpathSync, type Stats } from 'node:fs';
 import {
   chmod,
@@ -38,7 +38,6 @@ import {
   type CheckedOpen,
   type CheckedOpenRequest,
   type Deps,
-  type FileDigest,
   type Fs,
   type LinkInfo,
   type LinkKind,
@@ -104,22 +103,6 @@ const decodeStrict = (path: string, bytes: Buffer): CliResult<string> => {
   } catch {
     return failure(`cannot read ${path}: the bytes are not valid UTF-8`);
   }
-};
-
-/**
- * Hash every byte of the file as a stream, or give null when the file holds more than `maxBytes`. At most `maxBytes` plus
- * one byte is read.
- */
-const digestBytes = async (stream: Readable, maxBytes: number): Promise<FileDigest | null> => {
-  const hash = createHash('sha256');
-  let size = 0;
-  for await (const chunk of stream) {
-    const bytes = chunk as Buffer;
-    hash.update(bytes);
-    size += bytes.length;
-  }
-  if (size > maxBytes) return null;
-  return { size, sha256: hash.digest('hex') };
 };
 
 /**
@@ -442,17 +425,6 @@ const nodeFs: Fs = {
     if (bytes.value === null) return failure(`cannot read ${path}: larger than ${maxBytes} bytes`);
     return decode === 'fatal' ? decodeStrict(path, bytes.value) : ok(bytes.value.toString('utf8'));
   },
-  digestFile: (path, maxBytes, access) => guard('read', path, async () => {
-    const range = { start: 0, end: maxBytes };
-    if (access !== 'no-follow') return digestBytes(createReadStream(path, range), maxBytes);
-    const handle = await open(path, CHECKED_OPEN_FLAGS);
-    try {
-      if (!(await handle.stat()).isFile()) return null;
-      return await digestBytes(handle.createReadStream({ ...range, autoClose: false }), maxBytes);
-    } finally {
-      await handle.close();
-    }
-  }),
   writeText: (path, text) => guard('write', path, () => writeFile(path, text, 'utf8')),
   writeTextExclusive: (path, text, mode, sync) => guard('write', path, () => createExclusive(path, text, mode, sync)),
   syncDirectory: (path) => guard('sync', path, () => syncDirectory(path)),
