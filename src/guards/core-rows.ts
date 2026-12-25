@@ -141,7 +141,7 @@ const boardEditRows: readonly GuardRow[] = [
   codeRow({
     id: 'board-doc-place',
     guard: guardIds.boardEdits,
-    name: 'A doc link keeps dot folders private through one path name check in any letter case',
+    name: `A ${folder} doc path rejects dot parts. A named folder link rejects dot parts with every guard value.`,
     applies: commandLines.itemDoc,
     harm: true,
     sites: [...at('src/board/edit.ts', 'checkDocPath', 'docPathIssue'), ...at('src/core/place-rule.ts', 'dotRuleReason')],
@@ -149,7 +149,7 @@ const boardEditRows: readonly GuardRow[] = [
   alwaysOnRow({
     id: 'board-doc-local-config',
     guard: guardIds.boardEdits,
-    name: `A board doc link never names the local config of the ${folder}, with every guard value`,
+    name: 'Docs refuse the top-level local config and any such name in a doc folder, in any letter case.',
     applies: commandLines.itemDoc,
     harm: true,
     sites: at('src/core/place-rule.ts', 'localConfigReason'),
@@ -173,7 +173,7 @@ const boardEditRows: readonly GuardRow[] = [
   codeRow({
     id: 'board-doc-view',
     guard: guardIds.boardEdits,
-    name: 'An item view shows only stored doc paths that pass the name check of the write',
+    name: 'Item JSON lists only stored doc entries that pass the name check. It does not open files or pages.',
     applies: 'Item JSON output',
     harm: false,
     sites: [...at('src/commands/item.ts', 'docsOf'), ...at('src/board/edit.ts', 'docPathIssue')],

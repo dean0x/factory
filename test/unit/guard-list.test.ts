@@ -268,7 +268,7 @@ describe('guard list', () => {
   });
 
   it('shows the rows of a family with each row kind, the fixed mark of an always-on row, the harm mark and safe outcome', async () => {
-    const result = await run(make(), ['--family', guardIds.boardEdits]);
+    const result = await run(make(), ['--family', guardIds.boardEdits, '--all']);
     const rows = guardRowsFor(recipes[0]).filter((row) => row.guard === guardIds.boardEdits);
     const lines = linesOf(result.out);
     expect(result.code).toBe(0);
@@ -279,7 +279,13 @@ describe('guard list', () => {
     }
     expect(lines.find((line) => line.startsWith('board-reserved-names '))).toContain(`${guardListWords.fixed} code`);
     expect(lines).toHaveLength(rows.length + 1);
+  });
+
+  it('caps the default board guard family table and names the full view', async () => {
+    const result = await run(make(), ['--family', 'board-edits']);
+    expect(result.code).toBe(0);
     expectShortOutput(result.out);
+    expect(linesOf(result.out).at(-1)).toBe('and 3 more: run with --all or --json');
   });
 
   it('shows each fixed guard as on with the fixed word and no key, in the table, the family view and JSON', async () => {
