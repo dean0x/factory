@@ -312,7 +312,7 @@ export const typeRelayLine = async (
 ): Promise<CliResult<Date>> => {
   const target = requirePaneId(pane);
   if (!target.ok) return target;
-  const read = (args: TmuxArgs) => quietStep(deps, args);
+  const read = (args: TmuxArgs) => tmuxStep(deps, args);
   const ready = await requireTypedPane(read, pane, thenAgain);
   if (!ready.ok) return ready;
   const single = await requireSingleInput(read, pane, `Then retry with "${commandText(commandLines.workerRelay)}".`);
