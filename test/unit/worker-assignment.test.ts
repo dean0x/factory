@@ -215,6 +215,14 @@ describe('the user settings folder of Claude Code', () => {
     expect(opened).toEqual([]);
   });
 
+  it('reads no task when the configured folder is a relative path', async () => {
+    const deps = createFakeDeps({ env: { HOME: '/user', CLAUDE_CONFIG_DIR: 'config' } });
+    deps.seed('/config/task.md', TEXT);
+    const error = errorOf(await read(deps, '/config/task.md'));
+    expect(error.message).toContain('settings folder of Claude Code');
+    expect(exitCodeOf[error.kind]).toBe(4);
+  });
+
   it.each([
     ['the path names it', '/user/.claude/task.md'],
     ['a link leads there', `${TREE}/link/task.md`],

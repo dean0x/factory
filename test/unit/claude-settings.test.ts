@@ -680,6 +680,13 @@ describe('hook settings: the target', () => {
     expect(deps.files.has(FILE)).toBe(false);
   });
 
+  it('names the command to run again when the configured user folder is a relative path', async () => {
+    const deps = createFakeDeps({ env: { HOME: USER_HOME, CLAUDE_CONFIG_DIR: 'relative' } });
+    expect(errorOf(await ensureHookSettings(deps, request())).hint).toMatch(
+      /^Set CLAUDE_CONFIG_DIR to an absolute path\. Then run "factory [^"]+" again\.$/,
+    );
+  });
+
   it('keeps the old settings if the user folder is the backup folder', async () => {
     const deps = createFakeDeps({ env: { HOME: USER_HOME, CLAUDE_CONFIG_DIR: '/h/factory/.factory/backups' } });
     const old = '{"statusLine":{"type":"command","command":"other"}}';

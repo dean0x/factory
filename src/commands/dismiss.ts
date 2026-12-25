@@ -270,10 +270,10 @@ const checkTarget = async (deps: Deps, { home, config }: Facts, removal: Removal
   const { plan } = removal.inspected;
   const record = await requireRecord(deps, home, plan.id, commandText(commands.dismiss));
   if (!record.ok) return record;
-  if (record.value.project !== plan.project) return failure('the project of the worker changed');
+  if (record.value.project !== plan.project) return failure(`the project of the ${roles.worker} changed`);
   const session = await lineSessionOf(deps, home, plan.id);
   if (!session.ok) return session;
-  if (session.value !== removal.lineSession) return failure('the session of the worker changed');
+  if (session.value !== removal.lineSession) return failure(`the session of the ${roles.worker} changed`);
   const current = await planDismiss(deps, home, config, record.value);
   if (!current.ok) return current;
   if (current.value.workCopy !== plan.workCopy || current.value.gitDir !== plan.gitDir) return failure('the work copy changed');
