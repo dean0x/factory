@@ -256,20 +256,20 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(await box.read(join(state, 'merge', 'bases', role.sha))).toBe(role.body);
   });
 
-  it.each(['node', 'coordinator', 'web'] as const)('refuses an uncommitted ignore file change from the %s folder', async (origin) => {
-    const { ignore, oldIgnore, roleFile, oldText, git, head } = await oldNode();
+  it.each(['node', 'coordinator', 'web'] as const)('adds the ignore line to an ignore file with an edit, from the %s folder', async (origin) => {
+    const { ignore, oldIgnore, roleFile, current, git, head } = await oldNode();
     await writeFile(ignore, `${oldIgnore}# owner text\n`);
     const cwd = origin === 'node' ? box.node : join(box.node, origin);
-    const refused = await box.run(['start', '--yes'], { cwd, env: tmuxEnv });
-    expect(refused.code, refused.stderr).toBe(1);
-    expect(refused.stderr.trim().split('\n').slice(-2)).toEqual([
-      'error: .factory/.gitignore has uncommitted changes',
-      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory start" again.',
-    ]);
-    expect(await box.read(ignore)).toBe(`${oldIgnore}# owner text\n`);
-    expect(await box.read(roleFile)).toBe(oldText);
-    expect(await git('rev-parse', 'HEAD')).toBe(head);
-    expect(await git('diff', '--cached', '--name-only')).toBe('');
+    const started = await box.run(['start', '--yes'], { cwd, env: tmuxEnv });
+    expect(started.code, started.stderr).toBe(0);
+    expect(started.stderr).toContain(ignoreNotice);
+    const text = await box.read(ignore);
+    expect(text).toContain('# owner text\n');
+    expect(text.split('\n')).toContain('merge/');
+    expect(await git('show', 'HEAD:.gitignore')).toBe(text);
+    expect(await box.read(roleFile)).toBe(current);
+    expect(await git('log', '--format=%H', `${head.trim()}..HEAD`, '--', '.gitignore')).toMatch(/^[0-9a-f]+\n$/);
+    expect(await git('status', '--porcelain')).toBe('');
   });
 
   it('starts with an uncommitted ignore edit when merge/ is present, and keeps the edit', async () => {
@@ -288,23 +288,19 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(await git('status', '--porcelain')).toBe(' M .gitignore\n');
   });
 
-  it('leaves unrelated staged work in the index and stops', async () => {
-    const { state, ignore, oldIgnore, roleFile, oldText, git, head } = await oldNode();
+  it('adds the ignore line while another file is staged, and leaves the staged entry as it is', async () => {
+    const { state, ignore, roleFile, current, git, head } = await oldNode();
     await writeFile(join(state, 'mine'), 'staged by the owner\n');
     await git('add', '--', 'mine');
-    const index = await git('ls-files', '--stage');
-    const refused = await startFactory('--yes');
-    expect(refused.code, refused.stderr).toBe(1);
-    expect(refused.stderr.trim().split('\n').slice(-2)).toEqual([
-      'error: .factory has 1 other staged change: mine',
-      'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory start" again.',
-    ]);
-    expect(await git('ls-files', '--stage')).toBe(index);
-    expect(await git('rev-parse', 'HEAD')).toBe(head);
-    expect(await box.read(ignore)).toBe(oldIgnore);
-    expect(await box.read(roleFile)).toBe(oldText);
-    await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'owner commit');
-    expect((await startFactory('--yes')).code).toBe(0);
+    const entry = await git('ls-files', '--stage', '--', 'mine');
+    const started = await startFactory('--yes');
+    expect(started.code, started.stderr).toBe(0);
+    expect(await box.read(ignore)).toBe(STATE_GITIGNORE);
+    expect(await box.read(roleFile)).toBe(current);
+    expect(await git('show', 'HEAD:.gitignore')).toBe(STATE_GITIGNORE);
+    expect(await git('log', '--format=', '--name-only', `${head.trim()}..HEAD`, '--', 'mine')).toBe('');
+    expect(await git('ls-files', '--stage', '--', 'mine')).toBe(entry);
+    expect(await git('status', '--porcelain')).toBe('A  mine\n');
   });
 
   it('restores the ignore file, index entry and HEAD after a failed commit', async () => {
@@ -1088,7 +1084,7 @@ describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built 
     expect(JSON.parse(await readFile(markFile, 'utf8'))).toMatchObject({ machine: id });
   }, RECOVERY_CASE_MS);
 
-  it('warns once when the mark names another machine, resumes the workers, exits 0 and marks this machine', async () => {
+  it('takes the mark of another machine with no warning, resumes the workers and exits 0', async () => {
     await killedServer();
     await writeFile(join(stateOf(), 'active-machine.json'), markText(OTHER_MACHINE));
     expect((await box.git(stateOf(), ['add', 'active-machine.json'])).code).toBe(0);
@@ -1096,7 +1092,7 @@ describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built 
 
     const again = await startFactory();
     expect(again.code, again.stderr).toBe(0);
-    expect(again.stderr.split('\n').filter((line) => line.includes(OTHER_MACHINE))).toHaveLength(1);
+    expect(again.stderr).not.toContain(OTHER_MACHINE);
     expect(again.stdout).toContain('Resumed the workers: alpha, beta.');
     const id = (await readFile(join(stateOf(), 'state', 'machine-id'), 'utf8')).trim();
     const mark = JSON.parse(await readFile(join(stateOf(), 'active-machine.json'), 'utf8')) as Record<string, unknown>;
@@ -1117,7 +1113,7 @@ describe.skipIf(!hasTmux)('factory start: the mark of the active machine (built 
 
     const again = await startFactory();
     expect(again.code, again.stderr).toBe(0);
-    expect(again.stderr.split('\n').filter((line) => line.includes(OTHER_MACHINE))).toHaveLength(1);
+    expect(again.stderr).not.toContain(OTHER_MACHINE);
     expect(again.stderr).toContain('"factory worker resume alpha"');
     expect(again.stderr).not.toContain('factory worker resume beta');
     expect(await hasWorkerPane('alpha')).toBe(false);

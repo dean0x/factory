@@ -88,6 +88,84 @@ describe('an owner commit during a save', () => {
   }, CASE_MS);
 });
 
+describe('a board command in a state repo with changes of the owner', () => {
+  const WARNING = 'warning: The commit also holds earlier changes of these files: board.json. Use "git -C .factory show" to see them.';
+  const earlier = (result: RunResult): readonly string[] => result.stderr.split('\n').filter((line) => line.includes('earlier changes'));
+  const mustGit = async (args: readonly string[]): Promise<string> => {
+    const result = await stateGit(args);
+    expect(result.code, `git ${args.join(' ')}: ${result.stderr}`).toBe(0);
+    return result.stdout;
+  };
+
+  it('commits only its own files, leaves each staged entry as it is, and gives no warning', async () => {
+    await writeFile(join(stateDir(), 'mine.md'), 'staged text\n');
+    await mustGit(['add', '--', 'mine.md']);
+    await writeFile(join(stateDir(), 'mine.md'), 'later text\n');
+    const staged = await mustGit(['ls-files', '--stage', '--', 'mine.md']);
+    const before = await commitCount();
+
+    const added = await mustRun(['item', 'add', '--title', 'First']);
+
+    expect(await commitCount()).toBe(before + 1);
+    expect(await filesOfLastCommits(1)).toEqual([files.board]);
+    expect(await mustGit(['ls-files', '--stage', '--', 'mine.md'])).toBe(staged);
+    expect(await mustGit(['show', ':mine.md'])).toBe('staged text\n');
+    expect(await textOf('mine.md')).toBe('later text\n');
+    expect(await mustGit(['status', '--porcelain'])).toBe('AM mine.md\n');
+    expect(earlier(added)).toEqual([]);
+  }, CASE_MS);
+
+  it.each([false, true])('commits a manual edit of the board with its own change, and says so once (staged: %s)', async (staged) => {
+    await mustRun(['item', 'add', '--title', 'First']);
+    const edited = (await textOf(files.board)).replace('First', 'My own title');
+    await writeFile(join(stateDir(), files.board), edited);
+    if (staged) await mustGit(['add', '--', files.board]);
+    const before = await commitCount();
+
+    const added = await mustRun(['item', 'add', '--title', 'Second']);
+
+    expect(await commitCount()).toBe(before + 1);
+    const committed = await mustGit(['show', `HEAD:${files.board}`]);
+    expect(JSON.parse(committed)).toMatchObject({ items: [{ id: 'B-1', title: 'My own title' }, { id: 'B-2', title: 'Second' }] });
+    expect(await textOf(files.board)).toBe(committed);
+    expect(earlier(added)).toEqual([WARNING]);
+    if (staged) expect(await mustGit(['show', `:${files.board}`])).toBe(edited);
+    else expect(await mustGit(['status', '--porcelain'])).toBe('');
+  }, CASE_MS);
+
+  it('gives no warning in a repo with no change', async () => {
+    await mustRun(['item', 'add', '--title', 'First']);
+    expect((await mustRun(['item', 'add', '--title', 'Second'])).stderr).toBe('');
+  }, CASE_MS);
+
+  it.each([
+    ['cannot be parsed', 'not json\n'],
+    ['holds an item that the board on disk lacks', '{"items":[{"id":"B-9","title":"Gone","status":"open"}]}\n'],
+  ])('saves when the board of the last commit %s', async (_case, broken) => {
+    await mustRun(['item', 'add', '--title', 'First']);
+    const good = await textOf(files.board);
+    await writeFile(join(stateDir(), files.board), broken);
+    await mustGit(['commit', '-qam', 'another board']);
+    await writeFile(join(stateDir(), files.board), good);
+
+    await mustRun(['item', 'add', '--title', 'Second']);
+
+    expect(JSON.parse(await mustGit(['show', `HEAD:${files.board}`]))).toMatchObject({ items: [{ id: 'B-1' }, { id: 'B-2' }] });
+    expect(await mustGit(['show', `HEAD~1:${files.board}`])).toBe(broken);
+  }, CASE_MS);
+
+  it('stops during an unfinished merge, and changes nothing', async () => {
+    await mustRun(['item', 'add', '--title', 'First']);
+    const [board, head] = [await textOf(files.board), await mustGit(['rev-parse', 'HEAD'])];
+    await writeFile(join(stateDir(), '.git', 'MERGE_HEAD'), head);
+    const refused = await factory(['item', 'add', '--title', 'Second']);
+    expect(refused.code, refused.stderr).toBe(1);
+    expect(refused.stderr).toContain('Finish the merge');
+    expect(await textOf(files.board)).toBe(board);
+    expect(await mustGit(['rev-parse', 'HEAD'])).toBe(head);
+  }, CASE_MS);
+});
+
 describe('item notes in the state repo', () => {
   it('refuses leading line breaks and commits a valid note in one line', async () => {
     await mustRun(['item', 'add', '--title', 'First']);

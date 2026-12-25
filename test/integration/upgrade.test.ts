@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile, readlink } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile, readlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -666,26 +666,14 @@ describe('factory upgrade of the queue key of the board (built binary)', () => {
     expect(await readdir(stateOf())).not.toContain('backups');
   });
 
-  it('exits 4 and changes no file when the new board text drops an item id that the last commit holds', async () => {
+  it('upgrades a board that lacks an item of the last commit, and commits the text on disk', async () => {
     await leaveOldBoard(['B-1', 'B-2']);
-    // Git reports no change for a text of the same size and time. Only the check against the last commit finds the lost item.
-    const time = new Date('2020-01-01T00:00:00Z');
-    await utimes(boardFile(), time, time);
-    expect((await box.git(stateOf(), ['config', 'core.trustctime', 'false'])).code).toBe(0);
-    expect((await box.git(stateOf(), ['update-index', '--refresh'])).code).toBe(0);
-    const other = boardWith(boardKeys.defaultQueue, ['B-1', 'B-3']);
-    await writeFile(boardFile(), other);
-    await utimes(boardFile(), time, time);
-    expect((await box.git(stateOf(), ['status', '--porcelain'])).stdout).toBe('');
-    const head = (await box.git(stateOf(), ['rev-parse', 'HEAD'])).stdout.trim();
-
+    await writeFile(boardFile(), boardWith(boardKeys.defaultQueue, ['B-1', 'B-3']));
     const result = await box.run(['upgrade', '--home', box.node]);
-    expect(result.code).toBe(4);
-    expect(result.stderr).toContain('this change removes the item id B-2 from board.json');
-    expect(result.stderr).toContain('factory upgrade');
-    expect(await box.read(boardFile())).toBe(other);
-    expect((await box.git(stateOf(), ['rev-parse', 'HEAD'])).stdout.trim()).toBe(head);
-    expect(await readdir(stateOf())).not.toContain('backups');
+    expect(result.code, result.stderr).toBe(0);
+    const text = boardWith(softwareQueueKey, ['B-1', 'B-3']);
+    expect(await box.read(boardFile())).toBe(text);
+    expect((await box.git(stateOf(), ['show', 'HEAD:board.json'])).stdout).toBe(text);
     expect(existsSync(lockFile())).toBe(false);
   });
 });
@@ -743,8 +731,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
       expect(result.stderr).toContain('an index mark in .factory hides the edits');
       return;
     }
-    const messages = { staged: 'has staged changes', 'staged only': 'has staged changes', ignored: 'has uncommitted changes' } as const;
-    expect(result.stderr).toContain(fault in messages ? messages[fault as keyof typeof messages] : 'has changes in files');
+    expect(result.stderr).toContain('has uncommitted changes');
     const command = result.stderr.match(/"(git -C [^"\n]+)"/)?.[1] ?? '';
     expect(command).toContain(state);
     expect(command.endsWith(`-- ${profilePath}`)).toBe(true);
@@ -1080,32 +1067,18 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect((await box.run(['doctor', '--home', box.node])).code).toBe(0);
   });
 
-  it('refuses an uncommitted change in a file that the upgrade moves, and changes nothing', async () => {
+  it('moves a file with an uncommitted change, and commits the change with the upgrade', async () => {
     const state = await prepareOldNode();
     const path = join(state, 'protocol.md');
-    const edited = `${await box.read(path)}\nA note of the owner, outside the block.\n`;
-    await writeFile(path, edited);
-    const config = await box.read(join(box.node, 'factory.yaml'));
-    const marker = await box.read(join(state, 'node.json'));
+    await writeFile(path, `${await box.read(path)}\nA note of the owner, outside the block.\n`);
 
-    const refused = await box.run(['upgrade', '--home', box.node, '--yes']);
-    expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain('.factory has changes in files that the upgrade changes: protocol.md');
-    expect(refused.stderr).toContain('use "git status", "git diff" and "git diff --cached"');
+    const upgraded = await box.run(['upgrade', '--home', box.node, '--yes']);
 
-    expect(await box.read(path)).toBe(edited);
-    expect(await box.read(join(box.node, 'factory.yaml'))).toBe(config);
-    expect(await box.read(join(state, 'node.json'))).toBe(marker);
-    const names = (await readdir(state)).sort();
-    expect(names).toContain('briefs');
-    expect(names).not.toContain('roles');
-    expect(names).not.toContain('orders');
-    expect(names).not.toContain('backups');
-    expect((await box.git(state, ['log', '--format=%s'])).stdout.trim()).toBe('first');
-
-    await commitAll(state, 'a note of the owner');
-    expect((await box.run(['upgrade', '--home', box.node, '--yes'])).code).toBe(0);
-    expect(await box.read(join(state, 'roles', 'worker.md'))).toContain('A note of the owner, outside the block.');
+    expect(upgraded.code, upgraded.stderr).toBe(0);
+    const text = await box.read(join(state, 'roles', 'worker.md'));
+    expect(text).toContain('A note of the owner, outside the block.');
+    expect((await box.git(state, ['show', 'HEAD:roles/worker.md'])).stdout).toBe(text);
+    expect(await readdir(state)).not.toContain('protocol.md');
   });
 
   it('stops with exit 1 on a node that lists a project, names the init command, and changes no file', async () => {
