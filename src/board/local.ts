@@ -275,9 +275,11 @@ const checkFolderDoc = async (
   const legacy = await factoryDocExists(deps, factory, entry.text);
   if (!legacy.ok) return legacy;
   const declared = Object.hasOwn(folders, entry.name) ? folders[entry.name] : undefined;
-  if (legacy.value) return declared === undefined
-    ? usageError(`the ${program} file name has the form of a doc folder link`, 'Rename the file, then link it again.')
-    : usageError(`the doc entry is not clear: it names a ${program} file and a doc folder`, `Rename the ${program} file, then link it again.`);
+  if (legacy.value) {
+    const reason = declared === undefined ? `the ${program} file name has the form of a doc folder link`
+      : `the doc entry is not clear: it names a ${program} file and a doc folder`;
+    return usageError(reason, `Rename the ${program} file. Then run "${commandText(commandLines.itemDoc)} ID PATH" with the new path.`);
+  }
   if (declared === undefined) return usageError(`folder ${entry.name} is not set here`);
   const folder = await docFolderOf(deps, factory, entry.name, declared);
   if (!folder.ok) return folder;
@@ -615,31 +617,33 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return tokens.ok ? checked : tokens;
   };
 
-  const checkBoardText = (what: string, text: string, guards: GuardValues): CliResult<void> => {
+  const checkBoardText = (what: string, text: string, guards: GuardValues, command: CommandText): CliResult<void> => {
     const issue = visibleLineIssue(text);
     if (issue !== null) return usageError(`the ${what} ${issue}`);
     const owner = options.owner;
     if (owner !== undefined && hasOwnerPrefixInText(text, owner.prefix, owner.display)) {
       return usageError(`the ${what} must not include the ${roles.owner} prefix`);
     }
-    return checkFileTokens(text, guards, 'Remove the token from the text and run the command again.', `the ${what} looks like a token`);
+    return checkItemTokens(text, guards, commandText(command), `the ${what} looks like a token`);
   };
 
-  const checkParentText = async (input: { readonly parent?: string | undefined; readonly fields?: Readonly<Record<string, unknown>> }) => {
+  const checkParentText = async (
+    input: { readonly parent?: string | undefined; readonly fields?: Readonly<Record<string, unknown>> }, command: CommandText,
+  ) => {
     const field = parentIdOf(setup.config, input.fields);
     for (const text of [input.parent, field]) {
       if (text === undefined) continue;
-      const checked = checkBoardText('parent ID', text, await nodeGuards());
+      const checked = checkBoardText('parent ID', text, await nodeGuards(), command);
       if (!checked.ok) return checked;
     }
     return ok(undefined);
   };
 
-  const checkedEpic = async (input: EpicInput) => {
+  const checkedEpic = async (input: EpicInput, command: CommandText) => {
     const guards = await nodeGuards();
     for (const [what, text] of [['epic title', input.title], ['epic project', input.project], ['epic priority', input.priority]] as const) {
       if (text === undefined) continue;
-      const safe = checkBoardText(what, text, guards);
+      const safe = checkBoardText(what, text, guards, command);
       if (!safe.ok) return safe;
     }
     return checkEpicInput(input, options.projects ?? []);
@@ -657,7 +661,10 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       }
       const title = input.title ?? fromLabel;
       if (title === undefined) return usageError(`epic add needs ${flagText(flags.title)} TEXT`);
-      const patch = await checkedEpic({ title, ...(project === undefined ? {} : { project }), ...(priority === undefined ? {} : { priority }) });
+      const patch = await checkedEpic(
+        { title, ...(project === undefined ? {} : { project }), ...(priority === undefined ? {} : { priority }) },
+        commandLines.epicAdd,
+      );
       if (!patch.ok) return patch;
       return boardWrite({
         message: 'chore: add an epic',
@@ -670,7 +677,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const local = await requireLocalTracker();
       if (!local.ok) return local;
       if (input.title === undefined && input.project === undefined && input.priority === undefined) return usageError('epic update needs a title, project or priority');
-      const patch = await checkedEpic(input);
+      const patch = await checkedEpic(input, commandLines.epicUpdate);
       if (!patch.ok) return patch;
       return boardWrite({
         message: 'chore: update an epic',
@@ -700,11 +707,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async addItem(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
-      const parent = await checkParentText(input);
+      const parent = await checkParentText(input, commandLines.itemAdd);
       if (!parent.ok) return parent;
       for (const [what, text] of [['item ID', input.id], [flags.state, input.state]] as const) {
         if (text === undefined) continue;
-        const safe = checkBoardText(what, text, await nodeGuards());
+        const safe = checkBoardText(what, text, await nodeGuards(), commandLines.itemAdd);
         if (!safe.ok) return safe;
       }
       const checked = checkNewItem(setup, input);
@@ -722,10 +729,10 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
-      const parent = await checkParentText(patch);
+      const parent = await checkParentText(patch, commandLines.itemUpdate);
       if (!parent.ok) return parent;
       const guards = await nodeGuards();
-      const changes = checkPatch(setup, id, patch, (what, text) => checkBoardText(what, text, guards));
+      const changes = checkPatch(setup, id, patch, (what, text) => checkBoardText(what, text, guards, commandLines.itemUpdate));
       if (!changes.ok) return changes;
       const update = `${commandText(commandLines.itemUpdate)} ${id}`;
       const added = checkIssueTokens(changes.value.issues.add, guards, `${update} ${flagText(flags.issue)} REF`);
@@ -894,7 +901,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       }
       if (query.parent !== undefined) {
         if (parentFieldOf(setup.config) === undefined) return usageError('the setup declares no parent field');
-        const safe = await checkParentText(query);
+        const safe = await checkParentText(query, commandLines.itemList);
         if (!safe.ok) return safe;
         const parent = itemAt(doc.value, query.parent);
         if (!parent.ok) return parent;
@@ -926,7 +933,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async updateTrack(id, name) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
-      const safe = checkBoardText('track name', name, await nodeGuards());
+      const safe = checkBoardText('track name', name, await nodeGuards(), commandLines.trackUpdate);
       if (!safe.ok) return safe;
       const checked = checkTrackName(name);
       if (!checked.ok) return checked;

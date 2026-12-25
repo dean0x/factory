@@ -783,7 +783,11 @@ describe('the local connector: issue edits', () => {
     const board = boardWith([item('B-1', { issues })]);
     const repo = await repoWith(board);
     const result = await connectorOf(repo).updateItem('B-1', { title: 'Changed', removeIssues: ['Repo#12'] });
-    expect(errorOf(result)).toMatchObject({ kind: 'failure', message: 'board.json: the "issues" of B-1 has the wrong form' });
+    expect(errorOf(result)).toMatchObject({
+      kind: 'failure',
+      message: 'board.json: the "issues" of B-1 has the wrong form',
+      hint: 'Check the item in board.json. Run "factory item list --all --json" to see which fields are unreadable.',
+    });
     expectUntouched(repo, board);
   });
 
@@ -864,7 +868,10 @@ describe('the local connector: item notes', () => {
     expectUntouched(repo, board);
   });
 
-  describe.each(['note', 'close'] as const)('%s preserves a bad stored note', (action) => {
+  describe.each([
+    ['note', 'Check the item in board.json, then run "factory item note B-1 TEXT" again.'],
+    ['close', 'Check the item in board.json, then run "factory item close B-1 --reason TEXT" again.'],
+  ] as const)('%s preserves a bad stored note', (action, hint) => {
     const old = { text: 'Earlier note', at: '2030-01-01T00:00:00.000Z' };
     it.each([
       ['not an object', null],
@@ -875,7 +882,7 @@ describe('the local connector: item notes', () => {
       const repo = await repoWith(board);
       const done = await writeNote(connectorOf(repo), action, 'New note');
       expect(done).toMatchObject({ ok: false, error: {
-        kind: 'failure', message: expect.stringContaining('board.json: the "notes" of B-1'), hint: expect.stringContaining('Check the item in board.json'),
+        kind: 'failure', message: expect.stringContaining('board.json: the "notes" of B-1'), hint,
       } });
       expectUntouched(repo, board);
     });

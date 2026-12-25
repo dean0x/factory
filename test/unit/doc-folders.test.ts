@@ -27,6 +27,7 @@ describe('external doc folders', () => {
     const sink = captureSink();
     expect(await runCli([...link, 'guides:plan.md'], repo.deps, sink)).toBe(4);
     expect(sink.errors.join('')).toContain('is in a protected place or contains one');
+    expect(sink.errors.join('')).toContain('Run "factory doctor" to check the folder.');
     expect(repo.textOf('board.json')).toBe(board);
     expect(repo.commits).toEqual([]);
   });
@@ -37,6 +38,7 @@ describe('external doc folders', () => {
     const sink = captureSink();
     expect(await runCli([...link, `guides:${path}`], repo.deps, sink)).toBe(4);
     expect(sink.errors.join('')).toContain('the doc folder path has a refused part');
+    expect(sink.errors.join('')).toContain('Then run "factory item doc ID NAME:PATH".');
     expect(repo.textOf('board.json')).toBe(board);
     expect(repo.commits).toEqual([]);
   });
@@ -74,7 +76,7 @@ describe('external doc folders', () => {
     const sink = captureSink();
     expect(await runCli([...link, text], repo.deps, sink)).toBe(2);
     expect(sink.errors.join('')).toContain(name === 'guides' ? 'the doc entry is not clear' : 'the factory file name has the form of a doc folder link');
-    expect(sink.errors.join('')).toContain('Rename the');
+    expect(sink.errors.join('')).toContain('Rename the factory file. Then run "factory item doc ID PATH" with the new path.');
     expect(repo.textOf('board.json')).toBe(stored);
     expect(repo.commits).toEqual([]);
   });
@@ -127,6 +129,7 @@ describe('external doc folders', () => {
     const sink = captureSink();
     expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
     expect(sink.errors.join('')).toContain('is in a protected place or contains one');
+    expect(sink.errors.join('')).toContain('Run "factory doctor" to check the folder.');
     expect(repo.textOf('board.json')).toBe(board);
     expect(repo.commits).toEqual([]);
   });

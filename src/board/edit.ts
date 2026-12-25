@@ -820,25 +820,31 @@ export const rankItemIn = (doc: BoardDoc, id: string, place: ItemPlace, closed: 
   return ok({ top: changed ? withItems(doc, next.map((item) => item.record)) : null, value: { id, place, changed } });
 };
 
-const noteCommand = (id: string): string => `${commandText(commandLines.itemNote)} ${id} TEXT`;
+type NoteCommand = typeof commandLines.itemNote | typeof commandLines.itemClose;
+
+const noteCommand = (id: string, command: NoteCommand = commandLines.itemNote): string => {
+  const reasonFlag = command === commandLines.itemClose ? ` ${flagText(flags.reason)}` : '';
+  return `${commandText(command)} ${id}${reasonFlag} TEXT`;
+};
 
 const isItemNote = (entry: unknown): entry is ItemNote =>
   isRecord(entry) && typeof entry[boardKeys.text] === 'string' && typeof entry[boardKeys.noteAt] === 'string';
 
 /** Check the stored list before the append. Keep every key of each earlier entry. */
-const withNote = (record: Stored, id: string, note: ItemNote, command: string): CliResult<Stored> => {
+const withNote = (record: Stored, id: string, note: ItemNote, command: NoteCommand): CliResult<Stored> => {
+  const retryNote = noteCommand(id, command);
   const stored = record[boardKeys.notes];
   if (stored !== undefined && !(Array.isArray(stored) && stored.every(isItemNote))) {
     return failure(
       `${files.board}: the "${boardKeys.notes}" of ${id} is not a list of notes with text and time`,
-      `Check the item in ${files.board}, then run "${command}" again.`,
+      `Check the item in ${files.board}, then run "${retryNote}" again.`,
     );
   }
   const current: readonly ItemNote[] = stored ?? [];
   if (current.length >= boardTextLimits.maxItemNotes) {
     return usageError(
       `the item ${id} holds ${boardTextLimits.maxItemNotes} notes already, so it takes no more`,
-      `Take an old note out of "${boardKeys.notes}" in ${files.board}; the state-repo history keeps its text; then run "${command}" again.`,
+      `Take an old note out of "${boardKeys.notes}" in ${files.board}; the state-repo history keeps its text; then run "${retryNote}" again.`,
     );
   }
   return ok({ ...record, [boardKeys.notes]: [...current, { [boardKeys.text]: note.text, [boardKeys.noteAt]: note.at }] });
@@ -848,7 +854,7 @@ const withNote = (record: Stored, id: string, note: ItemNote, command: string): 
 export const noteItemIn = (doc: BoardDoc, id: string, note: ItemNote): CliResult<Edit<ItemNote>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const next = withNote(found.value.record, id, note, noteCommand(id));
+  const next = withNote(found.value.record, id, note, commandLines.itemNote);
   return next.ok ? ok({ top: withItem(doc, id, next.value), value: note }) : next;
 };
 
@@ -867,7 +873,7 @@ export const closeItemIn = (doc: BoardDoc, id: string, close: {
   const { closed, reason, result, at, recipe, guards } = close;
   if (reason !== undefined && status === closed) return usageError(`the item ${id} is closed already`, `Run "${noteCommand(id)}" to add a note.`);
   const noted = reason === undefined ? ok(record)
-    : withNote(record, id, { text: reason, at }, `${commandText(commandLines.itemClose)} ${id} ${flagText(flags.reason)} TEXT`);
+    : withNote(record, id, { text: reason, at }, commandLines.itemClose);
   if (!noted.ok) return noted;
   const entries: [string, unknown][] = [[boardKeys.status, closed]];
   if (result !== undefined) {

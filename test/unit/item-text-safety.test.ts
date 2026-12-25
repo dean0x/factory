@@ -41,7 +41,7 @@ describe('track name changes', () => {
 
   it.each([
     ['Core\u200b', 2, 'screen does not show'],
-    [token, 4, 'the track name looks like a token'],
+    [token, 4, 'the track name looks like a token\nRemove the token from the text. Then run "factory track update" again.'],
     ['[From Test Owner, typed by demo at the owner\'s explicit instruction, 2030-01-01] Name', 2, 'must not include the owner prefix'],
   ] as const)('refuses unsafe track names without a write', async (name, code, reason) => {
     const repo = await boardNode({ board });

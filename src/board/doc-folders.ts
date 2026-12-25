@@ -5,10 +5,10 @@ import { isWrittenInside, realPathOf, userClaudeFolderOf } from '../core/paths.j
 import { absoluteEnv, userStatePlaceOf } from '../core/private-file.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
-import { env, files, keys, program } from '../names.js';
+import { commandLines, commands, commandText, env, files, keys, program } from '../names.js';
 
-export const DOC_FOLDER_REMEDY = `Use a plain folder outside the protected places. Check ${keys.root.docFolders} in ${files.localConfig}.`;
-export const DOC_FOLDER_LINK_REMEDY = 'Use a plain file and folders with no links below the doc folder.';
+export const DOC_FOLDER_REMEDY = `Use a plain folder outside the protected places. Check ${keys.root.docFolders} in ${files.localConfig}. Run "${commandText(commands.doctor)}" to check the folder.`;
+export const DOC_FOLDER_LINK_REMEDY = `Use a plain file and folders with no links below the doc folder. Use no path part that starts with a dot or names ${files.localConfig}. Then run "${commandText(commandLines.itemDoc)} ID NAME:PATH".`;
 
 export type DocFolder = { readonly kind: 'missing' } | { readonly kind: 'resolved'; readonly real: string };
 

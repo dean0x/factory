@@ -57,7 +57,10 @@ export const itemDataOf = ({ record }: BoardItem) => {
 };
 
 export const unreadableItemData = (id: string, key: string) =>
-  failure(`${files.board}: the "${key}" of ${id} has the wrong form`, `Check the item in ${files.board}.`);
+  failure(
+    `${files.board}: the "${key}" of ${id} has the wrong form`,
+    `Check the item in ${files.board}. Run "${commandText(commandLines.itemList)} ${flagText(flags.all)} ${flagText(flags.json)}" to see which fields are unreadable.`,
+  );
 
 export interface IssueChanges {
   readonly add: readonly string[];
