@@ -39,7 +39,7 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 14, 'claudeFile', 'f6bd6db44ad17ad9239b6ca566e51ad11716dac89e0277f42fb70c9260b162b2'],
+      ['coordinator', 14, 'claudeFile', '98631bb533a825db25a8eb6f39b852bdfdcf558696b490fd07838fb498b00394'],
       ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
       ['worker', 9, 'workerFile', 'd4986022d9b4511ff28d75c526642f22d6cf92fe907f8604b45b9bbebd827b8f'],
       ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],

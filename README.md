@@ -1148,7 +1148,7 @@ The wait and the hold:
 
 - A held lock makes the run wait. It tries every 5 seconds, up to 1,080 tries (90 minutes). The first held try writes one line on stderr: `warning: factory lock run: WAITING. ...`. At the bound the command exits with code 3 and runs nothing.
 - INT, TERM or HUP ends the wait. The run frees its own priority file, starts nothing and exits with 128 plus the signal number.
-- Waiters have no fair order. Use `--priority` for an urgent run, and only when the coordinator says so.
+- Waiters have no fair order. Use `--priority` for an urgent run. Only one run can hold the priority.
 - `--priority` writes the priority file. A waiter takes no free lock while a live priority file of another run exists and is younger than 90 minutes. A second live priority run exits with code 3 and runs nothing.
 - A priority file that does not parse, is over 256 bytes or cannot be read counts as no priority, with one warning, and the run waits as before. So does a priority file of a process that ended, or one older than 90 minutes. factory never signals a pid from the priority file.
 - The command can hold the lock for 3 hours at most. Then factory sends TERM to its process group, and KILL after 10 seconds, and exits with code 3.

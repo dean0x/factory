@@ -1178,7 +1178,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     options: {
       [flags.priority]: {
         type: 'boolean',
-        description: `Go before the runs that wait. Only one run can hold the priority, so use it only when the ${roles.coordinator} says so.`,
+        description: 'Go before the runs that wait. Only one run can hold the priority.',
       },
     },
     run: (given, deps) =>

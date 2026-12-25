@@ -47,7 +47,7 @@ export const COORDINATOR_LINES: readonly string[] = [
   '- `{{workerFile}}`: the instructions that every {{worker}} follows.',
   '- `{{boardFile}}`: the list of all open work.',
   '- `{{waitingFile}}`: the items that wait for the {{owner}}.',
-  '- `{{decisionLogFile}}`: the decisions, with the decider of each.',
+  '- `{{decisionLogFile}}`: the decisions, and who gave each one if a name was given.',
   '- `{{lessonsFile}}`: your lessons.',
   '- `{{profileDir}}`: the principles from which you decide.',
   '- `{{roadmapsDir}}`: one roadmap for each track.',

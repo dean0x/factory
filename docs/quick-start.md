@@ -176,7 +176,7 @@ The prefix is `Ctrl-b`. Press it, release it, then press the key:
 
 To leave copy mode, press `q` without the prefix.
 
-After `factory start`, your terminal window is inside tmux. Some commands must run outside the factory session. For these, press `Ctrl-b`, then `d`, or open a second terminal window. To come back, run `factory start` again.
+After `factory start`, your terminal window is inside tmux. To type the next commands, press `Ctrl-b`, then `d`, or open a second terminal window. To come back, run `factory start` again.
 
 ## 8. Make the first worker
 

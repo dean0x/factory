@@ -97,7 +97,7 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - `decide`: `given_by` and `at` are new, and `outcome` is gone.
 - `decide read`: `state`, `title`, `question`, `options`, `given_by` and `decision` tell you the answer. The keys `proof`, `reason`, `node`, `root` and `decider` are gone.
 - `request close` and `request log`: `given_by` replaces `decider` and `relayed`.
-- `pr merge` and its event file: the keys `proof`, `request` and `decider` are gone. `check` has no key `offGuards`, and `worker relay` has no key `option`.
+- `pr merge` and its event file: the keys `proof`, `request` and `decider` are gone. The output of `pr merge` also has no keys `offLines` and `callFailed`. Its key `state` is new and holds the state lines, and `error` is there only if the merge call failed. `check` has no key `offGuards`, and `worker relay` has no key `option`.
 - `packet apply`: `checks.ran` has no value `state-changes`, and `checks` has no key `off`.
 
 ### Fixed
