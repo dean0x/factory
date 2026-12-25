@@ -4,13 +4,10 @@ import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import { loadConfig, settleLocalMode } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { warnInstructionFiles } from '../core/instruction-files.js';
 import { ok } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { shellWord } from '../core/shell-word.js';
 import { isTmuxNewEnough, MIN_TMUX, onPath, tmuxVersionOf, toolNames } from '../core/tools.js';
-import { guardValuesFor } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { requireSession } from '../launch/tmux-run.js';
 import {
   blockNames,
@@ -30,7 +27,7 @@ import { layoutOf } from '../state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import { planBlock, type BlockPlan } from '../upgrade/plan.js';
 import { writeBlockPlans } from '../upgrade/render.js';
-import { requireRootClean, rootNotices, scanRoot } from './root-content.js';
+import { reportRoot, scanRoot } from './root-content.js';
 
 /**
  * The steps that come before every launch of a session, after the root checks: the tools that the launch needs, and the
@@ -141,17 +138,15 @@ const RENDERED_BY_START =
   `and so does "${commandText(commands.reboot)}" outside the session.`;
 
 /**
- * The checks of the root and of the tools, as `start` makes them. A failing root check is a stop (exit 4) with one remedy
- * line, a warning is printed, and nothing changes. The managed blocks are never rendered again here: a block that is out of
+ * The checks of the root and of the tools, as `start` makes them. A finding of the root checks is printed (`reportRoot`), and nothing
+ * changes. The managed blocks are never rendered again here: a block that is out of
  * date gives a warning, and `start` or a `reboot` outside the session renders it.
  */
 export const requireLaunchReady = async (
   deps: Deps, home: string, config: FactoryConfig,
 ): Promise<CliResult<readonly string[]>> => {
-  const scan = await scanRoot(deps, home, config);
-  for (const notice of rootNotices(scan)) deps.warn(notice);
-  const clean = requireRootClean(scan);
-  if (!clean.ok) return clean;
+  const root = reportRoot(deps, await scanRoot(deps, home, config));
+  if (!root.ok) return root;
   const notes = await renderRoleBlocks(deps, home, config, true, RENDERED_BY_START);
   if (!notes.ok) return notes;
   const problems = await toolProblems(deps, true);
@@ -167,20 +162,17 @@ export const requireLaunchReady = async (
 /** The config of a factory folder that passed the checks before a launch, and the notes of the local file. */
 export interface Prepared {
   readonly config: FactoryConfig;
-  readonly guards: GuardValues;
   /** Notes for a launch that does not render the blocks. A render supplies its own notices. */
   readonly launchNotes: readonly string[];
   readonly notes: readonly string[];
 }
 
 /**
- * The checks of a command that starts a pane, up to the tmux session, in this order: the warning about instruction files, the
- * config, the local mode, the root and the tools (exit 4, and nothing changes). A command that has no session to check yet
+ * The checks of a command that starts a pane, up to the tmux session, in this order: the config, the local mode, the root and the
+ * tools. A command that has no session to check yet
  * (`reboot` with no session) uses this one, and `prepareLaunch` adds the session check.
  */
 export const prepareRoot = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<CliResult<Prepared>> => {
-  // The warning about instruction files comes before any change or launch, and it never stops the command.
-  await warnInstructionFiles(deps, home);
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const config = loaded.value;
@@ -188,7 +180,7 @@ export const prepareRoot = async (deps: Deps, home: string, registry: RecipeRegi
   if (!notes.ok) return notes;
   const ready = await requireLaunchReady(deps, home, config);
   if (!ready.ok) return ready;
-  return ok({ config, guards: await guardValuesFor(deps), launchNotes: ready.value, notes: notes.value });
+  return ok({ config, launchNotes: ready.value, notes: notes.value });
 };
 
 /**

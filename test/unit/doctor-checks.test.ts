@@ -3,10 +3,8 @@ import { runCli } from '../../src/cli/run.js';
 import { checkIds, commands, dirs, files, flags, flagText } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { exited, FOLDER_ORIGINS } from '../helpers/fake-deps.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { gitHandler, NO_REPO_AT_MOUNT_POINT, type GitFixture } from '../helpers/git-fake.js';
 import { LISTED_HOME, listedNode, type ListedSetup } from '../helpers/listed-node.js';
-import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
 interface CheckLine {
@@ -18,7 +16,6 @@ interface CheckLine {
 const HOME = LISTED_HOME;
 const LAYOUT = layoutOf(HOME);
 const NOTES = 'notes.md';
-const TOKEN_TEXT = 'looks like a password or a token';
 
 /** The checks of doctor for the node, through the command line. */
 const doctorChecksOf = async (deps: Parameters<typeof runCli>[1]): Promise<readonly CheckLine[]> => {
@@ -31,16 +28,8 @@ const checkOf = async (id: string, deps: Parameters<typeof runCli>[1]): Promise<
   (await doctorChecksOf(deps)).find((check) => check.id === id);
 
 /** A listed node whose folder is a git repo of this fixture. */
-const repoNode = (fixture: GitFixture, setup: ListedSetup, links: Readonly<Record<string, string>> = {}) =>
-  listedNode({ run: gitHandler({ repos: { [HOME]: {} }, ...fixture }).handler, links }, setup);
-
-/** The sample config with a token in the heavy test command of its first project. */
-const configWithToken = () => {
-  const sample = sampleConfig();
-  const [project] = sample.recipe.projects;
-  if (project === undefined) throw new Error('the sample config has no project');
-  return { ...sample, recipe: { ...sample.recipe, projects: [{ ...project, heavy_test: `curl -H ${FAKE_GITHUB_TOKEN}` }] } };
-};
+const repoNode = (fixture: GitFixture, setup: ListedSetup) =>
+  listedNode({ run: gitHandler({ repos: { [HOME]: {} }, ...fixture }).handler }, setup);
 
 /** Each fault of the root repo: the git fixture of the folder and a piece of the text of its finding. */
 const REPO_FAULTS: readonly (readonly [string, GitFixture, string])[] = [
@@ -73,56 +62,28 @@ describe.each(FOLDER_ORIGINS)('the checks of doctor in %s', (_title, origin) => 
     ['git stops at a mount point', NO_REPO_AT_MOUNT_POINT],
   ])('reports a folder that is not the top of a git work tree when %s', async (_answer, noRepoText) => {
     const deps = listedNode({ run: gitHandler(noRepoText === undefined ? {} : { noRepoText }).handler }, { origin });
-    expect((await checkOf(checkIds.rootRepo, deps))?.level).toBe(origin === 'received' ? 'fail' : 'warn');
+    expect((await checkOf(checkIds.rootRepo, deps))?.level).toBe('warn');
   });
 
-  it('fails a git read of the folder that does not work', async () => {
+  it('warns about a git read of the folder that does not work', async () => {
     const { handler } = gitHandler({ repos: { [HOME]: {} } });
     const deps = listedNode({ run: (call) => (call.args.includes('--is-inside-work-tree') ? exited(128, '', 'read failed') : handler(call)) }, { origin });
-    expect((await checkOf(checkIds.rootRepo, deps))?.level).toBe('fail');
-  });
-
-  it('warns about an agent instruction file in the folder', async () => {
-    const deps = repoNode({}, { origin });
-    deps.seed(`${HOME}/${files.claudeMd}`, 'Rules.\n');
-    const check = await checkOf(checkIds.instructionFiles, deps);
-    expect(check?.level).toBe('warn');
-    expect(check?.text).toContain(`${HOME}/${files.claudeMd}`);
+    expect(await checkOf(checkIds.rootRepo, deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('not checked') });
   });
 
   it.each(REPO_FAULTS)('names %s in the root check', async (_fault, fixture, piece) => {
     expect((await checkOf(checkIds.rootRepo, repoNode(fixture, { origin })))?.text).toContain(piece);
   });
 
-  it.each([
-    ['a file URL', 'See file:///tmp/notes.md.\n', 'warn', 'file URL'],
-    ['a token', `The key is ${FAKE_GITHUB_TOKEN} for now.\n`, 'fail', TOKEN_TEXT],
-  ])('reports a tracked text file that holds %s', async (_name, text, level, piece) => {
+  it('warns about a tracked text file that holds a file URL', async () => {
     const deps = repoNode({ tracked: { [HOME]: [NOTES] } }, { origin });
-    deps.seed(`${HOME}/${NOTES}`, text);
-    const check = await checkOf(checkIds.rootFiles, deps);
-    expect(check?.level).toBe(level);
-    expect(check?.text).toContain(piece);
-    expect(check?.text).not.toContain(FAKE_GITHUB_TOKEN);
+    deps.seed(`${HOME}/${NOTES}`, 'See file:///tmp/notes.md.\n');
+    expect(await checkOf(checkIds.rootFiles, deps)).toMatchObject({ level: 'warn', text: expect.stringContaining('file URL') });
   });
 
   it('passes a tracked text file with plain text', async () => {
     const deps = repoNode({ tracked: { [HOME]: [NOTES] } }, { origin });
     deps.seed(`${HOME}/${NOTES}`, 'Plain notes.\n');
-    expect(await checkOf(checkIds.rootFiles, deps)).toMatchObject({ level: 'ok', text: expect.stringContaining('holds a token') });
+    expect(await checkOf(checkIds.rootFiles, deps)).toMatchObject({ level: 'ok', text: expect.stringContaining('no tracked text file holds a file URL') });
   });
-
-  it('fails a config value that looks like a token, and shows only its key', async () => {
-    const check = await checkOf(checkIds.secrets, listedNode({}, { origin, config: configWithToken() }));
-    expect(check?.level).toBe('fail');
-    expect(check?.text).toContain('recipe.projects.0.heavy_test');
-    expect(check?.text).not.toContain(FAKE_GITHUB_TOKEN);
-  });
-});
-
-it('fails a received folder that tracks a link', async () => {
-  const deps = repoNode({ tracked: { [HOME]: [NOTES] } }, { origin: 'received' }, { [`${HOME}/${NOTES}`]: '/elsewhere/notes.md' });
-  const check = await checkOf(checkIds.rootRepo, deps);
-  expect(check?.level).toBe('fail');
-  expect(check?.text).toContain(`${NOTES} is a link`);
 });

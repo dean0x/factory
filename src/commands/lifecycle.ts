@@ -32,7 +32,6 @@ import { listPanes, readPanes } from '../workers/panes.js';
 import { recoverWorkers, type RecoveryReport } from '../workers/recovery.js';
 import { listWorkerRecords, requireRecord } from '../workers/registry.js';
 import { stopWorker, type StopOutcome } from '../workers/stop.js';
-import type { GuardValues } from '../guards/types.js';
 import { prepareLaunch, prepareRoot } from './launch-checks.js';
 import { coordinatorResumeLine, renderStartFiles, requireSessionGit, startAgain } from './start.js';
 
@@ -216,7 +215,7 @@ export const runRestart = async (
   const again = `${commands.restart} ${id}`;
   const prepared = await prepareLaunch(deps, home, registry, commandText(again));
   if (!prepared.ok) return prepared;
-  const { config, guards, notes } = prepared.value;
+  const { config, notes } = prepared.value;
   const record = await requireRecord(deps, home, id, commandText(commands.restart));
   if (!record.ok) return record;
   const session = config.core.node.id;
@@ -230,7 +229,7 @@ export const runRestart = async (
     return failure(`no session id was checked for the ${roles.worker} ${id}`, `Run "${commandText(again)}" again.`);
   }
   const proxyAnswers = newProxyAnswers();
-  const proxy = await requireProxies(deps, config, [workerProxyWish(config, id, again)], proxyAnswers, guards);
+  const proxy = await requireProxies(deps, config, [workerProxyWish(config, id, again)], proxyAnswers);
   if (!proxy.ok) return proxy;
 
   const stopped = await stopWorker(deps, { home, session, workerId: id, panes });
@@ -242,7 +241,6 @@ export const runRestart = async (
     workCopy: record.value.workCopy,
     retry: resumeLine(id),
     resumeId,
-    guards,
     proxyAnswers,
   });
   if (!launched.ok) return err(notStarted(launched.error, id, stopped.value));
@@ -279,7 +277,6 @@ interface RebootRun {
   readonly home: string;
   readonly session: string;
   readonly config: FactoryConfig;
-  readonly guards: GuardValues;
   readonly notes: readonly string[];
   /** One set of answers for the run, so each proxy is asked once (the start path and the recovery use it). */
   readonly answers: ProxyAnswers;
@@ -290,7 +287,7 @@ const rebootInside = async (deps: Deps, run: RebootRun, panes: readonly PaneRow[
   const { home, session, config, notes, answers } = run;
   const stopped = await stopWorkers(deps, { home, session, panes });
   if (stopped.fault !== null) return err(rebootFault(stopped.fault, stopped.stopped, false));
-  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, guards: run.guards });
+  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
   if (!recovered.ok) return err(rebootFault(recovered.error, stopped.stopped, false));
   const { report, waitsOnTrust } = recovered.value;
   return ok({
@@ -318,7 +315,7 @@ const rebootOutside = async (
   const { home, session, config, notes, answers } = run;
   const ended = panes === null ? ok(NOTHING_ENDED) : await endSession(deps, { home, session, panes, command: commands.reboot });
   if (!ended.ok) return ended;
-  const started = await startAgain(deps, home, config, answers, run.guards);
+  const started = await startAgain(deps, home, config, answers);
   if (!started.ok) return err(rebootFault(started.error, ended.value.stopped, true));
   const { proxy, coordinatorResumed, workers, waitsOnTrust, warnings } = started.value;
   return ok({
@@ -369,7 +366,7 @@ export const runReboot = async (
   const home = located.value;
   const prepared = await prepareRoot(deps, home, registry);
   if (!prepared.ok) return prepared;
-  const { config, guards, notes } = prepared.value;
+  const { config, notes } = prepared.value;
   const session = config.core.node.id;
   const panes = await readPanes(deps, session, home, commandText(commands.reboot));
   if (!panes.ok) return panes;
@@ -392,14 +389,14 @@ export const runReboot = async (
     const gitReady = await requireSessionGit(deps, home, commands.reboot);
     if (!gitReady.ok) return gitReady;
   }
-  const run: RebootRun = { home, session, config, notes, guards, answers: newProxyAnswers() };
+  const run: RebootRun = { home, session, config, notes, answers: newProxyAnswers() };
   if (running !== null) {
-    // The launches come after the stop, so their proxies are asked first: a proxy that does not answer stops nothing.
+    // The launches come after the stop, so their proxies are asked first: a proxy with `on_fail: stop` that does not answer ends the reboot before any stop.
     const wishes = [
       ...(inside ? [] : [sessionProxyWish(config, commands.reboot)]),
       ...[...checked.value.keys()].map((id) => workerProxyWish(config, id, commands.reboot)),
     ];
-    const proxies = await requireProxies(deps, config, wishes, run.answers, run.guards);
+    const proxies = await requireProxies(deps, config, wishes, run.answers);
     if (!proxies.ok) return proxies;
   }
   if (running !== null && inside) {

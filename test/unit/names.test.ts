@@ -1364,8 +1364,7 @@ describe('the instruction files', () => {
       .map((path) => relative(SRC, path))
       .sort();
 
-  it('has one check id for them', () => {
-    expect(checkIds.instructionFiles).toBe('instruction-files');
+  it('has one id for each check', () => {
     expect(new Set(Object.values(checkIds)).size).toBe(Object.values(checkIds).length);
   });
 
@@ -1407,7 +1406,7 @@ describe('the instruction files', () => {
     // dirs.claude is the only place of the folder name outside names.ts (see the test of the names above), so a path
     // below the user home and the Claude folder needs both words in one module. Another module with both is a new
     // reader of that folder, and this test makes a person look at it first.
-    const joinsUserHome = ['core/instruction-files.ts', 'core/paths.ts', 'core/private-file.ts'];
+    const joinsUserHome = ['core/paths.ts', 'core/private-file.ts'];
     // These modules join the name with a folder that the command gives them: a session folder or a root. They never take
     // the home of the user, so the settings writer can not reach the user folder by a join.
     const joinsGivenFolder = ['core/claude-settings.ts', 'core/root-paths.ts'];
@@ -1896,10 +1895,10 @@ describe('the names of the role text delivery', () => {
 });
 
 describe('the names of the guards', () => {
-  it('holds the 20 core guard ids as slugs, once each, and no id of an approval point', () => {
+  it('holds the 13 core guard ids as slugs, once each, and no id of an approval point', () => {
     const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(20);
-    expect(new Set(ids).size).toBe(20);
+    expect(ids).toHaveLength(13);
+    expect(new Set(ids).size).toBe(13);
     expect(ids.every(isSlug)).toBe(true);
     const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
     expect(ids.filter((id) => taken.has(id))).toEqual([]);

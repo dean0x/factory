@@ -4,7 +4,7 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import { paneListArgs } from '../../src/launch/tmux.js';
-import { guardIds, refreshRunPath, refreshText, refreshWait, type HookEvent } from '../../src/names.js';
+import { refreshRunPath, refreshText, refreshWait, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import {
@@ -12,7 +12,6 @@ import {
 } from '../../src/workers/refresh-record.js';
 import { actCoordinator, actWorker, pollOnce, refreshExitCode, runRefresh } from '../../src/workers/refresh-run.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
@@ -349,12 +348,11 @@ describe('refresh runner', () => {
     expect(lab.deps.terminated).toEqual([]);
   });
 
-  it.each([{ off: [] }, { off: Object.values(guardIds) }])('chooses the same targets and enforces idle without the checks $off', async ({ off }) => {
+  it('makes the worker that asks the last worker, and stops no worker that is not idle', async () => {
     const lab = await make({ events: { alpha: 'PreToolUse', beta: 'Stop' } });
-    const deps = withChecksOff(lab.deps, off);
     const workerPane = lab.log.panes().find(({ pid }) => pid === WORKER_PID + 1);
     expect(workerPane).toBeDefined();
-    const record = value(await runRefresh({ ...deps, env: { ...deps.env, TMUX_PANE: workerPane?.id } }, lab.request));
+    const record = value(await runRefresh({ ...lab.deps, env: { ...lab.deps.env, TMUX_PANE: workerPane?.id } }, lab.request));
     expect(lab.deps.terminated).toEqual([WORKER_PID + 1, COORDINATOR_PID]);
     expect(record.outcomes.map(({ id }) => id)).toEqual(['beta', 'alpha', NODE]);
   });
@@ -467,19 +465,6 @@ describe('refresh runner', () => {
       { role: 'coordinator', id: NODE, status: 'resumed', notices },
     ]);
     expect(refreshExitCode(record)).toBe(0);
-    expect(lab.deps.warned).toEqual([]);
-  });
-
-  it('records the instruction notice for the worker that loads the file', async () => {
-    const lab = await make();
-    lab.deps.seed(`${FILES.workCopiesDir}/CLAUDE.md`, '# Project instructions');
-
-    const record = await finish(lab);
-
-    expect(record.outcomes).toEqual([
-      { role: 'worker', id: 'alpha', status: 'resumed', notices: [expect.stringContaining('Agent instruction files')] },
-      { role: 'coordinator', id: NODE, status: 'resumed' },
-    ]);
     expect(lab.deps.warned).toEqual([]);
   });
 

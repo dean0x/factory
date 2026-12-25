@@ -1,13 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  hasRootFailure,
-  requireRootClean,
+  reportRoot,
   rootCheckResults,
-  rootNotices,
   scanRoot,
   scanTrackedTexts,
   type RootFinding,
-  type RootScan,
 } from '../../src/commands/root-content.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import {
@@ -21,9 +18,10 @@ import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 
 const HOME = '/w/node';
 const STATE_HOME = '/state';
+/** A text that the scan of the tracked files warns about. */
+const ADDRESS = 'url: file:///srv/repos/web.git\n';
 
 interface Setup {
-  readonly origin?: 'own' | 'received' | null;
   readonly tracked?: readonly string[];
   /** The paths that git ignores. Default: git ignores every path. */
   readonly ignored?: readonly string[];
@@ -51,19 +49,18 @@ const make = (setup: Setup = {}): FakeDeps => {
   const config = setup.config === undefined ? sampleConfig() : setup.config;
   seedConfig(deps, HOME, config ?? sampleConfig());
   deps.seedDir(`${HOME}/web`);
-  const origin = setup.origin === undefined ? 'own' : setup.origin;
-  registerRoot(deps, HOME, 'demo', [], origin === null ? undefined : origin);
+  registerRoot(deps, HOME, 'demo');
   for (const path of setup.tracked ?? []) if (!deps.files.has(`${HOME}/${path}`)) deps.seed(`${HOME}/${path}`, 'text\n');
   return deps;
 };
 
-const scan = (deps: FakeDeps, config: FactoryConfig | null = sampleConfig()): Promise<RootScan> => scanRoot(deps, HOME, config);
+const scan = (deps: FakeDeps, config: FactoryConfig | null = sampleConfig()): Promise<readonly RootFinding[]> => scanRoot(deps, HOME, config);
 
-const of = (found: RootScan, id: string): readonly RootFinding[] => found.findings.filter((finding) => finding.id === id);
+const of = (found: readonly RootFinding[], id: string): readonly RootFinding[] => found.filter((finding) => finding.id === id);
 
-const levelsOf = (found: RootScan, id: string): readonly string[] => of(found, id).map((finding) => finding.level);
+const levelsOf = (found: readonly RootFinding[], id: string): readonly string[] => of(found, id).map((finding) => finding.level);
 
-const textOf = (found: RootScan, id: string): string => of(found, id).map((finding) => `${finding.text} ${finding.remedy}`).join(' | ');
+const textOf = (found: readonly RootFinding[], id: string): string => of(found, id).map((finding) => `${finding.text} ${finding.remedy}`).join(' | ');
 
 interface Call {
   readonly method: string;
@@ -89,45 +86,38 @@ const recorded = (deps: FakeDeps): { readonly guarded: FakeDeps; readonly calls:
 const withConfig = (change: (config: FactoryConfig) => FactoryConfig): FactoryConfig => change(sampleConfig());
 
 describe('a clean root', () => {
-  it.each(['own', 'received'] as const)('has no finding on a %s root that tracks nothing', async (origin) => {
-    const found = await scan(make({ origin }));
-    expect(found.findings).toEqual([]);
-    expect(found.origin).toBe(origin);
+  it('has no finding on a root that tracks nothing', async () => {
+    expect(await scan(make())).toEqual([]);
   });
 
   it('has no finding for the files that init writes and that a share list tracks', async () => {
     const tracked = ['.gitignore', 'factory.yaml'];
-    const found = await scan(make({ origin: 'received', tracked }));
-    expect(found.findings).toEqual([]);
-  });
-
-  it('takes the origin from the factory list: an entry with no origin, and a list that says nothing, count as received', async () => {
-    expect((await scan(make({ origin: null }))).origin).toBe('received');
-    const silent = { ...make({ origin: 'own' }), env: { PATH: '/bin' } };
-    expect((await scanRoot(silent, HOME, sampleConfig())).origin).toBe('received');
+    const found = await scan(make({ tracked }));
+    expect(found).toEqual([]);
   });
 });
 
 describe('root repo: tracked paths that must stay on this machine', () => {
-  it.each(['own', 'received'] as const)('fails on a %s root when git tracks the local file', async (origin) => {
-    const found = await scan(make({ origin, tracked: ['factory.local.yaml', 'factory.yaml'] }));
+  it('fails when git tracks the local file', async () => {
+    const found = await scan(make({ tracked: ['factory.local.yaml', 'factory.yaml'] }));
     expect(levelsOf(found, checkIds.rootRepo)).toContain('fail');
     const text = textOf(found, checkIds.rootRepo);
     expect(text).toContain('factory.local.yaml');
     expect(text).toContain('git rm --cached');
+    expect(text).toContain('Then check the values in factory.local.yaml, because they can come from the commit.');
   });
 
-  it.each(['own', 'received'] as const)('fails on a %s root when git tracks a path under the state folder', async (origin) => {
-    const found = await scan(make({ origin, tracked: ['.factory/node.json'] }));
+  it('fails when git tracks a path under the state folder', async () => {
+    const found = await scan(make({ tracked: ['.factory/node.json'] }));
     expect(levelsOf(found, checkIds.rootRepo)).toContain('fail');
     expect(textOf(found, checkIds.rootRepo)).toContain('.factory/node.json');
+    expect(textOf(found, checkIds.rootRepo)).not.toContain('check the values');
   });
 
-  it.each(['own', 'received'] as const)('fails on a %s root when git tracks a path under the coordinator folder', async (origin) => {
-    const found = await scan(make({ origin, tracked: ['coordinator/CLAUDE.md'] }));
+  it('fails when git tracks a path under the coordinator folder', async () => {
+    const found = await scan(make({ tracked: ['coordinator/CLAUDE.md'] }));
     expect(levelsOf(found, checkIds.rootRepo)).toContain('fail');
     expect(textOf(found, checkIds.rootRepo)).toContain('coordinator/CLAUDE.md');
-    expect(hasRootFailure(found)).toBe(true);
   });
 
   it('names at most five paths and counts the rest', async () => {
@@ -145,32 +135,25 @@ describe('root repo: tracked paths that must stay on this machine', () => {
 });
 
 describe('root repo: the project folders and the work copies folder', () => {
-  it('warns on an own root when git tracks a path under a project folder, and names the path', async () => {
-    const found = await scan(make({ origin: 'own', tracked: ['web/src/a.ts'] }));
+  it('warns when git tracks a path under a project folder, and names the path', async () => {
+    const found = await scan(make({ tracked: ['web/src/a.ts'] }));
     expect(levelsOf(found, checkIds.rootRepo)).toEqual(['warn']);
     expect(textOf(found, checkIds.rootRepo)).toContain('web/src/a.ts');
   });
 
-  it('fails on a received root when git tracks a path under a project folder', async () => {
-    const found = await scan(make({ origin: 'received', tracked: ['web/src/a.ts'] }));
-    expect(levelsOf(found, checkIds.rootRepo)).toContain('fail');
-    expect(textOf(found, checkIds.rootRepo)).toContain('web/src/a.ts');
-    expect(textOf(found, checkIds.rootRepo)).toContain('git rm --cached');
-  });
-
-  it('warns on an own root when git tracks a path under the work copies folder', async () => {
-    const found = await scan(make({ origin: 'own', tracked: ['work-copies/a/file.ts'] }));
+  it('warns when git tracks a path under the work copies folder', async () => {
+    const found = await scan(make({ tracked: ['work-copies/a/file.ts'] }));
     expect(levelsOf(found, checkIds.rootRepo)).toEqual(['warn']);
     expect(textOf(found, checkIds.rootRepo)).toContain('work-copies/a/file.ts');
   });
 
   it('finds the project folder in any letter case', async () => {
-    const found = await scan(make({ origin: 'own', tracked: ['WEB/a.ts'] }));
+    const found = await scan(make({ tracked: ['WEB/a.ts'] }));
     expect(textOf(found, checkIds.rootRepo)).toContain('WEB/a.ts');
   });
 
   it('does not look for project folders when the config is not valid', async () => {
-    const found = await scan(make({ origin: 'own', tracked: ['web/src/a.ts'], config: null }), null);
+    const found = await scan(make({ tracked: ['web/src/a.ts'], config: null }), null);
     expect(levelsOf(found, checkIds.rootRepo)).toEqual([]);
   });
 });
@@ -179,8 +162,8 @@ describe('root repo: the ignore rules', () => {
   const ALL = ['factory.local.yaml', '.factory/node.json', 'coordinator/CLAUDE.md', 'work-copies/probe', 'web/CLAUDE.md'];
   const withoutRule = (...missing: readonly string[]): readonly string[] => ALL.filter((path) => !missing.includes(path));
 
-  it.each(['own', 'received'] as const)('fails on a %s root when git does not ignore the local file', async (origin) => {
-    const found = await scan(make({ origin, ignored: withoutRule('factory.local.yaml') }));
+  it('fails when git does not ignore the local file', async () => {
+    const found = await scan(make({ ignored: withoutRule('factory.local.yaml') }));
     expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
     expect(textOf(found, checkIds.rootRepo)).toContain('factory.local.yaml');
     expect(textOf(found, checkIds.rootRepo)).toContain('.gitignore');
@@ -214,7 +197,7 @@ describe('root repo: the ignore rules', () => {
     expect(textOf(ignoredWithoutTemp, checkIds.rootRepo)).toContain('.factory.tmp-4242');
     const covered = make({ ignored: [...ALL, '.factory.tmp-4242/node.json'] });
     covered.seedDir(`${HOME}/.factory.tmp-4242`);
-    expect((await scan(covered)).findings).toEqual([]);
+    expect(await scan(covered)).toEqual([]);
   });
 
   it('does not say that git fails to ignore a path that git tracks: the tracked path is the problem', async () => {
@@ -223,15 +206,10 @@ describe('root repo: the ignore rules', () => {
     expect(textOf(found, checkIds.rootRepo)).toContain('must stay on this machine');
   });
 
-  it.each(['own', 'received'] as const)(
-    'fails on a %s root, and names the command that fixes it, when git cannot answer for the local file or the state folder',
-    async (origin) => {
-      const found = await scan(make({ origin, git: { checkIgnoreFailsFor: ['factory.local.yaml'] } }));
+  it('fails, and names the command that fixes it, when git cannot answer for the local file or the state folder', async () => {
+      const found = await scan(make({ git: { checkIgnoreFailsFor: ['factory.local.yaml'] } }));
       expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-      const stop = requireRootClean(found);
-      if (stop.ok) throw new Error('expected a stop');
-      expect(stop.error.kind).toBe('safety');
-      expect(stop.error.hint).toContain('run "factory doctor"');
+      expect(textOf(found, checkIds.rootRepo)).toContain('run "factory doctor"');
     },
   );
 
@@ -244,65 +222,36 @@ describe('root repo: the ignore rules', () => {
     const found = await scan(make({ git: { checkIgnoreFailsFor: ['coordinator/CLAUDE.md'] } }));
     expect(levelsOf(found, checkIds.rootRepo)).toEqual(['warn']);
     expect(textOf(found, checkIds.rootRepo)).toContain('not checked');
-    expect(requireRootClean(found).ok).toBe(true);
   });
 });
 
 describe('root repo: an instruction file or a settings path in the repo', () => {
   it.each(['CLAUDE.md', 'AGENTS.md', '.claude/CLAUDE.md', '.claude/rules/a.md', 'docs/CLAUDE.md', '.claude/settings.json'])(
-    'warns on an own root for the tracked path %s, names it and says that it goes to every receiver',
+    'warns for the tracked path %s, names it and says that it goes to every receiver',
     async (path) => {
-      const found = await scan(make({ origin: 'own', tracked: [path] }));
+      const found = await scan(make({ tracked: [path] }));
       expect(levelsOf(found, checkIds.rootRepo)).toEqual(['warn']);
       expect(textOf(found, checkIds.rootRepo)).toContain(path);
       expect(textOf(found, checkIds.rootRepo)).toContain('every receiver');
-      expect(hasRootFailure(found)).toBe(false);
     },
   );
 
   it('does not warn for a path in a project folder: that case has its own warning', async () => {
-    const found = await scan(make({ origin: 'own', tracked: ['web/CLAUDE.md'] }));
+    const found = await scan(make({ tracked: ['web/CLAUDE.md'] }));
     expect(textOf(found, checkIds.rootRepo)).not.toContain('every receiver');
   });
 
-  it('gives no such warning on a received root', async () => {
-    expect((await scan(make({ origin: 'received', tracked: ['CLAUDE.md'] }))).findings).toEqual([]);
-  });
-
-  it('does not stop a start: the finding is a warning', async () => {
-    const found = await scan(make({ tracked: ['AGENTS.md'] }));
-    expect(requireRootClean(found).ok).toBe(true);
-  });
 });
 
-describe('root repo: the files of a received root', () => {
+describe('root repo: the tracked files', () => {
   it.each([sampleConfig(), null])('has no finding for tracked files and a setup text, and asks for nothing (config %#)', async (config) => {
     const tracked = ['setup/coordinator.md', 'scripts/run.sh', 'factory.yaml', '.gitignore'];
-    const found = await scan(make({ origin: 'received', tracked, config }), config);
+    const found = await scan(make({ tracked, config }), config);
     expect(of(found, checkIds.rootRepo)).toEqual([]);
   });
 
-  it('fails for a tracked link in the set', async () => {
-    const deps = make({
-      origin: 'received',
-      tracked: ['setup/coordinator.md', 'scripts/run.sh'],
-      links: { [`${HOME}/scripts/run.sh`]: '/elsewhere/run.sh' },
-    });
-    deps.seed('/elsewhere/run.sh', 'text\n');
-    const found = await scan(deps);
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(textOf(found, checkIds.rootRepo)).toContain('scripts/run.sh is a link');
-  });
-
-  it('fails when the list of tracked files is at its cap, and names the cap', async () => {
-    const tracked = Array.from({ length: trackedFiles.maxCount + 1 }, (_value, index) => `docs/f${index}.md`);
-    const found = await scan(make({ origin: 'received', tracked }));
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(textOf(found, checkIds.rootRepo)).toContain(String(trackedFiles.maxCount));
-  });
-
   it('warns when a file is over its byte cap', async () => {
-    const deps = make({ origin: 'received', tracked: ['docs/big.md'] });
+    const deps = make({ tracked: ['docs/big.md'] });
     deps.seed(`${HOME}/docs/big.md`, 'a'.repeat(trackedFiles.maxFileBytes + 1));
     const found = await scan(deps);
     expect(levelsOf(found, checkIds.rootFiles)).toEqual(['warn']);
@@ -310,84 +259,56 @@ describe('root repo: the files of a received root', () => {
   });
 
   it('shows a control character in a path as an escape', async () => {
-    const deps = make({ origin: 'received', tracked: ['.factory/a\u001bb.json'] });
+    const deps = make({ tracked: ['.factory/a\u001bb.json'] });
     const text = textOf(await scan(deps), checkIds.rootRepo);
     expect(text).not.toContain('\u001b');
     expect(text).toContain('\\x1b');
   });
 });
 
-describe('root repo: the setup text of an own root', () => {
-  it.each([[['setup/coordinator.md']], [[]]])('has no finding for a setup text, with the tracked paths %j', async (tracked) => {
-    const deps = make({ origin: 'own', tracked });
-    deps.seed(`${HOME}/setup/coordinator.md`, 'Rules.\n');
-    expect((await scan(deps)).findings).toEqual([]);
-  });
-});
-
 describe('root repo: git can not list the files', () => {
-  it('warns on an own root that it did not check, and does not fail', async () => {
-    const found = await scan(make({ origin: 'own', noRepo: true }));
+  it.each([
+    ['the folder is no git repo', { noRepo: true }],
+    ['the folder is inside the work tree of another repo', { git: { repos: { [HOME]: { topLevel: false } } } }],
+  ] as const)('warns that it did not check when %s', async (_name, setup) => {
+    const found = await scan(make(setup));
     expect(levelsOf(found, checkIds.rootRepo)).toEqual(['warn']);
     expect(textOf(found, checkIds.rootRepo)).toContain('not checked');
   });
 
-  it('fails on a received root: a trust boundary with no list is no boundary', async () => {
-    const found = await scan(make({ origin: 'received', noRepo: true }));
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(textOf(found, checkIds.rootRepo)).toContain('cannot list');
-  });
-
-  it('treats a folder that is inside the work tree of another repo as not listed', async () => {
-    const found = await scan(make({ origin: 'received', git: { repos: { [HOME]: { topLevel: false } } } }));
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-  });
-
-  it('fails on a received root when the command of git fails', async () => {
-    const found = await scan(make({ origin: 'received', git: { lsFilesExit: 1 } }));
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-  });
-
-  it('fails on an own root when the command of git fails, and names the command that fixes it', async () => {
-    const found = await scan(make({ origin: 'own', git: { lsFilesExit: 1 } }));
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    const stop = requireRootClean(found);
-    if (stop.ok) throw new Error('expected a stop');
-    expect(stop.error.hint).toContain('run "factory doctor"');
-  });
-
   it.each([
-    ['holds more files than the cap', {}, Array.from({ length: trackedFiles.maxCount + 1 }, (_value, index) => `docs/f${index}.md`)],
-    ['gives more output than the program reads', { lsFilesOverflow: true }, []],
-  ] as const)('fails on an own root when the list of tracked files %s, and names the command that fixes it', async (_name, git, tracked) => {
-    const found = await scan(make({ origin: 'own', tracked, git }));
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
-    expect(levelsOf(found, checkIds.rootFiles)).toEqual([]);
-    const stop = requireRootClean(found);
-    if (stop.ok) throw new Error('expected a stop');
-    expect(stop.error.kind).toBe('safety');
-    expect(stop.error.hint).toContain('git rm --cached');
-    expect(stop.error.hint).toContain('run "factory doctor"');
+    ['the command of git fails', { lsFilesExit: 1 }],
+    ['the output of git is larger than the program reads', { lsFilesOverflow: true }],
+  ] as const)('warns that it did not check, and names the command for it, when %s', async (_name, git) => {
+    const found = await scan(make({ git }));
+    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['warn']);
+    expect(textOf(found, checkIds.rootRepo)).toContain('not checked');
+    expect(textOf(found, checkIds.rootRepo)).toContain('run "factory doctor"');
   });
 
-  it('fails on a received root when the output of git is larger than the program reads', async () => {
-    const found = await scan(make({ origin: 'received', git: { lsFilesOverflow: true } }));
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
+  it('warns that it did not check a list at its cap, and reads no text file', async () => {
+    const tracked = Array.from({ length: trackedFiles.maxCount + 1 }, (_value, index) => `docs/f${index}.md`);
+    const deps = make({ tracked });
+    deps.seed(`${HOME}/docs/f0.md`, ADDRESS);
+    const found = await scan(deps);
+    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['warn']);
+    expect(textOf(found, checkIds.rootRepo)).toContain('not checked');
+    expect(textOf(found, checkIds.rootRepo)).toContain(String(trackedFiles.maxCount));
+    expect(textOf(found, checkIds.rootRepo)).toContain('git rm --cached');
+    expect(levelsOf(found, checkIds.rootFiles)).toEqual([]);
+  });
+
+  it('still names a private file in a list at its cap', async () => {
+    const tracked = ['factory.local.yaml', ...Array.from({ length: trackedFiles.maxCount }, (_value, index) => `docs/f${index}.md`)];
+    expect(levelsOf(await scan(make({ tracked })), checkIds.rootRepo)).toEqual(['warn', 'fail']);
   });
 });
 
-describe('root files: tokens', () => {
-  it.each(['own', 'received'] as const)('fails on a %s root for a tracked text file with a token, and never shows the value', async (origin) => {
-    const deps = make({ origin, tracked: ['docs/notes.md'] });
+describe('root files: what the scan reads', () => {
+  it('is quiet for a value that looks like a token', async () => {
+    const deps = make({ tracked: ['docs/notes.md'] });
     deps.seed(`${HOME}/docs/notes.md`, `The key is ${FAKE_GITHUB_TOKEN} for now.\n`);
-    const found = await scan(deps);
-    expect(levelsOf(found, checkIds.rootFiles)).toEqual(['fail']);
-    const text = textOf(found, checkIds.rootFiles);
-    expect(text).toContain('docs/notes.md');
-    expect(text).not.toContain(FAKE_GITHUB_TOKEN);
-    expect(text).not.toContain('ghp_');
-    expect(text).toContain('factory.local.yaml');
-    expect(requireRootClean(found).ok).toBe(false);
+    expect(of(await scan(deps), checkIds.rootFiles)).toEqual([]);
   });
 
   it('is ok for a tracked text file with plain prose and paths', async () => {
@@ -398,14 +319,14 @@ describe('root files: tokens', () => {
 
   it('scans the tracked config file, too', async () => {
     const deps = make({ tracked: ['factory.yaml'] });
-    deps.seed(`${HOME}/factory.yaml`, `owner_token: ${FAKE_GITHUB_TOKEN}\n`);
-    expect(levelsOf(await scan(deps), checkIds.rootFiles)).toEqual(['fail']);
+    deps.seed(`${HOME}/factory.yaml`, ADDRESS);
+    expect(levelsOf(await scan(deps), checkIds.rootFiles)).toEqual(['warn']);
   });
 
-  it('names every file with a token, in the order of the list', async () => {
+  it('names every file with an address, in the order of the list', async () => {
     const deps = make({ tracked: ['a.md', 'b.md', 'c.md'] });
-    deps.seed(`${HOME}/a.md`, FAKE_GITHUB_TOKEN);
-    deps.seed(`${HOME}/c.md`, FAKE_GITHUB_TOKEN);
+    deps.seed(`${HOME}/a.md`, ADDRESS);
+    deps.seed(`${HOME}/c.md`, ADDRESS);
     const text = textOf(await scan(deps), checkIds.rootFiles);
     expect(text.indexOf('a.md')).toBeLessThan(text.indexOf('c.md'));
     expect(text).not.toContain('b.md');
@@ -413,16 +334,15 @@ describe('root files: tokens', () => {
 
   it('does not scan a file that is not text, and names it as not scanned', async () => {
     const deps = make({ tracked: ['bin/data'] });
-    deps.seed(`${HOME}/bin/data`, `\u0000${FAKE_GITHUB_TOKEN}`);
+    deps.seed(`${HOME}/bin/data`, `\u0000${ADDRESS}`);
     const found = await scan(deps);
     expect(levelsOf(found, checkIds.rootFiles)).toEqual(['warn']);
     expect(textOf(found, checkIds.rootFiles)).toContain('bin/data (binary or UTF-16)');
-    expect(textOf(found, checkIds.rootFiles)).not.toContain(FAKE_GITHUB_TOKEN);
   });
 
   it('names a file in UTF-16 as not scanned', async () => {
     const deps = make({ tracked: ['docs/.env.txt'] });
-    deps.seed(`${HOME}/docs/.env.txt`, Array.from(`token: ${FAKE_GITHUB_TOKEN}`).join('\u0000'));
+    deps.seed(`${HOME}/docs/.env.txt`, Array.from(ADDRESS).join('\u0000'));
     expect(textOf(await scan(deps), checkIds.rootFiles)).toContain('docs/.env.txt (binary or UTF-16)');
   });
 
@@ -434,19 +354,19 @@ describe('root files: tokens', () => {
 
   it('does not read a tracked link, and names it as not scanned', async () => {
     const deps = make({ tracked: ['notes.md'], links: { [`${HOME}/notes.md`]: '/elsewhere/notes.md' } });
-    deps.seed('/elsewhere/notes.md', FAKE_GITHUB_TOKEN);
+    deps.seed('/elsewhere/notes.md', ADDRESS);
     const found = await scan(deps);
     expect(levelsOf(found, checkIds.rootFiles)).toEqual(['warn']);
     expect(textOf(found, checkIds.rootFiles)).toContain('notes.md (a link)');
   });
 });
 
-describe('root files: the caps of the token scan', () => {
+describe('root files: the caps of the text scan', () => {
   const CAPS = { maxCount: 2, maxFileBytes: 40 };
 
   it('stops at its cap of tracked files and names the files that it did not scan', async () => {
     const deps = make({ tracked: ['a.md', 'b.md', 'c.md', 'd.md'] });
-    deps.seed(`${HOME}/c.md`, FAKE_GITHUB_TOKEN);
+    deps.seed(`${HOME}/c.md`, ADDRESS);
     const findings = await scanTrackedTexts(deps, HOME, ['a.md', 'b.md', 'c.md', 'd.md'], CAPS);
     expect(findings.map((finding) => finding.level)).toEqual(['warn']);
     expect(findings[0]?.text).toContain('c.md');
@@ -456,17 +376,19 @@ describe('root files: the caps of the token scan', () => {
 
   it('stops at its cap of bytes for each file and names the file that it did not read', async () => {
     const deps = make({ tracked: ['a.md', 'big.md'] });
-    deps.seed(`${HOME}/big.md`, `${'x '.repeat(30)}${FAKE_GITHUB_TOKEN}`);
+    deps.seed(`${HOME}/big.md`, `${'x '.repeat(30)}${ADDRESS}`);
     const findings = await scanTrackedTexts(deps, HOME, ['a.md', 'big.md'], CAPS);
     expect(findings.map((finding) => finding.level)).toEqual(['warn']);
     expect(findings[0]?.text).toContain('big.md (more than 40 bytes)');
   });
 
-  it('still reports a token in a file that it read', async () => {
+  it('still reports an address in a file that it read', async () => {
     const deps = make({ tracked: ['a.md', 'b.md', 'c.md'] });
-    deps.seed(`${HOME}/a.md`, FAKE_GITHUB_TOKEN);
+    deps.seed(`${HOME}/a.md`, ADDRESS);
     const findings = await scanTrackedTexts(deps, HOME, ['a.md', 'b.md', 'c.md'], { maxCount: 2, maxFileBytes: 100 });
-    expect(findings.map((finding) => finding.level).sort()).toEqual(['fail', 'warn']);
+    expect(findings).toHaveLength(2);
+    expect(findings[0]?.text).toContain('a.md holds a file URL');
+    expect(findings[1]?.text).toContain('c.md');
   });
 
   it('names at most five files that it did not scan, and counts the rest', async () => {
@@ -476,15 +398,6 @@ describe('root files: the caps of the token scan', () => {
     expect(findings[0]?.text).toContain('f2.md');
     expect(findings[0]?.text).not.toContain('f9.md');
     expect(findings[0]?.text).toContain('and 5 more');
-  });
-
-  it('reads no file of a list at its cap: the stop of the list is the only finding', async () => {
-    const tracked = Array.from({ length: trackedFiles.maxCount + 3 }, (_value, index) => `docs/f${index}.md`);
-    const deps = make({ origin: 'own', tracked });
-    deps.seed(`${HOME}/docs/f0.md`, FAKE_GITHUB_TOKEN);
-    const found = await scan(deps);
-    expect(levelsOf(found, checkIds.rootFiles)).toEqual([]);
-    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail']);
   });
 
   it('reads no file when the list is empty', async () => {
@@ -505,7 +418,6 @@ describe('root files: file URLs and user folder paths', () => {
     const found = await scan(deps);
     expect(levelsOf(found, checkIds.rootFiles)).toEqual(['warn']);
     expect(textOf(found, checkIds.rootFiles)).toContain('docs/setup.md');
-    expect(requireRootClean(found).ok).toBe(true);
   });
 
   it.each([
@@ -530,10 +442,10 @@ describe('project paths', () => {
   const REAL = '/elsewhere/web';
 
   it('is ok for a project folder inside the root, and for a folder that does not exist', async () => {
-    expect((await scan(make())).findings).toEqual([]);
+    expect(await scan(make())).toEqual([]);
     const missing = make();
     missing.dirs.delete(`${HOME}/web`);
-    expect((await scan(missing)).findings).toEqual([]);
+    expect(await scan(missing)).toEqual([]);
   });
 
   it('fails for a project folder that is a link to a folder outside the root', async () => {
@@ -611,15 +523,13 @@ describe('project paths', () => {
 });
 
 describe('root files: the user folder of Claude Code is never read', () => {
-  it.each(['own', 'received'] as const)(
-    'makes no call for a file that git tracks in the user folder, on a %s root that is the user home folder',
-    async (origin) => {
+  it('makes no call for a file that git tracks in the user folder, that is the user home folder', async () => {
       const tracked = ['README.md', '.claude/settings.json', '.claude/notes.txt', '.claude/rules/a.md'];
-      const deps = make({ origin, env: { HOME: HOME }, tracked });
-      deps.seed(`${HOME}/.claude/notes.txt`, `The key is ${FAKE_GITHUB_TOKEN}.\n`);
+      const deps = make({ env: { HOME: HOME }, tracked });
+      deps.seed(`${HOME}/.claude/notes.txt`, ADDRESS);
       const { guarded, calls } = recorded(deps);
       const found = await scanRoot(guarded, HOME, sampleConfig());
-      expect(found.findings).toEqual([]);
+      expect(found).toEqual([]);
       expect(calls.filter((call) => call.path === `${HOME}/.claude` || call.path.startsWith(`${HOME}/.claude/`))).toEqual([]);
       expect(calls.some((call) => call.path === `${HOME}/README.md`)).toBe(true);
     },
@@ -628,8 +538,8 @@ describe('root files: the user folder of Claude Code is never read', () => {
   it('still scans a file that git tracks next to the user folder, and in a folder with a similar name', async () => {
     const tracked = ['.claude-notes/a.txt', 'docs/.claude/b.txt'];
     const deps = make({ env: { HOME: HOME }, tracked });
-    deps.seed(`${HOME}/.claude-notes/a.txt`, `The key is ${FAKE_GITHUB_TOKEN}.\n`);
-    deps.seed(`${HOME}/docs/.claude/b.txt`, `The key is ${FAKE_GITHUB_TOKEN}.\n`);
+    deps.seed(`${HOME}/.claude-notes/a.txt`, ADDRESS);
+    deps.seed(`${HOME}/docs/.claude/b.txt`, ADDRESS);
     expect(textOf(await scan(deps), checkIds.rootFiles)).toContain('.claude-notes/a.txt');
     expect(textOf(await scan(deps), checkIds.rootFiles)).toContain('docs/.claude/b.txt');
   });
@@ -639,7 +549,7 @@ it('reads no settings file of a session folder', async () => {
   const deps = make();
   for (const folder of ['', '/web', '/coordinator']) deps.seed(`${HOME}${folder}/.claude/settings.json`, '{"permissions":{"defaultMode":"plan"}}');
   const { guarded, calls } = recorded(deps);
-  expect((await scanRoot(guarded, HOME, sampleConfig())).findings).toEqual([]);
+  expect(await scanRoot(guarded, HOME, sampleConfig())).toEqual([]);
   expect(calls.filter((call) => call.path.includes('.claude'))).toEqual([]);
 });
 
@@ -659,58 +569,35 @@ describe('the results for doctor', () => {
   });
 });
 
-describe('the stop and the notices for start', () => {
-  it('is clean for a root with no failure, and a warning does not stop', async () => {
-    const found = await scan(make({ tracked: ['AGENTS.md'] }));
-    expect(requireRootClean(found).ok).toBe(true);
-    expect(hasRootFailure(found)).toBe(false);
+describe('the report of start and of each launch', () => {
+  it('prints each finding with its remedy and goes on, also for a failure of doctor', async () => {
+    const deps = make({ tracked: ['factory.local.yaml', 'AGENTS.md'] });
+    const found = await scan(deps);
+    expect(levelsOf(found, checkIds.rootRepo)).toEqual(['fail', 'warn']);
+    expect(reportRoot(deps, found).ok).toBe(true);
+    expect(deps.warned).toHaveLength(found.length);
+    expect(deps.warned[0]).toContain('factory.local.yaml');
+    expect(deps.warned[0]).toContain('git rm --cached');
+    expect(deps.warned[1]).toContain('every receiver');
   });
 
-  it('stops with exit 4, names the problem, and gives one remedy line', async () => {
-    const found = await scan(make({ tracked: ['factory.local.yaml'] }));
-    const stop = requireRootClean(found);
+  it('prints nothing for a clean root', async () => {
+    const deps = make();
+    expect(reportRoot(deps, await scan(deps)).ok).toBe(true);
+    expect(deps.warned).toEqual([]);
+  });
+
+  it('stops with exit 4 for a project folder outside the root, and still prints the other findings', async () => {
+    const deps = make({ tracked: ['factory.local.yaml'], links: { [`${HOME}/web`]: '/elsewhere/web' } });
+    deps.seedDir('/elsewhere/web');
+    const stop = reportRoot(deps, await scan(deps));
     if (stop.ok) throw new Error('expected a stop');
     expect(stop.error.kind).toBe('safety');
-    expect(stop.error.message).toContain('factory.local.yaml');
-    expect(stop.error.hint).toContain('git rm --cached');
-    expect(stop.error.hint).not.toContain('\n');
-    expect(stop.error.message).not.toContain('\n');
-  });
-
-  it('joins the remedies of several failures, each once', async () => {
-    const deps = make({ tracked: ['factory.local.yaml', 'docs/n.md', 'docs/o.md'] });
-    for (const name of ['n', 'o']) deps.seed(`${HOME}/docs/${name}.md`, FAKE_GITHUB_TOKEN);
-    const stop = requireRootClean(await scan(deps));
-    if (stop.ok) throw new Error('expected a stop');
-    expect(stop.error.message).toContain('factory.local.yaml');
-    expect(stop.error.message).toContain('docs/n.md');
-    expect(stop.error.hint?.match(/git rm --cached/g)).toHaveLength(1);
-  });
-
-  it('names at most three failures and counts the rest', async () => {
-    const base = sampleConfig();
-    const project = base.recipe.projects[0]!;
-    const projects = ['one', 'two', 'three', 'four'].map((id) => ({ ...project, id, path: `../${id}` }));
-    const found = await scan(make({ tracked: ['factory.local.yaml'] }), { ...base, recipe: { ...base.recipe, projects } });
-    expect(found.findings.filter((finding) => finding.level === 'fail')).toHaveLength(5);
-    const stop = requireRootClean(found);
-    if (stop.ok) throw new Error('expected a stop');
-    expect(stop.error.message).toContain('and 2 more');
-  });
-
-  it('gives a notice for each warning, with its remedy', async () => {
-    const deps = make({ tracked: ['AGENTS.md'] });
-    const notices = rootNotices(await scan(deps));
-    expect(notices.some((line) => line.includes('AGENTS.md') && line.includes('every receiver'))).toBe(true);
-  });
-
-  it('gives no notice for a clean root', async () => {
-    expect(rootNotices(await scan(make()))).toEqual([]);
-  });
-
-  it('gives no notice for a failure: the failure is the error, and the notices hold warnings only', async () => {
-    const found = await scan(make({ tracked: ['coordinator/note.md'] }));
-    expect(hasRootFailure(found)).toBe(true);
-    expect(rootNotices(found)).toEqual([]);
+    expect(stop.error.message).toContain('resolves outside');
+    expect(stop.error.message).not.toContain('factory.local.yaml');
+    expect(stop.error.hint).toContain('Use a project folder inside the factory folder');
+    expect(stop.error.hint).toContain('run "factory doctor"');
+    expect(deps.warned.join(' ')).not.toContain('resolves outside');
+    expect(deps.warned[0]).toContain('factory.local.yaml');
   });
 });

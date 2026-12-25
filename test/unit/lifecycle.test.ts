@@ -36,8 +36,8 @@ const RUNTIME_DIR = `${STATE_DIR}/state`;
 const MACHINE_ID_FILE = `${RUNTIME_DIR}/machine-id`;
 const MARK_FILE = `${STATE_DIR}/active-machine.json`;
 const COORDINATOR = `${HOME}/coordinator`;
-/** An instruction file in the folder above the factory folder: `start` and the commands with its checks warn about it. */
-const RULES_ABOVE = '/w/CLAUDE.md';
+/** A tracked instruction file goes to every receiver of the root, so the root checks warn about it. */
+const SHARED_RULES = 'AGENTS.md';
 const SETTINGS_FILE = `${COORDINATOR}/.claude/settings.local.json`;
 const COPIES = `${HOME}/work-copies/web`;
 const OWN_SETTINGS = `${JSON.stringify(ownSettingsEntries, null, 2)}\n`;
@@ -101,6 +101,8 @@ interface Setup {
   readonly hookSettings?: string;
   /** How the factory folder came to this machine. Default: no origin, which counts as received. */
   readonly origin?: 'own' | 'received';
+  /** The paths that git tracks in the home. Default: none. */
+  readonly tracked?: readonly string[];
   readonly links?: Readonly<Record<string, string>>;
   /** The mark of the active machine: of this machine, or of another one. Default: no mark. */
   readonly mark?: 'own' | 'other';
@@ -157,7 +159,7 @@ const gitAnswer = (setup: Setup, { handler } = gitHandler({
     return handler(call);
   }
   if (command === 'rev-parse --is-inside-work-tree --show-prefix') return exited(0, 'true\n\n');
-  if (command === 'ls-files -z') return exited(0, '');
+  if (command === 'ls-files -z') return exited(0, (setup.tracked ?? []).map((path) => `${path}\0`).join(''));
   if (call.args[2] === 'check-ignore') return exited(0);
   return exited(128, '', 'fatal: not a git repository\n');
 };
@@ -296,13 +298,13 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   return { deps: withProgram(deps, log, setup.program ?? startsSessions(HOME, byResume)), tmux: log, coordinator, coordinatorPid, events };
 };
 
-const withProxy = (): FactoryConfig => {
+const withProxy = (onFail: 'stop' | 'direct' = 'stop'): FactoryConfig => {
   const config = sampleConfig();
   return {
     ...config,
     core: {
       ...config.core,
-      proxies: [{ id: 'local', base_url: PROXY_URL, health: '/health', on_fail: 'stop' }],
+      proxies: [{ id: 'local', base_url: PROXY_URL, health: '/health', on_fail: onFail }],
       session: { ...config.core.session, proxy: 'local' },
     },
   };
@@ -901,7 +903,7 @@ describe('restart', () => {
   });
 
   describe('the checks of the root come before any stop', () => {
-    it('exits 4 and stops nothing when a root check fails', async () => {
+    it('exits 4 and stops nothing when the coordinator file has a broken marker line', async () => {
       const made = await make({ claudeFile: BROKEN_MARKER });
       const error = await failed(restart(made, 'alpha'));
       expect(exitCodeOf[error.kind]).toBe(4);
@@ -909,10 +911,10 @@ describe('restart', () => {
     });
 
     it('prints a root warning once and goes on', async () => {
-      const made = await make();
-      made.deps.seed(RULES_ABOVE, 'rules\n');
+      const made = await make({ tracked: [SHARED_RULES] });
+      made.deps.seed(`${HOME}/${SHARED_RULES}`, 'rules\n');
       await succeeded(restart(made, 'alpha'));
-      expect(made.deps.warned.filter((warning) => warning.includes(RULES_ABOVE))).toHaveLength(1);
+      expect(made.deps.warned.filter((warning) => warning.includes(SHARED_RULES))).toHaveLength(1);
       expect(made.deps.terminated).toEqual([PID.alpha]);
     });
   });
@@ -1084,17 +1086,17 @@ describe('reboot', () => {
   });
 
   describe('the checks come before any stop', () => {
-    it('exits 4 and stops nothing when a root check fails', async () => {
+    it('exits 4 and stops nothing when the coordinator file has a broken marker line', async () => {
       const made = await make({ claudeFile: BROKEN_MARKER });
       expect(exitCodeOf[(await failed(reboot(made))).kind]).toBe(4);
       expectNothingStopped(made);
     });
 
     it('prints a root warning once and goes on', async () => {
-      const made = await make();
-      made.deps.seed(RULES_ABOVE, 'rules\n');
+      const made = await make({ tracked: [SHARED_RULES] });
+      made.deps.seed(`${HOME}/${SHARED_RULES}`, 'rules\n');
       await succeeded(reboot(made));
-      expect(made.deps.warned.filter((warning) => warning.includes(RULES_ABOVE))).toHaveLength(1);
+      expect(made.deps.warned.filter((warning) => warning.includes(SHARED_RULES))).toHaveLength(1);
       expect(made.deps.terminated).toHaveLength(IDS.length + 1);
     });
 
@@ -1621,13 +1623,35 @@ describe('restart: the proxy of the worker', () => {
   });
 });
 
-describe.each(['own', 'received'] as const)('restart in an %s root: the guard of the proxy', (origin) => {
+describe.each(['own', 'received'] as const)('restart in an %s root: the check of the proxy', (origin) => {
   it('stops nothing for a proxy that does not answer', async () => {
     const made = await make({ origin, config: withProxy(), fetch: () => failure('no answer') });
     const result = await restart(made, 'alpha');
     expect(result.ok, result.ok ? undefined : result.error.message).toBe(false);
     expect(made.deps.fetched).toHaveLength(1);
     expect(made.deps.terminated).toEqual([]);
+  });
+});
+
+describe.each(FOLDER_ORIGINS)('in %s: a proxy that does not answer, with no on_fail stop', (_title, origin) => {
+  const down = () => make({ origin, config: withProxy('direct'), fetch: () => failure('no answer') });
+  const NOTE = 'local (127.0.0.1:8080) does not answer, so the session starts without a proxy.';
+
+  it('restarts the worker with no proxy, and warns', async () => {
+    const made = await down();
+    const output = await succeeded(restart(made, 'alpha'));
+    expect(made.deps.terminated).toEqual([PID.alpha]);
+    expect(baseUrlsOf(made).alpha).toBeUndefined();
+    expect([...made.deps.warned, ...output.warnings]).toContain(NOTE);
+  });
+
+  it('reboots every session with no proxy, and warns', async () => {
+    const made = await down();
+    const output = await succeeded(reboot(made));
+    expect(resumesOf(made)).toEqual(SESSION);
+    expect(Object.values(baseUrlsOf(made)).filter((url) => url !== undefined)).toEqual([]);
+    expect(made.tmux.calls.flatMap(({ args }) => args).filter((word) => word.startsWith(`${env.proxyBaseUrl}=`))).toEqual([]);
+    expect([...made.deps.warned, ...output.warnings]).toContain(NOTE);
   });
 });
 

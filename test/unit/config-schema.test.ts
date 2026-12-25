@@ -235,11 +235,11 @@ describe('config schema 2', () => {
     expect(message).toBeNull();
   });
 
-  it('defaults on_fail to stop', () => {
+  it('defaults on_fail to direct, so a proxy that is down gives a warning', () => {
     const raw = sampleObject();
     raw['proxies'] = [{ id: 'local', base_url: 'http://127.0.0.1:8787', health: '/health' }];
     const parsed = parsedOf(raw);
-    expect(parsed.core.proxies[0]?.on_fail).toBe('stop');
+    expect(parsed.core.proxies[0]?.on_fail).toBe('direct');
   });
 
   describe('strictness', () => {

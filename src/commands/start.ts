@@ -6,11 +6,8 @@ import { loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js
 import type { FactoryConfig } from '../config/schema.js';
 import type { HookSettingsOutcome } from '../core/claude-settings.js';
 import type { AttachedEnd, Deps } from '../core/deps.js';
-import { guardValuesFor, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { gitVersionProblem, requireStateConfigListable } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
-import { warnInstructionFiles } from '../core/instruction-files.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { toolNames } from '../core/tools.js';
@@ -23,7 +20,6 @@ import {
   capitalize,
   commands,
   commandText,
-  guardIds,
   env,
   flags,
   flagText,
@@ -36,7 +32,6 @@ import {
   values,
   type CommandName,
 } from '../names.js';
-import { guardWarning } from '../state/guard.js';
 import { layoutOf } from '../state/layout.js';
 import { ensureReviewsFolder } from '../state/reviews-folder.js';
 import { coordinatorSettingsOf, settleSessionSettings } from '../state/session-settings.js';
@@ -45,7 +40,7 @@ import { readSetupTexts } from '../state/setup-text.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
-import { renderSetupText } from '../upgrade/render.js';
+import { renderSetupText, repairRootIgnore } from '../upgrade/render.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
 import {
   coordinatorResumeOf,
@@ -57,7 +52,7 @@ import {
 } from '../workers/recovery.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
 import { renderRoleBlocks, requireCoordinatorFolder, toolProblems } from './launch-checks.js';
-import { requireRootClean, rootNotices, scanRoot } from './root-content.js';
+import { reportRoot, scanRoot } from './root-content.js';
 
 export interface StartOptions {
   readonly home: string | undefined;
@@ -184,7 +179,6 @@ const planStart = async (
   home: string,
   config: FactoryConfig,
   answers: ProxyAnswers,
-  guards: GuardValues,
 ): Promise<CliResult<StartPlan>> => {
   const { coordinatorDir } = layoutOf(home);
   // The slot pane starts this program. A path that is not known gives no pane that works, and a made-up path starts another program.
@@ -192,7 +186,7 @@ const planStart = async (
   if (programFile === undefined) {
     return failure(`${program} does not know the path of its own program, so it cannot start the board pane`);
   }
-  const proxy = await chooseProxy(deps, config, sessionProxyWish(config), answers, guards);
+  const proxy = await chooseProxy(deps, config, sessionProxyWish(config), answers);
   if (!proxy.ok) return proxy;
   const { core, recipe } = config;
   const projects = await presentProjects(deps, home, recipe.projects);
@@ -226,38 +220,22 @@ type Recovery = RecoveryReport | null;
  * stays 0, with one exception: a git that can not list its config scopes stops the run (exit 1) before any worker runs. `runStart`
  * makes that check before it makes the session, so the claim meets the fault only for a caller that did not.
  */
-const recoverSession = async (deps: Deps, home: string, config: FactoryConfig, answers: ProxyAnswers, guards: GuardValues | undefined): Promise<CliResult<RecoveryRun | null>> => {
+const recoverSession = async (deps: Deps, home: string, config: FactoryConfig, answers: ProxyAnswers): Promise<CliResult<RecoveryRun | null>> => {
   const claimed = await claimActiveMachine(deps, home);
   if (!claimed.ok) return claimed;
-  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers, guards });
+  const recovered = await recoverWorkers(deps, { home, config, proxyAnswers: answers });
   if (recovered.ok) return ok(recovered.value);
   deps.warn(`The ${roles.worker}s are not resumed: ${recovered.error.message}. ${recovered.error.hint ?? ''}`.trimEnd());
   return ok(null);
 };
 
-/** A session that runs already, with the values of the launch checks and the proxy answers of the run. */
-interface RunningRequest {
-  readonly home: string;
-  readonly session: string;
-  readonly config: FactoryConfig;
-  readonly guards: GuardValues;
-  readonly proxyAnswers: ProxyAnswers;
-}
-
-/** What `start` did for the workers of a session that runs already: the workers that it named, and the recovery of them, or null. */
-interface RunningCheck {
-  readonly withoutPane: readonly string[];
-  readonly recovery: RecoveryReport | null;
-}
-
 /**
  * What `start` does for a session that runs already: it claims the mark of the active machine when the mark does not name this
- * machine, and then it warns once about the recorded workers that have no live pane. While the guard of spend is on, it never
- * resumes a worker, because a worker that was stopped on purpose stays stopped. While it is off, those workers resume as the recovery
- * resumes them. A fault is a warning, and the exit code stays 0, with the same one exception as `recoverSession`.
+ * machine, and then it warns once about the recorded workers that have no live pane. The value is the ids of those workers. It never
+ * resumes a worker, because a worker that was stopped on purpose stays stopped. A fault is a warning, and the exit code stays 0, with
+ * the same one exception as `recoverSession`.
  */
-const checkRunningSession = async (deps: Deps, run: RunningRequest): Promise<CliResult<RunningCheck>> => {
-  const { home, session } = run;
+const checkRunningSession = async (deps: Deps, home: string, session: string): Promise<CliResult<readonly string[]>> => {
   if (!(await markNamesThisMachine(deps, home))) {
     const claimed = await claimActiveMachine(deps, home);
     if (!claimed.ok) return claimed;
@@ -265,18 +243,10 @@ const checkRunningSession = async (deps: Deps, run: RunningRequest): Promise<Cli
   const missing = await workersWithoutPane(deps, home, session);
   if (!missing.ok) {
     deps.warn(`The ${roles.worker}s are not checked: ${missing.error.message}. ${missing.error.hint ?? ''}`.trimEnd());
-    return ok({ withoutPane: [], recovery: null });
+    return ok([]);
   }
-  if (missing.value.length === 0) return ok({ withoutPane: [], recovery: null });
-  if (isGuardOn(run.guards, guardIds.spend)) {
-    deps.warn(noPaneWarning(missing.value));
-    return ok({ withoutPane: missing.value, recovery: null });
-  }
-  const { config, guards, proxyAnswers } = run;
-  const recovered = await recoverWorkers(deps, { home, config, guards, proxyAnswers, running: { session, ids: missing.value } });
-  if (recovered.ok) return ok({ withoutPane: [], recovery: recovered.value.report });
-  deps.warn(`The ${roles.worker}s are not resumed: ${recovered.error.message}. ${recovered.error.hint ?? ''}`.trimEnd());
-  return ok({ withoutPane: missing.value, recovery: null });
+  if (missing.value.length > 0) deps.warn(noPaneWarning(missing.value));
+  return missing;
 };
 
 /** What `startAgain` made: the session, the coordinator that resumes, and the workers that run again. */
@@ -317,13 +287,12 @@ export const startAgain = async (
   home: string,
   config: FactoryConfig,
   answers: ProxyAnswers,
-  guards: GuardValues,
 ): Promise<CliResult<RestartedSession>> => {
-  const plan = await planStart(deps, home, config, answers, guards);
+  const plan = await planStart(deps, home, config, answers);
   if (!plan.ok) return plan;
   const started = await startSession(deps, config.core.node.id, plan.value.steps);
   if (!started.ok) return started;
-  const workers = await recoverSession(deps, home, config, answers, guards);
+  const workers = await recoverSession(deps, home, config, answers);
   if (!workers.ok) return workers;
   const { proxy, resumeId, warnings } = plan.value;
   return ok({
@@ -345,14 +314,10 @@ export const coordinatorResumeLine = (): OutLine =>
       `It must follow the current rules of the ${blockNames.coordinator} block.`,
   );
 
-/** The line that names the workers that run again, or no line. */
-const resumedLines = (recovery: Recovery): readonly OutLine[] =>
-  recovery === null || recovery.resumed.length === 0 ? [] : [text(`Resumed the ${roles.worker}s: ${recovery.resumed.join(', ')}.`)];
-
 /** The lines about the recovery: the coordinator that resumes, and the workers that run again. A start that resumes nothing says nothing. */
 const recoveryLines = (plan: StartPlan, recovery: Recovery): readonly OutLine[] => [
   ...(plan.resumeId === null ? [] : [coordinatorResumeLine()]),
-  ...resumedLines(recovery),
+  ...(recovery === null || recovery.resumed.length === 0 ? [] : [text(`Resumed the ${roles.worker}s: ${recovery.resumed.join(', ')}.`)]),
 ];
 
 const reachOf = (deps: Deps): Reach => {
@@ -532,8 +497,6 @@ export const runStart = async (
   );
   if (!located.ok) return located;
   const home = located.value.home;
-  // The warning about instruction files comes before any change or launch, and it never stops the command.
-  await warnInstructionFiles(deps, home);
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const id = loaded.value.core.node.id;
@@ -541,22 +504,17 @@ export const runStart = async (
   // A real run sets a wide mode of the local file back to 600 before it uses the file. A dry run only names the command.
   const notes = await settleLocalMode(deps, home, !dryRun);
   if (!notes.ok) return notes;
-  const guards = await guardValuesFor(deps);
   const ignored = ignoredKeysLine(loaded.value.ignored);
   if (ignored !== null) deps.warn(ignored);
 
-  // The root checks come before the tool check, the proxy health request and any launch, also in a dry run. A warning is
-  // printed and the command goes on. A failure is a stop (exit 4) with one remedy line, and nothing starts.
-  const scan = await scanRoot(deps, home, loaded.value);
-  for (const notice of rootNotices(scan)) deps.warn(notice);
-  // A factory with the delete guard off keeps working, so the guard is one warning line: the exit code stays the same.
-  const guardLine = await guardWarning(deps, layoutOf(home).stateDir);
-  if (guardLine !== null) deps.warn(guardLine);
-  const clean = requireRootClean(scan);
-  if (!clean.ok) return clean;
   // A setup file that can not be used stops the run (exit 1) before the first write, so it changes no file.
   const setupTexts = await readSetupTexts(deps, layoutOf(home), commands.start);
   if (!setupTexts.ok) return setupTexts;
+  // The root checks come before the tool check, the proxy health request and any launch, also in a dry run. The repair of the ignore
+  // file comes first, so a finding names only what the repair did not fix. A finding is a warning, and the command goes on.
+  for (const note of await repairRootIgnore(deps, home, commands.start, dryRun)) deps.warn(note);
+  const root = reportRoot(deps, await scanRoot(deps, home, loaded.value));
+  if (!root.ok) return root;
   // The managed blocks come after the root checks and before any tool check, proxy request or launch, also in a dry run.
   const folder = await requireCoordinatorFolder(deps, home);
   if (!folder.ok) return folder;
@@ -600,7 +558,7 @@ export const runStart = async (
   }
   // Only a new coordinator needs a launch plan. Worker recovery shares the proxy answers of the run.
   const answers = newProxyAnswers();
-  const plan = exists ? null : await planStart(deps, home, loaded.value, answers, guards);
+  const plan = exists ? null : await planStart(deps, home, loaded.value, answers);
   if (plan !== null && !plan.ok) return plan;
   const planned = plan === null ? null : plan.value;
   const how = reachOf(deps);
@@ -615,15 +573,12 @@ export const runStart = async (
     if (!started.ok) return started;
   }
   // The recovery runs only for a session that this run made, and before the person is in the session.
-  const recoveryResult = planned === null ? ok(null) : await recoverSession(deps, home, loaded.value, answers, guards);
+  const recoveryResult = planned === null ? ok(null) : await recoverSession(deps, home, loaded.value, answers);
   if (!recoveryResult.ok) return recoveryResult;
   const recovery = recoveryResult.value?.report ?? null;
-  // A session that runs already claims the mark and names the workers that have no pane. It resumes them only while spend is off.
-  const runningResult = planned === null
-    ? await checkRunningSession(deps, { home, session: id, config: loaded.value, guards, proxyAnswers: answers })
-    : ok<RunningCheck>({ withoutPane: [], recovery: null });
-  if (!runningResult.ok) return runningResult;
-  const { withoutPane, recovery: runningRecovery } = runningResult.value;
+  // A session that runs already claims the mark and names the workers that have no pane.
+  const withoutPane = planned === null ? await checkRunningSession(deps, home, id) : ok([]);
+  if (!withoutPane.ok) return withoutPane;
   // A session that runs already can hold a coordinator pane that stays after its program ended.
   const ended = planned === null && (await coordinatorEnded(deps, id));
   const attached = await reach(deps, how, id);
@@ -637,7 +592,6 @@ export const runStart = async (
             text(`Started the session ${id} in ${home}. The ${roles.coordinator} runs in the window ${tmuxNames.windowView}.`),
             ...recoveryLines(planned, recovery),
           ]),
-      ...resumedLines(runningRecovery),
       ...(ended ? coordinatorEndedLines(id, home) : []),
       text(arrivalText(how, attached.value, id)),
     ],
@@ -648,8 +602,7 @@ export const runStart = async (
       attached: attached.value,
       proxy: planned?.proxy.label ?? null,
       ...(planned === null ? {} : { coordinatorResumed: planned.resumeId !== null, workers: recovery }),
-      ...(runningRecovery === null ? {} : { workers: runningRecovery }),
-      ...(withoutPane.length === 0 ? {} : { workersWithoutPane: withoutPane }),
+      ...(withoutPane.value.length === 0 ? {} : { workersWithoutPane: withoutPane.value }),
       ...(ended ? { coordinatorEnded: true } : {}),
     },
     warnings: [...notes.value, ...(planned?.warnings ?? []), ...(planned?.proxy.warning === undefined ? [] : [planned.proxy.warning])],

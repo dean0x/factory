@@ -1,13 +1,11 @@
 import { basename, join, relative, sep } from 'node:path';
-import { safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ignoredPathsOf, workTreeRootOf, trackedFilesOf, type TrackedList } from '../core/git.js';
-import { originOfHome, type Origin } from '../core/home-index.js';
 import { comparable, isSameOrInside } from '../core/paths.js';
 import { describeProjectPathIssue, projectFolderKey, projectPathIssue } from '../core/project-path.js';
 import { ok } from '../core/result.js';
-import { guardOn } from '../guards/effective.js';
 import {
   describeTrackedProblems,
   ignoreProbesOf,
@@ -15,13 +13,10 @@ import {
   isInstructionPath,
   namedItems,
   REMOVE_REMEDY,
-  requireNoTrackedLinks,
   shownPath,
-  TRACKED_CAP_MESSAGE,
-  TRACKED_CAP_REMEDY,
   trackedProblems,
-  trackedSetOf,
   trackedUnder,
+  type TrackedProblem,
 } from '../core/root-paths.js';
 import {
   address,
@@ -30,19 +25,17 @@ import {
   commandText,
   dirs,
   files,
-  guardIds,
-  homeIndex,
   places,
   program,
   reservedRootNames,
   trackedFiles,
 } from '../names.js';
-import { textHasToken } from '../safety/secrets.js';
 import { leftoverTempFolders } from './init-home.js';
 
 /**
- * The checks of the root repo (design 4.4): only a security boundary fails, and every other check warns. `doctor` shows the findings as check results, and `start` stops (exit 4) on a
- * failure and prints the warnings. A finding has the id of its check, its level, the text, and a remedy line.
+ * The checks of the root repo (design 4.4). `doctor` shows the findings as check results. `start` and each launch print them and go
+ * on, with one exception: a project folder that is not inside the root is a stop (exit 4). A finding has the id of its check, its
+ * level, the text, and a remedy line.
  */
 
 export type FindingLevel = 'warn' | 'fail';
@@ -55,25 +48,17 @@ export interface RootFinding {
   readonly remedy: string;
 }
 
-export interface RootScan {
-  readonly origin: Origin;
-  readonly findings: readonly RootFinding[];
-}
-
 export interface RootCheckResult {
   readonly id: string;
   readonly level: 'ok' | FindingLevel;
   readonly text: string;
 }
 
-/** The bounds of the token scan: the most files that it reads, and the most bytes that it reads from one file. */
+/** The bounds of the text scan: the most files that it reads, and the most bytes that it reads from one file. */
 export interface TextCaps {
   readonly maxCount: number;
   readonly maxFileBytes: number;
 }
-
-/** The most failures that the stop of `start` names. The message counts the rest. */
-const MAX_NAMED_FAILURES = 3;
 
 /** The most temp folders that the check asks git about. */
 const MAX_TEMP_FOLDERS = 16;
@@ -85,20 +70,15 @@ const doctorAgain = `run "${commandText(commands.doctor)}"`;
 
 const NOT_VALID = `${files.config} is not valid`;
 
-/** The remedy for a security check that git could not finish: git must work in the factory folder again. */
+/** The remedy for a check that git could not finish: git must work in the factory folder again. */
 const GIT_REMEDY = `Check that git works in the ${places.folder}, then ${doctorAgain}.`;
 
-/** The stop for a list of tracked files over its cap on your own factory, and its remedy line. */
-const OWN_CAP_MESSAGE = `the list of files that git tracks in the ${places.folder} is too long for ${program} to check in full (the most is ${trackedFiles.maxCount} files)`;
-const OWN_CAP_REMEDY = `Remove the files that the ${places.folder} does not need from git with "git rm --cached", commit the change, then ${doctorAgain}.`;
+/** The remedy for a list of tracked files that is too long to check in full. */
+const CAP_REMEDY = `Remove the files that the ${places.folder} does not need from git with "git rm --cached", commit the change, then ${doctorAgain}.`;
 
 const finding = (id: string, level: FindingLevel, text: string, remedy = ''): RootFinding => ({ id, level, text, remedy });
 
 const notChecked = (id: string, reason: string): RootFinding => finding(id, 'warn', `not checked: ${reason}`);
-
-/** A failure from the error of a core function: its message, and its remedy line or the given one. */
-const failureFrom = (id: string, error: CliError, remedy: string): RootFinding =>
-  finding(id, 'fail', error.message, error.hint ?? remedy);
 
 const sentence = (entry: RootFinding): string => (entry.remedy === '' ? `${entry.text}.` : `${entry.text}. ${entry.remedy}`);
 
@@ -124,9 +104,8 @@ const listTracked = async (deps: Deps, home: string): Promise<CliResult<TrackedL
 };
 
 /**
- * The ignore rules. The local file and the state folder are a stop, also when git can not answer for them: a check that
- * did not finish is no pass. The other folders give one warning, also when git can not answer for them. While the guard of
- * the scan is off, the check does not run.
+ * The ignore rules. The local file and the state folder are a failure, also when git can not answer for them: a check that
+ * did not finish is no pass. The other folders give one warning, also when git can not answer for them.
  */
 const scanIgnoreRules = async (
   deps: Deps,
@@ -134,7 +113,6 @@ const scanIgnoreRules = async (
   tracked: readonly string[],
   projectPaths: readonly string[],
 ): Promise<readonly RootFinding[]> => {
-  if (!(await guardOn(deps, guardIds.rootScan))) return [];
   const id = checkIds.rootRepo;
   const probes = ignoreProbesOf(projectPaths);
   const required = [
@@ -185,105 +163,65 @@ const scanIgnoreRules = async (
   ];
 };
 
-/** The finding for a received root that is not the top folder of a git work tree, or whose files git can not list. */
-const notListed = (home: string): RootFinding =>
-  finding(
-    checkIds.rootRepo,
-    'fail',
-    `${home} is not the top folder of a git work tree, or git cannot list its files, so ${program} cannot list the files that git tracks`,
-    `Get the ${places.folder} with "git clone", then run "${commandText(commands.init)}" in the cloned folder.`,
-  );
+/** The remedy for a file that git tracks and that can stay in the repo when the person wants it. */
+const KEEP_REMEDY = 'Stop tracking them with "git rm --cached", or keep them on purpose.';
 
-/** The stop for a link that a received root tracks. It runs with every guard value: no read or write goes through a link. */
-const trackedLinkFinding = async (deps: Deps, home: string, set: readonly string[]): Promise<RootFinding | null> => {
-  const linked = await requireNoTrackedLinks(deps, home, set);
-  return linked.ok ? null : failureFrom(checkIds.rootRepo, linked.error, `Replace the link with a plain file, then ${doctorAgain}.`);
-};
+/** The remedy for the tracked files that must stay on this machine. The values of a tracked local file can come from another person. */
+const privateRemedy = (problems: readonly TrackedProblem[]): string =>
+  problems.some((problem) => problem.kind === 'local-file')
+    ? `${REMOVE_REMEDY} Then check the values in ${files.localConfig}, because they can come from the commit.`
+    : REMOVE_REMEDY;
 
-const scanRepo = async (
-  deps: Deps,
-  home: string,
-  origin: Origin,
-  projectPaths: readonly string[],
-): Promise<RepoScan> => {
+const scanRepo = async (deps: Deps, home: string, projectPaths: readonly string[]): Promise<RepoScan> => {
   const id = checkIds.rootRepo;
-  const received = origin === homeIndex.origins.received;
   const listed = await listTracked(deps, home);
-  const list = listed.ok ? listed.value : null;
-  if (list === null) {
-    const unlisted = received
-      ? notListed(home)
-      : listed.ok
-        ? notChecked(id, `git cannot list the files that git tracks in ${home}`)
-        : failureFrom(id, listed.error, GIT_REMEDY);
-    return { findings: [unlisted], tracked: null, capped: false };
+  if (!listed.ok) return { findings: [{ ...notChecked(id, listed.error.message), remedy: GIT_REMEDY }], tracked: null, capped: false };
+  if (listed.value === null) {
+    return { findings: [notChecked(id, `git cannot list the files that git tracks in ${home}`)], tracked: null, capped: false };
   }
-  const tracked = list.paths;
-  const findings: RootFinding[] = [];
-  // A list at its cap is not complete, so the checks of the tracked paths can not finish: a stop on every factory.
-  const capStop = list.reachedCap;
-  if (capStop) {
-    findings.push(
-      received ? finding(id, 'fail', TRACKED_CAP_MESSAGE, TRACKED_CAP_REMEDY) : finding(id, 'fail', OWN_CAP_MESSAGE, OWN_CAP_REMEDY),
-    );
-  }
-
-  const set = trackedSetOf(tracked);
-  const linkStop = received && !capStop ? await trackedLinkFinding(deps, home, set) : null;
-  if (linkStop !== null) findings.push(linkStop);
-
-  // The checks of the tracked paths follow the guard of the scan. The cap and the link stop above run with every value.
-  const checked = await guardOn(deps, guardIds.rootScan);
-  const problems = checked ? trackedProblems(tracked, projectPaths) : [];
-  const stops = problems.filter((problem) => problem.kind !== 'clone' || received);
-  const clones = problems.filter((problem) => problem.kind === 'clone' && !received);
-  const workCopies = checked ? trackedUnder(tracked, dirs.workCopies) : [];
-  if (stops.length > 0) {
-    findings.push(finding(id, 'fail', `the git repo of the ${places.folder} tracks files that must stay on this machine: ${describeTrackedProblems(stops)}`, REMOVE_REMEDY));
-  }
-  if (clones.length > 0) {
-    findings.push(finding(id, 'warn', `the git repo of the ${places.folder} tracks ${describeTrackedProblems(clones)}`, 'Stop tracking them with "git rm --cached", or keep them on purpose.'));
-  }
-  if (workCopies.length > 0) {
-    findings.push(
-      finding(
-        id,
-        'warn',
-        `the git repo of the ${places.folder} tracks ${namedItems(workCopies.map(shownPath))} in the work copies folder`,
-        'Stop tracking them with "git rm --cached", or keep them on purpose.',
-      ),
-    );
-  }
-  if (!received && checked) {
-    const covered = new Set([...problems.map((problem) => problem.path), ...workCopies]);
-    const shared = tracked.filter((path) => !covered.has(path) && (isInstructionPath(path) || isClaudeSettingsPath(path)));
-    if (shared.length > 0) {
-      findings.push(
-        finding(
-          id,
-          'warn',
-          `the git repo of the ${places.folder} tracks ${namedItems(shared.map(shownPath))}, an instruction file or a settings file that goes to every receiver of the ${places.folder}`,
-          'Stop tracking the file with "git rm --cached", or keep it on purpose.',
-        ),
-      );
-    }
-  }
-
-  findings.push(...(await scanIgnoreRules(deps, home, tracked, projectPaths)));
-  return { findings, tracked, capped: list.reachedCap };
+  const { paths: tracked, reachedCap: capped } = listed.value;
+  const problems = trackedProblems(tracked, projectPaths);
+  const privates = problems.filter((problem) => problem.kind !== 'clone');
+  const clones = problems.filter((problem) => problem.kind === 'clone');
+  const workCopies = trackedUnder(tracked, dirs.workCopies);
+  const covered = new Set([...problems.map((problem) => problem.path), ...workCopies]);
+  const shared = tracked.filter((path) => !covered.has(path) && (isInstructionPath(path) || isClaudeSettingsPath(path)));
+  const tracks = `the git repo of the ${places.folder} tracks`;
+  const findings: readonly RootFinding[] = [
+    ...(capped
+      ? [{ ...notChecked(id, `${tracks} more than ${trackedFiles.maxCount} files, and ${program} reads only that many`), remedy: CAP_REMEDY }]
+      : []),
+    ...(privates.length === 0
+      ? []
+      : [finding(id, 'fail', `${tracks} files that must stay on this machine: ${describeTrackedProblems(privates)}`, privateRemedy(privates))]),
+    ...(clones.length === 0 ? [] : [finding(id, 'warn', `${tracks} ${describeTrackedProblems(clones)}`, KEEP_REMEDY)]),
+    ...(workCopies.length === 0
+      ? []
+      : [finding(id, 'warn', `${tracks} ${namedItems(workCopies.map(shownPath))} in the work copies folder`, KEEP_REMEDY)]),
+    ...(shared.length === 0
+      ? []
+      : [
+          finding(
+            id,
+            'warn',
+            `${tracks} ${namedItems(shared.map(shownPath))}, an instruction file or a settings file that goes to every receiver of the ${places.folder}`,
+            'Stop tracking the file with "git rm --cached", or keep it on purpose.',
+          ),
+        ]),
+    ...(await scanIgnoreRules(deps, home, tracked, projectPaths)),
+  ];
+  return { findings, tracked, capped };
 };
 
-// ---- The tracked text files: tokens, file URLs and user folder paths ----
+// ---- The tracked text files: file URLs and user folder paths ----
 
 const named = (paths: readonly string[], one: string, many: string): string =>
   `${namedItems(paths)} ${plural(paths.length, one, many)}`;
 
 /**
  * The scan of the tracked text files (design 4.4). It reads at most `caps.maxCount` files and at most `caps.maxFileBytes`
- * bytes of one file, and it names every file that it did not read: a warning, never a gap in silence. A token is a failure
- * while the guard of secrets is on, and the finding names the files and never the value. A scan that finds no token reads no
- * guard value. A `file` URL, a user folder path and a file that the scan did not read are a warning while the guard of the scan
- * is on.
+ * bytes of one file, and it names every file that it did not read: a warning, never a gap in silence. A `file` URL and a user folder
+ * path are a warning too.
  */
 export const scanTrackedTexts = async (
   deps: Deps,
@@ -293,7 +231,6 @@ export const scanTrackedTexts = async (
 ): Promise<readonly RootFinding[]> => {
   const id = checkIds.rootFiles;
   const unread: string[] = tracked.slice(caps.maxCount).map(shownPath);
-  const withToken: string[] = [];
   const withAddress: string[] = [];
   for (const path of tracked.slice(0, caps.maxCount)) {
     const shown = shownPath(path);
@@ -322,41 +259,26 @@ export const scanTrackedTexts = async (
       unread.push(`${shown} (binary or UTF-16)`);
       continue;
     }
-    if (textHasToken(text.value)) withToken.push(shown);
     if (text.value.toLowerCase().includes(address.scheme) || USER_FOLDER_PATH.test(text.value)) withAddress.push(shown);
   }
-  const tokens = withToken.length > 0 && (await guardOn(deps, guardIds.secrets)) ? withToken : [];
-  const warned = (withAddress.length > 0 || unread.length > 0) && (await guardOn(deps, guardIds.rootScan));
-  const addresses = warned ? withAddress : [];
-  const skipped = warned ? unread : [];
   return [
-    ...(tokens.length === 0
-      ? []
-      : [
-          finding(
-            id,
-            'fail',
-            `${named(tokens, 'holds', 'hold')} a value that looks like a password or a token`,
-            `Remove the value from the file, put it in ${files.localConfig}, then ${doctorAgain}.`,
-          ),
-        ]),
-    ...(addresses.length === 0
+    ...(withAddress.length === 0
       ? []
       : [
           finding(
             id,
             'warn',
-            `${named(addresses, 'holds', 'hold')} a file URL or a user folder path, which does not work on another machine`,
+            `${named(withAddress, 'holds', 'hold')} a file URL or a user folder path, which does not work on another machine`,
             'Use an address that a host serves, or a path inside the folder, or keep it on purpose.',
           ),
         ]),
-    ...(skipped.length === 0
+    ...(unread.length === 0
       ? []
       : [
           finding(
             id,
             'warn',
-            `the scan for tokens did not read ${namedItems(skipped)}`,
+            `the check for file URLs and user folder paths did not read ${namedItems(unread)}`,
             'Check them by hand, or remove them from git with "git rm --cached".',
           ),
         ]),
@@ -412,54 +334,45 @@ const scanProjects = async (deps: Deps, home: string, config: FactoryConfig | nu
 
 // ---- The scan, and what doctor and start do with it ----
 
-/**
- * Run every root check. The scan only reads. The origin of the root comes from the factory list, and a root with no entry
- * counts as received. A config that is not valid gives no project folders, and the checks that
- * need them say so.
- */
-export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig | null): Promise<RootScan> => {
-  const origin = await originOfHome(deps, home);
+/** Run every root check. The scan only reads. A config that is not valid gives no project folders, and the checks that need them say so. */
+export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig | null): Promise<readonly RootFinding[]> => {
   const projectPaths =
     config === null ? [] : config.recipe.projects.map((project) => project.path).filter((path) => projectPathIssue(path) === null);
-  const repo = await scanRepo(deps, home, origin, projectPaths);
+  const repo = await scanRepo(deps, home, projectPaths);
   const texts = repo.tracked !== null && !repo.capped ? await scanTrackedTexts(deps, home, repo.tracked) : [];
   const projects = await scanProjects(deps, home, config);
-  return { origin, findings: [...repo.findings, ...texts, ...projects] };
+  return [...repo.findings, ...texts, ...projects];
 };
 
 const OK_TEXT: Readonly<Record<string, string>> = {
   [checkIds.rootRepo]: `the git repo of the ${places.folder} tracks no path that must stay on this machine, and git ignores ${files.localConfig} and ${dirs.state}/`,
-  [checkIds.rootFiles]: 'no tracked text file holds a token, a file URL or a user folder path',
+  [checkIds.rootFiles]: 'no tracked text file holds a file URL or a user folder path',
   [checkIds.projectPaths]: `every project folder is inside the ${places.folder}`,
 };
 
 const RESULT_ORDER = [checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths];
 
-const resultOf = (scan: RootScan, id: string): RootCheckResult => {
-  const own = scan.findings.filter((entry) => entry.id === id);
+const resultOf = (findings: readonly RootFinding[], id: string): RootCheckResult => {
+  const own = findings.filter((entry) => entry.id === id);
   const level = own.some((entry) => entry.level === 'fail') ? 'fail' : own.length > 0 ? 'warn' : 'ok';
   if (own.length > 0) return { id, level, text: own.map(sentence).join(' ') };
   return { id, level, text: OK_TEXT[id] ?? '' };
 };
 
 /** One result for each root check, in a fixed order, for `doctor`. */
-export const rootCheckResults = (scan: RootScan): readonly RootCheckResult[] => RESULT_ORDER.map((id) => resultOf(scan, id));
+export const rootCheckResults = (findings: readonly RootFinding[]): readonly RootCheckResult[] =>
+  RESULT_ORDER.map((id) => resultOf(findings, id));
 
-export const hasRootFailure = (scan: RootScan): boolean => scan.findings.some((entry) => entry.level === 'fail');
+const isProjectFailure = (entry: RootFinding): boolean => entry.id === checkIds.projectPaths && entry.level === 'fail';
 
 /**
- * The stop of `start` (exit 4) for the findings of the root checks: the failures, at most three of them by name, and one line with
- * the distinct remedies. A warning never stops. Nothing starts after a stop.
+ * Print each finding with its remedy and go on. A project folder that is not inside the root is the one stop (exit 4), because the
+ * session gets that folder.
  */
-export const requireRootClean = (scan: RootScan): CliResult<void> => {
-  const failures = scan.findings.filter((entry) => entry.level === 'fail');
-  if (failures.length === 0) return ok(undefined);
-  const shown = failures.slice(0, MAX_NAMED_FAILURES).map((entry) => entry.text);
-  const rest = failures.length - shown.length;
-  const remedies = [...new Set(failures.map((entry) => entry.remedy).filter((remedy) => remedy !== ''))];
-  return safetyRefusal(`${shown.join('; ')}${rest > 0 ? ` and ${rest} more` : ''}`, remedies.join(' '));
+export const reportRoot = (deps: Deps, findings: readonly RootFinding[]): CliResult<void> => {
+  for (const entry of findings) if (!isProjectFailure(entry)) deps.warn(sentence(entry));
+  const outside = findings.filter(isProjectFailure);
+  return outside.length === 0
+    ? ok(undefined)
+    : safetyRefusal(namedItems(outside.map((entry) => entry.text)), projectRemedy);
 };
-
-/** The lines that `start` prints before it acts: each warning with its remedy. */
-export const rootNotices = (scan: RootScan): readonly string[] =>
-  scan.findings.filter((entry) => entry.level === 'warn').map(sentence);

@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex, parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { inspectBlocks } from '../../src/blocks/status.js';
@@ -13,7 +13,6 @@ import {
   checkIdleCompaction,
   checkLessons,
   checkNodeId,
-  checkInstructionFiles,
   checkLocalFile,
   checkNodeBlocks,
   checkProjects,
@@ -23,7 +22,6 @@ import {
   checkRoleDelivery,
   checkRoles,
   checkRoot,
-  checkSecrets,
   checkSetupText,
   checkState,
   checkStateGuard,
@@ -37,9 +35,8 @@ import { renderConfig } from '../../src/config/render.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
-import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, files, guardKeys, instructionFiles, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
+import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, files, guardKeys, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { inspectState } from '../../src/state/load.js';
@@ -485,78 +482,6 @@ describe('doctor: the blocks of a layer', () => {
   });
 });
 
-describe('doctor: secrets', () => {
-  const secret = FAKE_GITHUB_TOKEN;
-
-  it('is ok for a clean config', async () => {
-    const deps = await initialized();
-    expect(checkSecrets(await inspectConfig(deps, HOME))).toMatchObject({ id: 'secrets', level: 'ok' });
-  });
-
-  it('is ok for a long mixed-case doc folder path with digits', async () => {
-    const deps = await initialized();
-    const local = `${HOME}/factory.local.yaml`;
-    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /Users/example/Work/Project2024/DesignNotes2 }\n`);
-    expect(checkSecrets(await inspectConfig(deps, HOME))).toMatchObject({ id: 'secrets', level: 'ok' });
-  });
-
-  it('fails and names the key, never the value', async () => {
-    const deps = await initialized();
-    const sample = sampleConfig();
-    const project = { ...sample.recipe.projects[0]!, heavy_test: `curl -H ${secret}` };
-    writeConfig(deps, { ...sample, recipe: { ...sample.recipe, projects: [project] } });
-    const result = checkSecrets(await inspectConfig(deps, HOME));
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('recipe.projects.0.heavy_test');
-    expect(result.text).not.toContain('ghp_');
-  });
-
-  describe('the address of a node link', () => {
-    const withLinks = (parent: string, child: string): FactoryConfig => {
-      const config = sampleConfig();
-      return {
-        ...config,
-        core: {
-          ...config.core,
-          node: { id: 'mgr', layer: 2 },
-          parent: { id: 'up', address: parent },
-          children: [{ id: 'web', address: child }],
-        },
-      };
-    };
-
-    it('is ok for a long file address of this machine', async () => {
-      const deps = await initialized();
-      const address = 'file:///Users/example/Work/payments-team-factory-2';
-      writeConfig(deps, withLinks(address, address));
-      expect(checkSecrets(await inspectConfig(deps, HOME))).toMatchObject({ id: 'secrets', level: 'ok' });
-    });
-
-    it('fails and names the key when the address holds a token, never the value', async () => {
-      const deps = await initialized();
-      writeConfig(deps, withLinks('file:///w/up', `file:///Users/example/${secret}`));
-      const result = checkSecrets(await inspectConfig(deps, HOME));
-      expect(result.level).toBe('fail');
-      expect(result.text).toContain('children.0.address');
-      expect(result.text).not.toContain('ghp_');
-    });
-  });
-
-  it('scans a config that is invalid for other reasons', async () => {
-    const deps = await initialized();
-    deps.files.set(`${HOME}/factory.yaml`, `schema: 1\nextra: ${secret}\n`);
-    const result = checkSecrets(await inspectConfig(deps, HOME));
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('extra');
-  });
-
-  it('warns when the config does not parse', async () => {
-    const deps = await initialized();
-    deps.files.set(`${HOME}/factory.yaml`, `a: [${secret}\n`);
-    expect(checkSecrets(await inspectConfig(deps, HOME)).level).toBe('warn');
-  });
-});
-
 describe('doctor: root checks', () => {
   const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths'];
 
@@ -614,22 +539,13 @@ describe('doctor: root checks', () => {
     for (const deps of [received, own]) expect(levelOf(await checksOf(deps), 'root-repo')).toBe('ok');
   });
 
-  it('sends no proxy health request when a root check fails, and the proxy line gives the reason', async () => {
-    const deps = await initialized({ git: { tracked: { [HOME]: ['docs/notes.md'] } } });
+  it('sends the proxy health request also when a root check fails', async () => {
+    const deps = await initialized({ git: { tracked: { [HOME]: ['factory.local.yaml'] } } });
     useProxy(deps);
-    deps.seed(`${HOME}/docs/notes.md`, `key ${FAKE_GITHUB_TOKEN}\n`);
     const results = await checksOf(deps);
-    expect(levelOf(results, 'root-files')).toBe('fail');
-    expect(deps.fetched).toEqual([]);
-    expect(levelOf(results, 'proxy')).toBe('warn');
-    expect(textOfCheck(results, 'proxy')).toContain('a check of the factory folder failed');
-  });
-
-  it('still sends the proxy health request when the root checks pass', async () => {
-    const deps = await initialized();
-    useProxy(deps);
-    await checksOf(deps);
+    expect(levelOf(results, 'root-repo')).toBe('fail');
     expect(deps.fetched).toEqual(['http://127.0.0.1:8787/v1/health']);
+    expect(levelOf(results, 'proxy:local')).toBe('fail');
   });
 });
 
@@ -695,7 +611,7 @@ describe('doctor: proxies', () => {
     const deps = makeDeps({ fetch: () => ok({ status: 500 }) });
     const [result] = await checkProxies(deps, await stateOf(deps, withProxies('direct')));
     expect(result?.level).toBe('warn');
-    expect(result?.text).toContain('on_fail is direct');
+    expect(result?.text).toContain('local (127.0.0.1:8787) does not answer, so sessions start without it.');
   });
 
   it.each(['stop', 'direct'] as const)('names what a launch does with a proxy that is down while on_fail is %s', async (onFail) => {
@@ -706,7 +622,7 @@ describe('doctor: proxies', () => {
     const found = ((await doctor(deps)).json['checks'] as CheckResult[]).find((entry) => entry.id === 'proxy:local');
     expect(deps.fetched).toEqual(['http://127.0.0.1:8787/v1/health']);
     if (onFail === 'direct') {
-      expect(found).toMatchObject({ level: 'warn', text: expect.stringContaining('on_fail is direct: sessions start without it.') });
+      expect(found).toMatchObject({ level: 'warn', text: expect.stringContaining('does not answer, so sessions start without it.') });
     } else {
       expect(found).toMatchObject({ level: 'fail', text: expect.stringContaining('Start the proxy') });
     }
@@ -806,7 +722,7 @@ describe('doctor: proxies', () => {
       const deps = makeDeps();
       const [result] = await checkProxies(deps, await stateOf(deps, withBaseUrl('http://10.0.0.5:8787', 'direct')));
       expect(result?.level).toBe('warn');
-      expect(result?.text).toContain('on_fail is direct');
+      expect(result?.text).toContain('sessions start without it. The host is not 127.0.0.1');
       expect(result?.text).toContain('is not 127.0.0.1, ::1 or localhost');
     });
 
@@ -960,17 +876,6 @@ describe('doctor: proxies', () => {
         expect(levelOf(checks, 'root')).toBe('warn');
         expect(levelOf(checks, 'proxy:local')).toBe('ok');
         expect(output.failed).toBe(false);
-      });
-
-      it('fails the root check and sends no request for a received home that is not the top of a work tree', async () => {
-        const deps = await inWorkTree(HOME);
-        registerRoot(deps, HOME, 'demo', [], 'received');
-        const output = await run(deps, undefined);
-        const checks = output.json['checks'] as CheckResult[];
-        expect(levelOf(checks, 'root-repo')).toBe('fail');
-        expect(levelOf(checks, 'proxy')).toBe('warn');
-        expect(deps.fetched).toEqual([]);
-        expect(output.failed).toBe(true);
       });
 
       it('reports that no proxy is in use when none is, even for a home that is not the top of a work tree', async () => {
@@ -2212,93 +2117,6 @@ describe('doctor: a pulled change in the shared file of a registered root (S-S1)
   });
 });
 
-describe('doctor: instruction files at the root and above it', () => {
-  /** The user home is another folder, so that the names in `.claude` count at every level above the root. */
-  const withFiles = (...paths: readonly string[]): FakeDeps => {
-    const deps = makeDeps({ env: { HOME: '/elsewhere/u' } });
-    deps.seedDir(HOME);
-    for (const path of paths) deps.seed(path, '');
-    return deps;
-  };
-  const levels = [HOME, '/w', '/'];
-  const spots = instructionFiles.flatMap((name) => levels.map((folder) => [name, folder] as const));
-
-  it('is ok when no listed file is at the root or above it', async () => {
-    const result = await checkInstructionFiles(withFiles(), HOME);
-    expect(result).toMatchObject({ id: 'instruction-files', level: 'ok' });
-  });
-
-  it.each(spots)('warns with the check id for %s in %s', async (name, folder) => {
-    const path = join(folder, name);
-    const result = await checkInstructionFiles(withFiles(path), HOME);
-    expect(result.id).toBe(checkIds.instructionFiles);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain(path);
-  });
-
-  it('names every file, from the root up, in one warning', async () => {
-    const root = `${HOME}/CLAUDE.local.md`;
-    const parent = '/w/AGENTS.md';
-    const top = '/GEMINI.md';
-    const result = await checkInstructionFiles(withFiles(top, parent, root), HOME);
-    expect(result.level).toBe('warn');
-    const positions = [root, parent, top].map((path) => result.text.indexOf(path));
-    expect(positions.every((at) => at >= 0)).toBe(true);
-    expect(positions).toEqual([...positions].sort((a, b) => a - b));
-  });
-
-  it('warns and does not fail when a folder above the root can not be read', async () => {
-    const deps = withFiles();
-    const unreadable: Deps = {
-      ...deps,
-      fs: { ...deps.fs, lstat: async (path) => (dirname(path) === '/w' ? failure(`cannot stat ${path}: EACCES`) : deps.fs.lstat(path)) },
-    };
-    const result = await checkInstructionFiles(unreadable, HOME);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('/w');
-    expect(result.text).toContain('EACCES');
-  });
-
-  it('warns that the walk stopped at 64 folders', async () => {
-    const deep = `/${Array.from({ length: 70 }, (_, index) => `d${index}`).join('/')}`;
-    const deps = withFiles();
-    deps.seedDir(deep);
-    const result = await checkInstructionFiles(deps, deep);
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('64');
-  });
-
-  it('does not look inside the user Claude folder', async () => {
-    const deps = makeDeps({ env: { HOME: '/w' } });
-    deps.seedDir(HOME);
-    deps.seed('/w/.claude/CLAUDE.md', '');
-    deps.seed('/w/.claude/settings.json', '');
-    const seen: string[] = [];
-    const result = await checkInstructionFiles(withFsWatch(deps, (_method, path) => seen.push(path)), HOME);
-    expect(result.level).toBe('ok');
-    expect(seen.filter((path) => path === '/w/.claude' || path.startsWith('/w/.claude/'))).toEqual([]);
-  });
-
-  it('shows a warning line in the doctor command that does not fail it', async () => {
-    const deps = await initialized({ env: { HOME: '/elsewhere/u' } });
-    deps.seed('/w/AGENTS.md', '');
-    deps.seedDir(`${HOME}/.factory/.git`);
-    const output = await doctor(deps);
-    const checks = output.json['checks'] as CheckResult[];
-    expect(levelOf(checks, 'instruction-files')).toBe('warn');
-    expect(output.lines.some((line) => line.level === 'warn' && line.text.startsWith('instruction-files') && line.text.includes('/w/AGENTS.md'))).toBe(true);
-    expect(output.failed).toBe(false);
-    expect(output.json['summary']).toMatchObject({ fail: 0 });
-  });
-
-  it('gives the same text as the warning that start and init print', async () => {
-    const deps = withFiles('/w/CLAUDE.md');
-    const result = await checkInstructionFiles(deps, HOME);
-    const lines = instructionFileWarnings(await scanInstructionFiles(deps, HOME));
-    expect(result.text).toBe(lines.join(' '));
-  });
-});
-
 describe('doctor: the command', () => {
   it('passes on a fresh node: no failure, so it is not failed', async () => {
     const deps = await initialized({ git: { ...GUARD_ON, repos: { [HOME]: {} }, committed: [`${HOME}/.factory`] } });
@@ -2324,11 +2142,9 @@ describe('doctor: the command', () => {
       'tracker',
       'idle-compaction',
       'children',
-      'secrets',
       'root-repo',
       'root-files',
       'project-paths',
-      'instruction-files',
       'proxy-env',
       'proxy',
       'tools',
@@ -2340,7 +2156,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('31 ok, 0 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('29 ok, 0 warnings, 0 failures');
   });
 
   it.each([
@@ -2395,7 +2211,7 @@ describe('doctor: the command', () => {
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
-    expect(checks).toHaveLength(32);
+    expect(checks).toHaveLength(30);
     const row = checks.find(({ id }) => id === 'doc-folders');
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
@@ -2430,7 +2246,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(31);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(29);
   });
 
   it('finds the node by walking up from the current folder', async () => {
@@ -2544,16 +2360,6 @@ describe('doctor: the local file', () => {
     deps.modes.set(LOCAL, 0o666);
     const run = await doctor(deps);
     expect(JSON.stringify(run)).not.toContain(FAKE_GITHUB_TOKEN);
-  });
-
-  it('names the local file when a token is in it, never the value', async () => {
-    const deps = await initialized();
-    deps.files.set(LOCAL, deps.files.get(LOCAL)?.replace('sources: {}', `sources:\n  api: ${FAKE_GITHUB_TOKEN}`) ?? '');
-    const result = checkSecrets(await inspectConfig(deps, HOME));
-    expect(result.level).toBe('fail');
-    expect(result.text).toContain('sources.api');
-    expect(result.text).toContain('factory.local.yaml');
-    expect(result.text).not.toContain('ghp_');
   });
 
   describe('when the local file is a link', () => {

@@ -4,7 +4,6 @@ import type { FactoryConfig } from '../config/schema.js';
 import { requireHookTarget } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { guardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { killSessionArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, env, files, guardIds, lastSeen, roles, type CommandName } from '../names.js';
@@ -156,20 +155,18 @@ export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<Cl
 };
 
 /**
- * Asks the proxy of each launch that comes after the stop, before the first stop. A proxy that does not answer, and that the config
- * does not let go direct, would stop the launch after the stop: the check fails first (exit 1), and nothing stops. The answers go
- * into `answers`, so each proxy is asked once for the run, and the launches use the same answer. `guards` are the values of the
- * launch checks: the launches get the same values, so a proxy that this check does not ask is not asked at the launch either.
+ * Asks the proxy of each launch that comes after the stop, before the first stop. A proxy that does not answer stops the launch only
+ * when its `on_fail` is `stop`. This check then fails first (exit 1), and nothing stops. The answers go into `answers`, so each proxy is
+ * asked once for the run, and the launches use the same answer.
  */
 export const requireProxies = async (
   deps: Deps,
   config: FactoryConfig,
   wishes: readonly ProxyWish[],
   answers: ProxyAnswers,
-  guards: GuardValues,
 ): Promise<CliResult<void>> => {
   for (const wish of wishes) {
-    const chosen = await chooseProxy(deps, config, wish, answers, guards);
+    const chosen = await chooseProxy(deps, config, wish, answers);
     if (!chosen.ok) return chosen;
   }
   return ok(undefined);

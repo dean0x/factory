@@ -108,7 +108,7 @@ const proxySchema = z.strictObject({
   [keys.proxy.health]: z.string().regex(/^\/(?!\/)[^\s?#]*$/, 'must be a path that starts with /, with no query'),
   [keys.proxy.onFail]: z
     .enum(values.onFail, { error: `must be one of: ${values.onFail.join(', ')}` })
-    .default(values.onFail[0]),
+    .default(values.onFail[1]),
 });
 
 /** `<n>m` or `<n>h`, with no leading zero. The bounds are `durationBounds`: from 1m to 24h. */

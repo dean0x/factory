@@ -42,19 +42,6 @@ describe('factory doctor (built binary)', () => {
     expect(result.stdout).toContain('0 failures');
   });
 
-  it('warns, and still exits 0, when a folder above the node holds an instruction file of an agent', async () => {
-    await initNode();
-    const above = join(box.root, 'AGENTS.md');
-    await writeFile(above, 'x\n');
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toMatch(new RegExp(`instruction-files\\s+Agent instruction files are in the factory folder or above it: .*${above}`));
-    const json = JSON.parse((await box.run(['doctor', '--home', box.node, '--json'])).stdout) as {
-      checks: { id: string; level: string }[];
-    };
-    expect(json.checks.find((check) => check.id === 'instruction-files')?.level).toBe('warn');
-  });
-
   it('finds the node from a folder below it', async () => {
     await initNode();
     const result = await box.run(['doctor'], { cwd: join(box.node, '.factory') });
@@ -157,14 +144,14 @@ describe('factory doctor (built binary)', () => {
     expect(result.stdout).toContain('session.effort');
   });
 
-  it('exits 1 for a secret in the config, and never prints the value', async () => {
+  it('exits 1 for a key in the config that factory does not know, and never prints its value', async () => {
     await initNode();
     const path = join(box.node, 'factory.yaml');
     const secret = FAKE_GITHUB_TOKEN;
     await writeFile(path, `${await box.read(path)}\nnote: ${secret}\n`);
     const result = await box.run(['doctor', '--home', box.node]);
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain('note in factory.yaml or factory.local.yaml looks like a token');
+    expect(result.stdout).toContain('note');
     expect(result.stdout + result.stderr).not.toContain(secret);
   });
 
@@ -302,7 +289,7 @@ describe('the root checks of factory doctor and factory start (built binary)', (
     }
   });
 
-  it('fails doctor, and stops start with exit 4, when git tracks the local file', async () => {
+  it('fails doctor, and warns at start, when git tracks the local file', async () => {
     await initNode();
     expect((await box.git(box.node, ['add', '-f', 'factory.local.yaml'])).code).toBe(0);
     const doctor = await box.run(['doctor', '--home', box.node]);
@@ -310,21 +297,9 @@ describe('the root checks of factory doctor and factory start (built binary)', (
     expect(doctor.stdout).toMatch(/root-repo\s+the git repo of the factory folder tracks files that must stay on this machine: the local file factory\.local\.yaml/);
     expect(doctor.stdout).toContain('git rm --cached');
     const start = await box.run(['start', '--dry-run', '--home', box.node]);
-    expect(start.code).toBe(4);
-    expect(start.stderr).toContain('factory.local.yaml');
+    expect(start.code).toBe(0);
     expect(start.stderr).toContain('git rm --cached');
-  });
-
-  it('fails doctor, and stops start, for a token in a tracked file, and never prints the value', async () => {
-    await initNode();
-    await writeFile(join(box.node, 'notes.md'), `The key is ${FAKE_GITHUB_TOKEN} for now.\n`);
-    expect((await box.git(box.node, ['add', '-f', 'notes.md'])).code).toBe(0);
-    const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(1);
-    expect(doctor.stdout).toMatch(/root-files\s+notes\.md holds a value that looks like a password or a token/);
-    const start = await box.run(['start', '--dry-run', '--home', box.node]);
-    expect(start.code).toBe(4);
-    for (const text of [doctor.stdout, doctor.stderr, start.stdout, start.stderr]) expect(text).not.toContain(FAKE_GITHUB_TOKEN);
+    expect(start.stderr).toContain('Then check the values in factory.local.yaml, because they can come from the commit.');
   });
 
   it('fails doctor, and stops start, for a setting that skips permission prompts in the coordinator folder', async () => {

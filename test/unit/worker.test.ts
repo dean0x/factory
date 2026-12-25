@@ -582,14 +582,13 @@ describe('worker new --assignment: the source check and the copy', () => {
 });
 
 describe('worker new: the root checks come first', () => {
-  it('stops with exit 4 for a failing root check, and changes nothing', async () => {
+  it('warns about a tracked private file, and goes on', async () => {
     const made = make({ origin: 'own', tracked: ['factory.local.yaml'] });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('factory.local.yaml');
-    expect(error.hint).toContain('git rm --cached');
-    expect(made.tmux.calls).toEqual([]);
-    expectNothingChanged(made);
+    await succeeded(made);
+    const warned = made.deps.warned.join(' ');
+    expect(warned).toContain('factory.local.yaml');
+    expect(warned).toContain('git rm --cached');
+    expect(made.deps.files.has(RECORD)).toBe(true);
   });
 
   it('prints a root warning and goes on', async () => {
@@ -624,12 +623,6 @@ describe('worker new: the root checks come first', () => {
     expect(error.message).toContain('claude is not on PATH');
     expect(error.hint).toContain('factory doctor');
     expectNothingChanged(made);
-  });
-
-  it('warns about an instruction file above the factory folder, as start does', async () => {
-    const made = make({ seed: { '/w/CLAUDE.md': 'rules\n' } });
-    await succeeded(made);
-    expect(made.deps.warned.join(' ')).toContain('CLAUDE.md');
   });
 });
 
@@ -1636,18 +1629,10 @@ describe('worker stop: a process that does not end is exit 1', () => {
 });
 
 describe('worker resume: the root checks and the session come first', () => {
-  it('stops with exit 4 for a failing root check, and changes nothing', async () => {
+  it('warns about a tracked private file, and goes on', async () => {
     const made = await withWorkers({ origin: 'own', tracked: ['factory.local.yaml'] });
-    const error = await resumeFailed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('factory.local.yaml');
-    expect(made.tmux.calls).toEqual([]);
-    expectNothingChanged(made);
-  });
-
-  it('checks the root before it looks for the record of the worker', async () => {
-    const made = await withWorkers({ origin: 'own', tracked: ['factory.local.yaml'] }, { record: false });
-    expect(exitCodeOf[(await resumeFailed(made)).kind]).toBe(4);
+    await resumed(made);
+    expect(made.deps.warned.join(' ')).toContain('factory.local.yaml');
   });
 
   it('exits 3 and names factory start when no session of the node runs', async () => {

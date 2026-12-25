@@ -7,7 +7,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { blockNames, maxFileBytes, stateLock } from '../../src/names.js';
-import { MERGE_GITIGNORE_LINE, STATE_GITIGNORE } from '../../src/state/files.js';
+import { MERGE_GITIGNORE_LINE, SHARE_LIST_PART, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { writeLastSeen } from '../../src/workers/last-seen.js';
@@ -72,6 +72,7 @@ const make = async (origin: (typeof origins)[number], config = sampleConfig(), r
   for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
   seedConfig(deps, HOME, config);
   seedBlocks(deps, config);
+  deps.seed(layoutOf(HOME).gitignoreFile, SHARE_LIST_PART);
   deps.seed(layoutOf(HOME).stateGitignoreFile, STATE_GITIGNORE);
   deps.seedDir(`${HOME}/.factory/.git`);
   deps.seedDir(`${HOME}/web/.git`);

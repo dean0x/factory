@@ -3,10 +3,10 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../../src/safety/proxy.js';
-import { findTokenPaths, looksLikeToken, pathHasToken, textHasToken } from '../../src/safety/secrets.js';
+import { hideTokenKey, pathHasToken } from '../../src/safety/secrets.js';
 import { FAKE_GITHUB_OAUTH_TOKEN, FAKE_GITHUB_TOKEN, FAKE_GOOGLE_API_KEY } from '../helpers/fake-secret.js';
 
-describe('looksLikeToken', () => {
+describe('hideTokenKey', () => {
   it.each([
     ['an Anthropic key', 'sk-ant-api03-abcdefghijklmnop'],
     ['a GitHub personal token', FAKE_GITHUB_TOKEN],
@@ -21,8 +21,8 @@ describe('looksLikeToken', () => {
     ['a long base64 string', 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY12'],
     ['a token inside a URL', `http://127.0.0.1:8787/${FAKE_GITHUB_TOKEN}`],
     ['a base64url string', 'Zm9vYmFyQmF6X3F1eC1URVNUMDEyMzQ1Njc4OWFiY2RlZg'],
-  ])('is true for %s', (_name, text) => {
-    expect(looksLikeToken(text)).toBe(true);
+  ])('hides %s', (_name, text) => {
+    expect(hideTokenKey(text)).toBe('<key>');
   });
 
   it.each([
@@ -39,36 +39,12 @@ describe('looksLikeToken', () => {
     ['a command', 'npm run lint && npm test -- --coverage'],
     ['a name', 'Test Owner'],
     ['an empty string', ''],
-  ])('is false for %s', (_name, text) => {
-    expect(looksLikeToken(text)).toBe(false);
-  });
-});
-
-describe('textHasToken', () => {
-  it.each([
-    ['a GitHub token in a line', `token: ${FAKE_GITHUB_TOKEN}\n`],
-    ['an Anthropic key in a sentence', 'Use sk-ant-api03-abcdefghijklmnop for the proxy.'],
-    ['a 40 character hex run', 'key = da39a3ee5e6b4b0d3255bfef95601890afd80709'],
-    ['a base64 secret with a plus sign', 'secret: wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY12'],
-    ['a base64url run', 'value: Zm9vYmFyQmF6X3F1eC1URVNUMDEyMzQ1Njc4OWFiY2RlZg'],
-    ['a token on the last line of many', `${'a line of text\n'.repeat(200)}${FAKE_GOOGLE_API_KEY}`],
-    ['a base64 secret with one slash and no plus sign', 'secret: wJalrXUtnFEMI/K7MDENGbPxRfiCYEXAMPLEKEY12'],
-    ['a base64 secret with two slashes and no plus sign', 'secret = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'],
-    ['a base64 secret with text after it', 'secret: wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY12\nmore text'],
-  ])('is true for %s', (_name, text) => {
-    expect(textHasToken(text)).toBe(true);
+  ])('gives %s as it is', (_name, text) => {
+    expect(hideTokenKey(text)).toBe(text);
   });
 
-  it.each([
-    ['a long path with upper case, lower case and digits', 'See /var/folders/zz/c0d1e2f3g4h5j6k7m8n9p0q10000gn/T/Work/payments-team-factory-2 for it.'],
-    ['a long URL', 'https://github.com/Payments-Team-Org/payments-team-factory-service-2'],
-    ['a long absolute path with no hyphen', 'Folder: /Users/example/Sandbox/Project2024/docs/DesignNotes2'],
-    ['plain prose', 'The quick brown fox jumps over the lazy dog and keeps running.'],
-    ['a short hex string', 'commit da39a3ee'],
-    ['a prefix alone', 'The key starts with sk-ant- and goes on.'],
-    ['an empty text', ''],
-  ])('is false for %s', (_name, text) => {
-    expect(textHasToken(text)).toBe(false);
+  it('gives the index of a list as text', () => {
+    expect(hideTokenKey(3)).toBe('3');
   });
 });
 
@@ -95,132 +71,6 @@ describe('pathHasToken', () => {
     ['a random part below the length', `links/${random.slice(0, 39)}`],
   ])('is false for %s', (_name, path) => {
     expect(pathHasToken(path)).toBe(false);
-  });
-});
-
-describe('findTokenPaths', () => {
-  it('returns the key paths and never a value', () => {
-    const secret = FAKE_GITHUB_TOKEN;
-    const paths = findTokenPaths({
-      a: { b: [{ c: secret }, { c: 'fine' }] },
-      d: secret,
-      e: 5,
-      f: null,
-    });
-    expect(paths).toEqual(['a.b.0.c', 'd']);
-    expect(JSON.stringify(paths)).not.toContain('ghp_');
-  });
-
-  it('hides a key that looks like a token', () => {
-    const key = FAKE_GITHUB_TOKEN;
-    expect(findTokenPaths({ workers: { [key]: 'sk-ant-api03-abcdefgh' } })).toEqual(['workers.<key>']);
-  });
-
-  describe('the local source and the clone URL of a project', () => {
-    const LONG_FOLDER = '/var/folders/zz/c0d1e2f3g4h5j6k7m8n9p0q10000gn/T/Work/payments-team-factory-2';
-    const LONG_URL = 'https://github.com/Payments-Team-Org/payments-team-factory-service-2';
-
-    it('is not a token when it is a long path with upper case, lower case and digits', () => {
-      expect(looksLikeToken(LONG_FOLDER)).toBe(true);
-      expect(looksLikeToken(LONG_URL)).toBe(true);
-      expect(
-        findTokenPaths({
-          sources: { '../web': LONG_FOLDER, '../api': `file://${LONG_FOLDER}` },
-          recipe: { projects: [{ id: 'web', url: LONG_URL, path: '../web' }] },
-        }),
-      ).toEqual([]);
-    });
-
-    it('is a token when it holds a known prefix or a hex run', () => {
-      const hex = 'da39a3ee5e6b4b0d3255bfef95601890afd80709';
-      expect(
-        findTokenPaths({
-          sources: { '../web': `/Users/example/${FAKE_GITHUB_TOKEN}`, '../api': `/Users/example/${hex}` },
-          recipe: { projects: [{ id: 'web', url: `https://github.com/acme/${FAKE_GITHUB_TOKEN}` }] },
-        }),
-      ).toEqual(['sources.../web', 'sources.../api', 'recipe.projects.0.url']);
-    });
-
-    it('keeps the base64 test for the same text in any other place', () => {
-      expect(
-        findTokenPaths({
-          sources: { '../web': { nested: LONG_FOLDER } },
-          recipe: { projects: [{ id: 'web', path: LONG_FOLDER, repo: LONG_URL }], url: LONG_URL },
-          url: LONG_URL,
-        }),
-      ).toEqual(['sources.../web.nested', 'recipe.projects.0.path', 'recipe.projects.0.repo', 'recipe.url', 'url']);
-    });
-  });
-
-  it('checks doc folder paths for known prefixes and hex runs only', () => {
-    const folder = '/Users/example/Work/Project2024/DesignNotes2';
-    const hex = 'a1b2c3d4e5'.repeat(4);
-    expect(looksLikeToken(folder)).toBe(true);
-    expect(findTokenPaths({
-      doc_folders: { guides: folder, reference: `/docs/${FAKE_GITHUB_TOKEN}`, reports: `/docs/${hex}` },
-      recipe: { doc_folders: { guides: folder } },
-    })).toEqual(['doc_folders.reference', 'doc_folders.reports', 'recipe.doc_folders.guides']);
-  });
-
-  describe('the address of a node link', () => {
-    const LONG_ADDRESS = 'file:///Users/example/Work/payments-team-factory-2';
-
-    it('is not a token when it is a long path with upper case, lower case and digits', () => {
-      expect(findTokenPaths({ parent: { id: 'up', address: LONG_ADDRESS } })).toEqual([]);
-      expect(
-        findTokenPaths({
-          children: [
-            { id: 'a', address: 'file:///w/a' },
-            { id: 'b', address: LONG_ADDRESS },
-          ],
-        }),
-      ).toEqual([]);
-    });
-
-    it('is a token when it holds a known prefix or a hex run', () => {
-      const hex = 'da39a3ee5e6b4b0d3255bfef95601890afd80709';
-      expect(
-        findTokenPaths({
-          parent: { id: 'up', address: `file:///Users/example/${FAKE_GITHUB_TOKEN}` },
-          children: [
-            { id: 'a', address: `file:///Users/example/${hex}` },
-            { id: 'b', address: 'file:///Users/example/sk-ant-api03-abcdefgh' },
-          ],
-        }),
-      ).toEqual(['parent.address', 'children.0.address', 'children.1.address']);
-    });
-
-    it('keeps the base64 test for an address that is not a file address', () => {
-      expect(findTokenPaths({ parent: { id: 'up', address: 'https://host/Users/example/Work/payments-team-factory-2' } })).toEqual([
-        'parent.address',
-      ]);
-    });
-
-    it('keeps the base64 test for the same text in any other place', () => {
-      expect(looksLikeToken(LONG_ADDRESS)).toBe(true);
-      expect(
-        findTokenPaths({
-          recipe: { projects: [{ path: LONG_ADDRESS }] },
-          parent: { id: LONG_ADDRESS },
-          children: [{ id: 'a', note: LONG_ADDRESS }],
-          address: LONG_ADDRESS,
-        }),
-      ).toEqual(['recipe.projects.0.path', 'parent.id', 'children.0.note', 'address']);
-    });
-  });
-
-  it('finds nothing in clean data and in a value that is not an object', () => {
-    expect(findTokenPaths({ a: 'x' })).toEqual([]);
-    expect(findTokenPaths('plain')).toEqual([]);
-    expect(findTokenPaths(undefined)).toEqual([]);
-  });
-
-  it('stops at a fixed depth and a fixed node count', () => {
-    let deep: unknown = 'sk-ant-api03-abcdefgh';
-    for (let level = 0; level < 40; level += 1) deep = { next: deep };
-    expect(findTokenPaths(deep)).toEqual([]);
-    const wide = Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`k${i}`, i === 5999 ? 'sk-ant-api03-abcdefgh' : 'x']));
-    expect(findTokenPaths(wide)).toEqual([]);
   });
 });
 

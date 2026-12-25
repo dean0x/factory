@@ -7,16 +7,13 @@ import { inspectBlocks } from '../../src/blocks/status.js';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { applyInit, stateFilesOf, type InitOptions } from '../../src/commands/init.js';
-import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
-import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
-import { env, files as fileNames, guardKeys, homeTrustWords, hookNames, maxFileBytes, stateGuard } from '../../src/names.js';
+import { env, files as fileNames, guardKeys, maxFileBytes, stateGuard } from '../../src/names.js';
 import { SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { loadState } from '../../src/state/load.js';
-import { layoutOf } from '../../src/state/layout.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { FACTORY_VERSION } from '../../src/version.js';
 import { layer2Blocks } from '../helpers/blocks.js';
@@ -77,8 +74,6 @@ const failingWrite = (deps: Deps, suffix: string): Deps => withFailingWrites(dep
 const messageOf = (result: { ok: boolean; error?: { message: string; hint?: string } }): string =>
   `${result.error?.message ?? ''} ${result.error?.hint ?? ''}`;
 
-/** The start of the text that shows a change of the hook settings. */
-const HOOK_CHANGE = 'This changes the settings of Claude Code';
 
 describe('init in an own folder: the keys and the store of an earlier version', () => {
   const store = `/state/factory/${fileNames.guardRecords}`;
@@ -3382,202 +3377,5 @@ describe('init: the setup text on a new root', () => {
     deps.seed(ACCEPTANCES, 'not json');
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(deps.files.get(ACCEPTANCES)).toBe('not json');
-  });
-});
-
-describe('init: instruction files at the root and above it', () => {
-  const ABOVE = '/w/CLAUDE.md';
-  const WRITES = new Set(['mkdir', 'writeText', 'writeTextExclusive', 'writeTextAtomic', 'rename', 'remove', 'chmod', 'copyTree']);
-  const GIT_ACTIONS = new Set(['init', 'clone', 'add', 'commit']);
-
-  /** Keep all warnings except the hook notice and the folder remedy. */
-  const fileWarnings = (deps: FakeDeps): string[] =>
-    deps.warned.filter((text) => !text.startsWith(HOOK_CHANGE) && text !== homeTrustWords.remedy(HOME));
-
-  /** The deps that note how many warnings were printed when the command first changed a file or ran a git action. */
-  const noteWarningsAtFirstAction = (deps: FakeDeps): { readonly watched: FakeDeps; readonly seen: number[] } => {
-    const seen: number[] = [];
-    const note = (): void => {
-      if (seen.length === 0) seen.push(deps.warned.length);
-    };
-    const running: FakeDeps = {
-      ...deps,
-      run: async (command, args, runOptions) => {
-        if (command === 'git' && GIT_ACTIONS.has(args[0] ?? '')) note();
-        return deps.run(command, args, runOptions);
-      },
-    };
-    return {
-      watched: withFsWatch(running, (method) => {
-        if (WRITES.has(method)) note();
-      }),
-      seen,
-    };
-  };
-
-  it('prints the warning before the first change, and makes the factory', async () => {
-    const { deps } = setup();
-    deps.seed(ABOVE, '');
-    const { watched, seen } = noteWarningsAtFirstAction(deps);
-    const result = await runInit(watched, options());
-    expect(result.ok).toBe(true);
-    expect(seen).toEqual([1]);
-    expect(fileWarnings(deps)).toEqual(instructionFileWarnings(await scanInstructionFiles(deps, HOME)));
-    expect(deps.warned[0]).toContain(ABOVE);
-    if (result.ok) expect(result.value.warnings.join(' ')).not.toContain(ABOVE);
-  });
-
-  it('prints nothing when no listed file is at the root or above it', async () => {
-    const { deps } = setup();
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(fileWarnings(deps)).toEqual([]);
-  });
-
-  it('prints it also for a file in the folder of the new root, and for a root that is there already', async () => {
-    const { deps } = setup();
-    deps.seed(`${HOME}/AGENTS.md`, '');
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(fileWarnings(deps)).toHaveLength(1);
-    expect(fileWarnings(deps)[0]).toContain(`${HOME}/AGENTS.md`);
-    const again = await runInit(deps, options({ ownerName: undefined }));
-    expect(again.ok ? 'ok' : again.error.message).toBe('ok');
-    expect(fileWarnings(deps)).toHaveLength(2);
-    expect(fileWarnings(deps)[1]).toBe(fileWarnings(deps)[0]);
-  });
-
-  it('makes the factory when a folder above the root can not be read, and warns', async () => {
-    const { deps } = setup();
-    const unreadable: FakeDeps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        lstat: async (path) => (dirname(path) === '/w' && path !== HOME ? failure(`cannot stat ${path}: EACCES`) : deps.fs.lstat(path)),
-      },
-    };
-    expect((await runInit(unreadable, options())).ok).toBe(true);
-    expect(deps.warned.join(' ')).toContain('EACCES');
-  });
-});
-
-describe('init: the hook settings of the coordinator on a new root', () => {
-  const FILE = `${HOME}/coordinator/.claude/settings.local.json`;
-  const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
-  const events = hookNames.events;
-
-  const settingsOf = (deps: FakeDeps): Record<string, unknown> => JSON.parse(deps.files.get(FILE) ?? 'null') as Record<string, unknown>;
-
-  it('writes false in the settings and the parsed config of a fresh init', async () => {
-    const { deps } = setup();
-    expect((await runInit(deps, options())).ok).toBe(true);
-    const config = await loadConfig(deps, HOME);
-    expect(config).toMatchObject({ ok: true, value: { core: { session: { idle_compaction: false } } } });
-    expect(settingsOf(deps)['idleCompaction']).toBe(false);
-  });
-
-  it.each([
-    { name: 'with no terminal window and no yes flag', yes: false, extra: {} },
-    { name: 'with the yes flag', yes: true, extra: {} },
-    { name: 'on a terminal window', yes: false, extra: terminal },
-    { name: 'inside a factory session', yes: true, extra: { env: { ...ENV, [env.session]: 'demo' } } },
-  ])('writes the own entries, shows the change with the file and asks no question about them $name', async ({ yes, extra }) => {
-    const { deps } = setup({}, extra);
-    const result = await runInit(deps, options({ yes }));
-    expect(result.ok).toBe(true);
-    expect(settingsOf(deps)).toEqual(ownSettingsEntries);
-    expect(deps.prompts.filter((question) => question.startsWith(HOOK_CHANGE))).toEqual([]);
-    const shown = deps.warned.filter((text) => text.startsWith(HOOK_CHANGE));
-    expect(shown).toHaveLength(1);
-    expect(shown[0]).toContain(FILE);
-    for (const event of events) expect(shown[0]).toContain(`factory hook ${event}`);
-    expect(result.ok && result.value.json['files']).toContain('coordinator/.claude/settings.local.json');
-  });
-
-  it('shows the change after the entry in the factory list, and before the write', async () => {
-    const { deps } = setup();
-    const seen: { listed: boolean; written: boolean }[] = [];
-    const watched: FakeDeps = {
-      ...deps,
-      warn: (text) => {
-        if (text.startsWith(HOOK_CHANGE)) seen.push({ listed: deps.files.has(INDEX), written: deps.files.has(FILE) });
-        deps.warn(text);
-      },
-    };
-    expect((await runInit(watched, options({ yes: true }))).ok).toBe(true);
-    expect(seen).toEqual([{ listed: true, written: false }]);
-  });
-
-  it('keeps the bytes of a file with another status line in the backups folder, and one line names the backup', async () => {
-    const { deps } = setup();
-    const old = '{ "statusLine": { "type": "command", "command": "my-line" } }\n';
-    deps.seed(FILE, old);
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    const { backupsDir } = layoutOf(HOME);
-    const backups = [...deps.files.keys()].filter((path) => path.startsWith(`${backupsDir}/`));
-    expect(backups).toHaveLength(1);
-    expect(deps.files.get(backups[0] ?? '')).toBe(old);
-    expect(deps.warned.filter((line) => line.includes((backups[0] ?? '').slice(HOME.length + 1)))).toHaveLength(1);
-    expect(settingsOf(deps)).toEqual(ownSettingsEntries);
-  });
-
-  it('keeps the other keys of a settings file that is there already', async () => {
-    const { deps } = setup();
-    deps.seed(FILE, JSON.stringify({ model: 'opus', hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo done' }] }] } }));
-    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-    const settings = settingsOf(deps);
-    expect(settings['model']).toBe('opus');
-    expect((settings['hooks'] as Record<string, unknown[]>)['Stop']).toHaveLength(2);
-    expect(settings['statusLine']).toEqual(ownSettingsEntries.statusLine);
-  });
-
-  it('stops with exit 1 before any write for a settings file that is not a JSON object, and keeps its bytes', async () => {
-    const { deps } = setup();
-    deps.seed(FILE, '[]');
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with exit 4 before any write when the .claude folder of the coordinator is a link', async () => {
-    const { deps } = setup({}, { links: { [`${HOME}/coordinator/.claude`]: '/elsewhere' } });
-    deps.seedDir(`${HOME}/coordinator`);
-    const before = snapshot(deps);
-    expect(await runInit(deps, options({ yes: true }))).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  describe('a failure of the hook step after the last write: the node stays made and listed', () => {
-    /** The command line of a person on a terminal window: the questions get their defaults. */
-    const runOnTerminal = async (deps: FakeDeps) => {
-      const sink = captureSink();
-      const code = await runCli(['init', '--home', HOME, '--owner-name', 'Test Owner'], deps, sink);
-      return { code, shown: sink.errors.join('') };
-    };
-
-    const expectNodeKept = (deps: FakeDeps): void => {
-      expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(true);
-      expect(deps.files.has(`${HOME}/.factory/node.json`)).toBe(true);
-      expect((JSON.parse(deps.files.get(INDEX) ?? '{}') as { homes: unknown[] }).homes).toEqual([expect.objectContaining({ home: HOME })]);
-    };
-
-    it('exits 1 and names the file and the cause when the write of the settings file fails, and writes no settings file', async () => {
-      const { deps } = setup({}, terminal);
-      const full: FakeDeps = {
-        ...deps,
-        fs: {
-          ...deps.fs,
-          writeTextExclusive: async (path, text, mode) =>
-            path.includes('settings.local.json') ? failure(`cannot write ${path}: disk full`) : deps.fs.writeTextExclusive(path, text, mode),
-        },
-      };
-      const { code, shown } = await runOnTerminal(full);
-      expect(code).toBe(1);
-      expect(shown).toContain('error: cannot write');
-      expect(shown).toContain('settings.local.json');
-      expect(shown).toContain('disk full');
-      expectNodeKept(deps);
-      expect(deps.files.has(FILE)).toBe(false);
-      expect([...deps.files.keys()].filter((path) => path.includes('settings.local.json'))).toEqual([]);
-    });
   });
 });

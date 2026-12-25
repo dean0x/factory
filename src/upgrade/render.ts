@@ -6,8 +6,9 @@ import type { Deps } from '../core/deps.js';
 import { requireCleanStatePath, requireStateRepoCommit } from '../core/git.js';
 import { err, ok } from '../core/result.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { dirs, files, mergeBlockNames, setupBlockNames, type CommandName } from '../names.js';
-import { MERGE_GITIGNORE_LINE } from '../state/files.js';
+import { dirs, files, mergeBlockNames, setupBlockNames, shareListLabel, type CommandName } from '../names.js';
+import { MERGE_GITIGNORE_LINE, SHARE_LIST_END, SHARE_LIST_PART } from '../state/files.js';
+import { rootGitignoreOf } from '../state/gitignore.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { beforeSaveWrite, landSave, prepareSave, saveState, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
@@ -126,6 +127,60 @@ export const writeBlockPlans = (
   if (changes.length === 0) return Promise.resolve(ok(false));
   const layout = layoutOf(home);
   return withStateLock(deps, layout, (checkLock) => writeAndCommit(deps, home, layout, changes, command, checkLock), command);
+};
+
+interface IgnoreRepair {
+  readonly original: string | null;
+  readonly text: string;
+  /** The lines of the share list that the file did not hold. */
+  readonly added: readonly string[];
+  /** The lines of the person that go from inside the share list to the place below it. */
+  readonly moved: readonly string[];
+}
+
+/** The repair of the root `.gitignore`, or null when it holds the current share list. Each line of the person stays, in its order. */
+const planIgnoreRepair = async (deps: Deps, layout: Layout, command: CommandName): Promise<CliResult<IgnoreRepair | null>> => {
+  const current = await rootGitignoreOf(deps, layout, command);
+  if (!current.ok) return current;
+  const { original, text, dropped } = current.value;
+  if (text === original) return ok(null);
+  const lines = text.split('\n');
+  const below = lines.indexOf(SHARE_LIST_END) + 1;
+  const old = new Set((original ?? '').split('\n'));
+  return ok({
+    original,
+    text: [...lines.slice(0, below), ...dropped, ...lines.slice(below)].join('\n'),
+    added: SHARE_LIST_PART.split('\n').filter((line) => line !== '' && !old.has(line)),
+    moved: dropped,
+  });
+};
+
+/**
+ * Put the share list back in the root `.gitignore`, and give the notes about it. The write takes the state lock and compares the file
+ * with the read. A fault is a note and stops nothing: the root checks name each path that git does not ignore. A dry run writes nothing.
+ */
+export const repairRootIgnore = async (deps: Deps, home: string, command: CommandName, dryRun: boolean): Promise<readonly string[]> => {
+  const layout = layoutOf(home);
+  const notRepaired = (error: CliError): readonly string[] =>
+    [`${files.gitignore} is not repaired: ${error.message}.${error.hint === undefined ? '' : ` ${error.hint}`}`];
+  const first = await planIgnoreRepair(deps, layout, command);
+  if (!first.ok) return notRepaired(first.error);
+  if (first.value === null) return [];
+  const repaired = dryRun ? first : await withStateLock(deps, layout, async (checkLock) => {
+    const plan = await planIgnoreRepair(deps, layout, command);
+    if (!plan.ok || plan.value === null) return plan;
+    const { original, text } = plan.value;
+    const wrote = await writeAll(deps, home, [{ path: layout.gitignoreFile, text, expected: original }], [], command, checkLock);
+    return wrote.ok ? plan : wrote;
+  }, command);
+  if (!repaired.ok) return notRepaired(repaired.error);
+  if (repaired.value === null) return [];
+  const { added, moved } = repaired.value;
+  const lines = added.map((line) => `"${line}"`).join(', ');
+  const what = added.length > 0
+    ? `${dryRun ? 'A real run adds these lines' : 'Added these lines'} to ${files.gitignore}: ${lines}.`
+    : `${dryRun ? 'A real run puts' : 'Put'} the ${shareListLabel} of ${files.gitignore} in its order again.`;
+  return [moved.length === 0 ? what : `${what} Your lines from inside the ${shareListLabel} ${dryRun ? 'go' : 'are now'} below it.`];
 };
 
 interface SetupRender {

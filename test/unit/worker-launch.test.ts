@@ -474,12 +474,12 @@ describe('the launch of a worker: the proxy', () => {
     expect(made.events).toEqual(['fetch']);
   });
 
-  it('starts with no proxy and returns a warning when the proxy does not answer and the config says direct', async () => {
+  it('starts with no proxy and returns a warning when the proxy does not answer and the config does not say stop', async () => {
     const made = make({ fetch: silent });
     const outcome = await launched(made, { proxy: null }, { config: configWith({ session: 'local', onFail: 'direct' }) });
     expect(outcome.proxy).toBeNull();
     expect(outcome.warnings).toEqual([
-      'local (127.0.0.1:8080) does not answer. on_fail is direct: the session starts without a proxy.',
+      'local (127.0.0.1:8080) does not answer, so the session starts without a proxy.',
     ]);
   });
 
@@ -680,76 +680,6 @@ describe('the launch of a worker: the role text of the session', () => {
       seedFaultySetup(made.deps, HOME, 'SECRET-LINE');
       expect(JSON.stringify(await failed(made))).not.toContain('SECRET-LINE');
     });
-  });
-});
-
-describe('the launch of a worker: the instruction files above the work copy', () => {
-  it.each([
-    ['CLAUDE.md in the work copies folder', '/h/node/work-copies/CLAUDE.md'],
-    ['AGENTS.md in the folder of the project', '/h/node/work-copies/web/AGENTS.md'],
-    ['.claude/CLAUDE.md in the work copies folder', '/h/node/work-copies/.claude/CLAUDE.md'],
-    ['CLAUDE.local.md in the folder of the project', '/h/node/work-copies/web/CLAUDE.local.md'],
-  ])('warns for %s, exits 0, and launches', async (_name, path) => {
-    const made = make({ env: { HOME: '/h' } });
-    made.deps.seed(path, '');
-    const outcome = await launched(made, { proxy: null });
-    expect(outcome.paneId).toBe(FIRST_NEW_PANE);
-    expect(made.deps.warned).toHaveLength(1);
-    expect(made.deps.warned[0]).toContain(path);
-    expect(made.deps.warned[0]).toContain('Move each file out of those folders, or keep it on purpose');
-    expect(made.events).toEqual(['warn', 'tmux split-window', 'tmux set-option', 'tmux select-layout', 'tmux display-message']);
-  });
-
-  it('names every file that it finds in one line', async () => {
-    const made = make();
-    made.deps.seed('/h/node/work-copies/CLAUDE.md', '');
-    made.deps.seed('/h/node/work-copies/web/GEMINI.md', '');
-    await launched(made, { proxy: null });
-    expect(made.deps.warned).toHaveLength(1);
-    expect(made.deps.warned[0]).toContain('/h/node/work-copies/web/GEMINI.md, /h/node/work-copies/CLAUDE.md');
-  });
-
-  it('gives no warning for the instruction files of the project in the work copy itself', async () => {
-    const made = make();
-    made.deps.seed(`${COPY}/CLAUDE.md`, '');
-    made.deps.seed(`${COPY}/AGENTS.md`, '');
-    await launched(made, { proxy: null });
-    expect(made.deps.warned).toEqual([]);
-  });
-
-  it('gives no warning for a file in the factory folder or above it: the start of the factory warns about those', async () => {
-    const made = make();
-    made.deps.seed('/h/node/CLAUDE.md', '');
-    made.deps.seed('/h/AGENTS.md', '');
-    await launched(made, { proxy: null });
-    expect(made.deps.warned).toEqual([]);
-  });
-
-  it('gives a line for a folder that can not be read, and goes on', async () => {
-    const made = make();
-    const lstat = made.deps.fs.lstat;
-    const deps: FakeDeps = {
-      ...made.deps,
-      fs: { ...made.deps.fs, lstat: async (path) => (path === '/h/node/work-copies/CLAUDE.md' ? failure(`cannot read ${path}: EACCES`) : lstat(path)) },
-    };
-    const outcome = await launched({ ...made, deps }, { proxy: null });
-    expect(outcome.paneId).toBe(FIRST_NEW_PANE);
-    expect(made.deps.warned).toHaveLength(1);
-    expect(made.deps.warned[0]).toContain('did not look in /h/node/work-copies');
-  });
-
-  it('warns before the proxy request and before the pane', async () => {
-    const made = make();
-    made.deps.seed('/h/node/work-copies/CLAUDE.md', '');
-    await launched(made, { proxy: LOCAL_URL }, { config: configWith({ session: 'local' }) });
-    expect(made.events).toEqual([
-      'warn',
-      'fetch',
-      'tmux split-window',
-      'tmux set-option',
-      'tmux select-layout',
-      'tmux display-message',
-    ]);
   });
 });
 

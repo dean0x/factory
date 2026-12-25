@@ -2285,18 +2285,16 @@ export const checkIds = {
   tracker: 'tracker',
   idleCompaction: 'idle-compaction',
   children: 'children',
-  secrets: 'secrets',
   /** What the root repo tracks and what git ignores. */
   rootRepo: 'root-repo',
   /** The path from the setup text of the workers to their sessions: the hook, the role text, and the work copies. */
   roleDelivery: 'role-delivery',
-  /** The tracked text files of the root: tokens, `file` URLs and user folder paths. */
+  /** The tracked text files of the root: `file` URLs and user folder paths. */
   rootFiles: 'root-files',
   /** The folder of each project: it resolves inside the root and not into a folder that the root keeps. */
   projectPaths: 'project-paths',
   /** The config keys that have no effect. */
   ignoredKeys: 'ignored-keys',
-  instructionFiles: 'instruction-files',
   proxyEnv: 'proxy-env',
   proxy: 'proxy',
   tools: 'tools',
@@ -2549,22 +2547,15 @@ export const usageOptionHints = {
 export const guardIds = {
   boardEdits: 'board-edits',
   cloneRules: 'clone-rules',
-  contextLimits: 'context-limits',
   deleteGuard: 'delete-guard',
   fileLinkSafety: 'file-link-safety',
-  folderTrust: 'folder-trust',
   gitSafety: 'git-safety',
   hookRuntime: 'hook-runtime',
   launchCommands: 'launch-commands',
-  machineLimits: 'machine-limits',
   taskFiles: 'task-files',
   paneSafety: 'pane-safety',
-  proxy: 'proxy',
   resumeRoutines: 'resume-routines',
-  rootScan: 'root-scan',
   safetyBlock: 'safety-block',
-  secrets: 'secrets',
-  spend: 'spend',
   workConduct: 'work-conduct',
   installRules: 'install-rules',
 } as const;

@@ -7,7 +7,7 @@ import { MAX_PROJECTS, nameOfOrigin, parseProjectUrl } from '../../src/commands/
 import { MAX_CLONE_URL_CHARS } from '../../src/core/clone-url.js';
 import { commands, program } from '../../src/names.js';
 import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
-import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler } from '../helpers/git-fake.js';
 import { runDoctor, runInit, runNode, runStart, runUpgrade } from '../helpers/package-registry.js';
 import { allSourceFiles, callsOf, codeOfExpression, constantsOf, literalsOf, type Constant } from '../helpers/source-scan.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
@@ -78,9 +78,9 @@ const makeNode = async (): Promise<FakeDeps> => {
   return deps;
 };
 
-/** The deps of a node with git and tmux fakes. The git fake tracks the given paths in the factory folder. */
-const runWith = (deps: FakeDeps, git: GitFixture = {}): FakeDeps => {
-  const { handler: gitRun } = gitHandler({ repos: { [HOME]: {} }, ...git });
+/** The deps of a node with git and tmux fakes. */
+const runWith = (deps: FakeDeps): FakeDeps => {
+  const { handler: gitRun } = gitHandler({ repos: { [HOME]: {} } });
   const { handler: tmuxRun } = tmuxHandler();
   const run: RunHandler = (call) => (call.command === 'git' ? gitRun(call) : tmuxRun(call));
   return { ...deps, run: async (command, args, options) => run({ command, args, cwd: options?.cwd }) };
@@ -282,10 +282,9 @@ describe('the remedy line of every stop in the source', () => {
    * new stop of this kind must be added here on purpose. The stops of the other kinds all reach `commandText(`.
    */
   const FORWARDED: readonly string[] = [
-    'commands/root-content.ts: remedies.join(\' \')',
     'core/home.ts: problem.remedy',
     'migrate/inspect.ts: state.hint',
-    ];
+  ];
 
   it('names a command in the remedy line of each of the stops of src', () => {
     const sweep = sweepOf(sourcesOfSrc());
@@ -414,27 +413,12 @@ describe('doctor and a local file with a wrong mode', () => {
 });
 
 describe('stops of start (exit 4)', () => {
-  const start = (deps: FakeDeps, git: GitFixture = {}) => runStart(runWith(deps, git), { home: HOME, dryRun: true });
+  const start = (deps: FakeDeps) => runStart(runWith(deps), { home: HOME, dryRun: true });
 
   it('prints one remedy line that names a command for markers that do not parse', async () => {
     const deps = await makeNode();
     deps.seed(CLAUDE, '<!-- factory:begin coordinator v2 sha256=zz -->\n');
     expectRemedy(errorOf(await start(deps)), 4);
-  });
-
-  it('prints one remedy line that names a command for a local file that git tracks', async () => {
-    const deps = await makeNode();
-    expectRemedy(errorOf(await start(deps, { tracked: { [HOME]: ['factory.local.yaml'] } })), 4);
-  });
-
-  it('prints one remedy line that names a command for a state folder file that git tracks', async () => {
-    const deps = await makeNode();
-    expectRemedy(errorOf(await start(deps, { tracked: { [HOME]: ['.factory/node.json'] } })), 4);
-  });
-
-  it('prints one remedy line that names a command for a tracked path under the coordinator folder', async () => {
-    const deps = await makeNode();
-    expectRemedy(errorOf(await start(deps, { tracked: { [HOME]: ['coordinator/CLAUDE.md'] } })), 4);
   });
 });
 

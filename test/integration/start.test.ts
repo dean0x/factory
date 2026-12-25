@@ -325,14 +325,21 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     await unlink(lock);
     expect((await startFactory('--yes')).code).toBe(0);
   });
-  it('prints the warning about an instruction file above the root on stderr, and still exits 0', async () => {
+
+  it('repairs the root .gitignore, keeps the lines of the person, and git ignores the private files again', async () => {
     await initNode();
-    const above = join(box.root, 'GEMINI.md');
-    await writeFile(above, 'x\n');
-    const result = await startFactory('--dry-run');
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('warning: Agent instruction files are in the factory folder or above it: ');
-    expect(result.stderr).toContain(above);
+    const file = join(box.node, '.gitignore');
+    await writeFile(file, '# mine\n!/notes.md\n');
+    const dry = await startFactory('--dry-run');
+    expect(dry.code).toBe(0);
+    expect(dry.stderr).toContain('A real run adds these lines to .gitignore:');
+    expect(await box.read(file)).toBe('# mine\n!/notes.md\n');
+    const result = await startFactory();
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('Added these lines to .gitignore:');
+    expect(result.stderr).not.toContain('git does not ignore');
+    expect((await box.read(file)).endsWith('\n# mine\n!/notes.md\n')).toBe(true);
+    expect((await box.git(box.node, ['check-ignore', 'factory.local.yaml', '.factory/node.json'])).code).toBe(0);
   });
 
   it('starts the session with the view and workers windows and one launch of claude in auto mode', async () => {

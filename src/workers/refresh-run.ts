@@ -5,7 +5,6 @@ import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { processStartSecondOf } from '../core/process-start.js';
 import { ok } from '../core/result.js';
-import { guardValuesFor } from '../guards/effective.js';
 import { respawnPaneArgs, type CoordinatorPane, type LiveCoordinatorPane, type PaneRow } from '../launch/tmux.js';
 import { requireSession, tmuxStep } from '../launch/tmux-run.js';
 import { commands, commandText, env, homeTrustWords, lastSeen, launchConfirm, refreshText, refreshWait, roles, stopCaseOfState, workerRecord } from '../names.js';
@@ -147,14 +146,13 @@ export const actWorker = async (
   const record = await requireRecord(quiet, home, id, commandText(resumeLine(id)));
   if (!record.ok) return fault(record.error);
   const workerPanes = panes.filter(({ worker }) => worker === id);
-  const guards = await guardValuesFor(quiet);
   const checked = await checkTargets(quiet, { home, config, session, again: AGAIN, panes: workerPanes, launches: [record.value] });
   if (!checked.ok) return fault(checked.error);
   // The idle gate of refresh reads the state events, so the session needs every hook before the stop.
   const hooks = await requireOwnHooks(quiet, { folder: record.value.workCopy, then: AGAIN });
   if (!hooks.ok) return fault(hooks.error);
   const proxyAnswers = newProxyAnswers();
-  const proxy = await chooseProxy(quiet, config, workerProxyWish(config, id, AGAIN), proxyAnswers, guards);
+  const proxy = await chooseProxy(quiet, config, workerProxyWish(config, id, AGAIN), proxyAnswers);
   if (!proxy.ok) return fault(proxy.error);
   const row = workerPanes.find(({ dead }) => !dead);
   if (row === undefined) return fault(failure(`the ${roles.worker} has no live pane to refresh`).error);
@@ -177,7 +175,7 @@ export const actWorker = async (
   }
   if (!stopped.ok) return fault(stopped.error);
   const launchDeps = { ...quiet, env: { ...quiet.env, [env.path]: path.value } };
-  const launched = await resumeStoppedWorker(launchDeps, request, id, record.value.workCopy, proxyAnswers, guards);
+  const launched = await resumeStoppedWorker(launchDeps, request, id, record.value.workCopy, proxyAnswers);
   if (!launched.ok) return launched;
   const launchNotices = launched.value.notices ?? (proxy.value.warning === undefined ? [] : [proxy.value.warning]);
   return ok(withNotices(launched.value, [...launchNotices, ...notices]));
@@ -196,7 +194,7 @@ const requireStoppedResume = async (deps: Deps, target: RefreshTarget, id: strin
 
 const resumeStoppedWorker = async (
   deps: Deps, request: RefreshRequest, id: string, workCopy: string,
-  proxyAnswers: ReturnType<typeof newProxyAnswers>, guards: Awaited<ReturnType<typeof guardValuesFor>>,
+  proxyAnswers: ReturnType<typeof newProxyAnswers>,
 ): Promise<CliResult<RefreshOutcome>> => {
   const { home, config } = request;
   const session = nodeOf(request);
@@ -216,7 +214,7 @@ const resumeStoppedWorker = async (
   }
   const resumeId = seen.value.line[keys.sessionId];
   const launched = await resumeWorker(deps, {
-    home, config, guards, retry, workerId: id, workCopy, proxyAnswers, deadPanes: bound.value.dead,
+    home, config, retry, workerId: id, workCopy, proxyAnswers, deadPanes: bound.value.dead,
     resumeId, prompt: refreshText.continue, beforeStart: () => requireStoppedResume(deps, request, id, resumeId),
   });
   if (!launched.ok) {
@@ -311,8 +309,7 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   const { coordinatorDir } = layoutOf(home);
   const hooks = await requireOwnHooks(quiet, { folder: coordinatorDir, then: AGAIN });
   if (!hooks.ok) return fault(hooks.error);
-  const guards = await guardValuesFor(quiet);
-  const proxy = await chooseProxy(quiet, config, sessionProxyWish(config, AGAIN), undefined, guards);
+  const proxy = await chooseProxy(quiet, config, sessionProxyWish(config, AGAIN));
   if (!proxy.ok) return fault(proxy.error);
   const launchDeps = { ...quiet, env: { ...quiet.env, [env.path]: path.value } };
   const words = await coordinatorLaunchWords(launchDeps, {

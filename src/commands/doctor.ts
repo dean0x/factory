@@ -29,7 +29,6 @@ import { GIT_ENTRY, gitVersionProblem, hasCommit, hasStateIdentity, isWorkTreeRo
 import { locateHomeFolder, type LocateOptions } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
-import { instructionFileWarnings, scanInstructionFiles } from '../core/instruction-files.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import {
@@ -80,7 +79,6 @@ import {
 } from '../names.js';
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
-import { findTokenPaths } from '../safety/secrets.js';
 import { locateShareList } from '../state/files.js';
 import { guardWarning } from '../state/guard.js';
 import { layoutOf } from '../state/layout.js';
@@ -97,7 +95,7 @@ import { readRoleText, roleFaultError, type RoleRead } from '../workers/role-tex
 import { readHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
-import { hasRootFailure, rootCheckResults, scanRoot } from './root-content.js';
+import { rootCheckResults, scanRoot } from './root-content.js';
 import { registrationFault, runActionTree, treeConfigFault, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
 export type CheckLevel = 'ok' | 'warn' | 'fail';
@@ -511,34 +509,6 @@ export const checkRoles = (state: DocState<FactoryConfig>): CheckResult => {
     : check(checkIds.roles, 'ok', `layer ${layer} has the ${role} role template`);
 };
 
-/** A config value that looks like a token fails the check. */
-export const checkSecrets = (state: DocState<FactoryConfig>): CheckResult => {
-  if (state.kind === 'missing' || state.kind === 'unparsable' || state.kind === 'unsafe') {
-    return notChecked(checkIds.secrets, `${fileOf(state)} does not parse`);
-  }
-  const where = `${files.config} or ${files.localConfig}`;
-  const paths = findTokenPaths(state.raw);
-  return paths.length === 0
-    ? check(checkIds.secrets, 'ok', `no value in ${where} looks like a token`)
-    : check(
-        checkIds.secrets,
-        'fail',
-        `${paths.join(', ')} in ${where} look${paths.length === 1 ? 's' : ''} like a token. Remove it.`,
-      );
-};
-
-/**
- * An instruction file of an agent in the root or in a folder above it reaches every session of the factory. It is a
- * warning only, never a failure: the file is the choice of the person who owns that folder.
- */
-export const checkInstructionFiles = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const lines = instructionFileWarnings(await scanInstructionFiles(deps, home));
-  return lines.length === 0
-    ? check(checkIds.instructionFiles, 'ok', `no agent instruction file is in the ${places.folder} or above it`)
-    : check(checkIds.instructionFiles, 'warn', lines.join(' '));
-};
-
-/** A failed check from an error of a command, with its remedy line. */
 const failedFrom = (id: string, error: CliError): CheckResult =>
   check(id, 'fail', `${error.message}.${error.hint === undefined ? '' : ` ${error.hint}`}`);
 
@@ -781,14 +751,13 @@ export const checkProxies = async (
           ? check(id, 'warn', `${health.label} answers. ${REMOTE_PROXY_HOST} ${REMOTE_PROXY_FIX}`)
           : check(id, 'ok', `${health.label} answers`);
       }
-      // The fix of a proxy that is down already names proxy none, so the host note adds no second fix.
-      const fix = `Start the proxy, or set ${keys.session.proxy} to ${values.noProxy} for the session.`;
       const hostNote = remote ? ` ${REMOTE_PROXY_HOST}` : '';
-      if (proxy.on_fail === values.onFail[1]) {
-        const note = remote ? ` ${REMOTE_PROXY_HOST} ${REMOTE_PROXY_FIX}` : '';
-        return check(id, 'warn', `${health.label} does not answer. ${keys.proxy.onFail} is ${proxy.on_fail}: sessions start without it.${note}`);
+      if (proxy.on_fail === values.onFail[0]) {
+        // The fix of a proxy that is down already names proxy none, so the host note adds no second fix.
+        const fix = `Start the proxy, or set ${keys.session.proxy} to ${values.noProxy} for the session.`;
+        return check(id, 'fail', `${health.label} does not answer. ${fix}${hostNote}`);
       }
-      return check(id, 'fail', `${health.label} does not answer. ${fix}${hostNote}`);
+      return check(id, 'warn', `${health.label} does not answer, so sessions start without it.${remote ? `${hostNote} ${REMOTE_PROXY_FIX}` : ''}`);
     }),
   );
 };
@@ -1074,13 +1043,6 @@ interface CheckRun {
   readonly localUnsafe: boolean;
 }
 
-/**
- * A failed root check sends no proxy health request: the proxy line says why. The root checks run first, because a
- * request to a proxy is a step toward a launch that the failure forbids.
- */
-const skippedProxyCheck = (): CheckResult =>
-  notChecked(checkIds.proxy, `a check of the ${places.folder} failed, so no health check went to a proxy`);
-
 type ProxyTarget = Parameters<typeof checkProxyHealth>[1];
 const healthKey = (proxy: ProxyTarget): string => {
   const url = parseProxyUrl(proxy.base_url);
@@ -1165,7 +1127,6 @@ const runChecks = async (
     roleDelivery,
     idleCompaction,
     children,
-    instructionFileCheck,
     proxies,
     tools,
     agentVersion,
@@ -1187,8 +1148,7 @@ const runChecks = async (
     checkRoleDelivery(deps, home, config),
     checkIdleCompaction(deps, home, config),
     checkChildLinks(deps, home, config, tree?.ping ?? fileTransport(deps, registry).ping),
-    checkInstructionFiles(deps, home),
-    hasRootFailure(rootScan) ? Promise.resolve([skippedProxyCheck()]) : checkProxies(deps, config, machine?.health),
+    checkProxies(deps, config, machine?.health),
     machine?.tools() ?? checkTools(deps),
     machine?.agent(config) ?? checkAgentVersion(deps, config),
     checkStateRepo(deps, home),
@@ -1218,9 +1178,7 @@ const runChecks = async (
     checkTracker(config),
     idleCompaction,
     children,
-    checkSecrets(config),
     ...rootCheckResults(rootScan),
-    instructionFileCheck,
     machine?.proxyEnv ?? checkProxyEnv(deps),
     ...proxies,
     tools,

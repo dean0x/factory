@@ -8,8 +8,6 @@ import { durationMinutes, isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { requireCheckoutSettings } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
-import { isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { addWorkTree, branchExists, isWorkTreeRoot } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -24,7 +22,6 @@ import {
   files,
   flags,
   flagText,
-  guardIds,
   homeTrustWords,
   lastSeen,
   maxEchoChars,
@@ -88,11 +85,6 @@ const needsUsage = (what: string): CliResult<never> =>
   usageError(what, `Run "${commandText(commands.worker)} ${flagText(flags.help)}".`);
 
 const text = (line: string): OutLine => ({ level: 'text', text: line });
-
-/** The line of a copied assignment while the task-files guard is off: the place check of the file did not run. */
-const UNPLACED_LINE = text(
-  `The guard ${guardIds.taskFiles} is off, so the check of the assignment file did not look for a dot part.`,
-);
 
 /** The same error with this remedy line. */
 const withHint = (error: CliError, hint: string): CliError => ({ ...error, hint });
@@ -296,7 +288,7 @@ const gitKeptHint = (error: CliError, plan: NewWorkerPlan): CliError =>
  * 3. the copy of the assignment text into the inbox folder of the worker, when the person gave a file (`assignment` is the text that the
  *    source check read);
  * 4. the exclude entry of the clone for the settings file of the work copy;
- * 5. the warning about the machine, which never stops the command, while the guard of the machine limits is on;
+ * 5. the warning about the machine, which never stops the command;
  * 6. the launch, which checks the role text and writes the settings file of the work copy before it starts the pane.
  * A failure after step 1 keeps what exists and names the steps that remove the worker by hand.
  */
@@ -306,7 +298,6 @@ const makeWorker = async (
   config: FactoryConfig,
   plan: NewWorkerPlan,
   assignment: string | null,
-  guards: GuardValues,
 ): Promise<CliResult<{ readonly paneId: string; readonly proxy: string | null; readonly warnings: readonly string[] }>> => {
   const { id, project, clone, workCopy, branch } = plan;
   const made = await addWorkTree(deps, clone, branch, workCopy);
@@ -322,10 +313,8 @@ const makeWorker = async (
   }
   const exclude = await ensureCloneExclude(deps, clone);
   if (!exclude.ok) return { ...exclude, error: keptCopy(exclude.error, plan, home, true) };
-  if (isGuardOn(guards, guardIds.machineLimits)) {
-    for (const line of machineWarnings(await gatherMachine(deps, home, config.core.limits))) deps.warn(line);
-  }
-  const launched = await launchWorker(deps, { home, config, guards, workerId: id, workCopy, retry: resumeLine(id) });
+  for (const line of machineWarnings(await gatherMachine(deps, home, config.core.limits))) deps.warn(line);
+  const launched = await launchWorker(deps, { home, config, workerId: id, workCopy, retry: resumeLine(id) });
   if (!launched.ok) return { ...launched, error: keptCopy(launched.error, plan, home, false) };
   return ok(launched.value);
 };
@@ -353,7 +342,7 @@ const runNew = async (
   const home = located.value;
   const prepared = await prepareLaunch(deps, home, registry, commandText(commandLines.workerNew));
   if (!prepared.ok) return prepared;
-  const { config, guards, notes } = prepared.value;
+  const { config, notes } = prepared.value;
 
   const plan = await planNew(deps, home, config, id, options.project);
   if (!plan.ok) return plan;
@@ -371,7 +360,7 @@ const runNew = async (
   const role = await requireRoleText(deps, { home, config, retry: newLine(id, options.project) });
   if (!role.ok) return role;
 
-  const made = await makeWorker(deps, home, config, plan.value, assignment.value, guards);
+  const made = await makeWorker(deps, home, config, plan.value, assignment.value);
   if (!made.ok) return made;
   await syncUsageAfterChange(deps, home, config, target);
   const { workCopy, branch, project } = plan.value;
@@ -385,7 +374,6 @@ const runNew = async (
         homeTrustWords.remedy(home, config.core.session.agent),
       ].join(' ')),
       ...(copy === null ? [] : [text(`Copied the assignment to ${relative(home, copy)}.`)]),
-      ...(copy === null || isGuardOn(guards, guardIds.taskFiles) ? [] : [UNPLACED_LINE]),
     ],
     json: {
       schema: schemaIds.workerNew,
@@ -517,7 +505,7 @@ const requireNoLivePane = (panes: readonly BoundPane[], id: string): CliResult<v
 /**
  * `worker resume ID`: starts the program of a stopped worker again, in a new pane, with the earlier conversation when it is
  * the one of this worker. In order:
- * 1. the checks of `worker new` (the root, the tools and the tmux session): a failing root check is exit 4 and changes nothing;
+ * 1. the checks of `worker new` (the root, the tools and the tmux session): a project folder outside the root is exit 4 and changes nothing;
  * 2. the record must exist (exit 2). Each pane that carries the mark of the worker is read and bound to the worker
  *    (`readWorkerPanes`): a pane that the launch of the worker did not make is a stop (exit 4), and it is not taken for the
  *    pane of the worker that runs. A pane of the worker that runs is a stop (exit 2);
@@ -541,7 +529,7 @@ const runResume = async (
   const home = located.value;
   const prepared = await prepareLaunch(deps, home, registry, commandText(resumeLine(id)));
   if (!prepared.ok) return prepared;
-  const { config, guards, notes } = prepared.value;
+  const { config, notes } = prepared.value;
 
   const record = await requireRecord(deps, home, id, commandText(commandLines.workerResume));
   if (!record.ok) return record;
@@ -563,7 +551,6 @@ const runResume = async (
     workerId: id,
     workCopy: record.value.workCopy,
     retry: resumeLine(id),
-    guards,
     deadPanes: panes.value.dead,
     ...(chosen.value.kind === 'resume' ? { resumeId: chosen.value.sessionId } : {}),
   });

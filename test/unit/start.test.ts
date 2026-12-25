@@ -1,4 +1,3 @@
-import { dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex, renderBlock } from '../../src/blocks/managed.js';
 import { exitCodeOf, failure } from '../../src/cli/errors.js';
@@ -8,15 +7,13 @@ import { runStart } from '../helpers/package-registry.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { shellWord } from '../../src/core/shell-word.js';
-import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
 import {
-  activeMachine, commands, env, files, hookNames, schemaIds, stateGuard, stateLock, tmuxNames,
+  activeMachine, commands, env, files, hookNames, schemaIds, stateLock, tmuxNames,
   trackedFiles,
 } from '../../src/names.js';
-import { guardHookText } from '../../src/state/guard.js';
-import { STATE_GITIGNORE } from '../../src/state/files.js';
+import { SHARE_LIST_PART, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
@@ -33,7 +30,6 @@ import {
   type PromptHandler,
   type RunCall,
 } from '../helpers/fake-deps.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
@@ -52,8 +48,7 @@ const SETTINGS_FILE = '/w/node/coordinator/.claude/settings.local.json';
 const OWN_SETTINGS = `${JSON.stringify(ownSettingsEntries, null, 2)}\n`;
 const STATE_DIR = '/w/node/.factory';
 const GIT_DIR = '/w/node/.factory/.git';
-const GUARD_DIR = `${GIT_DIR}/${stateGuard.folder}`;
-const HOOK_FILES = stateGuard.hookFiles.map((name) => `${GUARD_DIR}/${name}`);
+const GITIGNORE = '/w/node/.gitignore';
 const RUNTIME_DIR = '/w/node/.factory/state';
 const MACHINE_ID_FILE = '/w/node/.factory/state/machine-id';
 const MARK_FILE = '/w/node/.factory/active-machine.json';
@@ -114,6 +109,8 @@ interface Setup {
   readonly tracked?: readonly string[];
   /** The paths that git ignores in the home. Default: git ignores every path. */
   readonly ignored?: readonly string[];
+  /** The text of the root `.gitignore`. Default: the share list. */
+  readonly gitignore?: string;
   /** True: `git check-ignore` fails with exit code 128 for every path. Default: it answers. */
   readonly ignoreFails?: boolean;
   /** The origin of the home in the factory list. Default: none, so the home counts as received. */
@@ -129,11 +126,6 @@ interface Setup {
    * `status` is the porcelain text of `git status` (default: no change). `commitExit` is the exit code of the commit.
    */
   readonly stateRepo?: { readonly status?: string; readonly commitExit?: number; readonly configListExit?: number; readonly mark?: string };
-  /**
-   * The delete guard of the state repo. Default 'on': `init` wrote the hook and set `core.hooksPath`. 'off': the setting is not set.
-   * 'unreadable': git can not tell the git folder.
-   */
-  readonly guard?: 'on' | 'off' | 'unreadable';
   /** What `git --version` prints. Default: a git that is new enough. */
   readonly gitVersion?: string;
 }
@@ -151,10 +143,7 @@ const gitAnswer = (setup: Setup, mark = setup.stateRepo?.mark, { handler } = git
     if (command === 'check-attr -z --stdin filter') return noGitFilters(call.input);
     if (command === 'status --porcelain -z --untracked-files=all --ignore-submodules=dirty') return exited(0, setup.stateRepo.status ?? '');
     if (command === 'config user.name' || command === 'config user.email') return exited(0, 'Git User\n');
-    if (command === 'rev-parse --absolute-git-dir') {
-      return setup.guard === 'unreadable' ? exited(128, '', 'fatal: cannot read the git folder\n') : exited(0, `${GIT_DIR}\n`);
-    }
-    if (command === 'config core.hooksPath') return setup.guard === 'off' ? exited(1) : exited(0, `${GUARD_DIR}\n`);
+    if (command === 'rev-parse --absolute-git-dir') return exited(0, `${GIT_DIR}\n`);
     if (command.startsWith('config --list --show-scope') && setup.stateRepo.configListExit !== undefined) {
       return exited(setup.stateRepo.configListExit, '', "error: unknown option `show-scope'\n");
     }
@@ -206,19 +195,11 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
   });
   for (const tool of setup.tools ?? ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
   deps.seedDir(GIT_DIR);
-  if (setup.guard === undefined || setup.guard === 'on') {
-    const hook = guardHookText(deps.programArgv);
-    if (!hook.ok) throw new Error(hook.error.message);
-    deps.seedDir(GUARD_DIR);
-    for (const file of HOOK_FILES) {
-      deps.seed(file, hook.value);
-      deps.modes.set(file, stateGuard.hookMode);
-    }
-  }
   deps.seedDir(RUNTIME_DIR);
   if (setup.homeTrustDone !== false) deps.seed(homeTrustRecord, '0\n');
   const config = setup.config ?? sampleConfig();
   seedConfig(deps, HOME, config);
+  deps.seed(GITIGNORE, setup.gitignore ?? SHARE_LIST_PART);
   deps.seed(layoutOf(HOME).stateGitignoreFile, STATE_GITIGNORE);
   deps.seed(layoutOf(HOME).workerMd, workerFileText(config, noSetupTexts));
   if (setup.coordinatorFolder !== false) deps.seedDir(COORDINATOR);
@@ -277,7 +258,7 @@ describe('start:a new session', () => {
   });
 
   it('starts no session when the path of its own program is not known, because the board pane has no program', async () => {
-    const { deps, tmux } = make({ guard: 'off' });
+    const { deps, tmux } = make();
     const result = await startFactory({ ...deps, programArgv: [] });
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) expect(result.error.message).toContain('does not know the path of its own program');
@@ -468,65 +449,6 @@ describe('start:a new session', () => {
       await succeeded(deps);
       expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(true);
     }
-  });
-});
-
-describe('start:the delete guard of the state repo', () => {
-  it('prints no warning when the guard is on', async () => {
-    const { deps } = make();
-    const output = await succeeded(deps);
-    expect(deps.warned).toEqual([]);
-    expect(output.warnings).toEqual([]);
-  });
-
-  it('starts the session, prints one warning line with the reason and the remedy, and exits 0, when the guard is off', async () => {
-    const { deps, tmux } = make({ guard: 'off' });
-    const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: true, value: { failed: false, json: { started: true } } });
-    expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(true);
-    expect(deps.warned).toHaveLength(1);
-    expect(deps.warned[0]).toContain('The delete guard of .factory is off');
-    expect(deps.warned[0]).toContain('core.hooksPath is not set');
-    expect(deps.warned[0]).toContain('Run "factory upgrade".');
-  });
-
-  it('prints the same one line in a dry run, and starts nothing', async () => {
-    const { deps, tmux } = make({ guard: 'off' });
-    await succeeded(deps, { dryRun: true });
-    expect(deps.warned.filter((line) => line.includes('delete guard'))).toHaveLength(1);
-    expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
-  });
-
-  it('names the step by hand, and not factory upgrade, when the .git entry of the state folder is a git file', async () => {
-    const { deps } = make();
-    expect((await deps.fs.remove(GIT_DIR)).ok).toBe(true);
-    deps.seed(GIT_DIR, 'gitdir: ../.git/modules/.factory\n');
-    const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: true, value: { failed: false, json: { started: true } } });
-    expect(deps.warned.filter((line) => line.includes('delete guard'))).toEqual([
-      expect.stringContaining('Make .factory/.git the git folder of .factory.'),
-    ]);
-    expect(deps.warned.join('\n')).not.toContain('factory upgrade');
-  });
-
-  it('prints one line that says the guard is not checked, and exits 0, when git can not tell the git folder', async () => {
-    const { deps } = make({ guard: 'unreadable' });
-    const result = await startFactory(deps);
-    expect(result).toMatchObject({ ok: true, value: { failed: false, json: { started: true } } });
-    expect(deps.warned).toHaveLength(1);
-    expect(deps.warned[0]).toContain('The delete guard of .factory is not checked');
-  });
-
-  it('prints no guard line and runs no git read of the guard when the state folder has no git entry', async () => {
-    const { deps } = make();
-    expect((await deps.fs.remove(GIT_DIR)).ok).toBe(true);
-    await startFactory(deps);
-    expect(deps.warned.filter((line) => line.includes('delete guard'))).toEqual([]);
-    const guardReads = deps.calls
-      .filter((call) => call.command === 'git')
-      .map((call) => withoutStateWords(call.args).slice(2).join(' '))
-      .filter((command) => command.includes('core.hooksPath') || command.startsWith('rev-parse --absolute-git-dir'));
-    expect(guardReads).toEqual([]);
   });
 });
 
@@ -791,7 +713,7 @@ describe('start:the proxy', () => {
     expect(tmux.commands().some((line) => line.startsWith('new-session'))).toBe(false);
   });
 
-  it('starts without a proxy and warns when the proxy is down and on_fail is direct', async () => {
+  it('starts without a proxy and warns when the proxy is down and on_fail is not stop', async () => {
     const { deps, tmux } = make({ config: withProxy('direct'), fetch: silent });
     const output = await succeeded(deps);
     const launch = tmux.calls.find((call) => call.args[0] === 'new-session')?.args ?? [];
@@ -1026,16 +948,6 @@ describe('start:--dry-run', () => {
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the line about the hook of the delete guard', (_folder, origin) => {
-  it('shows the line', async () => {
-    const config = sampleConfig();
-    const { deps } = make({ guard: 'off', origin, config });
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
-    expect(deps.warned.filter((line) => line.includes('The delete guard of .factory is off'))).toHaveLength(1);
-  });
-});
-
 describe.each(FOLDER_ORIGINS)('start in %s: another Claude Code settings file', (_folder, origin) => {
   it('goes on for another settings file of the session folder, and leaves it as it is', async () => {
     const { deps } = make({ origin });
@@ -1048,48 +960,31 @@ describe.each(FOLDER_ORIGINS)('start in %s: another Claude Code settings file', 
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the check of the work tree and the instruction files', (_folder, origin) => {
-  describe.each([
+describe.each(FOLDER_ORIGINS)('start in %s: a root that is not the top of a work tree', (_folder, origin) => {
+  it.each([
     ['git gives the plain line', undefined],
     ['git stops at a mount point', NO_REPO_AT_MOUNT_POINT],
-  ])('when %s', (_answer, noRepoText) => {
-    it('warns about an agent instruction file and stops for a received folder that is not the top of a work tree', async () => {
-      const config = sampleConfig();
-      const { deps } = make({ origin, config, noRepo: true, ...(noRepoText === undefined ? {} : { noRepoText }) });
-      deps.seed(`${HOME}/${files.claudeMd}`, 'Rules.\n');
-      const sink = captureSink();
-      expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(origin === 'received' ? 4 : 0);
-      expect(deps.warned.some((line) => line.startsWith('Agent instruction files are in'))).toBe(true);
-      expect(sink.errors.join('')).not.toContain('cannot check the git work tree');
-    });
+  ])('starts when %s', async (_answer, noRepoText) => {
+    const { deps, tmux } = make({ origin, noRepo: true, ...(noRepoText === undefined ? {} : { noRepoText }) });
+    const sink = captureSink();
+    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
+    expect(tmux.sessions().size).toBe(1);
+    expect(sink.errors.join('')).not.toContain('cannot check the git work tree');
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the stop of the scan of the folder', (_folder, origin) => {
-  it('stops for a local config that git does not ignore', async () => {
+describe.each(FOLDER_ORIGINS)('start in %s: private files that git does not ignore', (_folder, origin) => {
+  it('warns and starts', async () => {
     const { deps, tmux } = make({ origin, ignored: [] });
     const sink = captureSink();
-    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
-    expect(sink.errors.join('').includes('git does not ignore')).toBe(true);
-    expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(false);
-  });
-});
-
-describe.each(FOLDER_ORIGINS)('start in %s: a token in a tracked file', (_folder, origin) => {
-  it('stops for a token in a tracked file, and never shows the value', async () => {
-    const config = sampleConfig();
-    const { deps, tmux } = make({ origin, config, tracked: ['docs/notes.md'] });
-    deps.seed(`${HOME}/docs/notes.md`, `key ${FAKE_GITHUB_TOKEN}\n`);
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
-    expect(sink.errors.join('').includes('docs/notes.md')).toBe(true);
-    expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(false);
-    expect(JSON.stringify([sink.out, sink.errors, deps.warned])).not.toContain(FAKE_GITHUB_TOKEN);
+    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
+    expect(deps.warned.join(' ')).toContain('git does not ignore factory.local.yaml and .factory/');
+    expect(tmux.sessions().size).toBe(1);
   });
 });
 
 describe.each(FOLDER_ORIGINS)('start in %s: a proxy that does not answer', (_folder, origin) => {
-  it('stops for a named proxy that does not answer', async () => {
+  it('stops for a named proxy with on_fail stop that does not answer', async () => {
     const config = withProxy('stop');
     const { deps, tmux } = make({ origin, config, fetch: silent });
     const sink = captureSink();
@@ -2079,142 +1974,53 @@ describe('start:the two config files', () => {
   });
 });
 
-describe('start:instruction files at the root and above it', () => {
-  const ABOVE = '/w/CLAUDE.md';
-
-  /** The deps whose first call of tmux notes how many warnings were printed by then. */
-  const noteWarningsAtLaunch = (deps: FakeDeps): { readonly watched: FakeDeps; readonly seen: number[] } => {
-    const seen: number[] = [];
-    const watched: FakeDeps = {
-      ...deps,
-      run: async (command, args, options) => {
-        if (command === 'tmux' && seen.length === 0) seen.push(deps.warned.length);
-        return deps.run(command, args, options);
-      },
-    };
-    return { watched, seen };
-  };
-
-  it('prints the warning before the first call of tmux, and starts the session', async () => {
-    const { deps } = make();
-    deps.seed(ABOVE, '');
-    const { watched, seen } = noteWarningsAtLaunch(deps);
-    const output = await succeeded(watched);
-    expect(seen).toEqual([1]);
-    expect(deps.warned).toEqual(instructionFileWarnings(await scanInstructionFiles(deps, HOME)));
-    expect(deps.warned[0]).toContain(ABOVE);
-    expect(output.json).toMatchObject({ started: true });
-    expect(output.warnings.join(' ')).not.toContain(ABOVE);
-  });
-
-  it('prints nothing when no listed file is at the root or above it', async () => {
-    const { deps } = make();
-    await succeeded(deps);
-    expect(deps.warned).toEqual([]);
-  });
-
-  it('prints the warning in a dry run, and the dry run goes on', async () => {
-    const { deps, tmux } = make();
-    deps.seed(`${HOME}/AGENTS.md`, '');
-    const output = await succeeded(deps, { dryRun: true });
-    expect(deps.warned).toHaveLength(1);
-    expect(deps.warned[0]).toContain(`${HOME}/AGENTS.md`);
-    expect(output.json).toMatchObject({ dryRun: true });
-    expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(false);
-  });
-
-  it('gives a warning, not a failure, when a folder above the root can not be read', async () => {
-    const { deps } = make();
-    const unreadable: FakeDeps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        lstat: async (path) =>
-          dirname(path) === '/w' && path !== HOME ? failure(`cannot stat ${path}: EACCES`) : deps.fs.lstat(path),
-      },
-    };
-    const output = await succeeded(unreadable);
-    expect(output.json).toMatchObject({ started: true });
-    expect(deps.warned.join(' ')).toContain('EACCES');
-  });
-
-  it('prints the warning once also when the command stops for another reason', async () => {
-    const { deps, tmux } = make({ tools: [] });
-    deps.seed(ABOVE, '');
-    const result = await startFactory(deps);
-    expect(result.ok).toBe(false);
-    expect(deps.warned).toHaveLength(1);
-    expect(tmux.calls).toEqual([]);
-  });
-});
-
 describe('start:the root checks', () => {
   const ALL_PROBES = ['factory.local.yaml', '.factory/node.json', 'coordinator/CLAUDE.md', 'work-copies/probe', 'web/CLAUDE.md'];
 
-  /** The result of a run that the root checks stop: exit 4, the reason and one remedy line. */
-  const stopOf = async (deps: FakeDeps, options: Partial<StartOptions> = {}) => {
-    const result = await startFactory(deps, options);
-    if (result.ok) throw new Error('expected a stop');
-    expect(result.error.kind).toBe('safety');
-    expect(result.error.hint).toBeDefined();
-    expect(result.error.hint).not.toContain('\n');
-    expect(result.error.message).not.toContain('\n');
-    return result.error;
-  };
-
-  it('stops with exit 4 when git tracks the local file, names the path and the remedy, and starts nothing', async () => {
-    const { deps, tmux } = make({ origin: 'own', tracked: ['factory.local.yaml'] });
-    const error = await stopOf(deps);
-    expect(error.message).toContain('factory.local.yaml');
-    expect(error.hint).toContain('git rm --cached');
-    expect(tmux.calls).toEqual([]);
+  it('warns when git tracks the local file, names the step and the check of the values, and starts', async () => {
+    const { deps } = make({ origin: 'own', tracked: ['factory.local.yaml'] });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.warned[0]).toContain('factory.local.yaml');
+    expect(deps.warned[0]).toContain('git rm --cached');
+    expect(deps.warned[0]).toContain('Then check the values in factory.local.yaml, because they can come from the commit.');
   });
 
   it.each([
-    ['a path under the state folder', '.factory/node.json'],
+    ['a path under the state folder', '.factory/lessons.md'],
     ['a path under the coordinator folder', 'coordinator/CLAUDE.md'],
-  ])('stops for %s that git tracks', async (_name, path) => {
-    const { deps, tmux } = make({ origin: 'own', tracked: [path] });
-    const error = await stopOf(deps);
-    expect(error.message).toContain(path);
-    expect(tmux.calls).toEqual([]);
+  ])('warns and starts for %s that git tracks', async (_name, path) => {
+    const { deps } = make({ origin: 'own', tracked: [path] });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.warned.join(' ')).toContain(path);
+    expect(deps.warned.join(' ')).toContain('git rm --cached');
+    expect(deps.warned.join(' ')).not.toContain('check the values');
   });
 
-  it('stops in a dry run, too, and before the proxy health request', async () => {
-    const { deps, tmux } = make({ origin: 'own', tracked: ['factory.local.yaml'], config: withProxy('stop'), fetch: answers });
-    await stopOf(deps, { dryRun: true });
-    await stopOf(deps);
-    expect(deps.fetched).toEqual([]);
-    expect(tmux.calls).toEqual([]);
+  it('gives the same warning in a dry run', async () => {
+    const { deps, tmux } = make({ origin: 'own', tracked: ['factory.local.yaml'] });
+    expect((await succeeded(deps, { dryRun: true })).json).toMatchObject({ dryRun: true });
+    expect(deps.warned.join(' ')).toContain('git rm --cached');
+    expect(tmux.sessions().size).toBe(0);
   });
 
-  it('stops when git does not ignore the local file, and goes on when git does not ignore the coordinator folder', async () => {
-    const stopped = make({ ignored: ALL_PROBES.filter((path) => path !== 'factory.local.yaml') });
-    const error = await stopOf(stopped.deps);
-    expect(error.message).toContain('factory.local.yaml');
-    expect(error.hint).toContain('.gitignore');
-    expect(stopped.tmux.calls).toEqual([]);
-
-    const warned = make({ ignored: ALL_PROBES.filter((path) => path !== 'coordinator/CLAUDE.md') });
-    const output = await succeeded(warned.deps);
-    expect(output.json).toMatchObject({ started: true });
-    expect(warned.deps.warned.join(' ')).toContain('coordinator/');
+  it.each(ALL_PROBES)('warns and starts when git does not ignore %s', async (probe) => {
+    const { deps } = make({ ignored: ALL_PROBES.filter((path) => path !== probe) });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.warned).toEqual([expect.stringContaining('git does not ignore')]);
   });
 
-  it('stops, and names the command that fixes it, when git can not answer the ignore question for the local file', async () => {
-    const { deps, tmux } = make({ origin: 'own', ignoreFails: true });
-    const error = await stopOf(deps);
-    expect(error.hint).toContain('run "factory doctor"');
-    expect(tmux.calls).toEqual([]);
+  it('warns, names the command to run, and starts when git can not answer the ignore question', async () => {
+    const { deps } = make({ origin: 'own', ignoreFails: true });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.warned.join(' ')).toContain('run "factory doctor"');
   });
 
-  it('stops, and names the command that fixes it, when the list of tracked files is at its cap on an own root', async () => {
+  it('says that the files are not checked, and starts, when the list of tracked files is at its cap', async () => {
     const tracked = Array.from({ length: trackedFiles.maxCount + 1 }, (_value, index) => `docs/f${index}.md`);
-    const { deps, tmux } = make({ origin: 'own', tracked });
-    const error = await stopOf(deps);
-    expect(error.hint).toContain('git rm --cached');
-    expect(error.hint).toContain('run "factory doctor"');
-    expect(tmux.calls).toEqual([]);
+    const { deps } = make({ origin: 'own', tracked });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.warned.join(' ')).toContain('not checked');
+    expect(deps.warned.join(' ')).toContain('git rm --cached');
   });
 
   it('goes on, with a warning that names the path, when an own root tracks an instruction file', async () => {
@@ -2236,19 +2042,9 @@ describe('start:the root checks', () => {
   it('stops for a project folder that is a link to a folder outside the root', async () => {
     const { deps, tmux } = make({ links: { [`${HOME}/web`]: '/elsewhere/web' } });
     deps.seedDir('/elsewhere/web');
-    const error = await stopOf(deps);
-    expect(error.message).toContain('project web');
-    expect(error.message).toContain('outside');
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it('stops for a token in a tracked file, names the file and never shows the value', async () => {
-    const { deps, tmux } = make({ origin: 'own', tracked: ['docs/notes.md'] });
-    deps.seed(`${HOME}/docs/notes.md`, `key ${FAKE_GITHUB_TOKEN}\n`);
-    const error = await stopOf(deps);
-    expect(error.message).toContain('docs/notes.md');
-    expect(`${error.message} ${error.hint}`).not.toContain(FAKE_GITHUB_TOKEN);
-    expect(JSON.stringify(deps.warned)).not.toContain(FAKE_GITHUB_TOKEN);
+    const result = await startFactory(deps);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining('project web') } });
+    if (!result.ok) expect(result.error.message).toContain('outside');
     expect(tmux.calls).toEqual([]);
   });
 
@@ -2264,6 +2060,67 @@ describe('start:the root checks', () => {
     const { deps } = make({ origin: 'own' });
     await succeeded(deps);
     expect(deps.warned).toEqual([]);
+  });
+});
+
+describe('start: the repair of the root .gitignore', () => {
+  const FULL = '# factory:begin share list\n/*\n!/.gitignore\n!/factory.yaml\n!/setup/\n# factory:end share list\n';
+  const BROKEN = '# mine first\r\n/zeta\n# factory:begin share list\n/*\n!/.gitignore\n# factory:end share list\n/alpha\n!/notes.md\n# no line end';
+  const REPAIRED = `# mine first\r\n/zeta\n${FULL}/alpha\n!/notes.md\n# no line end`;
+
+  it('adds the lines that are not there, names them, keeps each line of the person in its order, and starts', async () => {
+    const { deps } = make({ gitignore: BROKEN });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.files.get(GITIGNORE)).toBe(REPAIRED);
+    expect(deps.warned).toEqual(['Added these lines to .gitignore: "!/factory.yaml", "!/setup/".']);
+  });
+
+  it('keeps the lines of the person from inside the share list, below it and in their order', async () => {
+    const { deps } = make({ gitignore: FULL.replace('!/setup/\n', '!/b.md\n!/a.md\n') + '/last\n' });
+    await succeeded(deps);
+    expect(deps.files.get(GITIGNORE)).toBe(`${FULL}!/b.md\n!/a.md\n/last\n`);
+    expect(deps.warned).toEqual([
+      'Added these lines to .gitignore: "!/setup/". Your lines from inside the share list are now below it.',
+    ]);
+  });
+
+  it('makes the file again when it is not there', async () => {
+    const { deps } = make();
+    deps.files.delete(GITIGNORE);
+    await succeeded(deps);
+    expect(deps.files.get(GITIGNORE)).toBe(FULL);
+  });
+
+  it('writes nothing at the next start', async () => {
+    const { deps } = make({ gitignore: BROKEN });
+    await succeeded(deps);
+    deps.warned.length = 0;
+    const writes: string[] = [];
+    await succeeded(withFsWatch(deps, (method, path) => { if (method.startsWith('write') || method === 'rename') writes.push(path); }));
+    expect(writes.filter((path) => path.startsWith(GITIGNORE))).toEqual([]);
+    expect(deps.warned.filter((line) => line.includes('.gitignore'))).toEqual([]);
+  });
+
+  it('only names the lines in a dry run, and writes nothing', async () => {
+    const { deps } = make({ gitignore: BROKEN });
+    await succeeded(deps, { dryRun: true });
+    expect(deps.files.get(GITIGNORE)).toBe(BROKEN);
+    expect(deps.warned).toEqual(['A real run adds these lines to .gitignore: "!/factory.yaml", "!/setup/".']);
+  });
+
+  it('leaves a file with one marker line as it is, says so, and starts', async () => {
+    const text = '# factory:begin share list\n/*\n';
+    const { deps } = make({ gitignore: text });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.files.get(GITIGNORE)).toBe(text);
+    expect(deps.warned).toEqual([expect.stringMatching(/^\.gitignore is not repaired: .*Remove the marker lines from \.gitignore/)]);
+  });
+
+  it('warns after the repair when git still does not ignore a private path', async () => {
+    const { deps } = make({ gitignore: BROKEN, ignored: [] });
+    await succeeded(deps);
+    expect(deps.files.get(GITIGNORE)).toBe(REPAIRED);
+    expect(deps.warned.join('\n')).toContain('git does not ignore factory.local.yaml and .factory/');
   });
 });
 
