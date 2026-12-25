@@ -1100,9 +1100,9 @@ describe('the item and track commands in the command line', () => {
     expect(result.out).toMatch(/--project PROJECT\s+With record: the id of the project of the work\./);
   });
 
-  it('says in the help of item that the worker field changes only through unassign', async () => {
+  it('says in the help of item how to take the worker off an item', async () => {
     const result = await run(['item', '--help']);
-    expect(result.out).toMatch(/The worker field of an item that names a worker changes only through\s+unassign\./);
+    expect(result.out).toMatch(/To take the worker off an item, use unassign, or update with --clear and the worker field\./);
   });
 
   it('passes the reference flag and the project flag of item record to the command', async () => {

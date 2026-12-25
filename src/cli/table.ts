@@ -736,7 +736,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'NAME=VALUE',
         description:
           `With ${itemCommands.add} and ${itemCommands.update}: set a field of the ${roles.owner} on the item. The setup declares the fields and their values. ` +
-          `Repeat the flag for more fields. The ${roles.worker} field of an item that names a ${roles.worker} changes only through ${itemCommands.unassign}.`,
+          `Repeat the flag for more fields. To take the ${roles.worker} off an item, use ${itemCommands.unassign}, or ${itemCommands.update} with ${flagText(flags.clear)} and the ${roles.worker} field.`,
       },
       [flags.ref]: {
         type: 'string',
