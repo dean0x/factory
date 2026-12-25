@@ -258,14 +258,6 @@ export const pruneBackups = async (deps: Deps, home: string, current: string): P
   return problems;
 };
 
-/** The newest backup folder, or null when there is none. */
-export const newestBackup = async (deps: Deps, home: string): Promise<string | null> => {
-  const { backupsDir } = layoutOf(home);
-  const names = await deps.fs.list(backupsDir);
-  const newest = names.ok ? names.value.filter((name) => BACKUP_NAME.test(name)).sort().at(-1) : undefined;
-  return newest === undefined ? null : join(backupsDir, newest);
-};
-
 /** The backup file of one block: the name that the file held for the block, and the path relative to the home. */
 export interface BlockBackup {
   readonly block: string;
