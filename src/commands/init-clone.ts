@@ -10,7 +10,7 @@ import {
 } from '../core/clone-url.js';
 import type { Deps } from '../core/deps.js';
 import { gitClone, isWorkTreeRoot, originUrlOf, withoutUserinfo } from '../core/git.js';
-import { comparable, isSameOrInside, missingFolders, realPathOf } from '../core/paths.js';
+import { comparable, isInUserClaudeFolder, isSameOrInside, missingFolders, realPathOf } from '../core/paths.js';
 import { describeProjectPathIssue, projectFolderKey, projectPathIssue } from '../core/project-path.js';
 import { err, ok } from '../core/result.js';
 import { commandText, flags, flagText, places, program, type CommandName } from '../names.js';
@@ -259,11 +259,18 @@ export interface ReceivedProjects {
 const notClonedWarning = (project: ListedProject, target: string, why: string): string =>
   `The project ${project.id} ${why}, so ${program} does not clone it. Put a clone of its repo into ${target}.`;
 
+/** True when the folder of a file URL is on this machine. A folder of the settings of Claude Code gets no call and counts as not there. */
+const sourceIsHere = async (deps: Deps, path: string): Promise<CliResult<boolean>> => {
+  if (isInUserClaudeFolder(deps, path)) return ok(false);
+  const kind = await deps.fs.stat(path);
+  return kind.ok ? ok(kind.value === 'dir') : kind;
+};
+
 /**
  * Decide, with no write, what `init` does with each project of a received factory. The folder of a project is
- * `<root>/<path>`. A project with an https or ssh URL is cloned. A project with no URL, with a file URL or with a path of
- * a machine is never cloned: the file came from another machine, so the warning names the folder to fill. A folder that is
- * there and is not a clone of the repo stays an error. This function writes nothing.
+ * `<root>/<path>`. A project with an https or ssh URL is cloned, and a folder that is there and is not a clone of the repo stays an
+ * error. A project with a file URL is cloned when its folder is missing and the source is on this machine. For each other project
+ * with no folder, a warning names the folder to fill. This function writes nothing.
  */
 export const planReceivedProjects = async (
   deps: Deps,
@@ -280,25 +287,24 @@ export const planReceivedProjects = async (
   const warnings: string[] = [];
   for (const project of projects) {
     const target = join(root, project.path);
+    const plan = (url: string, present: boolean): void => {
+      planned.push({ name: project.path, target, from: url, present, origin: classifyOrigin(url), oldFolder: null });
+    };
     const parsed = project.url === undefined ? null : parseCloneUrl(project.url);
-    if (parsed === null || !parsed.ok || parsed.value.kind !== 'remote') {
-      const kind = await deps.fs.stat(target);
-      if (!kind.ok) return kind;
-      if (kind.value === null) {
-        warnings.push(notClonedWarning(project, target, parsed === null ? 'has no URL' : 'has a URL that works on one machine only'));
-      }
-    } else {
+    if (parsed?.ok === true && parsed.value.kind === 'remote') {
       const present = await isPresentClone(deps, realHome.value, parsed.value.url, target, command);
       if (!present.ok) return present;
-      planned.push({
-        name: project.path,
-        target,
-        from: parsed.value.url,
-        present: present.value,
-        origin: classifyOrigin(parsed.value.url),
-        oldFolder: null,
-      });
+      plan(parsed.value.url, present.value);
+      continue;
     }
+    const kind = await deps.fs.stat(target);
+    if (!kind.ok) return kind;
+    if (kind.value !== null) continue;
+    const source = parsed?.ok === true && parsed.value.kind === 'file' ? parsed.value : null;
+    const here = source === null ? ok(false) : await sourceIsHere(deps, source.path);
+    if (!here.ok) return here;
+    if (source !== null && here.value) plan(source.url, false);
+    else warnings.push(notClonedWarning(project, target, parsed === null ? 'has no URL' : 'has a URL that works on one machine only'));
   }
   return ok({ planned, warnings });
 };
