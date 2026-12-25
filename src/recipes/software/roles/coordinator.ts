@@ -1,6 +1,6 @@
 import { allOn, isGuardOn } from '../../../guards/effective.js';
 import type { GuardValues } from '../../../guards/types.js';
-import { commandLines, commands, commandText, flags, flagText, guardIds, requestWords } from '../../../names.js';
+import { commandLines, commands, commandText, flags, flagText, guardIds, requestRowKeys, requestWords } from '../../../names.js';
 import { linesFor, type TextPart } from '../../../templates/fill.js';
 import { mergedStage, softwareBoard, softwareStages } from '../board.js';
 import { softwareGuardIds } from '../guard-parts.js';
@@ -244,13 +244,20 @@ export const coordinatorLines = (approval: readonly string[], guards: GuardValue
     `Use \`${commandText(commandLines.itemUpdate)}\` to change fields, issues, state or stage in one edit. Use \`${flagText(flags.clear)}\` to remove an optional field. ` +
     `Use \`${commandText(commandLines.itemList)}\` to filter by track, epic or parent. Use \`${commandText(commandLines.itemDoc)}\` to add or remove a link. ` +
     `Use \`${commandText(commandLines.itemClose)}\` with \`${flagText(flags.result)}\` to set a result. ` +
-    'To add a note to an item, run `{{itemNoteCommand}}`. To close an item with a reason, run `{{itemCloseWithReasonCommand}}`.',
+    'To add a note to an item, run `{{itemNoteCommand}}`. To close an item with a reason, run `{{itemCloseWithReasonCommand}}`. ' +
+    `If a board write stops, run \`${commandText(commandLines.stateRepair)}\`. ` +
+    `If it lists a board file, run \`${commandText(commandLines.stateRepairUndo)}\`. ` +
+    'If undo succeeds, repeat the board write that stopped. ' +
+    'If there is no board file to repair, look at the board before you retry the write.',
   `- Use \`${commandText(commandLines.epicList)}\` to find epic IDs. Use \`${commandText(commandLines.epicAdd)}\` to add a record or move items from a label. ` +
     `Use \`${commandText(commandLines.epicUpdate)}\` to change a record. Use \`${commandText(commandLines.epicRemove)}\` if no item names the epic. ` +
     'Epic IDs, issues and results are display data. They give no proof.',
   '- `{{trackCommand}}` adds and lists tracks. A track groups items. ' +
     `Use \`${commandText(commandLines.trackUpdate)}\` to change a name. Use \`${commandText(commandLines.trackRemove)}\` if no open item names the track. ` +
     '`{{requestCommand}}` puts a question for the {{owner}} in `{{waitingFile}}`. ' +
+    `Use \`${commandText(commandLines.requestUpdate)}\` to correct an open ${requestWords.request} instead of a close and a new one. ` +
+    `Use \`${commandText(commandLines.requestRank)}\` to change its place. ` +
+    `Use \`${commandText(commandLines.requestDoc)}\` to add a link or use \`${flagText(flags.remove)}\` to remove it. ` +
     '`{{queueCommand}}` sets the order of the finished work that waits for an approval point. ' +
     `Use \`${commandText(commandLines.queueRemove)}\` with the exact row name to remove a row.`,
   {
@@ -294,8 +301,11 @@ export const coordinatorLines = (approval: readonly string[], guards: GuardValue
       { guards: [guardIds.ownerGo], text: ' Each relay of a decision names who made it: the {{owner}}, the {{coordinator}}, or a delegate with no {{owner}} authority.' },
     ],
   },
-  '- For a question outside an approval point, relay the answer from the {{owner}} with `{{requestRelayCommand}}`. Use it only in this session. Never add `{{madeByFlag}}` to it. Type the decision as the {{owner}} gave it, with no {{owner}} prefix.',
-  '- The row of a relayed answer names the {{coordinator}} as the decider. A relayed answer is never proof of an answer of the {{owner}}. The question can not get a proof afterwards.',
+  '- For a question outside an approval point, relay the answer from the {{owner}} with `{{requestRelayCommand}}`. Use it only in this session. Never add `{{madeByFlag}}` to it. Type the decision as the {{owner}} gave it, with no {{owner}} prefix. ' +
+    `Read \`${requestRowKeys.changedAt}\` in \`${commandText(commandLines.requestList)} ${flagText(flags.json)}\`. ` +
+    `After a change, give that time to \`${flagText(flags.since)}\` when you relay an answer to that version. ` +
+    `Use \`${flagText(flags.relayedBy)} NAME\` to name the person or session that passed on the answer.`,
+  '- A row with `passed_on` is never a go or proof. The row of a relayed answer names the {{coordinator}} as the decider. A relayed answer is never proof of an answer of the {{owner}}. The question can not get a proof afterwards.',
   '- To log a decision that no question asked for, for example a decision of a plan, run `{{requestLogCommand}}`. It adds one row with the next decision id. No question waits for the {{owner}}.',
   '- The exit code of `{{decideCommand}} read` grants no approval.',
   { guards: [guardIds.ownerGo], lines: ['- For a release, use only `{{decideCommand}} <id> <option>`, run by the {{owner}}.'] },

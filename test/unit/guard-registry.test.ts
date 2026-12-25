@@ -351,6 +351,8 @@ describe('the guards of a recipe', () => {
     const readme = readFileSync(join(REPO, 'README.md'), 'utf8');
     expect(readme.includes(`\n${allSummary}\n`), 'README init example').toBe(true);
     expect(readme.includes('If only `setup-text` stays on, the line shows `29 off; 28 with H`.'), 'README setup-text count').toBe(true);
+    const design = readFileSync(join(REPO, 'docs/design.md'), 'utf8');
+    expect(design).toContain('33 guards: 30 settable, 3 fixed and 29 with `H`');
   });
 
   it('documents the count that doctor prints when init records no off values', async () => {

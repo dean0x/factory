@@ -1616,9 +1616,8 @@ export const closeRequestIn = (
 /**
  * Add a row to the decision log for a decision that no request asked for. The id is the number after the highest `D-n` of the waiting
  * file, of the decision log and of the decision records of the owner (`storeIds`), as `askIn` counts. The row holds the id and the
- * title in its `item` text, the decision, the date and the decider, and for a relay the keys of a relay. It holds no owner key, and the
- * waiting file gets no entry. The
- * value is the new id.
+ * title in its `item` text, the decision, the date and the decider. It holds no owner key, and the waiting file gets no entry.
+ * The value is the new id.
  */
 export const logDecisionIn = (
   waiting: WaitingDoc,

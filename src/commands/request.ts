@@ -63,9 +63,9 @@ export interface RequestOptions {
   readonly recommend: string | undefined;
   /** With close and log: who decided, when it is not the owner. It goes with `decision`. A relay takes none. */
   readonly decider: string | undefined;
-  /** With close and log: the decision, one line. It goes with `decider`. */
+  /** With close and log: the decision text. It goes with `decider` or `relayed`. */
   readonly decision: string | undefined;
-  /** With close and log: the coordinator passes on an answer of the owner. It needs `decision` and takes no `decider`. */
+  /** With close: the coordinator passes on an answer of the owner. It needs `decision` and takes no `decider`. */
   readonly relayed: boolean;
   /** With a relay: the person or session that passed on the answer. An empty value counts as given. */
   readonly relayedBy?: string | undefined;
@@ -399,7 +399,7 @@ const docRemovedAnswer = (id: string, changed: boolean): CommandOutput =>
 /** The words that tell who decided: the decider, and that the decider has no authority of the owner. */
 const decidedBy = (decider: RequestDecider): string => `decided by the ${decider}, no ${roles.owner} authority`;
 
-/** The end of the line of a close or a log: the relay words, or who decided, or nothing for a close with no answer. */
+/** The end of the line of a close: the relay words, who decided, or nothing for a close with no answer. */
 const settledNote = (settlement: RequestSettlement | undefined): string => {
   if (settlement === undefined) return '';
   if (settlement.relayed !== true) return ` (${decidedBy(settlement.decider)})`;

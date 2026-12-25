@@ -960,6 +960,7 @@ describe('the state command in the command line', () => {
     expect(result.code).toBe(0);
     expect(result.out).toContain('Usage: factory state guard');
     expect(result.out).toContain('factory state repair [--undo] [--home DIR] [--json]');
+    expect(result.out).toContain('Without --undo, repair lists changes and writes nothing.');
   });
 
   it('exits 0 and prints nothing for state guard when the commit changes no board', async () => {
@@ -1376,6 +1377,9 @@ describe('the item and track commands in the command line', () => {
     expect(asked.out).toContain('factory request close ID --relayed [--relayed-by NAME] --decision TEXT [--since STAMP] [--home DIR]');
     expect(asked.out).toContain('factory request update ID [--title TEXT] [--question TEXT] [--kind KIND] [--now | --later] [--option KEY=TEXT]... [--recommend KEY] [--why KEY=TEXT]... [--field LABEL=TEXT]... [--home DIR]');
     expect(asked.out).toContain('factory request rank ID --after ID|--first|--last [--home DIR]');
+    expect(asked.out).toContain('factory request doc ID PATH|NAME:PATH|https://... [--home DIR]');
+    expect(asked.out).toContain('factory request doc ID TEXT --remove [--home DIR]');
+    expect(asked.out.replace(/\s+/g, ' ')).toContain('Each log call adds a new row.');
     expect(asked.out).toContain('factory request log --title TEXT --made-by WHO --decision TEXT [--home DIR]');
     expect(asked.out).not.toContain('factory request log --relayed');
     expect(asked.out).toMatch(/--relayed-by NAME\s+With --relayed: /);

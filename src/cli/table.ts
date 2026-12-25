@@ -989,7 +989,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${requestCommands.add} and ${requestCommands.update}: the title of the ${requestWords.request}. With ${requestCommands.log}: the title of the decision. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: the title of the ${requestWords.request}. With ${requestCommands.log}: the title of the decision. Each ${requestCommands.log} call adds a new row. ` +
           `One line of at most ${boardTextLimits.maxTitleChars} characters.`,
       },
       [flags.question]: {
@@ -1046,7 +1046,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `Use a relative path inside the ${program} folder, NAME:PATH for a file of a folder in ${keys.root.docFolders}, or an https address. ` +
           `Use no dot part, no link and no ${files.localConfig}. The token check reads each file. ` +
           `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID DOC in the pane of the ${roles.coordinator}. ` +
-          `Both forms need a local tracker. A repeated ${requestCommands.doc} action makes no commit.`,
+          `The ${requestCommands.doc} command needs a place for the ${roles.owner} store. A repeated ${requestCommands.doc} action makes no commit.`,
       },
       [flags.remove]: {
         type: 'boolean',
@@ -1282,7 +1282,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,
-      [flags.undo]: { type: 'boolean', description: 'Copy changed board files before you restore them from the last commit.' },
+      [flags.undo]: { type: 'boolean', description: `Copy changed board files before you restore them from the last commit. Without ${flagText(flags.undo)}, repair lists changes and writes nothing.` },
     },
     run: (given, deps) => runState(deps,
       { words: given.positionals(), home: given.string(flags.home), undo: given.bool(flags.undo), json: given.bool(flags.json) }, registry),

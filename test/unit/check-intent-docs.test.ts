@@ -1236,6 +1236,26 @@ describe('docs of the board of each track', () => {
     expect(readme).toContain(`- \`${checkIds.packets}\`:`);
   });
 
+  it('gives the return steps in order and states the limits for new requests', () => {
+    const unreleased = part(changelog, '## [Unreleased]', '\n## [0.7.0]');
+    expect(unreleased).toContain('about 21 KB');
+    expect(unreleased).toContain('49 such rows');
+    const back = part(unreleased, '### Return to 0.7.0', '\n### ');
+    const steps = back.split('\n').filter((line) => /^\d+\. /.test(line));
+    expect(steps.map((line) => line.split(' ')[0])).toEqual(['1.', '2.', '3.', '4.', '5.', '6.', '7.', '8.']);
+    for (const [index, expected] of [
+      ['epic labels', 'factory item update ID --clear epic'], ['factory epic remove ID'],
+      ['factory request close ID', 'changed_at', 'web link', 'folder doc', 'no option', 'older limits'],
+      ['kind `item` or `text`', 'target `request`'], ['doc_folders'],
+      ['Move `coordinator/CLAUDE.md`'], ['factory upgrade --overwrite coordinator', 'terminal and all sessions'],
+      ['Copy only your text from outside the managed blocks'],
+    ].entries()) {
+      for (const fragment of expected) expect(steps[index]).toContain(fragment);
+    }
+    expect(back).toContain('ignores `relayed_by` and `passed_on`');
+    expect(back).toContain('Closed requests do not reopen.');
+  });
+
   it('changes the CHANGELOG only in the section of 0.2.0 for the local board', () => {
     const current = part(changelog, '## [0.2.0] - ', '\n## 0.1.0 (not released)');
     expect(current).toContain('\nThe local board\n');

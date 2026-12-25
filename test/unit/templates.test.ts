@@ -261,16 +261,16 @@ it.each([allOn, { [guardIds.contextLimits]: guardValues.off }])('lists the recip
 // The coordinator and safety hashes follow the merge and release modes.
 it.each([
   [owner, owner,
-    '9933a80abd4e3e4972edd0b66759d4b6ef5b9e410f9965b7397f9e8c37997a2b',
+    '93fd41fdc99b2a68f2ac11df72aa923ab2e681444e5a01318c283b0b71829d3e',
     'd98cbe36ec257ef05b9f271162bc419f89a38e5ac84c093bcfe25ea99fde00ac'],
   [delegated, owner,
-    '79d58ecde09833b4e2a3e214d4dda70ff70186aafc90b4d8d58955e01506fc60',
+    'e31597393a03dfb5045069da6129a7162f0e32028e794ac7dc31dcf83a7d8635',
     'd0c3d1706719309ab2de81e41283b7cef5e30d6cece1ca72e3cbef60a5fb1a3e'],
   [owner, delegated,
-    'cb6aab5e95bb2c71a111247c72deba7ed59f65989ccbec9521bf5570acaadb86',
+    '8a96823cc70944d35cf20360d95555f67bf7f49277fef6186b5e4a529bc469aa',
     '3cd528cda9b7e22ab823aace712515aef664f7267d6582e7fe8c83d8fcd9053e'],
   [delegated, delegated,
-    'bc0d5fd2c01e750e72c0602921bf7ab5c0e25cd62d1714f8cbabbef3c6cb622e',
+    '05bc5f04ec8e1e96369de971d52a5dd19ea2a26bff12773bc09694fe547d628e',
     '0b181d121bdf3c2182a3038f4731935b942f768ffa3eff2c4e4293f8dea57c1d'],
 ] as const)('keeps the base text and block versions with merge %s and release %s when every guard is on',
   (merge, release, coordinatorHash, safetyHash) => {
@@ -282,7 +282,7 @@ it.each([
     const context = ['context', 1, 'claudeFile', 'b87a7b6a7846be03d7e65601660e625236927bbdfcb6aee1dd8fc9136cc68696'];
     expect(blocks).toEqual([
       [
-        ['coordinator', 13, 'claudeFile', coordinatorHash],
+        ['coordinator', 14, 'claudeFile', coordinatorHash],
         safety,
         ['work-rules', 1, 'claudeFile', '3eeed8b66b1b2fa0d093e01fb1cfc7acf24cd1cc1357adad2ae141666fe30261'],
         context,
@@ -419,7 +419,7 @@ const summary = (blocks: readonly { name: string; version: number; target: strin
 describe('block templates', () => {
   it('gives layer 1 the coordinator and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
-      ['coordinator', 13, 'claudeFile'],
+      ['coordinator', 14, 'claudeFile'],
       ['safety', 3, 'claudeFile'],
       ['work-rules', 1, 'claudeFile'],
       ['context', 1, 'claudeFile'],
@@ -1638,6 +1638,23 @@ describe('the coordinator text and the profile README: decisions and the owner p
     expect(decisionsPart()).toContain('Only a record in the owner store proves an answer of the owner.');
   });
 
+  it('names the board repair steps and the request forms', () => {
+    const text = coordinator();
+    for (const fragment of [
+      'If a board write stops, run `factory state repair`.',
+      'If it lists a board file, run `factory state repair --undo`.',
+      'If undo succeeds, repeat the board write that stopped.',
+      'If there is no board file to repair, look at the board before you retry the write.',
+      'Use `factory request update` to correct an open request instead of a close and a new one.',
+      'Use `factory request rank` to change its place.',
+      'Use `factory request doc` to add a link or use `--remove` to remove it.',
+      'Read `changedAt` in `factory request list --json`.',
+      'After a change, give that time to `--since` when you relay an answer to that version.',
+      'Use `--relayed-by NAME` to name the person or session that passed on the answer.',
+      'A row with `passed_on` is never a go or proof.',
+    ]) expect(text).toContain(fragment);
+  });
+
   it('says that a log row and a profile record are display copies', () => {
     expect(decisionsPart()).toContain(
       `A row in \`${decisionLog}\` and a decision record in \`${profile}\` are display copies. They do not prove an answer of the owner.`,
@@ -2259,7 +2276,7 @@ describe('the work rules block of the coordinator', () => {
 
   it('keeps work rules separate from the coordinator block and its approval point lines', () => {
     const template = layer1Blocks.find((candidate) => candidate.name === 'coordinator');
-    expect(template?.version).toBe(13);
+    expect(template?.version).toBe(14);
     expect(template?.body).not.toContain('Work rules');
     for (const line of approvalLines(points, softwareOwnerModes)) expect(rules()).not.toContain(line);
   });
