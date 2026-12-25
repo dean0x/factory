@@ -158,6 +158,7 @@ export const checkItemId = (id: string): CliResult<string> =>
 // The input of a write, checked before the lock.
 
 export interface NewItem {
+  readonly id: string | undefined;
   readonly title: string;
   readonly text: string | undefined;
   readonly track: string | undefined;
@@ -176,6 +177,9 @@ export interface NewItem {
  * text, epic and fields.
  */
 export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<NewItem> => {
+  if (input.id !== undefined && !boardIds.chosenItem.test(input.id)) {
+    return usageError(`${flagText(flags.id)} takes B-1 to B-999999 with no leading zero`);
+  }
   const status = requireState(setup, input.state);
   if (!status.ok) return status;
   const title = lineOf('title', input.title, boardTextLimits.maxTitleChars);
@@ -189,6 +193,7 @@ export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<
   const issues = checkIssues(input.issues);
   if (!issues.ok) return issues;
   return ok({
+    id: input.id,
     issues: issues.value,
     title: title.value,
     text: text.value,
@@ -216,6 +221,8 @@ export interface ItemChanges {
   /** Defer an empty worker value until the locked read can give the correct remedy. */
   readonly emptyWorker: Err<CliError> | undefined;
 }
+
+export const hasItemMove = (changes: ItemChanges): boolean => changes.state !== undefined || changes.stage !== undefined;
 
 type CheckItemText = (what: string, text: string) => CliResult<void>;
 
@@ -245,7 +252,7 @@ const clearKeysOf = (
 export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, checkText: CheckItemText): CliResult<ItemChanges> => {
   const workerField = setup.config?.worker_field;
   if (workerField !== undefined && patch.clear?.includes(workerField)) {
-    return usageError('can not clear the worker field', workerFieldGuard.remedy(id));
+    return usageError(`can not clear the ${roles.worker} field`, workerFieldGuard.remedy(id));
   }
   const title = optionalLineOf('title', patch.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
@@ -256,7 +263,7 @@ export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, chec
   const inputs = given.value;
   const clear = clearKeysOf(setup, patch, inputs, checkText);
   if (!clear.ok) return clear;
-  for (const [what, value] of [['state', patch.state], ['stage', patch.stage]] as const) {
+  for (const [what, value] of [[flags.state, patch.state], [flags.stage, patch.stage]] as const) {
     if (value === undefined) continue;
     const safe = checkText(what, value);
     if (!safe.ok) return safe;
@@ -586,8 +593,15 @@ export const requireTrack = (doc: BoardDoc, track: string): CliResult<string> =>
   trackIn(doc, track) === undefined ? usageError(`unknown track ${shown(track)}; ${knownTracks(doc)}`) : ok(track);
 
 /** The id after the highest number among the ids, for the prefix `B-` or `D-`. The ids passed their form check, so each ends in digits. */
-const nextId = (prefix: 'B-' | 'D-', ids: readonly (string | null)[]): CliResult<string> => {
-  const highest = ids.reduce((top, id) => (id === null ? top : Math.max(top, Number(id.slice(prefix.length)))), 0);
+const highestNumberOf = (prefix: 'B-' | 'D-', ids: readonly (string | null)[]): number =>
+  ids.reduce((top, id) => (id === null ? top : Math.max(top, Number(id.slice(prefix.length)))), 0);
+
+const nextId = (prefix: 'B-' | 'D-', ids: readonly (string | null)[], chosen?: string): CliResult<string> => {
+  const highest = highestNumberOf(prefix, ids);
+  if (chosen !== undefined) {
+    return Number(chosen.slice(prefix.length)) > highest ? ok(chosen)
+      : usageError(`choose a number higher than the highest item ID, ${prefix}${highest}`);
+  }
   return highest >= maxBoardNumber ? failure(`the numbers of the ids ${prefix}n are used up`) : ok(`${prefix}${highest + 1}`);
 };
 
@@ -627,7 +641,7 @@ export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<E
   }
   const epic = epicValueIn(doc, item.epic);
   if (!epic.ok) return epic;
-  const id = nextId('B-', doc.items.map((entry) => entry.id));
+  const id = nextId('B-', doc.items.map((entry) => entry.id), item.id);
   if (!id.ok) return id;
   const parent = checkParentIn(doc, id.value, item.parent);
   if (!parent.ok) return parent;

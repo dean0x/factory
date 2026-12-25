@@ -71,6 +71,7 @@ export interface EpicList {
 }
 
 export interface ItemAddInput {
+  readonly id?: string | undefined;
   readonly title: string;
   readonly text?: string;
   readonly track?: string;

@@ -60,6 +60,7 @@ export interface ItemOptions extends UsageTargetOptions {
   /** The words after the command: the subcommand, then its argument. */
   readonly words: readonly string[];
   readonly title: string | undefined;
+  readonly id?: string | undefined;
   readonly text: string | undefined;
   readonly track: string | undefined;
   /** The epic of the item. Only `add` and `update` take it. */
@@ -119,7 +120,7 @@ const updateFlags = [flags.title, flags.text, flags.track, flags.epic, flags.par
 
 /** The flags that each subcommand takes, besides the flags that every command takes. A flag of another subcommand is a usage error. */
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
-  [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.parent, flags.field, flags.issue, flags.state, ...syncFlags],
+  [itemCommands.add]: [flags.title, flags.id, flags.text, flags.track, flags.epic, flags.parent, flags.field, flags.issue, flags.state, ...syncFlags],
   [itemCommands.update]: [...updateFlags, ...syncFlags],
   [itemCommands.move]: [flags.state, flags.stage, flags.since, ...syncFlags],
   [itemCommands.close]: [flags.reason, flags.result, flags.ref, flags.resultVersion, flags.at, flags.text, ...syncFlags],
@@ -138,6 +139,7 @@ const subcommandOf = (word: string): Subcommand | undefined => Object.values(ite
 const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResult<void> => {
   const given: readonly (readonly [string, boolean])[] = [
     [flags.title, options.title !== undefined],
+    [flags.id, options.id !== undefined],
     [flags.text, options.text !== undefined],
     [flags.track, options.track !== undefined],
     [flags.epic, options.epic !== undefined],
@@ -224,12 +226,12 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
   if (!fields.ok) return fields;
   switch (subcommand) {
     case itemCommands.add: {
-      if (args.length > 0) return needsUsage(`${subcommand} takes no argument: the board gives the id`);
+      if (args.length > 0) return needsUsage(`${subcommand} takes no argument; use ${flagText(flags.id)} to choose an id`);
       if (options.title === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.title)} TEXT`);
       return ok({
         kind: subcommand,
         input: {
-          title: options.title, fields: fields.value, issues: options.issues ?? [], parent: options.parent, state: options.state,
+          id: options.id, title: options.title, fields: fields.value, issues: options.issues ?? [], parent: options.parent, state: options.state,
           ...withText(options), ...withTrack(options), ...withEpic(options),
         },
       });

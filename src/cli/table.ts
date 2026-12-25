@@ -712,7 +712,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.item,
     summary: recordHelpOf(registry).summary,
     usage: [
-      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.state)} STATE] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.id)} ID] [${flagText(flags.state)} STATE] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.state)} STATE] [${flagText(flags.stage)} STAGE] [${flagText(flags.clear)} NAME]... [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemMove)} ID ${flagText(flags.state)} STATE|${flagText(flags.stage)} STAGE [${flagText(flags.home)} DIR]`,
       ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
@@ -760,6 +760,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         description:
           `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. Use an id from ${commandText(commandLines.epicList)} when the board has epic records. ` +
           `With no epic records, use one line of at most ${boardTextLimits.maxEpicChars} characters. With ${itemCommands.list}: show items with this exact epic value.`,
+      },
+      [flags.id]: {
+        type: 'string',
+        placeholder: 'ID',
+        description: `With ${itemCommands.add}: choose an ID from B-1 to B-999999 with no leading zero. Its number must exceed every item number.`,
       },
       [flags.clear]: {
         type: 'string',
@@ -876,6 +881,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           home: given.string(flags.home),
           words: given.positionals(),
           title: given.string(flags.title),
+          id: given.string(flags.id),
           text: given.string(flags.text),
           track: given.string(flags.track),
           epic: given.string(flags.epic),

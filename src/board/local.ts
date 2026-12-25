@@ -92,6 +92,7 @@ import {
   checkWorkerField,
   closeItemIn,
   closeRequestIn,
+  hasItemMove,
   hasMovePin,
   itemAt,
   linkDocIn,
@@ -700,8 +701,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const parent = await checkParentText(input);
       if (!parent.ok) return parent;
-      if (input.state !== undefined) {
-        const safe = checkBoardText('state', input.state, await nodeGuards());
+      for (const [what, text] of [['item ID', input.id], [flags.state, input.state]] as const) {
+        if (text === undefined) continue;
+        const safe = checkBoardText(what, text, await nodeGuards());
         if (!safe.ok) return safe;
       }
       const checked = checkNewItem(setup, input);
@@ -729,7 +731,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!added.ok) return added;
       const removed = checkIssueTokens(patch.removeIssues ?? [], guards, `${update} ${flagText(flags.removeIssue)} REF`);
       if (!removed.ok) return removed;
-      const taskChange = patch.state !== undefined || patch.stage !== undefined ? 'task-edit' : 'worker-edit';
+      const taskChange = hasItemMove(changes.value) ? 'task-edit' : 'worker-edit';
       return itemWrite(commitMessages.updateItem(id),
         (doc) => changeItemIn(doc, id, changes.value, setup, deps.now().toISOString(), guards), taskChange);
     },

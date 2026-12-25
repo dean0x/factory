@@ -167,6 +167,34 @@ describe('item: each write is one state commit of the local files', () => {
   });
 });
 
+describe('item add with a chosen number', () => {
+  const board = boardText([itemRecord('B-1'), itemRecord('B-3')]);
+  const add = ['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME];
+
+  it('uses a higher number and assigns the number after it on the next plain add', async () => {
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli([...add, '--id', 'B-999999'], repo.deps, sink)).toBe(0);
+    expect(sink.out.join('')).toContain('Added B-999999: New');
+    expect(await runCli(add, repo.deps, sink)).toBe(0);
+    expect(sink.out.join('')).toContain('Added B-1000000: New');
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board], [fileNames.board]]);
+  });
+
+  it.each([
+    ['B-3', 'higher than the highest item ID, B-3'],
+    ['B-2', 'higher than the highest item ID, B-3'],
+    ['B-04', 'B-1 to B-999999 with no leading zero'],
+    ['B-1000000', 'B-1 to B-999999 with no leading zero'],
+  ])('refuses the chosen ID %s without a write', async (id, reason) => {
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli([...add, '--id', id], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain(reason);
+    expectUntouched(repo, board);
+  });
+});
+
 describe('item update in one edit', () => {
   const before = '2030-01-01T00:00:00.000Z';
   const board = boardText([itemRecord('B-1', { stage: 'plan-review', stage_at: before, epic: 'Delivery', track: 'core', type: 'bug' })], TRACKS);

@@ -656,6 +656,23 @@ describe('the local connector: each write is one state commit of the local files
   });
 });
 
+describe('the local connector: a chosen item ID', () => {
+  it('checks the highest number after another item arrives before the lock', async () => {
+    const repo = await repoWith(boardWith([item('B-1')]));
+    const concurrent = boardWith([item('B-1'), item('B-4')]);
+    let arrived = false;
+    const deps = withFsWatch(repo.deps, (_method, path) => {
+      if (path !== LOCK_FILE || arrived) return;
+      repo.deps.seed(BOARD_PATH, concurrent);
+      arrived = true;
+    });
+    const result = await connectorOf({ ...repo, deps }).addItem({ title: 'New', fields: PRIORITY, id: 'B-3' });
+    expect(exitOf(result)).toBe(2);
+    expect(errorOf(result).message).toContain('higher than the highest item ID, B-4');
+    expectUntouched(repo, concurrent);
+  });
+});
+
 describe('the local connector: one item edit', () => {
   it('changes title, field, state and stage in one commit, then leaves the stage time on a repeat', async () => {
     const repo = await repoWith(boardWith([item('B-1', { stage: 'building', stage_at: '2030-01-01T00:00:00.000Z', priority: 'P1' })]));

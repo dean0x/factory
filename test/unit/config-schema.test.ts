@@ -44,6 +44,7 @@ describe('the parent field', () => {
     raw['board'] = { fields: [parent] };
     const config = parsedOf(raw);
     expect(config.core.board?.fields).toEqual([parent]);
+    expect(renderConfig(config).shared).toContain('      target: item\n      kind: item\n      required: false\n');
   });
 
   it.each([

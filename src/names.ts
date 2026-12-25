@@ -295,6 +295,7 @@ export const flags = {
   priority: 'priority',
   epic: 'epic',
   parent: 'parent',
+  id: 'id',
   fromLabel: 'from-label',
   issue: 'issue',
   remove: 'remove',
@@ -837,6 +838,7 @@ export const requestDeciders = { coordinator: roles.coordinator, delegate: 'dele
  */
 export const boardIds = {
   item: /^B-[0-9]{1,9}$/,
+  chosenItem: /^B-[1-9][0-9]{0,5}$/,
   request: /^D-[0-9]{1,9}$/,
   canonicalRequest: /^D-[1-9][0-9]{0,8}$/,
   requestAtStart: /^D-[0-9]{1,9}(?![0-9A-Za-z_-])/,

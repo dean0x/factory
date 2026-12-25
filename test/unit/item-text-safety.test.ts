@@ -81,6 +81,27 @@ describe('parent IDs', () => {
   });
 });
 
+describe('chosen item ID text', () => {
+  it.each([
+    ['B-2\u200b', 2, 'screen does not show'],
+    [`ghp_${'a'.repeat(36)}`, 4, 'item ID looks like a token'],
+    ['B-2', 2, 'must not include the owner prefix'],
+  ] as const)('refuses an unsafe ID without a write', async (text, code, reason) => {
+    const repo = await boardNode({ board: BOARD });
+    if (text === 'B-2') {
+      const config = sampleConfigWithBoard();
+      const owner = { ...config.core.owner, display: 'B-2', prefix: '{owner}' };
+      seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...config, core: { ...config.core, owner } } });
+    }
+    const sink = captureSink();
+    expect(await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--id', text, '--home', HOME], repo.deps, sink)).toBe(code);
+    expect(sink.errors.join('')).toContain(reason);
+    expect(sink.errors.join('')).not.toContain(text);
+    expect(repo.textOf('board.json')).toBe(BOARD);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('text in an atomic item edit', () => {
   it.each([
     [['add', '--title', 'New', '--field', 'priority=P1'], 'state', 'open'],
