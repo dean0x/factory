@@ -13,7 +13,7 @@
 
 ### Fixed
 
-- The token totals and the limits no longer show `?` when tokenmeter also reports Devin use.
+- The token totals no longer show `?` when tokenmeter also reports Devin use. The limits no longer show `?` when it reports eight providers.
 
 ### Changed
 
