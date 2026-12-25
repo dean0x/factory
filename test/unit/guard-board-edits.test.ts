@@ -211,10 +211,10 @@ describe('the guard of board edits', () => {
       const base = sampleConfigWithBoard();
       const config = { ...base, core: { ...base.core, doc_folders: { guides: '/exports/guides' } } };
       const repo = await nodeOf(OFF, origin, START, config);
-      repo.deps.seedDir('/exports/guides');
-      for (const path of ['guides:docs/FACTORY.LOCAL.YAML', 'guides:.private/notes.md']) {
-        const result = await runOn(repo.deps, ['item', 'doc', 'B-1', path]);
-        expect(result.code).toBe(4);
+      for (const path of ['docs/FACTORY.LOCAL.YAML', '.private/notes.md', 'Factory.Local.yaml', 'docs/.private/notes.md']) {
+        repo.deps.seed(`/exports/guides/${path}`, '# Notes');
+        const result = await runOn(repo.deps, ['item', 'doc', 'B-1', `guides:${path}`]);
+        expect(result.code, path).toBe(4);
         expect(result.err).toContain('the doc folder path has a refused part');
         expect(repo.textOf(files.board)).toBe(START);
         expect(repo.commits).toEqual([]);

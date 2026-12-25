@@ -1001,6 +1001,19 @@ describe('the item and track commands in the command line', () => {
     }
   });
 
+  it('shows one usage line for each form of epic', async () => {
+    const result = await run(['epic', '--help']);
+    expect(result.code).toBe(0);
+    const usage = result.out.split('\n').map((line) => line.trim().replace(/^Usage: /, ''));
+    expect(usage.filter((line) => line.startsWith('factory epic '))).toEqual([
+      'factory epic add --title TEXT [--project ID] [--priority P0|P1|P2] [--home DIR]',
+      'factory epic add --from-label TEXT [--title TEXT] [--home DIR]',
+      'factory epic update ID [--title TEXT] [--project ID] [--priority P0|P1|P2] [--home DIR]',
+      'factory epic list [--home DIR]',
+      'factory epic remove ID [--home DIR]',
+    ]);
+  });
+
   it('lists item and track in the help, and shows the flags of item in its help', async () => {
     const listed = await run(['help']);
     expect(listed.out).toMatch(/\n {2}item {2,}\S/);
