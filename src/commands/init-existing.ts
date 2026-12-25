@@ -6,7 +6,7 @@ import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { hasStateIdentity, requireGitAccepts, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
 import { entryProblemOf, markerReadOf, reasonOf, rootRefusalOf } from '../core/home.js';
-import { originOfHome, recordNode } from '../core/home-index.js';
+import { recordNode } from '../core/home-index.js';
 import { err, ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
@@ -56,14 +56,13 @@ import { keepNewState, makeStateFolder } from './init-state.js';
 
 /**
  * `init` in a folder that holds both config files: a factory that `init` made or registered before, or a factory whose
- * folder moved. The files of the folder hold every value, so the value flags are usage errors. The checks of the tracked
- * paths and of the ignore rules are the checks of a received factory, and they come before the first question.
+ * folder moved. The files of the folder hold every value, so the value flags are usage errors. The findings of the root checks
+ * are warnings.
  *
- * The registration has three states. `registered`: the factory list has the entry with the same node id.
- * `moved`: the list has no entry; `other-id`: the entry has another node id. Both ask the owner
- * to register the folder, and write the origin `received`. The state folder has three states too: it is right, its
- * marker is missing or broken (the marker is written again and committed), or the folder is absent (it is made as a
- * received factory makes it). The two states are independent.
+ * The registration has three states. `registered`: the factory list has the entry with the same node id. `moved`: the list has
+ * no entry; `other-id`: the entry has another node id. Both ask the owner to register the folder. The state folder has three
+ * states too: it is right, its marker is missing or broken (the marker is written again and committed), or the folder is absent
+ * (`init` makes it, as in a received factory). The two states are independent.
  */
 
 const MARKER_COMMIT_MESSAGE = `chore: restore the ${places.marker}`;
@@ -294,7 +293,7 @@ interface Written {
 const applyWrites = async (
   deps: Deps, checked: Checked, plan: Plan, indexPath: string, checkLock: CheckLock = noLock,
 ): Promise<CliResult<Written>> => {
-  const { config, repair, root, standing } = checked;
+  const { config, repair, root } = checked;
   const { layout } = root;
   const id = config.core.node.id;
   const undo: (() => Promise<CliResult<void>>)[] = [];
@@ -403,8 +402,6 @@ const applyWrites = async (
     home: layout.home,
     id,
     projects: config.recipe.projects.map((project) => project.path),
-    // A folder that the list did not count is received, whatever its old entry says.
-    origin: standing.registration === 'registered' ? 'own' : 'received',
   });
   if (!recorded.ok) {
     return abort(failure(recorded.error,
@@ -492,12 +489,12 @@ export const runExisting = async (
   if (!checked.ok) return checked;
   const { config, root, standing } = checked.value;
   const id = config.core.node.id;
-  const received = standing.registration !== 'registered';
+  const registered = standing.registration === 'registered';
 
   const setup = await readSetupTexts(deps, root.layout, commands.init);
   if (!setup.ok) return setup;
-  const listing = received ? listingOf(home, id, standing, config) : [];
-  if (received) {
+  const listing = registered ? [] : listingOf(home, id, standing, config);
+  if (!registered) {
     const agreed = await askRegistration(withFirstQuestion(deps, listing.join('\n')), options, home);
     if (!agreed.ok) return agreed;
   }
@@ -516,18 +513,16 @@ export const runExisting = async (
     const stays = applied.value.guarded ? [`Wrote the delete guard in ${guardFolderLabel}. It stays.`] : [];
     return err(withErrorFacts(hook.error, [...stays, ...applied.value.warnings], applied.value.guardDetails));
   }
-  if (!received && options.json !== true && (await originOfHome(deps, home)) === 'own') {
-    await runHomeTrust(deps, home, config.core.session.agent);
-  }
+  if (registered && options.json !== true) await runHomeTrust(deps, home, config.core.session.agent);
 
   const written = [
     ...writtenNames(checked.value.repair, applied.value.guarded),
     ...hook.value,
   ];
   const warnings = [...checked.value.warnings, ...applied.value.warnings];
-  const headline = received
-    ? `Registered the ${roles.node} "${id}" in ${home}.`
-    : `The ${roles.node} "${id}" in ${home} is registered.`;
+  const headline = registered
+    ? `The ${roles.node} "${id}" in ${home} is registered.`
+    : `Registered the ${roles.node} "${id}" in ${home}.`;
   const lines: readonly OutLine[] = [
     { level: 'text', text: headline },
     ...listing.map((line): OutLine => ({ level: 'text', text: line })),

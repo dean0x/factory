@@ -8,7 +8,7 @@ export const LISTED_HOME = '/h/listed';
 
 /** How the factory list and the config files hold a test node. */
 export interface ListedSetup {
-  /** The origin of the folder in the factory list. Default: none, so the folder counts as received. */
+  /** The origin of the folder in the factory list. Default: none. */
   readonly origin?: string;
   /** The node id of the entry in the factory list. Default: the node id of the config. */
   readonly listed?: string;

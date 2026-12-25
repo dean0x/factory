@@ -15,7 +15,7 @@ const entrySchema = z.strictObject({
   [homeIndex.keys.home]: absolutePath,
   [homeIndex.keys.id]: slug,
   [homeIndex.keys.projects]: z.array(absolutePath).max(homeIndex.maxProjects),
-  // Any value parses. `originOf` is the one reader, and it counts every value but the exact word `own` as received.
+  // Any value parses, and no command decides by it. A write keeps the value that is there (`textWithEntry`).
   [homeIndex.keys.origin]: z.unknown().optional(),
 });
 
@@ -24,19 +24,8 @@ const indexSchema = z.strictObject({
   [homeIndex.keys.homes]: z.array(entrySchema).max(homeIndex.maxHomes),
 });
 
-/** One node home in the index: its folder, its id, the real path of each of its projects and its origin. */
+/** One node home in the index: its folder, its id, the real path of each of its projects and, in some entries, an origin. */
 export type HomeEntry = z.infer<typeof entrySchema>;
-
-/** Whether the root is the owner's own or came from another machine or person. */
-export type Origin = (typeof homeIndex.origins)[keyof typeof homeIndex.origins];
-
-/**
- * The origin of a root, from its entry in the index. This is the one reader. Only the exact value `own` counts as own. A
- * missing value, any other value and a root with no entry count as received. The origin never comes from a file in the
- * root, because a pull can change every file there, and it can not change the index.
- */
-export const originOf = (entry: HomeEntry | null): Origin =>
-  entry?.[homeIndex.keys.origin] === homeIndex.origins.own ? homeIndex.origins.own : homeIndex.origins.received;
 
 /** The index file, in the state folder of the user (see `userStatePathOf`). It is null when no variable names a folder. */
 export const indexPathOf = (deps: Deps): Promise<CliResult<string | null>> => userStatePathOf(deps, files.homeIndex);
@@ -68,15 +57,15 @@ const withEntry = (entries: readonly HomeEntry[], entry: HomeEntry): readonly Ho
 };
 
 /**
- * The text of the index with the entry added. When the index has no room for the entry, the entries whose home is gone
- * are dropped first. A home that cannot be checked stays.
+ * The text of the index with the entry added. An entry that has no origin takes the origin of the old entry of the same home, with
+ * its value. When the index has no room for the entry, the entries whose home is gone are dropped first. A home that cannot be
+ * checked stays.
  */
 const textWithEntry = async (
   deps: Deps,
   path: string,
   current: string | null,
   wanted: HomeEntry,
-  settle: Settle,
   existingOnly: boolean,
 ): Promise<Result<string, string>> => {
   const entries = entriesOf(current);
@@ -86,7 +75,8 @@ const textWithEntry = async (
   if (existingOnly && existing?.[homeIndex.keys.id] !== wanted[homeIndex.keys.id]) {
     return err(`The ${places.list} no longer has the checked entry.`);
   }
-  const entry = settle(existing, wanted);
+  const { origin } = homeIndex.keys;
+  const entry = existing !== undefined && origin in existing && !(origin in wanted) ? { ...wanted, [origin]: existing[origin] } : wanted;
   if (existingOnly) {
     const next = entries.value.map((candidate) => candidate === existing ? entry : candidate);
     return ok(`${JSON.stringify({ [homeIndex.keys.schema]: homeIndex.schema, [homeIndex.keys.homes]: next }, null, 2)}\n`);
@@ -96,14 +86,6 @@ const textWithEntry = async (
   if (next.length > homeIndex.maxHomes) return err(`the ${places.list} lists the most ${places.folder}s that it can: ${homeIndex.maxHomes}`);
   return ok(`${JSON.stringify({ [homeIndex.keys.schema]: homeIndex.schema, [homeIndex.keys.homes]: next }, null, 2)}\n`);
 };
-
-/**
- * What goes into the index for a home: the old entry of the same home, or undefined, and the entry that the caller wants.
- * The call runs under the lock, so the old entry is the entry that the write replaces.
- */
-type Settle = (existing: HomeEntry | undefined, wanted: HomeEntry) => HomeEntry;
-
-const asWanted: Settle = (_existing, wanted) => wanted;
 
 /**
  * The result of a write of the index. The warning names a lock file that stays after a saved change, or it is null. A change
@@ -117,53 +99,33 @@ export interface HomeWrite {
  * Put the home in the index file. An entry of the same home is replaced. A file that cannot be read stays as it is.
  * The file is written atomically, with mode 0600, under a lock (see `changePrivateFile`). The error is the reason. A change
  * that is saved with only the lock file left (`writeState` is `saved-lock-left`) is a success, and the warning names the
- * lock file. `settle` changes the entry under the lock, from the old entry of the same home.
+ * lock file.
  */
 export const recordHome = async (
   deps: Deps,
   path: string,
   entry: HomeEntry,
-  settle: Settle = asWanted,
   existingOnly = false,
 ): Promise<Result<HomeWrite, string>> => {
   if (entry[homeIndex.keys.projects].length > homeIndex.maxProjects) {
     return err(`a ${places.folder} can list at most ${homeIndex.maxProjects} projects`);
   }
-  const written = await changePrivateFile(deps, path, homeIndex.maxBytes, (current) => textWithEntry(deps, path, current, entry, settle, existingOnly));
+  const written = await changePrivateFile(deps, path, homeIndex.maxBytes, (current) => textWithEntry(deps, path, current, entry, existingOnly));
   if (written.ok) return ok({ warning: null });
   return written.error.writeState === 'saved-lock-left' ? ok({ warning: written.error.message }) : err(written.error.message);
 };
 
-/**
- * A node home for the index: its folder, its id, the paths of its projects as its config holds them, and the origin that
- * the run asks for. The index may keep another origin than `own` (see `settleOrigin`).
- */
+/** A node home for the index: its folder, its id and the paths of its projects as its config holds them. */
 export interface IndexedNode {
   readonly home: string;
   readonly id: string;
   readonly projects: readonly string[];
-  readonly origin: Origin;
-  /** True when this run made the root. Only a new root can go from `received` back to `own`. */
+  /**
+   * True when this run made the root. Its entry then gets the origin `own`, because version 0.7.0 reads an entry without it as a
+   * folder that came from another machine.
+   */
   readonly newRoot?: boolean;
 }
-
-/**
- * The entry that goes into the index. A received root is always `received`. A root that this run made is `own`. A
- * root that was there before the run is `own` only when no entry exists for it, or when the old entry is `own` with the
- * same node id. A config with another node id is the config of another factory. So the origin goes from `own` to
- * `received`, and it never goes back, unless `init` makes a new root.
- */
-const settleOrigin =
-  (node: IndexedNode): Settle =>
-  (existing, wanted) => {
-    const { own, received } = homeIndex.origins;
-    const keepsOwn =
-      node.origin === own &&
-      (node.newRoot === true ||
-        existing === undefined ||
-        (originOf(existing) === own && existing[homeIndex.keys.id] === wanted[homeIndex.keys.id]));
-    return { ...wanted, [homeIndex.keys.origin]: keepsOwn ? own : received };
-  };
 
 /**
  * Put a node home in the index, so that a command finds it from a project folder. The error is a sentence that says the
@@ -187,8 +149,8 @@ export const recordNode = async (
       [homeIndex.keys.home]: realHome.value,
       [homeIndex.keys.id]: node.id,
       [homeIndex.keys.projects]: node.projects.map((project) => resolve(realHome.value, project)),
+      ...(node.newRoot === true ? { [homeIndex.keys.origin]: homeIndex.ownOrigin } : {}),
     },
-    settleOrigin(node),
     existingOnly,
   );
   if (!recorded.ok) return err(`The ${places.list} ${indexPath} was not updated: ${recorded.error}`);
@@ -200,17 +162,6 @@ export const entryOfHome = async (deps: Deps, entries: readonly HomeEntry[], hom
   const real = checkedRealHome ? ok(home) : await realPathOf(deps, home);
   const wanted = [home, ...(real.ok ? [real.value] : [])].map((candidate) => comparable(deps, candidate));
   return entries.find((entry) => wanted.includes(comparable(deps, entry[homeIndex.keys.home]))) ?? null;
-};
-
-/**
- * The origin of a folder, read from the index (see `originOf`). An index that has no place, that cannot be read or that
- * has no entry for the folder gives `received`: a check that depends on the origin takes the safe rule.
- */
-export const originOfHome = async (deps: Deps, home: string): Promise<Origin> => {
-  const path = await indexPathOf(deps);
-  if (!path.ok || path.value === null) return homeIndex.origins.received;
-  const entries = await readHomeIndex(deps, path.value);
-  return entries.ok ? originOf(await entryOfHome(deps, entries.value, home)) : homeIndex.origins.received;
 };
 
 /** The folder of the first entry that has a project holding this folder, or null. The folder is a real path. */

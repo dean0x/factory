@@ -2,6 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, rm, stat, symlink } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { failure } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
 import {
@@ -12,8 +13,6 @@ import {
   indexPathOf,
   listedRootAbove,
   matchFolder,
-  originOf,
-  originOfHome,
   readHomeIndex,
   recordHome,
   recordNode,
@@ -907,13 +906,13 @@ describe('home index: recording a node', () => {
 
   it('writes the real path of the root and the folder of each project, and gives ok', async () => {
     const deps = fresh();
-    const result = await recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: ['web', 'api'], origin: 'own' });
+    const result = await recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: ['web', 'api'] });
     expect(result).toEqual({ ok: true, value: { warning: null } });
-    expect(stored(deps)).toEqual({ schema: 1, homes: [own(HOME_A, [`${HOME_A}/web`, `${HOME_A}/api`])] });
+    expect(stored(deps)).toEqual({ schema: 1, homes: [entry(HOME_A, [`${HOME_A}/web`, `${HOME_A}/api`])] });
   });
 
   describe('update-checked', () => {
-    const node = { home: HOME_A, id: 'web', projects: ['web'], origin: 'own' } as const;
+    const node = { home: HOME_A, id: 'web', projects: ['web'] } as const;
     const updated = own(HOME_A, [`${HOME_A}/web`]);
 
     it('refuses an id change after the check and leaves the list file unchanged', async () => {
@@ -950,25 +949,25 @@ describe('home index: recording a node', () => {
   it('counts the entry as saved when only the lock file stays, with a warning that names the index and the lock file', async () => {
     const deps = fresh();
     const stuck = withFailingRemoves(deps, (path) => path === `${INDEX}.lock`);
-    const result = await recordNode(stuck, INDEX, { home: HOME_A, id: 'web', projects: [], origin: 'own' });
+    const result = await recordNode(stuck, INDEX, { home: HOME_A, id: 'web', projects: [] });
     expect(result).toMatchObject({ ok: true, value: { warning: expect.stringContaining(`${INDEX}.lock`) } });
     expect(result).toMatchObject({ value: { warning: expect.stringContaining(`The factory list ${INDEX}`) } });
     expect(result).not.toMatchObject({ value: { warning: expect.stringContaining('was not updated') } });
-    expect(stored(deps)).toEqual({ schema: 1, homes: [own(HOME_A, [])] });
+    expect(stored(deps)).toEqual({ schema: 1, homes: [entry(HOME_A, [])] });
   });
 
   it('keeps the error that says the index was not updated when the lock file stays and the write fails', async () => {
     const deps = fresh();
     const stuck = withFailingRemoves(deps, (path) => path === `${INDEX}.lock`);
     const failing = withFailingWrites(stuck, (path) => path === INDEX);
-    const result = await recordNode(failing, INDEX, { home: HOME_A, id: 'web', projects: [], origin: 'own' });
+    const result = await recordNode(failing, INDEX, { home: HOME_A, id: 'web', projects: [] });
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining(`The factory list ${INDEX} was not updated`) });
     expect(deps.files.has(INDEX)).toBe(false);
   });
 
   it('gives an error that says the index was not updated when no variable names a folder', async () => {
     const deps = fresh();
-    const result = await recordNode(deps, null, { home: HOME_A, id: 'web', projects: [], origin: 'own' });
+    const result = await recordNode(deps, null, { home: HOME_A, id: 'web', projects: [] });
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('was not updated') });
     expect(deps.atomicWrites).toEqual([]);
   });
@@ -976,7 +975,7 @@ describe('home index: recording a node', () => {
   it('gives an error with the path of the index and the reason when the write fails', async () => {
     const deps = fresh();
     deps.seed(INDEX, 'not json');
-    const result = await recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: [], origin: 'own' });
+    const result = await recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: [] });
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining(`The factory list ${INDEX} was not updated`) });
     expect(deps.files.get(INDEX)).toBe('not json');
   });
@@ -985,7 +984,7 @@ describe('home index: recording a node', () => {
     const deps = fresh();
     deps.seedDir('/state/factory');
     deps.modes.set('/state/factory', 0o775);
-    await expect(recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: [], origin: 'own' })).resolves.toMatchObject({
+    await expect(recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: [] })).resolves.toMatchObject({
       ok: false,
     });
   });
@@ -999,160 +998,76 @@ describe('home index: the origin of a root', () => {
     deps.seed(INDEX, JSON.stringify({ schema: 1, homes }));
     return deps;
   };
-  const before = (origin?: unknown, id = 'web'): object => ({
+  const listed = (origin?: unknown, id = 'web'): object => ({
     home: HOME_A,
     id,
     projects: [],
     ...(origin === undefined ? {} : { origin }),
   });
-  const after = (origin: string, id = 'web'): object => ({ home: HOME_A, id, projects: [], origin });
-  const record = (deps: FakeDeps, node: Partial<Parameters<typeof recordNode>[2]> & { origin: 'own' | 'received' }, id = 'web') =>
-    recordNode(deps, INDEX, { home: HOME_A, id, projects: [], ...node });
+  const record = (deps: FakeDeps, newRoot = false) => recordNode(deps, INDEX, { home: HOME_A, id: 'web', projects: [], newRoot });
 
-  describe('the one reader', () => {
-    it.each([
-      ['the exact value own', { ...entry(HOME_A, []), origin: 'own' }, 'own'],
-      ['the value received', { ...entry(HOME_A, []), origin: 'received' }, 'received'],
-      ['no value', entry(HOME_A, []), 'received'],
-      ['another letter case', { ...entry(HOME_A, []), origin: 'Own' }, 'received'],
-      ['a value with a blank', { ...entry(HOME_A, []), origin: 'own ' }, 'received'],
-      ['a number', { ...entry(HOME_A, []), origin: 1 }, 'received'],
-      ['a value that is true', { ...entry(HOME_A, []), origin: true }, 'received'],
-      ['an object', { ...entry(HOME_A, []), origin: { own: true } }, 'received'],
-      ['null', { ...entry(HOME_A, []), origin: null }, 'received'],
-      ['no entry at all', null, 'received'],
-    ])('counts %s as %s', (_name, value, expected) => {
-      expect(originOf(value as HomeEntry | null)).toBe(expected);
-    });
-
-    it('reads an index whose entry holds an origin value that it does not know, and counts that entry as received', async () => {
-      const deps = withEntries([before(['a', 'list'])]);
-      const entries = await readHomeIndex(deps, INDEX);
-      expect(entries.ok && entries.value.map((candidate) => originOf(candidate))).toEqual(['received']);
-    });
-
-    it('reads the origin from the entry of the index and from nothing else', async () => {
-      const deps = withEntries([before('own')]);
-      // A file in the root can claim anything. The reader never looks at it.
-      deps.seed(`${HOME_A}/factory.yaml`, 'origin: own\n');
-      deps.seed(`${HOME_A}/factory.local.yaml`, 'origin: own\n');
-      deps.seed(`${HOME_A}/.factory/node.json`, '{"origin":"own"}\n');
-      const entries = await readHomeIndex(deps, INDEX);
-      const found = entries.ok ? await entryOfHome(deps, entries.value, HOME_A) : null;
-      expect(originOf(found)).toBe('own');
-      const other = withEntries([before()]);
-      other.seed(`${HOME_A}/factory.yaml`, 'origin: own\n');
-      const otherEntries = await readHomeIndex(other, INDEX);
-      expect(originOf(otherEntries.ok ? await entryOfHome(other, otherEntries.value, HOME_A) : null)).toBe('received');
-    });
-
-    describe('the origin of a folder', () => {
-      const listed = (homes: readonly object[]): FakeDeps => {
-        const deps = createFakeDeps({ env: { XDG_STATE_HOME: '/state' } });
-        deps.seedDir(HOME_A);
-        deps.seed(INDEX, JSON.stringify({ schema: 1, homes }));
-        return deps;
-      };
-
-      it('is own for an entry of the index that says own', async () => {
-        expect(await originOfHome(listed([before('own')]), HOME_A)).toBe('own');
-      });
-
-      it('is received for an entry that says received, for an entry with no origin and for a folder with no entry', async () => {
-        expect(await originOfHome(listed([before('received')]), HOME_A)).toBe('received');
-        expect(await originOfHome(listed([before()]), HOME_A)).toBe('received');
-        expect(await originOfHome(listed([before('own')]), HOME_B)).toBe('received');
-      });
-
-      it('is received when no variable names a folder for the index, when the file is broken and when it is not safe', async () => {
-        const noPlace = createFakeDeps({ env: {} });
-        noPlace.seedDir(HOME_A);
-        expect(await originOfHome(noPlace, HOME_A)).toBe('received');
-        const broken = listed([before('own')]);
-        broken.seed(INDEX, 'not json');
-        expect(await originOfHome(broken, HOME_A)).toBe('received');
-        const open = listed([before('own')]);
-        open.modes.set(INDEX, 0o666);
-        expect(await originOfHome(open, HOME_A)).toBe('received');
-      });
-    });
+  /** The list as version 0.7.0 reads it: a strict schema with no other key. */
+  const schemaOf070 = z.strictObject({
+    schema: z.literal(1),
+    homes: z.array(z.strictObject({
+      home: z.string().startsWith('/'),
+      id: z.string().min(1),
+      projects: z.array(z.string().startsWith('/')).max(200),
+      origin: z.unknown().optional(),
+    })).max(200),
   });
 
-  describe('a root that init makes (the new-root rule)', () => {
-    it('writes own for a new root with no entry', async () => {
-      const deps = withEntries([]);
-      expect((await record(deps, { origin: 'own', newRoot: true })).ok).toBe(true);
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('own')] });
-    });
-
-    it('writes own over an old entry of the same folder that is received, or that has another id', async () => {
-      const received = withEntries([before('received', 'old')]);
-      await record(received, { origin: 'own', newRoot: true });
-      expect(stored(received)).toEqual({ schema: 1, homes: [after('own')] });
-      const bare = withEntries([before(undefined, 'old')]);
-      await record(bare, { origin: 'own', newRoot: true });
-      expect(stored(bare)).toEqual({ schema: 1, homes: [after('own')] });
-    });
+  it.each([
+    ['received', 'received'],
+    ['own', 'own'],
+    ['a value that it does not know', ['a', 'list']],
+    ['null', null],
+    ['no origin', undefined],
+  ])('keeps the value of an entry with %s at the next write, also when the node id changed', async (_name, origin) => {
+    for (const id of ['web', 'old']) {
+      const deps = withEntries([listed(origin, id)]);
+      expect((await record(deps)).ok).toBe(true);
+      expect(stored(deps)).toEqual({ schema: 1, homes: [listed(origin)] });
+    }
   });
 
-  describe('a registration again (a root that was there before the run)', () => {
-    it('writes own for a folder that has no entry', async () => {
-      const deps = withEntries([]);
-      await record(deps, { origin: 'own' });
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('own')] });
-    });
-
-    it('keeps own for an own entry with the same node id', async () => {
-      const deps = withEntries([before('own')]);
-      await record(deps, { origin: 'own' });
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('own')] });
-    });
-
-    it('writes received for an own entry with another node id, and a later registration never writes own again', async () => {
-      const deps = withEntries([before('own', 'old')]);
-      await record(deps, { origin: 'own' }, 'web');
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('received')] });
-      await record(deps, { origin: 'own' }, 'web');
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('received')] });
-      await record(deps, { origin: 'own' }, 'old');
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('received', 'old')] });
-    });
-
-    it.each([
-      ['a received entry', 'received'],
-      ['an entry with no origin', undefined],
-      ['an entry with an unknown origin', 'mine'],
-    ])('never goes back to own over %s', async (_name, origin) => {
-      const deps = withEntries([before(origin)]);
-      await record(deps, { origin: 'own' });
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('received')] });
-    });
+  it('keeps the value also in an update of a checked entry', async () => {
+    const deps = withEntries([listed('received')]);
+    const node = { home: HOME_A, id: 'web', projects: ['web'] };
+    expect(await recordNode(deps, INDEX, node, 'update-checked')).toEqual(ok({ warning: null }));
+    expect(stored(deps)).toEqual({ schema: 1, homes: [{ ...listed('received'), projects: [`${HOME_A}/web`] }] });
   });
 
-  describe('a received root', () => {
-    it.each([
-      ['no entry', []],
-      ['an own entry of the same node id', [before('own')]],
-      ['an own entry of another node id', [before('own', 'old')]],
-    ])('writes received over %s', async (_name, homes) => {
-      const deps = withEntries(homes);
-      await record(deps, { origin: 'received' });
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('received')] });
-    });
-
-    it('writes received also when the run asks for a new root', async () => {
-      const deps = withEntries([before('own')]);
-      await record(deps, { origin: 'received', newRoot: true });
-      expect(stored(deps)).toEqual({ schema: 1, homes: [after('received')] });
-    });
+  it('writes no origin in a new entry of a root that was there before the run', async () => {
+    const deps = withEntries([]);
+    expect((await record(deps)).ok).toBe(true);
+    expect(stored(deps)).toEqual({ schema: 1, homes: [listed()] });
   });
 
-  it('changes the entry of the folder only, and keeps the origin of every other entry as it is', async () => {
+  it.each([
+    ['no entry', []],
+    ['an old received entry', [listed('received', 'old')]],
+    ['an old entry with no origin', [listed(undefined, 'old')]],
+  ])('writes own for a root that the run made, over %s', async (_name, homes) => {
+    const deps = withEntries(homes);
+    expect((await record(deps, true)).ok).toBe(true);
+    expect(stored(deps)).toEqual({ schema: 1, homes: [listed('own')] });
+  });
+
+  it('changes the entry of the folder only, and keeps every other entry as it is', async () => {
     const other = { home: HOME_B, id: 'api', projects: [], origin: 'own' };
     const odd = { home: '/w/odd', id: 'odd', projects: [], origin: 'mine' };
-    const deps = withEntries([other, before('own'), odd]);
-    await record(deps, { origin: 'received' });
-    expect(stored(deps)).toEqual({ schema: 1, homes: [other, after('received'), odd] });
+    const deps = withEntries([other, listed('received'), odd]);
+    await record(deps, true);
+    expect(stored(deps)).toEqual({ schema: 1, homes: [other, listed('own'), odd] });
+  });
+
+  it.each([true, false])('writes a list that version 0.7.0 can read (new root: %s)', async (newRoot) => {
+    for (const homes of [[], [listed('own')], [listed('received')], [listed()]]) {
+      const deps = withEntries(homes);
+      expect((await record(deps, newRoot)).ok).toBe(true);
+      expect(schemaOf070.safeParse(stored(deps)).success).toBe(true);
+    }
   });
 });
 

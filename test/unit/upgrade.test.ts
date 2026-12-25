@@ -3655,29 +3655,15 @@ describe('upgrade: a node of schema 1', () => {
       const { deps } = makeOldNode();
       expect(deps.files.has(INDEX)).toBe(false);
       const output = success(await upgrade(deps));
-      expect(indexed(deps)).toEqual([{ home: HOME, id: 'demo', projects: [], origin: 'own' }]);
+      expect(indexed(deps)).toEqual([{ home: HOME, id: 'demo', projects: [] }]);
       expect(output.warnings).toEqual([savedMigrationWarning]);
     });
 
     describe('the origin of the root', () => {
-      it('writes own for a FAC-M1 node whose folder held no git repo before the run', async () => {
+      it('writes no origin for a node that the list did not hold', async () => {
         const { deps } = makeOldNode();
         success(await upgrade(deps));
-        expect(indexed(deps)).toEqual([expect.objectContaining({ home: HOME, origin: 'own' })]);
-      });
-
-      it('writes received for a FAC-M1 node whose folder held a git repo before the run', async () => {
-        const { deps } = makeOldNode();
-        deps.seedDir(`${HOME}/.git`);
-        success(await upgrade(deps));
-        expect(indexed(deps)).toEqual([expect.objectContaining({ home: HOME, origin: 'received' })]);
-      });
-
-      it('writes received for a FAC-M1 node whose git entry is a file, as a linked work tree has it', async () => {
-        const { deps } = makeOldNode();
-        deps.seed(`${HOME}/.git`, 'gitdir: /elsewhere\n');
-        success(await upgrade(deps));
-        expect(indexed(deps)).toEqual([expect.objectContaining({ origin: 'received' })]);
+        expect(indexed(deps)).toEqual([{ home: HOME, id: 'demo', projects: [] }]);
       });
 
       const newer = blocksSpec(withBlock('coordinator', 'New coordinator text.'));
@@ -3737,9 +3723,9 @@ describe('upgrade: a node of schema 1', () => {
         const error = refusal(await upgrade(target));
         expect(exitCodeOf[error.kind]).toBe(1);
         if (fault === 'HEAD moved') {
-          expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
+          expect(indexed(node)).toEqual([expect.objectContaining({ home: HOME })]);
           expect(success(await upgrade(node)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
-          expect(indexed(node)).toEqual([expect.objectContaining({ origin: 'own' })]);
+          expect(indexed(node)).toEqual([expect.objectContaining({ home: HOME })]);
         } else if (fault !== 'root undo refused') expect(node.files.has(INDEX)).toBe(false);
         if (fault === 'list write failed') expect(error.message).toContain('was not updated');
         if (fault === 'lock lost after land') {

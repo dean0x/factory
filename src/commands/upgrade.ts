@@ -18,7 +18,7 @@ import { ownerSchema, type CoreConfig, type FactoryConfig } from '../config/sche
 import { GIT_ENTRY, requireStateConfigSafe, requireStateRepoCommit } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { indexPathOf, recordNode, type Origin } from '../core/home-index.js';
+import { indexPathOf, recordNode } from '../core/home-index.js';
 import { isRecord } from '../migrate/inspect.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
@@ -35,7 +35,6 @@ import {
   dirs,
   flags,
   flagText,
-  homeIndex,
   keys,
   localFileModes,
   maxFileBytes,
@@ -149,7 +148,6 @@ const registrationUnchanged = `This run did not change the ${program} list.`;
 const indexUpgraded = async (
   deps: Deps,
   home: string,
-  origin: Origin,
   registry: RecipeRegistry,
   tree: boolean,
   part = false,
@@ -163,7 +161,6 @@ const indexUpgraded = async (
     home,
     id: config.value.core.node.id,
     projects: config.value.recipe.projects.map((project) => project.path),
-    origin,
   }, tree ? 'update-checked' : 'register');
   return recorded.ok
     ? warn(recorded.value.warning === null ? [] : [recorded.value.warning])
@@ -185,18 +182,6 @@ const resumeLines = (changes: readonly BlockPlan[]): readonly OutLine[] =>
         },
       ]
     : [];
-
-/**
- * The origin that the upgrade asks for. A FAC-M1 folder that the list does not list is `own` only when it held no git
- * entry before the run, as every FAC-M1 home. A folder with a git entry may be a copy of another factory, so it is
- * `received`. A git entry that can not be read counts as present. A folder that the list lists keeps the origin of its
- * entry, because the list never takes `own` back from `received`.
- */
-const originBeforeRun = async (deps: Deps, home: string, unregistered: boolean): Promise<Origin> => {
-  if (!unregistered) return homeIndex.origins.own;
-  const entry = await deps.fs.lstat(join(home, GIT_ENTRY));
-  return entry.ok && entry.value === null ? homeIndex.origins.own : homeIndex.origins.received;
-};
 
 /** What the steps from the ready check to the commit leave for the steps after them. */
 interface Applied {
@@ -313,7 +298,6 @@ const upgradeAt = async (
     if (!consent.ok) return consent;
   }
   const tree = options.tree === true;
-  const origin = await originBeforeRun(deps, home, unregistered);
   const layout = layoutOf(home);
   // The link rule comes first, also in a dry run: no read or write below goes through a link.
   const plain = await requireNoRootLinks(deps, layout);
@@ -775,7 +759,7 @@ const upgradeAt = async (
       if (back.lockLost || (configStays && !(await checkLock()).ok)) {
         notes.push({ level: 'warn', text: registrationUnchanged }, ...(back.kind === 'part' ? [] : await registerNotes()));
       } else if (configStays) {
-        notes.push(...await indexUpgraded(deps, home, origin, registry, tree, back.kind === 'part'));
+        notes.push(...await indexUpgraded(deps, home, registry, tree, back.kind === 'part'));
       }
       const localNow = await readSaveText(deps, home, layout.localConfigFile);
       if (local.value.kind === 'create' && await holds(layout.configFile, config.value) && localNow.ok && localNow.value !== null) {
@@ -832,7 +816,7 @@ const upgradeAt = async (
     if (!(await checkHeld()).ok) return finished();
     const pruned = needsLock ? await pruneBases(deps, layout) : ok(undefined);
     if (!(await checkHeld()).ok) return finished();
-    const indexed = await indexUpgraded(deps, home, origin, registry, tree);
+    const indexed = await indexUpgraded(deps, home, registry, tree);
     return ok({
       backupDir: backupDir.value,
       backupPath,

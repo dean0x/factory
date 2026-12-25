@@ -119,7 +119,7 @@ export interface InitPlan {
   readonly home: string;
   /**
    * True for a received factory. The shared file, the root `.gitignore`, the setup texts and the root repo are there
-   * already, so init writes none of them and never removes them. The entry in the factory list gets the origin `received`.
+   * already, so init writes none of them and never removes them.
    */
   readonly received: boolean;
   /** The file of the factory list. `init` writes the root into it as its last step. */
@@ -370,7 +370,12 @@ export const blockTexts = async (
     const existing = parseBlocks(original);
     if (!existing.ok) return failure(`${files.claudeMd}: ${existing.error.message}`);
     const taken = existing.value.find((block) => templates.some((template) => template.name === block.name));
-    if (taken !== undefined) return failure(`${files.claudeMd} already holds the block ${taken.name}`);
+    if (taken !== undefined) {
+      return failure(
+        `${files.claudeMd} already holds the block ${taken.name}`,
+        `Move ${join(dirs.coordinator, files.claudeMd)} away, then run "${commandText(commands.init)}" again.`,
+      );
+    }
   }
 
   const rendered = renderedBlocks(templates);
@@ -892,13 +897,10 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   const listFolders = await missingFolders(deps, dirname(plan.indexPath));
   if (!listFolders.ok) return rollback(listFolders.error);
   touched.listFolders = listFolders.value;
-  // A root that this run makes is the own root of the user. A received factory is always received, also when an old entry
-  // of the folder says own.
   const recorded = await recordNode(deps, plan.indexPath, {
     home: plan.home,
     id: plan.config.core.node.id,
     projects: plan.config.recipe.projects.map((project) => project.path),
-    origin: plan.received ? 'received' : 'own',
     newRoot: !plan.received,
   });
   if (!recorded.ok) {

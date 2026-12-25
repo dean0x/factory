@@ -113,7 +113,7 @@ interface Setup {
   readonly gitignore?: string;
   /** True: `git check-ignore` fails with exit code 128 for every path. Default: it answers. */
   readonly ignoreFails?: boolean;
-  /** The origin of the home in the factory list. Default: none, so the home counts as received. */
+  /** The origin of the home in the factory list. Default: none. */
   readonly origin?: 'own' | 'received';
   /** True: the home is the top folder of no git work tree, so git can not list its files. */
   readonly noRepo?: boolean;

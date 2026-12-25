@@ -615,8 +615,8 @@ export const privateFile = {
 export const homeIndex = {
   schema: 1,
   keys: { schema: 'schema', homes: 'homes', home: 'home', id: 'id', projects: 'projects', origin: 'origin' },
-  /** The origin of a root (design 4.3): the root is the owner's own, or it came from another machine or person. */
-  origins: { own: 'own', received: 'received' },
+  /** The origin of a root that `init` made (design 4.3). Version 0.7.0 reads it, and no command of this version does. */
+  ownOrigin: 'own',
   maxHomes: 200,
   maxProjects: 200,
   maxBytes: maxFileBytes,
