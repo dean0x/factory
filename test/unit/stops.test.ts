@@ -283,8 +283,6 @@ describe('the remedy line of every stop in the source', () => {
    */
   const FORWARDED: readonly string[] = [
     'commands/root-content.ts: remedies.join(\' \')',
-    'commands/setup-check.ts: check.stop.remedy',
-    'commands/setup-check.ts: remedy',
     'core/home.ts: problem.remedy',
     'migrate/inspect.ts: state.hint',
     ];
