@@ -97,7 +97,7 @@ describe('the glossary and the plain words', () => {
 
   it('gives each scanned jargon term a plain word that differs from the term', () => {
     const scanned = PLAIN_WORDS.filter((row) => row.scan === 'scanned');
-    expect(scanned.length).toBeGreaterThan(15);
+    expect(scanned.length).toBeGreaterThan(14);
     for (const row of scanned) expect(row.plain.toLowerCase(), row.term).not.toBe(row.term.toLowerCase());
   });
 

@@ -67,7 +67,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     term: 'release scope',
     plain: '(software recipe word)',
     scan: 'scanned',
-    note: 'glossary entry in the recipe part of the glossary; the scan of `src` finds it outside `src/recipes`, and the docs scan leaves it, because the design text of the software recipe uses it',
+    note: 'glossary entry in the recipe part of the glossary; the scan of `src` finds it outside `src/recipes`, and the docs scan leaves it, because the glossary part of the software recipe uses it',
   },
   {
     term: 'received factory',
@@ -194,7 +194,7 @@ const jargon = (term: string, source: string): JargonPattern => ({
 });
 
 /**
- * The scanned jargon rows of the table that the docs scan finds. The row `release scope` is not here: the design text of
+ * The scanned jargon rows of the table that the docs scan finds. The row `release scope` is not here: the glossary part of
  * the software recipe uses it, and the scan of the source folders finds it outside `src/recipes`.
  */
 export const JARGON_PATTERNS: readonly JargonPattern[] = [

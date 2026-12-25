@@ -692,9 +692,9 @@ const CORE_PARTS: ReadonlyArray<CorePart> = [
   {
     name: '6 Rules for every factory',
     file: 'design.md',
-    anchor: /^\| Resource limits \|.*$/m,
-    row: (text) => `| Extra rule | yes | ${text} |`,
-    bare: (text) => `| ${text} | yes | none |`,
+    anchor: /^\| The machine has limits \|.*$/m,
+    row: (text) => `| Extra rule | ${text} |`,
+    bare: (text) => `| ${text} | none |`,
     inFence: false,
     ends: '#### Another section',
     exempt: false,
@@ -848,7 +848,8 @@ describe.each(PART_EDITS)('scripts/check-intent-docs.sh, check 10, the core part
 });
 
 describe('scripts/check-intent-docs.sh, check 10: the lines of the core parts', () => {
-  it('reads only the rows of the table "Rules for every factory", so the engineering note under it may name git', () => {
+  it('reads only the rows of the table "Rules for every factory", so the engineering note under it may name git', async () => {
+    await change('design.md', (text) => text.replace(/^(Engineering note: a list of running programs .*)$/m, '$1 The note names git.'));
     const text = readFileSync(join(copy, 'design.md'), 'utf8');
     const part = text.slice(text.indexOf('**Rules for every factory**'), text.indexOf('**Rules of the software recipe**'));
     expect(part).toMatch(/^Engineering note: .*\bgit\b/m);
