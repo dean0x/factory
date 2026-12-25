@@ -1,0 +1,78 @@
+{
+  "merge": [
+    {
+      "name": "Docs",
+      "items": [
+        "B-1"
+      ],
+      "note": "Row note",
+      "release_group": "v1"
+    }
+  ],
+  "items": [
+    {
+      "id": "B-1",
+      "title": "One",
+      "status": "open",
+      "stage": "planning",
+      "stage_at": "2030-01-02T03:04:05.678Z",
+      "stages": [
+        "ticket",
+        "planning",
+        "plan-review",
+        "plan-approved",
+        "building",
+        "review",
+        "fixes",
+        "merged",
+        "released"
+      ],
+      "track": "core",
+      "text": "Some text",
+      "epic": "Launch",
+      "priority": "P1",
+      "notes": [
+        {
+          "text": "A note",
+          "at": "2030-01-02T03:04:05.678Z"
+        }
+      ],
+      "docs": [
+        "docs/plan.md"
+      ]
+    },
+    {
+      "id": "B-2",
+      "title": "Two",
+      "status": "done",
+      "stage": "ticket",
+      "stage_at": "2030-01-02T03:04:05.678Z",
+      "stages": [
+        "ticket",
+        "planning",
+        "plan-review",
+        "plan-approved",
+        "building",
+        "review",
+        "fixes",
+        "merged",
+        "released"
+      ],
+      "priority": "P2",
+      "type": "bug",
+      "notes": [
+        {
+          "text": "Not needed",
+          "at": "2030-01-02T03:04:05.678Z"
+        }
+      ]
+    }
+  ],
+  "tracks": [
+    {
+      "id": "core",
+      "name": "Core",
+      "roadmap": true
+    }
+  ]
+}
