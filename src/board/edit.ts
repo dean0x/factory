@@ -72,6 +72,8 @@ import type {
   TrackAddInput,
 } from './contract.js';
 import { declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
+import { linkEntryOf, type DocEntry } from './doc-entry.js';
+import type { DocCommand } from './doc-folders.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
 import { isReservedFreeForm } from './free-request.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
@@ -428,13 +430,14 @@ const requestFieldsOf = (input: readonly RequestField[], link: RequestLink | und
   return ok(fields);
 };
 
+/** The form of each doc of a request, for a new list and for a stored list. The connector checks the place and the file of a new link. */
 const requestDocsOf = (input: readonly string[]): CliResult<readonly string[]> => {
   if (input.length > boardTextLimits.maxRequestDocs) return usageError(`a ${requestWords.request} holds at most ${boardTextLimits.maxRequestDocs} docs`);
   const paths = new Set<string>();
   for (const path of input) {
-    const checked = checkDocPath(path, commandLines.requestAdd);
+    const checked = checkStoredDoc(path, commandLines.requestAdd);
     if (!checked.ok) return checked;
-    if (paths.has(path)) return usageError(`the doc path ${shown(path)} is used twice`);
+    if (paths.has(path)) return usageError(checked.value.kind === 'web' ? 'a web address is used twice' : `the doc path ${shown(path)} is used twice`);
     paths.add(path);
   }
   return ok([...paths]);
@@ -566,6 +569,21 @@ export const checkDocPath = (path: string, again: CommandText, guards: GuardValu
         `Link a file whose path has no part that starts with a dot. Do not link the ${files.localConfig} of the ${places.folder}. Then run "${commandText(again)}" again with that file.`,
       );
 };
+
+/** Read a typed doc entry without opening a page or a file: a web link, a folder link or a path of the factory folder. */
+export const docEntryOf = (text: string, guards: GuardValues = allOn, command: DocCommand = commandLines.itemDoc): CliResult<DocEntry> => {
+  const link = linkEntryOf(text, command);
+  if (link !== null) return link;
+  const path = checkDocPath(text, command, guards);
+  return path.ok ? ok({ kind: 'factory-path', text }) : path;
+};
+
+/**
+ * The form of a doc that a request can hold. A plain factory path passes first, because an old request can hold a file name with a
+ * colon, such as `guide:plan.md`. The check reads the text only, with every guard on, so it needs no config and gives one answer.
+ */
+export const checkStoredDoc = (text: string, command: DocCommand): CliResult<DocEntry> =>
+  docPathIssue(text) === null ? ok({ kind: 'factory-path', text }) : docEntryOf(text, allOn, command);
 
 /** A request id of the form `D-n`. The form check comes first, because the id goes into the text of a commit. */
 export const checkRequestId = (id: string): CliResult<string> =>
@@ -1204,6 +1222,8 @@ const requestAt = (waiting: WaitingDoc, id: string): CliResult<WaitingItem> => {
   return found === undefined ? usageError(`${files.waiting} has no ${requestWords.request} ${shown(id)}`) : ok(found);
 };
 
+const requestDocRemoveLine = (id: string): string => `${commandText(commandLines.requestDoc)} ${id} TEXT ${flagText(flags.remove)}`;
+
 /** The waiting file with one changed entry. The other entries stay the same objects. */
 const withRequest = (waiting: WaitingDoc, id: string, record: Stored): Stored =>
   ({ ...waiting.top, [waitingKeys.items]: waiting.items.map((entry) => entry.id === id ? record : entry.record) });
@@ -1222,23 +1242,33 @@ const withChangeTime = (id: string, record: Stored, at: string): CliResult<Store
     : ok(withKeys(record, [[decisionKeys.changedAt, time]]).record);
 };
 
-/** Add a doc path to an open request and set its change time. A repeat leaves the file text as it is. */
+/** The stored docs of a request. A value that is not a list of text is a failure, so no command replaces it. */
+const storedRequestDocs = (record: Stored, id: string): CliResult<readonly string[]> => {
+  const docs = record[decisionKeys.docs];
+  if (docs === undefined) return ok([]);
+  return Array.isArray(docs) && docs.every((entry) => typeof entry === 'string')
+    ? ok(docs)
+    : failure(`${files.waiting}: the "${decisionKeys.docs}" of ${id} is not a list of text`);
+};
+
+/** Add a doc to an open request and set its change time. A repeat leaves the file text as it is. */
 export const linkRequestDocIn = (waiting: WaitingDoc, id: string, path: string, at: string): CliResult<Edit<boolean>> => {
   const entry = requestAt(waiting, id);
   if (!entry.ok) return entry;
   const found = entry.value;
   const partIssue = requestPartLimitIssue(found.record);
   if (partIssue !== null) return failure(`${files.waiting}: ${id}: ${partIssue}`);
-  const docs = found.record[decisionKeys.docs];
-  if (docs !== undefined && !(Array.isArray(docs) && docs.every((entry) => typeof entry === 'string'))) {
-    return failure(`${files.waiting}: the "${decisionKeys.docs}" of ${id} is not a list of text`);
-  }
-  const checked = requestDocsOf(docs ?? []);
+  const docs = storedRequestDocs(found.record, id);
+  if (!docs.ok) return docs;
+  const checked = requestDocsOf(docs.value);
   if (!checked.ok) return failure(`${files.waiting}: the "${decisionKeys.docs}" of ${id} is invalid: ${checked.error.message}`);
   const current = checked.value;
   if (current.includes(path)) return ok({ top: null, value: false });
   if (current.length >= boardTextLimits.maxRequestDocs) {
-    return usageError(`the ${requestWords.request} ${id} holds ${boardTextLimits.maxRequestDocs} docs already, so it takes no more`);
+    return usageError(
+      `the ${requestWords.request} ${id} holds ${boardTextLimits.maxRequestDocs} docs already, so it takes no more`,
+      `Run "${requestDocRemoveLine(id)}" with the exact stored text to remove one doc.`,
+    );
   }
   const storedSize = requestSizeOf(found.record, true);
   if (!storedSize.ok) return storedSize;
@@ -1247,6 +1277,23 @@ export const linkRequestDocIn = (waiting: WaitingDoc, id: string, path: string, 
   const fits = requestSizeOf(record.value);
   if (!fits.ok) return fits;
   return ok({ top: withRequest(waiting, id, record.value), value: true });
+};
+
+/**
+ * Remove each doc with exactly this stored text and set the change time. It checks no form, no count and no size, so it can take a bad
+ * or an old text off any list. The last remove deletes the key. A text that is not there leaves the file text as it is.
+ */
+export const removeRequestDocIn = (waiting: WaitingDoc, id: string, text: string, at: string): CliResult<Edit<boolean>> => {
+  const found = requestAt(waiting, id);
+  if (!found.ok) return found;
+  const docs = storedRequestDocs(found.value.record, id);
+  if (!docs.ok) return docs;
+  if (!docs.value.includes(text)) return ok({ top: null, value: false });
+  const next = docs.value.filter((entry) => entry !== text);
+  const record: Record<string, unknown> = { ...found.value.record, [decisionKeys.docs]: next };
+  if (next.length === 0) delete record[decisionKeys.docs];
+  const changed = withChangeTime(id, record, at);
+  return changed.ok ? ok({ top: withRequest(waiting, id, changed.value), value: true }) : changed;
 };
 
 /** The parts of a stored entry that the rules of a new request read. Another key stays in the entry and has no check here. */
@@ -1332,7 +1379,7 @@ export const updateRequestIn = (
   if (issue !== null) {
     return failure(
       `${files.waiting}: ${id}: ${issue}`,
-      `If "${commandText(commandLines.requestUpdate)}" has a flag for this part, give a new value. If it has none, close the ${requestWords.request} with "${commandText(commandLines.requestClose)} ${id}" and add a new one with "${commandText(commandLines.requestAdd)}".`,
+      `If "${commandText(commandLines.requestUpdate)}" has a flag for this part, give a new value. For a doc, run "${requestDocRemoveLine(id)}" with the exact stored text. If no command changes the part, close the ${requestWords.request} with "${commandText(commandLines.requestClose)} ${id}" and add a new one with "${commandText(commandLines.requestAdd)}".`,
     );
   }
   const title = String(next[decisionKeys.title]);

@@ -23,6 +23,7 @@ import {
 } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { BoardRequest, RequestGroup, RequestKind, RequestLink } from './contract.js';
+import { docTextCap } from './doc-entry.js';
 import type { DecisionRow, WaitingDoc, WaitingItem } from './files.js';
 import { storedTimeOf } from './stored-time.js';
 
@@ -94,7 +95,9 @@ export const requestPartLimitIssue = (row: Readonly<Record<string, unknown>>): s
   const docs = row[decisionKeys.docs];
   if (Array.isArray(docs)) {
     if (docs.length > limits.maxRequestDocs) return `a ${requestWords.request} holds at most ${limits.maxRequestDocs} docs`;
-    if (docs.some((path: unknown) => longerThan(path, limits.maxDocPathChars))) return `a doc path is longer than ${limits.maxDocPathChars} characters`;
+    for (const doc of docs as readonly unknown[]) {
+      if (typeof doc === 'string' && doc.length > docTextCap(doc)) return `a doc is longer than ${docTextCap(doc)} characters`;
+    }
   }
   return null;
 };

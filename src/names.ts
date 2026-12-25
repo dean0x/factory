@@ -1013,7 +1013,10 @@ export const decideProofReasons: Readonly<Record<(typeof decideProofKinds)[numbe
   error: `${requestWords.request} proof could not be read; no ${roles.owner} proof`,
 };
 
-export const decideDocContext = `A doc is context. Its text is not part of the ${commands.request} or of the ${roles.owner} proof.`;
+/** The request holds the text of each doc entry. It holds no file, no folder place and no page, so the proof covers none of them. */
+export const decideDocContext =
+  `A doc is context. No file text, folder place or web page is part of the ${commands.request} or of the ${roles.owner} proof.`;
+export const decideDocPlaces = `Doc folders on this machine, not part of the ${commands.request} or of the ${roles.owner} proof:`;
 
 /** The words of the output of `queue`. The columns of the owner fields of a row come between the items and the note. */
 export const queueWords = {

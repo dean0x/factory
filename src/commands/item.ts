@@ -11,8 +11,7 @@ import type {
   ItemRanked,
   ItemResultPatch,
 } from '../board/contract.js';
-import { docEntryOf } from '../board/doc-entry.js';
-import { checkItemId, checkNoteText } from '../board/edit.js';
+import { checkItemId, checkNoteText, docEntryOf } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
 import { epicOf } from '../board/epics.js';

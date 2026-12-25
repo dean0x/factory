@@ -192,7 +192,8 @@ const secretRows: readonly GuardRow[] = [
     id: 'task-file-token',
     guard: guardIds.secrets,
     name: 'The check refuses task, assignment and board text that looks like a token. The output omits the value.',
-    applies: `${commandLines.nodeSend}, ${commandLines.workerNew} with an assignment, ${commandLines.itemDoc}, ${commandLines.itemNote}, ` +
+    applies: `${commandLines.nodeSend}, ${commandLines.workerNew} with an assignment, ${commandLines.itemDoc}, ` +
+      `docs of ${commandLines.requestAdd} and ${commandLines.requestDoc}, new text of ${commandLines.requestUpdate}, ${commandLines.itemNote}, ` +
       `${commandLines.itemClose} with a reason or result, issue and parent flags of ${commandLines.itemAdd} and ${commandLines.itemUpdate}, ` +
       `chosen IDs, state, stage and clear flags of those edits, parent filter of ${commandLines.itemList}, ` +
       `title, project and priority of ${commandLines.epicAdd} and ${commandLines.epicUpdate}, and ${commandLines.trackUpdate}`,

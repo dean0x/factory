@@ -734,6 +734,82 @@ describe('decide: a yes answer records the answer', () => {
     expect(storedRecords(repo)).toEqual([storedRecord({ hash: requestHashOf(textOf(entry)) })]);
   });
 
+  describe('the place of a folder link', () => {
+    const PLACES = '> Doc folders on this machine, not part of the request or of the owner proof:';
+    const withFolders = async (folders: Record<string, string>, docs: readonly string[]): Promise<BoardRepo> => {
+      const base = sampleConfigWithBoard();
+      const repo = await boardNode({
+        config: { ...base, core: { ...base.core, ...(Object.keys(folders).length === 0 ? {} : { doc_folders: folders }) } },
+        board: boardText(), waiting: waitingOf({ ...ENTRY, docs }), env: { PATH: '/bin', HOME: '/person', XDG_STATE_HOME: '/state' },
+      });
+      repo.deps.seedDir(PROFILE_DIR);
+      return repo;
+    };
+    const after = (repo: BoardRepo): string[] => shownOf(repo).slice(shownOf(repo).indexOf(PLACES));
+
+    it('comes after the request block, and the log, the store, the profile and the hash do not hold it', async () => {
+      const docs = ['guides:plan.md', 'https://example.test/a', 'docs/a.md'];
+      const repo = await withFolders({ guides: '/exports/guides' }, docs);
+      repo.deps.seed('/exports/guides/plan.md', '# Plan\n');
+      const seen: string[][] = [];
+      valueOf(await decide(atTerminal(repo, () => { seen.push(shownOf(repo)); return ok('y'); }).deps));
+      expect(seen[0]?.slice(-3)).toEqual([PLACES, '> Doc:      guides:plan.md', '> Place:    /exports/guides/plan.md']);
+      expect(seen[0]?.filter((line) => line.startsWith('> Doc:'))).toEqual([...docs, 'guides:plan.md'].map((text) => `> Doc:      ${text}`));
+      expect(seen[0]?.indexOf(PLACES)).toBeGreaterThan(seen[0]?.indexOf('>   b: Plan B') ?? Infinity);
+      expect(storedRecords(repo)).toEqual([storedRecord({ hash: requestHashOf(textOf({ ...ENTRY, docs })) })]);
+      for (const [path, text] of repo.deps.files) {
+        if (!path.endsWith('factory.local.yaml')) expect(text.includes('/exports'), path).toBe(false);
+      }
+    });
+
+    it.each<[string, Record<string, string>, string, (repo: BoardRepo) => void]>([
+      ['is not set', {}, 'folder guides is not set here', () => undefined],
+      ['is missing', { guides: '/exports/guides' }, 'folder guides is missing', () => undefined],
+      ['is refused', { guides: '/person' }, 'refused: folder guides is in a protected place or contains one', (repo) => { repo.deps.seedDir('/person'); }],
+      ['has two meanings', { guides: '/exports/guides' }, 'not clear: it names a factory file and a doc folder', (repo) => {
+        repo.deps.seed('/exports/guides/plan.md', '# New\n');
+        repo.deps.seed(join(HOME, 'guides:plan.md'), '# Old\n');
+      }],
+    ])('gives the reason when the folder %s, and the owner can still answer', async (_name, folders, reason, prepare) => {
+      const repo = await withFolders(folders, ['guides:plan.md']);
+      prepare(repo);
+      valueOf(await decide(atTerminal(repo).deps));
+      expect(after(repo)).toEqual([PLACES, '> Doc:      guides:plan.md', `> Place:    ${reason}`]);
+      expect(storedRecords(repo)).toHaveLength(1);
+    });
+
+    it('gives no place for a link below the folder and for a path that a new link can not have', async () => {
+      const repo = await withFolders({ guides: '/exports/guides' }, ['guides:plan.md', 'guides:.private/x.md']);
+      repo.deps.seed('/exports/guides/plan.md', '# Plan\n');
+      const { fs } = repo.deps;
+      const lstat = (path: string) => path === '/exports/guides/plan.md' ? Promise.resolve(ok('link' as const)) : fs.lstat(path);
+      valueOf(await decide(atTerminal(repo, () => ok('y'), { fs: { ...fs, lstat } }).deps));
+      expect(after(repo).filter((line) => line.startsWith('> Place:'))).toEqual([
+        '> Place:    refused: the path below the folder has a link or can not be checked',
+        '> Place:    refused: the path fails the doc folder rule',
+      ]);
+    });
+
+    it('is not shown for an old factory file with a colon, a web link and a factory path', async () => {
+      const repo = await withFolders({}, ['guide:plan.md', 'https://example.test/a', 'docs/a.md']);
+      repo.deps.seed(join(HOME, 'guide:plan.md'), '# Old\n');
+      valueOf(await decide(atTerminal(repo).deps));
+      expect(shownOf(repo)).not.toContain(PLACES);
+      expect(shownOf(repo).some((line) => line.includes('Place:'))).toBe(false);
+    });
+
+    it('wraps a long place with a mark on each line and cuts nothing', async () => {
+      const folder = `/exports/${'long-name/'.repeat(14)}guides`;
+      const repo = await withFolders({ guides: folder }, ['guides:plan.md']);
+      repo.deps.seed(`${folder}/plan.md`, '# Plan\n');
+      valueOf(await decide(atTerminal(repo).deps));
+      const lines = after(repo).slice(2);
+      expect(lines.length).toBeGreaterThan(1);
+      expect(lines.map((line) => line.slice('> Place:    '.length)).join('')).toBe(`${folder}/plan.md`);
+      expect(lines.every((line) => line.startsWith('> '))).toBe(true);
+    });
+  });
+
   it('copies kind, fields and each asker why to the profile without doc paths or a false owner reason', async () => {
     const entry = {
       ...ENTRY, kind: 'command', fields: [{ label: 'Scope', text: 'Queue' }], docs: ['docs/queue.md'],

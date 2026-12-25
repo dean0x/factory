@@ -5,10 +5,19 @@ import { isWrittenInside, realPathOf, userClaudeFolderOf } from '../core/paths.j
 import { absoluteEnv, userStatePlaceOf } from '../core/private-file.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
-import { commandLines, commands, commandText, env, files, keys, program } from '../names.js';
+import { commandLines, commands, commandText, env, files, flags, flagText, keys, program } from '../names.js';
 
 export const DOC_FOLDER_REMEDY = `Use a plain folder outside the protected places. Check ${keys.root.docFolders} in ${files.localConfig}. Run "${commandText(commands.doctor)}" to check the folder.`;
-export const DOC_FOLDER_LINK_REMEDY = `Use a plain file and folders with no links below the doc folder. Use no path part that starts with a dot or names ${files.localConfig}. Then run "${commandText(commandLines.itemDoc)} ID NAME:PATH".`;
+
+/** The commands that link a doc. A refusal names the command that the person ran. */
+export type DocCommand = typeof commandLines.itemDoc | typeof commandLines.requestDoc | typeof commandLines.requestAdd;
+
+/** The command line that links the doc `place`, for a remedy. */
+export const docLinkLine = (command: DocCommand, place: string): string =>
+  command === commandLines.requestAdd ? `${commandText(command)} ${flagText(flags.doc)} ${place}` : `${commandText(command)} ID ${place}`;
+
+export const docFolderLinkRemedy = (command: DocCommand): string =>
+  `Use a plain file and folders with no links below the doc folder. Use no path part that starts with a dot or names ${files.localConfig}. Then run "${docLinkLine(command, 'NAME:PATH')}".`;
 
 export type DocFolder = { readonly kind: 'missing' } | { readonly kind: 'resolved'; readonly real: string };
 
@@ -49,7 +58,7 @@ export const docFolderOf = async (deps: Deps, factory: string, name: string, pat
 /** A legacy factory file with this exact text is not a new folder link. Inspect its name, but do not open it. */
 export const factoryDocExists = async (deps: Deps, factory: string, text: string): Promise<CliResult<boolean>> => {
   const path = join(factory, text);
-  const parents = await requireNoLinks(deps, factory, [dirname(path)], DOC_FOLDER_LINK_REMEDY);
+  const parents = await requireNoLinks(deps, factory, [dirname(path)], docFolderLinkRemedy(commandLines.itemDoc));
   if (!parents.ok) return usageError(`the ${program} file name cannot be checked`);
   const info = await deps.fs.lstat(path);
   return info.ok ? ok(info.value === 'file' || info.value === 'link') : usageError(`the ${program} file name cannot be checked`);

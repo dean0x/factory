@@ -738,12 +738,13 @@ describe('request flag wiring and help', () => {
   it('names the doc action, the kind words and the free label in help', () => {
     if (command === undefined) throw new Error('no request command');
     const text = renderCommandHelp(command);
-    expect(text).toContain('factory request doc ID PATH');
+    expect(text).toContain('factory request doc ID PATH|NAME:PATH|https://...');
+    expect(text).toContain('factory request doc ID TEXT --remove');
     expect(text).toContain('decision|command|information');
     expect(text).toContain('free label');
     expect(text).toContain('--field LABEL=TEXT');
     expect(text).toContain('--why KEY=TEXT');
-    expect(text).toContain('--doc PATH');
+    expect(text).toContain('--doc DOC');
     expect(text).toContain('pane of the coordinator');
   });
 });
@@ -1525,17 +1526,13 @@ describe('request doc', () => {
     expect(repo.commits).toHaveLength(1);
   });
 
-  it('keeps a colon in a factory path and refuses a web address', async () => {
-    const repo = await OPEN();
+  it('keeps an old stored file name with a colon next to a new web link', async () => {
     const path = 'guide:plan.md';
+    const repo = await boardNode({ waiting: waitingText([entry('D-1', { docs: [path] })]) });
     repo.deps.seed(join(HOME, path), '# Plan\n');
-    const deps = inPane(repo.deps, '%0');
-    expect((await link(deps, ['doc', 'D-1', path])).ok).toBe(true);
-    expect(waitingOf(repo).items[0]?.['docs']).toEqual([path]);
-    const stored = repo.textOf(fileNames.waiting);
-    const rejected = await link(deps, ['doc', 'D-1', 'https://example.test/guide']);
-    expect(errorOf(rejected)).toMatchObject({ kind: 'usage', message: expect.stringContaining('is not a plain relative path') });
-    expect(repo.textOf(fileNames.waiting)).toBe(stored);
+    const page = 'https://example.test/guide';
+    expect((await link(inPane(repo.deps, '%0'), ['doc', 'D-1', page])).ok).toBe(true);
+    expect(waitingOf(repo).items[0]?.['docs']).toEqual([path, page]);
     expect(repo.commits).toHaveLength(1);
   });
 

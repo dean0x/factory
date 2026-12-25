@@ -9,6 +9,7 @@ import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import { runRequest, type RequestOptions } from '../../src/commands/request.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
+import { guardSourceOf } from '../../src/guards/effective.js';
 import { files as fileNames, guardIds, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
@@ -16,10 +17,9 @@ import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
 import { inPane } from '../helpers/coordinator-pane.js';
-import { registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
+import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { GUARD_STORE, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
 import { captureSink } from '../helpers/sink.js';
@@ -78,6 +78,9 @@ const update = (repo: BoardRepo, change: Partial<RequestOptions>, deps: FakeDeps
 
 const linkDoc = (repo: BoardRepo, path = NEW_DOC, deps: FakeDeps = repo.deps): Promise<CliResult<CommandOutput>> =>
   runRequest(inPane(deps, '%0'), { ...BASE, words: ['doc', 'D-1', path] }, recipes);
+
+const removeDoc = (repo: BoardRepo, text = DOC, deps: FakeDeps = repo.deps): Promise<CliResult<CommandOutput>> =>
+  runRequest(inPane(deps, '%0'), { ...BASE, words: ['doc', 'D-1', text], remove: true }, recipes);
 
 const relay = (repo: BoardRepo, since?: string): Promise<CliResult<CommandOutput>> =>
   runRequest(inPane(repo.deps, '%0'), { ...BASE, words: ['close', 'D-1'], relayed: true, decision: 'a', since }, recipes);
@@ -244,7 +247,8 @@ describe('request update: a stored part with a fault', () => {
 });
 
 describe('request update and request doc: the owner store', () => {
-  const ACTS = [['update', (repo: BoardRepo, deps?: FakeDeps) => update(repo, { title: 'New' }, deps)], ['doc', (repo: BoardRepo, deps?: FakeDeps) => linkDoc(repo, NEW_DOC, deps)]] as const;
+  const ACTS = [['update', (repo: BoardRepo, deps?: FakeDeps) => update(repo, { title: 'New' }, deps)], ['doc', (repo: BoardRepo, deps?: FakeDeps) => linkDoc(repo, NEW_DOC, deps)],
+    ['doc --remove', (repo: BoardRepo, deps?: FakeDeps) => removeDoc(repo, DOC, deps)]] as const;
 
   it.each(ACTS)('refuses %s with exit 2 for a request that has an owner record', async (_name, act) => {
     const repo = await nodeWith();
@@ -269,6 +273,7 @@ describe('request update and request doc: the owner store', () => {
   it.each<[string, (board: LocalBoard) => Promise<CliResult<unknown>>]>([
     ['update', (board) => board.updateRequest('D-1', { title: 'New' })],
     ['doc', (board) => board.linkRequestDoc({ id: 'D-1', path: NEW_DOC })],
+    ['doc remove', (board) => board.linkRequestDoc({ id: 'D-1', path: DOC, remove: true })],
   ])('stops %s with exit 1 when the owner store has no place', async (_name, act) => {
     const repo = await nodeWith();
     const board = createLocalBoard({ ...repo.deps, env: { PATH: '/bin' } }, LAYOUT, {
@@ -394,16 +399,14 @@ describe('request update: the checks of new text', () => {
     const base = sampleConfigWithBoard();
     const off = [guardIds.secrets, guardIds.ownerGo, guardIds.sessionChecks];
     const owned: FactoryConfig = { ...base, core: { ...base.core, owner: { ...base.core.owner, display: 'Ada', prefix: '[From {owner}, by {node}, {date}]' } } };
-    const config = withGuardsOff(owned, off);
-    const repo = await nodeWith(ENTRY, { config });
-    registerRoot(repo.deps, HOME, config.core.node.id);
-    repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
-    await expectRefusal(repo, () => update(repo, change('[From  Ada, by any, today] yes')), 2, `the ${part} must not include the owner prefix`);
+    const repo = await nodeWith(ENTRY, { config: owned });
+    const guards = guardSourceOf({ home: HOME, values: Object.fromEntries(off.map((id) => [id, 'off' as const])), state: null });
+    await expectRefusal(repo, () => update(repo, change('[From  Ada, by any, today] yes'), { ...repo.deps, guards }), 2, `the ${part} must not include the owner prefix`);
   });
 });
 
 describe('the change time of a request', () => {
-  it('goes up by one millisecond at each change while the clock stands still, for update and doc', async () => {
+  it('goes up by one millisecond at each change while the clock stands still, for update, doc and doc remove', async () => {
     const repo = await nodeWith({ ...ENTRY, opened_at: NOW });
     valueOf(await update(repo, { title: 'One' }));
     expect(entryOf(repo)['changed_at']).toBe('2030-01-02T03:04:05.679Z');
@@ -411,6 +414,8 @@ describe('the change time of a request', () => {
     expect(entryOf(repo)['changed_at']).toBe('2030-01-02T03:04:05.680Z');
     valueOf(await update(repo, { title: 'Two' }));
     expect(entryOf(repo)['changed_at']).toBe('2030-01-02T03:04:05.681Z');
+    valueOf(await removeDoc(repo));
+    expect(entryOf(repo)['changed_at']).toBe('2030-01-02T03:04:05.682Z');
     repo.deps.advance(1000);
     valueOf(await linkDoc(repo, OLD_DOC));
     expect(entryOf(repo)).toMatchObject({ opened_at: NOW, changed_at: '2030-01-02T03:04:06.678Z' });
@@ -420,7 +425,7 @@ describe('the change time of a request', () => {
     ['change time', { changed_at: '2031-06-01T00:00:00.999Z' }],
     ['open time', { opened_at: '2031-06-01T00:00:00.999Z' }],
   ])('is later than a stored %s that is after the clock', async (_name, times) => {
-    for (const act of [(repo: BoardRepo) => update(repo, { title: 'New' }), (repo: BoardRepo) => linkDoc(repo)]) {
+    for (const act of [(repo: BoardRepo) => update(repo, { title: 'New' }), (repo: BoardRepo) => linkDoc(repo), (repo: BoardRepo) => removeDoc(repo)]) {
       const repo = await nodeWith({ ...ENTRY, ...times });
       valueOf(await act(repo));
       expect(entryOf(repo)['changed_at']).toBe('2031-06-01T00:00:01.000Z');
@@ -434,12 +439,13 @@ describe('the change time of a request', () => {
     expect(entryOf(repo)).toEqual({ ...old, title: 'New', changed_at: NOW });
   });
 
-  it('stays on a repeat of an update and of a doc link', async () => {
+  it('stays on a repeat of an update and of a doc link, and on a remove of a doc that is not there', async () => {
     const repo = await nodeWith({ ...ENTRY, changed_at: '2030-01-01T10:00:00.000Z' });
     const before = repo.textOf(fileNames.waiting);
     repo.deps.advance(5000);
     valueOf(await update(repo, { title: 'Pick a plan' }));
     valueOf(await linkDoc(repo, DOC));
+    valueOf(await removeDoc(repo, NEW_DOC));
     expect(repo.textOf(fileNames.waiting)).toBe(before);
     expect(repo.commits).toEqual([]);
   });
@@ -449,6 +455,7 @@ describe('the change time of a request', () => {
     const reason = 'waiting.json: the "changed_at" of D-1 is not an exact ISO time in UTC';
     await expectRefusal(repo, () => update(repo, { title: 'New' }), 1, reason);
     await expectRefusal(repo, () => linkDoc(repo), 1, reason);
+    await expectRefusal(repo, () => removeDoc(repo), 1, reason);
     await expectRefusal(repo, () => relay(repo), 1, reason);
     await expectRefusal(repo, () => relay(repo, OPENED), 1, reason);
     await expectRefusal(repo, () => relay(repo, String(changedAt)), 1, reason);

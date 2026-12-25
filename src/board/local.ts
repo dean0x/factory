@@ -64,8 +64,8 @@ import {
   requireLogRoom, requireOpen, strictRequestOf, type ApprovalCheck, type RequestState,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
-import { checkDocEntryTokens, docEntryOf, type DocEntry } from './doc-entry.js';
-import { DOC_FOLDER_LINK_REMEDY, DOC_FOLDER_REMEDY, docFolderOf, factoryDocExists } from './doc-folders.js';
+import { checkDocEntryTokens, type LinkEntry } from './doc-entry.js';
+import { DOC_FOLDER_REMEDY, docFolderLinkRemedy, docFolderOf, docLinkLine, factoryDocExists, type DocCommand } from './doc-folders.js';
 
 import {
   addItemIn,
@@ -74,7 +74,6 @@ import {
   changeItemIn,
   checkClose,
   checkDecision,
-  checkDocPath,
   checkItemId,
   checkLogEntry,
   checkMessageLine,
@@ -95,6 +94,7 @@ import {
   checkWorkerField,
   closeItemIn,
   closeRequestIn,
+  docEntryOf,
   hasItemMove,
   hasMovePin,
   itemAt,
@@ -107,6 +107,7 @@ import {
   rankRequestIn,
   recordCheckedIn,
   recordMessage,
+  removeRequestDocIn,
   requireTrack,
   removeRowIn,
   removeTrackIn,
@@ -175,6 +176,7 @@ const commitMessages = {
   unassignItem: (id: string): string => `chore: take the ${roles.worker} off item ${id}`,
   askDecision: 'chore: add a decision to the board',
   linkRequestDoc: (id: string): string => `chore: link a file to ${requestWords.request} ${id}`,
+  removeRequestDoc: (id: string): string => `chore: remove a doc from ${requestWords.request} ${id}`,
   updateRequest: (id: string): string => `chore: change ${requestWords.request} ${id}`,
   rankRequest: (id: string): string => `chore: rank ${requestWords.request} ${id}`,
   logDecision: 'chore: log a decision',
@@ -241,23 +243,23 @@ export const requireLocalKind = (kind: string, command: CommandName, guards: Gua
 const recordNeedsApproval = (guards: GuardValues): boolean => isGuardOn(guards, guardIds.ownerGo);
 
 /** The errors of the file calls hold the path of the machine. A link refusal names only a path below the root, so it stays. */
-const withoutMachinePath = <T>(result: CliResult<T>, path: string): CliResult<T> =>
+const withoutMachinePath = <T>(result: CliResult<T>, path: string, command: DocCommand): CliResult<T> =>
   result.ok || result.error.kind === 'safety'
     ? result
-    : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(commandLines.itemDoc)}" again.`);
+    : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(command)}" again.`);
 
 /**
  * Each file link needs a plain file below the chosen root. Refuse a link on the way (exit 4) or a file over `maxDocBytes`
  * (exit 2). The root and size rules hold with every guard value.
  */
-const requireDocFile = async (deps: Deps, root: string, path: string, folderName?: string): Promise<CliResult<void>> => {
-  const remedy = folderName === undefined ? LINK_REMEDY : DOC_FOLDER_LINK_REMEDY;
+const requireDocFile = async (deps: Deps, root: string, path: string, command: DocCommand, folderName?: string): Promise<CliResult<void>> => {
+  const remedy = folderName === undefined ? LINK_REMEDY : docFolderLinkRemedy(command);
   if (path.split('/').length > maxPathParts) return usageError(`the doc path has more than ${maxPathParts} parts`);
   const full = join(root, path);
-  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path);
+  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path, command);
   if (!linked.ok) return linked;
   const info = await deps.fs.lstatInfo(full);
-  if (!info.ok) return withoutMachinePath(info, path);
+  if (!info.ok) return withoutMachinePath(info, path, command);
   const shownPath = shown(path);
   const place = folderName === undefined ? `the ${places.folder}` : `doc folder ${folderName}`;
   if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of ${place}`);
@@ -265,25 +267,28 @@ const requireDocFile = async (deps: Deps, root: string, path: string, folderName
 };
 
 /** Read only for the token check. The open refuses a link at the file and checks the cap on the handle. */
-const checkDocTokens = async (deps: Deps, root: string, path: string, guards: GuardValues, remedy = LINK_REMEDY): Promise<CliResult<void>> => {
+const checkDocTokens = async (
+  deps: Deps, root: string, path: string, guards: GuardValues, command: DocCommand, remedy = LINK_REMEDY,
+): Promise<CliResult<void>> => {
   if (!isGuardOn(guards, guardIds.secrets)) return ok(undefined);
   const full = join(root, path);
   const read = await deps.fs.openChecked(full, { uid: null, maxBytes: maxDocBytes, access: 'content' });
-  if (!read.ok) return withoutMachinePath(read, path);
+  if (!read.ok) return withoutMachinePath(read, path, command);
   const { value } = read;
   const shownPath = shown(path);
   if (value.state === 'link') return safetyRefusal(`${shownPath} is a link, so ${program} does not use it`, remedy);
   if (value.state === 'refused' && value.fault === 'size') return usageError(`${shownPath} is larger than ${maxDocBytes} bytes`);
   if (value.state !== 'opened' || value.text === null) return failure(`cannot read ${shownPath}`);
-  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path);
+  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path, command);
   if (!linked.ok) return linked;
-  return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(commandLines.itemDoc)}" again.`);
+  return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(command)}" again.`);
 };
 
 const checkFolderDoc = async (
-  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<DocEntry, { kind: 'folder' }>, guards: GuardValues,
+  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<LinkEntry, { kind: 'folder' }>, guards: GuardValues,
+  command: DocCommand,
 ): Promise<CliResult<string>> => {
-  const token = checkDocEntryTokens(entry, guards);
+  const token = checkDocEntryTokens(entry, guards, command);
   if (!token.ok) return token;
   const legacy = await factoryDocExists(deps, factory, entry.text);
   if (!legacy.ok) return legacy;
@@ -291,22 +296,43 @@ const checkFolderDoc = async (
   if (legacy.value) {
     const reason = declared === undefined ? `the ${program} file name has the form of a doc folder link`
       : `the doc entry is not clear: it names a ${program} file and a doc folder`;
-    return usageError(reason, `Rename the ${program} file. Then run "${commandText(commandLines.itemDoc)} ID PATH" with the new path.`);
+    return usageError(reason, `Rename the ${program} file. Then run "${docLinkLine(command, 'PATH')}" with the new path.`);
   }
   if (declared === undefined) return usageError(`folder ${entry.name} is not set here`);
   const folder = await docFolderOf(deps, factory, entry.name, declared);
   if (!folder.ok) return folder;
   if (folder.value.kind === 'missing') return safetyRefusal(`folder ${entry.name} is missing`, DOC_FOLDER_REMEDY);
   const { real } = folder.value;
-  const file = await requireDocFile(deps, real, entry.path, entry.name);
+  const file = await requireDocFile(deps, real, entry.path, command, entry.name);
   if (!file.ok) return file;
-  const tokens = await checkDocTokens(deps, real, entry.path, guards, DOC_FOLDER_LINK_REMEDY);
+  const tokens = await checkDocTokens(deps, real, entry.path, guards, command, docFolderLinkRemedy(command));
   if (!tokens.ok) return tokens;
   // The link walk starts below the root. A new link at the root must also stop this edit.
   const after = await docFolderOf(deps, factory, entry.name, declared);
   if (!after.ok) return after;
   if (after.value.kind !== 'resolved' || after.value.real !== real) return safetyRefusal(`folder ${entry.name} changed`, DOC_FOLDER_REMEDY);
   return ok(join(real, entry.path));
+};
+
+/**
+ * The one check of a new doc link, for an item and for a request. It checks the form, the place and the file, and it reads the file for
+ * the token check. The value is the real file name of a folder link, for the text output only. A request takes no path part that
+ * starts with a dot with any guard value, because the strict read of a request refuses one.
+ */
+const checkDocLink = async (
+  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, text: string, guards: GuardValues, command: DocCommand,
+): Promise<CliResult<string | undefined>> => {
+  const entry = docEntryOf(text, command === commandLines.itemDoc ? guards : allOn, command);
+  if (!entry.ok) return entry;
+  if (entry.value.kind === 'folder') return checkFolderDoc(deps, factory, folders, entry.value, guards, command);
+  if (entry.value.kind === 'web') {
+    const tokens = checkDocEntryTokens(entry.value, guards, command);
+    return tokens.ok ? ok(undefined) : tokens;
+  }
+  const file = await requireDocFile(deps, factory, text, command);
+  if (!file.ok) return file;
+  const tokens = await checkDocTokens(deps, factory, text, guards, command);
+  return tokens.ok ? ok(undefined) : tokens;
 };
 
 const checkItemTokens = (text: string, guards: GuardValues, again: string | undefined, reason: string): CliResult<void> => {
@@ -1019,9 +1045,10 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkDecision(input);
       if (!checked.ok) return checked;
-      for (const path of checked.value.docs) {
-        const file = await requireDocFile(deps, layout.home, path);
-        if (!file.ok) return file;
+      const guards = await nodeGuards();
+      for (const text of checked.value.docs) {
+        const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, text, guards, commandLines.requestAdd);
+        if (!link.ok) return link;
       }
       const place = await decisionPlaceOf(deps, layout.home, options.node);
       if (!place.ok) return place;
@@ -1043,12 +1070,14 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkRequestId(input.id);
       if (!valid.ok) return valid;
-      const path = checkDocPath(input.path, commandLines.requestDoc);
-      if (!path.ok) return path;
-      const file = await requireDocFile(deps, layout.home, path.value);
-      if (!file.ok) return file;
+      if (input.remove) {
+        return changeRequest(input.id, commitMessages.removeRequestDoc(input.id), (waiting) =>
+          removeRequestDocIn(waiting, input.id, input.path, deps.now().toISOString()));
+      }
+      const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, input.path, await nodeGuards(), commandLines.requestDoc);
+      if (!link.ok) return link;
       return changeRequest(input.id, commitMessages.linkRequestDoc(input.id), (waiting) =>
-        linkRequestDocIn(waiting, input.id, path.value, deps.now().toISOString()));
+        linkRequestDocIn(waiting, input.id, input.path, deps.now().toISOString()));
     },
 
     async updateRequest(id, patch) {
@@ -1185,22 +1214,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       let realPath: string | undefined;
       if (!input.remove) {
-        const guards = await nodeGuards();
-        const entry = docEntryOf(input.path, guards);
-        if (!entry.ok) return entry;
-        if (entry.value.kind === 'web') {
-          const tokens = checkDocEntryTokens(entry.value, guards);
-          if (!tokens.ok) return tokens;
-        } else if (entry.value.kind === 'folder') {
-          const file = await checkFolderDoc(deps, layout.home, options.docFolders ?? {}, entry.value, guards);
-          if (!file.ok) return file;
-          realPath = file.value;
-        } else {
-          const file = await requireDocFile(deps, layout.home, entry.value.text);
-          if (!file.ok) return file;
-          const tokens = await checkDocTokens(deps, layout.home, entry.value.text, guards);
-          if (!tokens.ok) return tokens;
-        }
+        const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, input.path, await nodeGuards(), commandLines.itemDoc);
+        if (!link.ok) return link;
+        realPath = link.value;
       }
       return boardWrite<boolean, DocLinked>({
         message: input.remove ? `chore: remove a doc from item ${input.id}` : commitMessages.linkDoc(input.id),

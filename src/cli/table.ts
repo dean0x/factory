@@ -57,6 +57,7 @@ import {
   helpTopics,
   hookNames,
   itemCommands,
+  keys,
   lockLine,
   lockWords,
   nodeCommands,
@@ -968,14 +969,15 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.request,
     summary:
       `Add a ${requestWords.request} for the ${roles.owner}, list the open ${requestWords.requests}, close a ${requestWords.request} with no answer or with a decision that the ${requestDeciders.coordinator} or a ${requestDeciders.delegate} made, ` +
-      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, link a file to an open ${requestWords.request}, correct one, or move one in the list.`,
+      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, add or remove a doc of an open ${requestWords.request}, correct one, or move one in the list.`,
     usage: [
-      `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} PATH]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} DOC]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestClose)} ID [${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT [${flagText(flags.since)} STAMP] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestLog)} ${flagText(flags.title)} TEXT ${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestDoc)} ID PATH [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestDoc)} ID PATH|NAME:PATH|https://... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestDoc)} ID TEXT ${flagText(flags.remove)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.question)} TEXT] [${flagText(flags.kind)} KIND] [${flagText(flags.now)} | ${flagText(flags.later)}] [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestRank)} ID ${flagText(flags.after)} ID|${flagText(flags.first)}|${flagText(flags.last)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
@@ -1037,12 +1039,17 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.doc]: {
         type: 'string',
         multiple: true,
-        placeholder: 'PATH',
+        placeholder: 'DOC',
         description:
-          `With ${requestCommands.add}: link a file path, not its text. Repeat at most ${boardTextLimits.maxRequestDocs} times with no repeated path. ` +
-          `Use a relative path inside the ${program} folder, with no dot part, no link and no ${files.localConfig}. ` +
-          `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID PATH in the pane of the ${roles.coordinator}. ` +
+          `With ${requestCommands.add}: link a doc, not its text. Repeat at most ${boardTextLimits.maxRequestDocs} times with no repeated doc. ` +
+          `Use a relative path inside the ${program} folder, NAME:PATH for a file of a folder in ${keys.root.docFolders}, or an https address. ` +
+          `Use no dot part, no link and no ${files.localConfig}. The token check reads each file. ` +
+          `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID DOC in the pane of the ${roles.coordinator}. ` +
           `Both forms need a local tracker. A repeated ${requestCommands.doc} action makes no commit.`,
+      },
+      [flags.remove]: {
+        type: 'boolean',
+        description: `With ${requestCommands.doc}: remove the doc with this exact stored text. It needs no file and no folder.`,
       },
       [flags.later]: {
         type: 'boolean',
@@ -1143,6 +1150,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           after: given.string(flags.after),
           first: given.bool(flags.first),
           last: given.bool(flags.last),
+          remove: given.bool(flags.remove),
           item: given.string(flags.item),
           ref: given.string(flags.ref),
           head: given.string(flags.head),

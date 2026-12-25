@@ -13,6 +13,7 @@ import {
   commands,
   commandText,
   decideDocContext,
+  decideDocPlaces,
   decideProof,
   type decideProofKinds,
   decideWords,
@@ -34,7 +35,8 @@ import {
 } from '../names.js';
 import type { ApprovalMode } from '../recipes/entry.js';
 import type { RequestDecider, RequestField, RequestGroup, RequestKind, RequestLink } from './contract.js';
-import { docPathIssue, isDecider } from './edit.js';
+import type { DocPlace } from './doc-place.js';
+import { checkStoredDoc, isDecider } from './edit.js';
 import { jsonText, type DecisionRecordOption, type DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
 import { approvalLinkFault, hasNoInformationOptions, linkOfFields, requestEntryRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
@@ -64,7 +66,7 @@ export interface DecideRequest extends DecisionRecordRequest {
   readonly changedAt: string | null;
   /** The group of the request, or null for a row with no such key. */
   readonly group: RequestGroup | null;
-  /** Checked paths only. The request and its hash do not cover the text of a doc. */
+  /** The checked doc texts: factory paths, folder links and web links. The hash covers these texts, and not a file, a folder place or a page. */
   readonly docs: readonly string[];
   /** The canonical request text. The log row keeps it as it is, and the owner record hash covers it. */
   readonly canonical: string;
@@ -212,10 +214,10 @@ const docsOf = (id: string, record: Stored): CliResult<readonly string[]> => {
   const list: readonly unknown[] = value;
   const docs: string[] = [];
   for (const path of list) {
-    if (typeof path !== 'string' || docPathIssue(path) !== null) {
-      return strictFault(id, `has a path in "${decisionKeys.docs}" that fails the doc path rule`);
+    if (typeof path !== 'string' || !checkStoredDoc(path, commandLines.requestDoc).ok) {
+      return strictFault(id, `has a doc in "${decisionKeys.docs}" that fails the doc rule`);
     }
-    if (docs.includes(path)) return strictFault(id, `has a path twice in "${decisionKeys.docs}"`);
+    if (docs.includes(path)) return strictFault(id, `has a doc twice in "${decisionKeys.docs}"`);
     docs.push(path);
   }
   return ok(docs);
@@ -647,6 +649,7 @@ const LABEL_GROUP = 'Group:    ';
 const LABEL_KIND = 'Kind:     ';
 const LABEL_FIELD = 'Field:    ';
 const LABEL_DOC = 'Doc:      ';
+const LABEL_PLACE = 'Place:    ';
 const LABEL_NOTE = 'Note:     ';
 
 /**
@@ -702,4 +705,11 @@ export const requestBlockLines = (request: DecideRequest, chosen: string, note: 
       ...(option.why === undefined ? [] : labeled(`    Why (${option.key}): `, option.why)),
     ]),
     ...(note === null ? [] : labeled(LABEL_NOTE, note)),
+  ].map((line) => `${BLOCK_MARK}${line}`);
+
+/** The lines after the request block that show where each folder link leads on this machine. The hash covers none of them. */
+export const docPlaceLines = (places: readonly DocPlace[]): readonly string[] =>
+  places.length === 0 ? [] : [
+    decideDocPlaces,
+    ...places.flatMap(({ text, place }) => [...labeled(LABEL_DOC, text), ...labeled(LABEL_PLACE, place)]),
   ].map((line) => `${BLOCK_MARK}${line}`);

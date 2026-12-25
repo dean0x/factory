@@ -189,18 +189,14 @@ export interface DecisionAskInput {
   readonly fields?: readonly RequestField[];
   /** The checked approval link. Its four fields count against the request field limit. */
   readonly link?: RequestLink;
-  /** Relative paths only. The request holds no file content. */
+  /** Factory paths, folder links and web links. The request holds no file content. */
   readonly docs?: readonly string[];
 }
 
-/** A link from an item to a file of the factory folder: a relative path inside the folder, never a copy. */
-export interface DocLinkInput {
+/** A doc edit on an item or on a request: a factory path, a folder link or a web link. A remove compares the stored text as it is. */
+export interface DocEditInput {
   readonly id: string;
   readonly path: string;
-}
-
-/** A doc edit on an item. A remove compares the stored text as it is. */
-export interface ItemDocInput extends DocLinkInput {
   readonly remove?: boolean;
 }
 
@@ -394,7 +390,7 @@ export interface BoardConnector {
   listTracks(): Promise<CliResult<readonly BoardTrack[]>>;
   /** Add a decision item. The value is its id. */
   askDecision(input: DecisionAskInput): Promise<CliResult<string>>;
-  linkDoc(input: ItemDocInput): Promise<CliResult<DocLinked>>;
+  linkDoc(input: DocEditInput): Promise<CliResult<DocLinked>>;
   /** The local connector has no changes: it gives an empty list. */
   readChanges(cursor: string | null): Promise<CliResult<ChangesRead>>;
 }
@@ -495,8 +491,11 @@ export interface LocalBoard extends BoardConnector {
   removeQueueRow(name: string): Promise<CliResult<string>>;
   /** The requests of the waiting file, in file order. */
   listRequests(): Promise<CliResult<readonly BoardRequest[]>>;
-  /** Add a doc path before the owner answers. True means a new path; false means no change and no commit. */
-  linkRequestDoc(input: DocLinkInput): Promise<CliResult<boolean>>;
+  /**
+   * Add or remove a doc before the owner answers. True means a change; false means no change and no commit. A new link has the checks
+   * of an item doc. A remove needs no file and no folder, and it checks no limit.
+   */
+  linkRequestDoc(input: DocEditInput): Promise<CliResult<boolean>>;
   /**
    * Correct an open request before the owner answers. The number stays, and a real change sets the change time. A request that has a
    * record in the owner decision file is refused, and so is a decision file that has no place or can not be read. The options and the

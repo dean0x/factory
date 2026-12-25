@@ -13,11 +13,12 @@ import type {
   RequestSettlement,
   RequestUpdated,
 } from '../board/contract.js';
+import { docPlacesOf } from '../board/doc-place.js';
 import { checkItemId, checkRequestId } from '../board/edit.js';
 import { isReservedFreeForm } from '../board/free-request.js';
 import { requestView } from '../board/list-view.js';
 import { usageError, type CliResult } from '../cli/errors.js';
-import { displayLine, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
+import { displayLine, visibleLine, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import {
@@ -78,6 +79,8 @@ export interface RequestOptions {
   readonly first?: boolean | undefined;
   /** With rank: put the request at the end of the list. */
   readonly last?: boolean | undefined;
+  /** With doc: remove the doc with exactly this stored text. */
+  readonly remove?: boolean | undefined;
   /** With add: all three flags bind the request to the record point of the recipe. */
   readonly item?: string | undefined;
   readonly ref?: string | undefined;
@@ -93,7 +96,7 @@ type Action =
   | { readonly kind: typeof requestCommands.list }
   | { readonly kind: typeof requestCommands.close; readonly id: string; readonly settlement: RequestSettlement | undefined }
   | { readonly kind: typeof requestCommands.log; readonly input: DecisionLogInput }
-  | { readonly kind: typeof requestCommands.doc; readonly id: string; readonly path: string }
+  | { readonly kind: typeof requestCommands.doc; readonly id: string; readonly path: string; readonly remove: boolean }
   | { readonly kind: typeof requestCommands.update; readonly id: string; readonly patch: RequestPatch }
   | { readonly kind: typeof requestCommands.rank; readonly id: string; readonly place: ItemPlace };
 
@@ -111,7 +114,7 @@ const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [requestCommands.list]: [],
   [requestCommands.close]: [flags.madeBy, flags.decision, flags.relayed, flags.since],
   [requestCommands.log]: [flags.title, flags.madeBy, flags.decision],
-  [requestCommands.doc]: [],
+  [requestCommands.doc]: [flags.remove],
   [requestCommands.update]: [
     flags.title, flags.question, flags.kind, flags.now, flags.later, flags.option, flags.recommend, flags.why, flags.field,
   ],
@@ -137,6 +140,7 @@ const refuseStrayFlags = (subcommand: Subcommand, options: RequestOptions): CliR
     [flags.after, options.after !== undefined],
     [flags.first, options.first === true],
     [flags.last, options.last === true],
+    [flags.remove, options.remove === true],
     [flags.kind, options.kind !== undefined],
     [flags.field, options.fields.length > 0],
     [flags.why, options.whys.length > 0],
@@ -333,8 +337,8 @@ const parseAction = (options: RequestOptions): CliResult<Action> => {
     }
     case requestCommands.doc: {
       const [id, path, ...rest] = args;
-      if (id === undefined || path === undefined || rest.length > 0) return needsUsage(`${subcommand} takes two arguments: ID PATH`);
-      return ok({ kind: subcommand, id, path });
+      if (id === undefined || path === undefined || rest.length > 0) return needsUsage(`${subcommand} takes two arguments: ID and the text of a doc`);
+      return ok({ kind: subcommand, id, path, remove: options.remove === true });
     }
     case requestCommands.update: {
       const [id, ...rest] = args;
@@ -364,6 +368,18 @@ const withTitle = (id: string, title: string | null): string => (title === null 
 
 const addAnswer = (id: string, input: DecisionAskInput): CommandOutput =>
   answer(`Added ${withTitle(id, input.title.trim())}`, { schema: schemaIds.request, action: requestCommands.add, id, title: input.title.trim() });
+
+/** The answer with the real file name of each folder link. A machine path goes to the text output only, so the JSON does not change. */
+const withDocFiles = async (deps: Deps, board: OpenBoard, output: CommandOutput, docs: readonly string[]): Promise<CommandOutput> => {
+  const places = await docPlacesOf(deps, board.home, board.config.core.doc_folders ?? {}, docs);
+  return { ...output, lines: [...output.lines, ...places.filter(({ found }) => found).map(({ place }) => textLine(`File: ${place}`))] };
+};
+
+/** The typed text of a remove is a lookup value and can be a bad stored text, so no output repeats it. */
+const docRemovedAnswer = (id: string, changed: boolean): CommandOutput =>
+  answer(changed ? `Removed a doc from ${displayLine(id)}.` : 'No change.', {
+    schema: schemaIds.request, action: requestCommands.doc, id, [flags.remove]: true, changed,
+  });
 
 /** The words that tell who decided: the decider, and that the decider has no authority of the owner. */
 const decidedBy = (decider: RequestDecider): string => `decided by the ${decider}, no ${roles.owner} authority`;
@@ -471,7 +487,7 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
       if (!link.ok) return link;
       const input = link.value === undefined ? action.input : { ...action.input, link: link.value };
       const id = await connector.askDecision(input);
-      return id.ok ? ok(addAnswer(id.value, input)) : id;
+      return id.ok ? ok(await withDocFiles(deps, board, addAnswer(id.value, input), input.docs ?? [])) : id;
     }
     case requestCommands.list: {
       const requests = await connector.listRequests();
@@ -498,13 +514,15 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
     case requestCommands.doc: {
       const valid = checkRequestId(action.id);
       if (!valid.ok) return valid;
-      const caller = await requireCoordinatorCaller(deps, board.home, board.config, `${commandLines.requestDoc} ${action.id} PATH`);
+      const caller = await requireCoordinatorCaller(deps, board.home, board.config, `${commandLines.requestDoc} ${action.id} ${action.remove ? `TEXT ${flagText(flags.remove)}` : 'PATH'}`);
       if (!caller.ok) return caller;
-      const linked = await connector.linkRequestDoc({ id: action.id, path: action.path });
-      if (!linked.ok) return linked;
-      return ok(answer(`${linked.value ? 'Linked' : 'Already linked'} ${displayLine(action.path)} to ${displayLine(action.id)}.`, {
-        schema: schemaIds.request, action: requestCommands.doc, id: action.id, path: action.path, changed: linked.value,
-      }));
+      const done = await connector.linkRequestDoc({ id: action.id, path: action.path, remove: action.remove });
+      if (!done.ok) return done;
+      if (action.remove) return ok(docRemovedAnswer(action.id, done.value));
+      const linked = answer(`${done.value ? 'Linked' : 'Already linked'} ${visibleLine(action.path)} to ${displayLine(action.id)}.`, {
+        schema: schemaIds.request, action: requestCommands.doc, id: action.id, path: action.path, changed: done.value,
+      });
+      return ok(await withDocFiles(deps, board, linked, [action.path]));
     }
     case requestCommands.update: {
       const updated = await connector.updateRequest(action.id, action.patch);
@@ -523,11 +541,11 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
 
 /**
  * `request`: add a request for the owner, list the open requests, close one with no answer or with a decision, or log a decision that
- * no request asked for. The doc action adds a file path to an open request, the update action corrects its other parts, and the rank
+ * no request asked for. The doc action adds a doc to an open request or removes one, the update action corrects its other parts, and the rank
  * action changes only the order. The words and flags are checked first (exit 2).
  * Then the node is found and the connector runs the action. A relayed close passes on an answer of the owner.
- * Both a relayed close and a doc link run only in the pane of the coordinator, after the id check and before the connector.
- * Each write is one state commit through the connector. A repeated doc link, an update with the stored values and a rank to the same
+ * Both a relayed close and a doc edit run only in the pane of the coordinator, after the id check and before the connector.
+ * Each write is one state commit through the connector. A repeated doc link, a remove of a doc that is not there, an update with the stored values and a rank to the same
  * place make none. The connector refuses hosted tracker writes.
  * The number of a new request or of a logged decision is one more than the highest number in the waiting file,
  * in the decision log and in the owner store, found under the lock.

@@ -274,6 +274,14 @@ describe('the strict read of request context', () => {
     expect(JSON.stringify(stored)).toBe(before);
   });
 
+  it('reads a web link and a folder link by the form alone, and hashes the stored text', () => {
+    const docs = ['guides:plan.md', 'https://example.test/a?b=1#c', 'docs/plan.md'];
+    const request = strictOf({ docs });
+    expect(request.docs).toEqual(docs);
+    expect(request.canonical).toContain('"docs":["guides:plan.md","https://example.test/a?b=1#c","docs/plan.md"]');
+    expect(request.hash).not.toBe(strictOf({ docs: ['guides:plan.md', 'https://example.test/a?b=1#d', 'docs/plan.md'] }).hash);
+  });
+
   it('accepts empty context lists and the exact write caps without a trim', () => {
     expect(strictOf({ fields: [], docs: [] })).toMatchObject({ fields: [], docs: [] });
     const fields = Array.from({ length: 12 }, (_, index) => ({ label: `${index}`.padEnd(60, 'l'), text: 't'.repeat(500) }));
@@ -303,6 +311,8 @@ describe('the strict read of request context', () => {
     ['eleven docs', 'docs', { docs: Array.from({ length: 11 }, (_, index) => `docs/${index}.md`) }],
     ['a doc that is not text', 'docs', { docs: [1] }],
     ...['', '/EVIL.md', '../EVIL.md', 'docs/../EVIL.md', 'docs//EVIL.md', 'docs\\EVIL.md', '.EVIL', 'docs/.EVIL', '.factory/orders/EVIL.md', 'factory.local.yaml', 'FaCtOrY.LoCaL.YaMl', 'd'.repeat(201)].map((path) => ['a bad doc path', 'docs', { docs: [path] }] as const),
+    ...['guides:..\\EVIL.md', 'guides:/EVIL/..', 'http://EVIL.test', 'https://EVIL@x.test/', 'https://EVIL.test/a b', `https://${'EVIL'.repeat(80)}.test`].map((text) => ['a bad link', 'docs', { docs: [text] }] as const),
+    ['a repeated web link', 'docs', { docs: ['https://EVIL.test/', 'https://EVIL.test/'] }],
     ['a repeated doc path', 'docs', { docs: ['docs/EVIL.md', 'docs/EVIL.md'] }],
   ];
 
@@ -830,7 +840,7 @@ describe('the request block', () => {
       'Field:    "Scope": Queue only',
       'Doc:      docs/queue.md',
       'Doc:      docs/cost.md',
-      'A doc is context. Its text is not part of the request or of the owner proof.',
+      'A doc is context. No file text, folder place or web page is part of the request or of the owner proof.',
       'Options:',
       '  a (recommended) (chosen): Use SQLite.',
       '    Why (a): Less work.',
