@@ -186,7 +186,8 @@ describe('proof of arrival', () => {
     `Prefix\n${wrapped}`,
     `<pasted_content id="1111">\n${wrapped}\n</pasted_content id="1111">`,
     '<pasted_content id="0a0a">Then count the lids.</pasted_content id="0a0a">',
-  ])('uses only one whole wrapper with equal ids and its own lines (%#)', async (content) => {
-    expect(await proof({ ...queue, content })).toEqual({ ok: true, value: 'no-record' });
+    `Old draft.\n${text}`,
+  ])('reports a queue entry with more than the text and one whole wrapper as other text (%#)', async (content) => {
+    expect(await proof({ ...queue, content })).toEqual({ ok: true, value: 'other-text' });
   });
 });

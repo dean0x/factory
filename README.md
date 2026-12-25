@@ -444,11 +444,13 @@ factory send a1 --file next.md
 factory send a1 --clear 'Start the next task.'
 ```
 
-Use the same IDs as for `look`. The target must have a pane in the current tmux server. Give one line of up to 4,000 characters or use `--file` with a regular file. `--file` sends a line with the full path, not the file contents. Use single quotes for literal text in the shell examples. The session treats the text as text from its user. The send can remove a draft in the input box.
+Use the same IDs as for `look`. The target must have a pane in the current tmux server. Give one line of up to 4,000 characters or use `--file` with a regular file. `--file` sends a line with the full path, not the file contents. Use single quotes for literal text in the shell examples. If the text starts with a dash, put `--` before it. The session treats the text as text from its user. The send can remove a draft in the input box.
+
+Factory sends nothing if the end of the screen shows a dialog, or text that looks like one. Answer the dialog in the pane, then send again.
 
 Without `--clear`, Factory does not wait for an idle session. Claude Code can put the text in its queue. A text that starts with `/` can run as a command and end as `UNCONFIRMED`. An unknown session file format or a queue record with no text can also give `UNCONFIRMED`.
 
-Use `--clear` to clear the session before the text. Factory waits at most 30 seconds for idle and at most 30 seconds for the new session, within a total of 80 seconds. It does not clear while background work runs. It cannot clear its own pane. It does not check for pushed work or resume notes.
+Use `--clear` to clear the session before the text. Factory waits at most 30 seconds for idle and at most 10 seconds for the new session, within a total of 80 seconds. It does not clear while background work runs. It cannot clear its own pane. It does not check for pushed work or resume notes.
 
 | Answer | Exit | What it means |
 | --- | --- | --- |

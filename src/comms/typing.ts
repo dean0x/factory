@@ -1,5 +1,4 @@
 import { failure, notReady, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { removedByDisplay } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
 import { capturePaneArgs, chainedArgs, isPaneId, paneModeArgs, paneSyncArgs, parsePaneMode, type TmuxArgs } from '../launch/tmux.js';
@@ -48,10 +47,7 @@ export const checkFreeText = (input: string): CliResult<string> => {
   if (text.length > max * 2 || (text.length > max && [...text].length > max)) {
     return usageError(`the text to type has more than ${max} characters`);
   }
-  if (CONTROL_CHARACTER.test(text) || removedByDisplay(text)) {
-    return usageError('the text to type has a control or hidden character');
-  }
-  return ok(text);
+  return CONTROL_CHARACTER.test(text) ? usageError('the text to type has a control character') : ok(text);
 };
 
 const TRAILING_RETURN = /\r$/;
@@ -95,16 +91,15 @@ const quietStep = async (deps: Deps, args: TmuxArgs, timeoutMs?: number, input?:
   return exitCode === 0 ? ok(stdout) : failure(`tmux ${args[0]} failed (exit code ${exitCode})`);
 };
 
-/**
- * The bottom lines of a screen: the last `typing.captureLines` lines that are left after the empty lines at the end are cut. A
- * dialog can stand in the upper part of a tall pane, with empty rows below it.
- */
-const bottomLines = (screen: string): readonly string[] => {
+/** The lines of a screen without the empty lines at the end. A dialog can stand in the upper part of a tall pane. */
+const screenLines = (screen: string): readonly string[] => {
   const lines = screen.split('\n').map((line) => line.replace(TRAILING_RETURN, ''));
   let end = lines.length;
   while (end > 0 && (lines[end - 1] ?? '').trim() === '') end -= 1;
-  return lines.slice(Math.max(0, end - typing.captureLines), end);
+  return lines.slice(0, end);
 };
+
+const bottomLines = (screen: string): readonly string[] => screenLines(screen).slice(-typing.captureLines);
 
 /**
  * True when the bottom lines hold a list of choices of a dialog: one line starts with a pointer, then digits and a dot, and
@@ -131,6 +126,25 @@ export const showsChoiceList = (screen: string, matchesDialogLine?: (line: strin
     }
   }
   return false;
+};
+
+/** The lines below the input box at the end of the screen, or null when the screen does not end with one. A dialog replaces the box. */
+const belowInputBox = (lines: readonly string[]): readonly string[] | null => {
+  const { rule, prompt } = typing.inputBox;
+  const [start, end] = lines.flatMap((line, index) => rule.test(line) ? [index] : []).slice(-2);
+  return start !== undefined && end !== undefined && prompt.test(lines[start + 1] ?? '') ? lines.slice(end + 1) : null;
+};
+
+/**
+ * True when a dialog may take the keys: a selected choice, or a footer that names the keys of a dialog. The talk above the input box
+ * does not count, because a sent text can start with a number. With no input box, the whole screen counts: a doubt is a refusal.
+ */
+const mayShowDialog = (screen: string): boolean => {
+  const lines = screenLines(screen);
+  const { pattern, lines: footerLines } = typing.dialogFooter;
+  const checked = belowInputBox(lines) ?? lines;
+  return checked.some((line) => typing.optionList.pointerLine.test(line)) ||
+    checked.filter((line) => line.trim() !== '').slice(-footerLines).some((line) => pattern.test(line));
 };
 
 /**
@@ -162,29 +176,44 @@ const requireNoMode = async (readTmux: ReadTmux, pane: string, thenAgain: string
   }
 };
 
+interface DialogCheck {
+  readonly found: (screen: string) => boolean;
+  readonly message: (pane: string) => string;
+}
+
+const choiceList: DialogCheck = {
+  found: (screen) => showsChoiceList(screen),
+  message: (pane) => `the pane ${pane} shows a numbered list of choices, so a dialog may wait there`,
+};
+const anyDialog: DialogCheck = {
+  found: mayShowDialog,
+  message: (pane) => `the pane ${pane} shows a dialog or a text that looks like one`,
+};
+
 /**
- * One capture of the screen before the keys: a screen that shows a list of choices is exit 3, because a dialog may
- * take the keys. A failed capture is exit 1 (also for a pane that does not exist).
+ * One capture of the screen before the keys: a screen that shows a dialog is exit 3, because the dialog may take the keys. A failed
+ * capture is exit 1 (also for a pane that does not exist).
  */
-const requireNoChoiceList = async (readTmux: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
+const requireNoDialog = async (
+  readTmux: ReadTmux, pane: string, thenAgain: string, dialog: DialogCheck,
+): Promise<CliResult<void>> => {
   const capture = capturePaneArgs(pane);
   if (!capture.ok) return failure(capture.error);
   const screen = await readTmux(capture.value);
   if (!screen.ok) return screen;
-  return showsChoiceList(screen.value)
-    ? notReady(
-        `the pane ${pane} shows a numbered list of choices, so a dialog may wait there`,
-        `Look at pane ${pane} and answer the dialog there. ${thenAgain}`,
-      )
+  return dialog.found(screen.value)
+    ? notReady(dialog.message(pane), `Look at pane ${pane} and answer the dialog there. ${thenAgain}`)
     : ok(undefined);
 };
 
 const requirePaneId = (pane: string): CliResult<void> =>
   isPaneId(pane) ? ok(undefined) : failure('the target of the typed line is not a pane id');
 
-const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
+const requireTypedPane = async (
+  read: ReadTmux, pane: string, thenAgain: string, dialog: DialogCheck = choiceList,
+): Promise<CliResult<void>> => {
   const mode = await requireNoMode(read, pane, thenAgain);
-  return mode.ok ? requireNoChoiceList(read, pane, thenAgain) : mode;
+  return mode.ok ? requireNoDialog(read, pane, thenAgain, dialog) : mode;
 };
 
 /** An absent or unreadable flag gives no assurance that only one pane gets the keys. */
@@ -258,7 +287,7 @@ const typeWithRebind = async (
   const read = (args: TmuxArgs) => quietStep(deps, args, options.timeoutMs);
   const single = await requireSingleInput(read, pane);
   if (!single.ok) return notTyped(single.error);
-  const ready = await requireTypedPane(read, pane, thenAgain);
+  const ready = await requireTypedPane(read, pane, thenAgain, anyDialog);
   return ready.ok ? submitChecked(deps, pane, input, options) : notTyped(ready.error);
 };
 
@@ -268,7 +297,9 @@ export const typeText = async (
 ): Promise<TypingOutcome> => {
   const text = checkFreeText(input);
   if (!text.ok) return { kind: 'bad-input', error: text.error };
-  return typeWithRebind(deps, pane, { kind: 'buffered', text: text.value }, thenAgain, options);
+  // Claude Code reads Enter directly after a backslash as a new line in the draft.
+  const loaded = text.value.endsWith('\\') ? `${text.value} ` : text.value;
+  return typeWithRebind(deps, pane, { kind: 'buffered', text: loaded }, thenAgain, options);
 };
 
 const checkFixedLine = (line: TypedLine): CliResult<void> => {

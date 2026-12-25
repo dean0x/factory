@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { asSentence, failure, usageError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { displayLine, type CommandOutput } from '../cli/output.js';
 import { checkFreeText, typeLine, typeText, type TypingOptions } from '../comms/typing.js';
 import type { Deps } from '../core/deps.js';
@@ -13,18 +13,20 @@ import { findSession } from './session-target.js';
 
 const totalMs = 80_000;
 const waitMs = 30_000;
+const newSessionMs = 10_000;
 const waitAttempts = 30;
 const intervalMs = 1_000;
 const tmuxMs = 1_000;
 const proofReadMs = 1_000;
 const proofAttempts = 10;
+const reasonWidth = 240;
 // The list has two serial stages (the pane and ps reads run in parallel). Typing uses up to five tmux calls for clear and seven for text, with cleanup.
 const listMs = 2 * agentSessionList.timeoutMs;
 const clearTypeMs = 5 * tmuxMs + listMs;
 const textTypeMs = 7 * tmuxMs + listMs;
 const proofMs = proofAttempts * proofReadMs + (proofAttempts - 1) * intervalMs;
 const sendMs = textTypeMs + proofMs;
-const clearMs = clearTypeMs + waitMs + sendMs;
+const clearMs = clearTypeMs + newSessionMs + sendMs;
 const { states } = agentSessionList;
 const fileFlag = flagText(flags.file);
 const clearFlag = flagText(flags.clear);
@@ -43,7 +45,7 @@ type Answer =
 
 const output = (id: string, pane: string | null, answer: Answer): CommandOutput => {
   const label = displayLine(id) || '-';
-  const reason = answer.reason === undefined ? null : displayLine(answer.reason);
+  const reason = answer.reason === undefined ? null : displayLine(answer.reason, reasonWidth);
   const lookId = shellWord(id) === id && !id.startsWith('-') ? id : pane;
   const look = commandText(`${commands.look} ${lookId}`);
   const lines = {
@@ -63,9 +65,11 @@ const output = (id: string, pane: string | null, answer: Answer): CommandOutput 
 export const invalidSendFlags = (args: readonly string[]): CommandOutput => {
   const [first = ''] = args;
   return output(first.startsWith('-') ? '' : first, null, {
-    status: 'not-sent', code: 2, reason: `invalid flags. Run "${commandText(commands.send)} ${flagText(flags.help)}"`,
+    status: 'not-sent', code: 2, reason: `invalid flags. Put -- before a text that starts with a dash. Run "${commandText(commands.send)} ${flagText(flags.help)}"`,
   });
 };
+
+const withHint = ({ message, hint }: CliError): string => hint === undefined ? message : `${asSentence(message)} ${hint}`;
 
 const filePointer = (path: string): string => `Read ${path} and do what it says.`;
 const inputOf = (cwd: string, words: readonly string[], files: readonly string[]) => {
@@ -77,8 +81,6 @@ const inputOf = (cwd: string, words: readonly string[], files: readonly string[]
   }
   const [file = ''] = files;
   if (file === '') return usageError(`${fileFlag} needs a regular file`);
-  const raw = checkFreeText(filePointer(file));
-  if (!raw.ok) return raw;
   const path = resolve(cwd, file);
   const checked = checkFreeText(filePointer(path));
   return checked.ok ? ok({ text: checked.value, path }) : checked;
@@ -122,14 +124,14 @@ const typingOptions = (deps: Deps, target: Target, clear: boolean, left: Left): 
     const current = await currentInPane(deps, target);
     if (!current.ok) return current;
     if (current.value.sessionId !== target.sessionId) return failure('the target changed');
-    const tailMs = clear ? 2 * tmuxMs + waitMs + sendMs : 3 * tmuxMs + proofMs;
+    const tailMs = clear ? 2 * tmuxMs + newSessionMs + sendMs : 3 * tmuxMs + proofMs;
     if (left() < tailMs) return failure(clear ? clearTimeReason : timeReason);
     return ready(current.value, clear);
   },
 });
 
 const waitForSession = async (deps: Deps, target: Target, clearTyped: boolean, left: Left): Promise<CliResult<Target>> => {
-  const until = deps.now().getTime() + waitMs;
+  const until = deps.now().getTime() + (clearTyped ? newSessionMs : waitMs);
   const remaining = () => Math.min(left(), until - deps.now().getTime());
   for (let attempt = 0; attempt < waitAttempts; attempt += 1) {
     const pause = clearTyped && attempt === 0 ? 0 : intervalMs;
@@ -137,11 +139,12 @@ const waitForSession = async (deps: Deps, target: Target, clearTyped: boolean, l
     if (pause !== 0) await deps.sleep(pause);
     if (remaining() < listMs) break;
     const current = await currentInPane(deps, target);
-    if (!current.ok) return current;
-    const row = current.value;
     if (clearTyped) {
-      if (row.sessionId !== target.sessionId) return ok(row);
+      // One failed list does not show that the clear failed.
+      if (current.ok && current.value.sessionId !== target.sessionId) return current;
     } else {
+      if (!current.ok) return current;
+      const row = current.value;
       if (row.sessionId !== target.sessionId) return failure('the target changed');
       const check = ready(row, false);
       if (!check.ok) return check;
@@ -179,7 +182,7 @@ const submit = async (deps: Deps, target: Target, text: string, cleared: boolean
   const typed = await typeText(deps, target.paneId, text, thenAgain, typingOptions(deps, target, false, left));
   switch (typed.kind) {
     case 'bad-input': return notSent(typed.error.message, 2);
-    case 'not-typed': return notSent(typed.error.message);
+    case 'not-typed': return notSent(withHint(typed.error));
     case 'unconfirmed': return { status: 'unconfirmed', code: 1, reason: typed.error.message };
     case 'typed': return prove(deps, target, typed.typedAt, text, left);
   }
@@ -195,7 +198,7 @@ const clearAndSend = async (deps: Deps, target: Target, text: string, left: Left
   const typed = await typeLine(deps, idle.value.paneId, typing.lines.clear, thenAgain, typingOptions(deps, idle.value, true, left));
   switch (typed.kind) {
     case 'bad-input': return { status: 'not-sent', code: 2, reason: typed.error.message };
-    case 'not-typed': return { status: 'not-sent', code: 3, reason: typed.error.message };
+    case 'not-typed': return { status: 'not-sent', code: 3, reason: withHint(typed.error) };
     case 'unconfirmed': return { status: 'unconfirmed', code: 1, reason: typed.error.message };
     case 'typed': {
       const next = await waitForSession(deps, target, true, left);

@@ -1176,6 +1176,9 @@ const dialogPointers = ['❯', '>'] as const;
  * of the screen reads the bottom `captureLines` lines of a capture. It sees a dialog list when one line starts with a pointer
  * from `pointers`, then digits and a dot, and a second line starts with digits and a dot. Both patterns allow spaces and the
  * box-drawing signs (U+2500 to U+257F) before the first sign, so a dialog inside a side border is seen too.
+ * The input box of the agent program is a prompt line below a rule, with a rule at its end. Its prompt sign has a no-break
+ * space after it, and the sign of a selected choice has a usual space. The footer of a dialog names the keys Enter and Esc, or
+ * says that Esc leaves the dialog. `esc to interrupt` below the input box of a busy session is no such footer.
  */
 export const typing = {
   lines: { clear: '/clear', compact: '/compact' },
@@ -1188,6 +1191,8 @@ export const typing = {
     pointerLine: new RegExp(`^[ ─-╿]*(?:${dialogPointers.join('|')}) *[0-9]+\\.`, 'u'),
     numberedLine: /^[ ─-╿]*[0-9]+\./u,
   },
+  inputBox: { rule: /^ *─{4,}/u, prompt: /^❯(?:\u00a0|$)/u },
+  dialogFooter: { pattern: /\benter\b.*\besc\b|\besc\b.*\benter\b|\besc to (?:cancel|close|dismiss|exit|go back)\b/iu, lines: 3 },
 } as const;
 
 /**

@@ -88,6 +88,10 @@ it('sends trimmed text once with a record', async () => {
   expect(deps.calls.filter(({ input }) => input !== undefined).map(({ input }) => input)).toEqual([text]);
 });
 
+it('sends a text that starts with a dash after --', async () => {
+  await fixture({ proof: () => [record('- item')] }).send(['a1', '--', '- item']);
+});
+
 it('accepts 4,000 characters without an output echo', async () => {
   const input = 'x'.repeat(4000);
   const { send, deps } = fixture({ proof: () => [record(input)] });
@@ -108,6 +112,11 @@ it('has no proof from empty, different or background queue entries', async () =>
   await send(['a1', text], 1, 'UNCONFIRMED a1: no arrival record. Do not send again. Run "factory look a1"\n');
   expect(reads()).toBe(10);
   expect(deps.now().getTime() - now.getTime()).toBe(9_000);
+});
+
+it('reports a draft that is in the queue with the text', async () => {
+  await fixture({ proof: () => [enqueue(`Old draft\n${text}`)] })
+    .send(['a1', text], 1, 'UNCONFIRMED a1: an old draft went with the text. Do not send again. Run "factory look a1"\n');
 });
 
 it('reports a draft as soon as a record shows it', async () => {
@@ -131,12 +140,12 @@ it.each([
   [['a1', '--file', 'one', '--file', 'two'], 'NOT SENT a1: give one text or --file\n'],
   [['a1', '   '], 'NOT SENT a1: the text to type is empty\n'],
   [['a1', '  !not a prompt'], 'NOT SENT a1: the text to type starts with an exclamation mark\n'],
-  [['a1', 'one\ntwo'], 'NOT SENT a1: the text to type has a control or hidden character\n'],
-  [['a1', 'one\u001btwo'], 'NOT SENT a1: the text to type has a control or hidden character\n'],
+  [['a1', 'one\ntwo'], 'NOT SENT a1: the text to type has a control character\n'],
+  [['a1', 'one\u001btwo'], 'NOT SENT a1: the text to type has a control character\n'],
   [['a1', 'x'.repeat(4001)], 'NOT SENT a1: the text to type has more than 4000 characters\n'],
-  [['a1', '--file', 'my\u0000note'], 'NOT SENT a1: the text to type has a control or hidden character\n'],
-  [['a1', '--file'], 'NOT SENT a1: invalid flags. Run "factory send --help"\n'],
-  [['a1', '--do-not-echo'], 'NOT SENT a1: invalid flags. Run "factory send --help"\n'],
+  [['a1', '--file', 'my\u0000note'], 'NOT SENT a1: the text to type has a control character\n'],
+  [['a1', '--file'], 'NOT SENT a1: invalid flags. Put -- before a text that starts with a dash. Run "factory send --help"\n'],
+  [['a1', '--do-not-echo'], 'NOT SENT a1: invalid flags. Put -- before a text that starts with a dash. Run "factory send --help"\n'],
 ] as const)('rejects bad input, case %#, before any calls', async (args, out) => {
   const { send, deps } = fixture();
   await send(args, 2, out, 0);
@@ -199,8 +208,8 @@ it.each([
 });
 
 it.each([
-  ['mode', 'NOT SENT a1: the pane %1 is in a mode of tmux, so the keys would not reach the session\n'],
-  ['choices', 'NOT SENT a1: the pane %1 shows a numbered list of choices, so a dialog may wait there\n'],
+  ['mode', 'NOT SENT a1: the pane %1 is in a mode of tmux, so the keys would not reach the session. Press q in pane %1 to leave the mode. Then try again.\n'],
+  ['choices', 'NOT SENT a1: the pane %1 shows a dialog or a text that looks like one. Look at pane %1 and answer the dialog there. Then try again.\n'],
   ['shared', 'NOT SENT a1: cannot confirm single-pane input for pane %1\n'],
   ['read', 'NOT SENT a1: tmux capture-pane failed (exit code 1)\n'],
 ] as const)('types nothing when the pane has a %s fault', async (tmuxFault, out) => {
@@ -236,8 +245,20 @@ it('never clears a session that stays busy', async () => {
   expect(deps.now().getTime() - now.getTime()).toBeLessThanOrEqual(30_000);
 });
 
-it('without a new session ID, does not type the text', async () => {
-  await fixture().send(clear, 1, uncleared);
+it('clears a session that becomes idle near the end of the wait', async () => {
+  const { send, deps } = fixture({ rows: (list, count) => count > 0 ? [{ sessionId: nextId }] : [{ status: list < 26 ? 'busy' : 'idle' }] });
+  await send(clear, 0, 'SENT a1\n', 2);
+  expect(deps.now().getTime() - now.getTime()).toBe(25_000);
+});
+
+it.each([['failed', null], ['empty', []]] as const)('reads the list again after a %s list that follows the clear', async (_case, rows) => {
+  await fixture({ rows: (list, count) => count === 0 ? [{}] : list === 3 ? rows : [{ sessionId: nextId }] }).send(clear, 0, 'SENT a1\n', 2);
+});
+
+it('without a new session ID, does not type the text and stops after 10 seconds', async () => {
+  const { send, deps } = fixture();
+  await send(clear, 1, uncleared);
+  expect(deps.now().getTime() - now.getTime()).toBeLessThanOrEqual(10_000);
 });
 
 it('a new session of another process does not prove the clear', async () => {
@@ -277,7 +298,7 @@ it('refuses clear on the caller pane and permits plain send', async () => {
 });
 
 it('has enough time for slow calls through clear, a new session and all ten proof reads', async () => {
-  const { send, deps, reads } = fixture({ slow: true, rows: (list, count) => count === 0 ? [{}] : [{ sessionId: list < 8 ? id : nextId }],
+  const { send, deps, reads } = fixture({ slow: true, rows: (list, count) => count === 0 ? [{}] : [{ sessionId: list < 4 ? id : nextId }],
     proof: (read) => read === 10 ? [record()] : [] });
   await send(clear, 0, 'SENT a1\n', 2);
   expect(reads()).toBe(10);
@@ -285,7 +306,7 @@ it('has enough time for slow calls through clear, a new session and all ten proo
 });
 
 it('does not start a clear when too little time remains for all its steps', async () => {
-  const { send, deps } = fixture({ slow: true, rows: (list) => [{ status: list < 5 ? 'busy' : 'idle' }] });
+  const { send, deps } = fixture({ slow: true, rows: (list) => [{ status: list < 7 ? 'busy' : 'idle' }] });
   await send(clear, 3, 'NOT SENT a1: too little time left to clear and send\n', 0);
   expect(deps.now().getTime() - now.getTime()).toBeLessThanOrEqual(80_000);
 });
@@ -308,7 +329,7 @@ it('keeps the receipt line in quiet mode', async () => {
 });
 
 it('reports a flag error as JSON without echo of the input', async () => {
-  await fixture().send(['a1', '--secret-text', '--json'], 2, '{\n  "schema": "factory.send/v1",\n  "status": "not-sent",\n  "reason": "invalid flags. Run \\"factory send --help\\"",\n  "pane": null\n}\n', 0);
+  await fixture().send(['a1', '--secret-text', '--json'], 2, '{\n  "schema": "factory.send/v1",\n  "status": "not-sent",\n  "reason": "invalid flags. Put -- before a text that starts with a dash. Run \\"factory send --help\\"",\n  "pane": null\n}\n', 0);
 });
 
 it('explains the ID and the effects of this command', async () => {

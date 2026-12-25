@@ -156,6 +156,13 @@ One test session measured how a typed text arrives, for `factory look` and `fact
 
 On 2026-12-26, the built program sent a short text and a text of 3,997 characters to the test session. It reported `QUEUED` for a text to a busy session. It also sent a text to the new session after `--clear`.
 
+More results from the same day:
+
+- Enter directly after a final backslash does not submit the text. It stays in the input box. With one space after the backslash, Enter submits it.
+- A text with an emoji of several joined characters arrives whole.
+- A sent text that starts with `1.` looks like a selected choice. The input box has a no-break space after its prompt sign, and a selected choice has a usual space.
+- A dialog replaces the input box. The recorded screens are in `test/fixtures/claude/screens/`. `trust.txt` is written by hand from the known words of that dialog.
+
 ## Not tested
 
 - The facts 2, 3 and 4 of `kill -INT` in both cases. Fact 1 is `yes` in both cases.

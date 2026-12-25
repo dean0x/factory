@@ -169,7 +169,9 @@ const arrivalIn = (lines: readonly string[], sessionId: string, typedAtMs: numbe
     if (taskNotice.test(unwrapped.trimStart())) continue;
     const text = equalSpace(unwrapped);
     if (row.data.type === 'queue-operation') {
-      if (text === expected && proof === 'no-record') proof = 'queued';
+      if (proof !== 'no-record') continue;
+      if (text === expected) proof = 'queued';
+      else if (text.includes(expected)) proof = 'other-text';
     } else if (text === expected) {
       return 'sent';
     } else if (text.includes(expected)) {

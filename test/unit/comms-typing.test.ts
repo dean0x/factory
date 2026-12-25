@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { checkFreeText, relayLineOf, typeLine, typeRelayLine, typeText, type TypedLine } from '../../src/comms/typing.js';
@@ -147,8 +148,7 @@ const callOrder = (world: ReturnType<typeof setup>) => world.deps.calls.map(({ a
 describe('free text input', () => {
   it.each([
     ['empty', '  '], ['shell mode', '  !Secret'], ['LF', 'a\nb'], ['CR', 'a\rb'], ['TAB', 'a\tb'],
-    ['C0', 'a\x01b'], ['DEL', 'a\x7fb'], ['C1', 'a\x85b'], ['format character', 'a\u202eb'],
-    ['joiner', '👩\u200d💻'], ['too long', 'a'.repeat(4_001)],
+    ['C0', 'a\x01b'], ['DEL', 'a\x7fb'], ['C1', 'a\x85b'], ['too long', 'a'.repeat(4_001)],
   ])('refuses %s before any tmux call', async (_name, input) => {
     const world = setup();
     const checked = checkFreeText(input);
@@ -160,7 +160,7 @@ describe('free text input', () => {
     expectNoKeys(world);
   });
 
-  it.each(['/command', '@name', '#note', 'été;', '🌳'.repeat(4_000)])('keeps the text after trim (%#. case)', (input) => {
+  it.each(['/command', '@name', '#note', 'été;', '👩\u200d💻 ❤\ufe0f', '🌳'.repeat(4_000)])('keeps the text after trim (%#. case)', (input) => {
     const result = checkFreeText(`  ${input}  `);
     expect(result.ok && result.value === input).toBe(true);
   });
@@ -202,7 +202,7 @@ describe('free text input', () => {
   it.each([
     ['#{pane_synchronized}', exited(0, '1'), 'single-pane input', ['#{pane_synchronized}']],
     ['#{pane_in_mode}', exited(0, '1'), 'mode of tmux', ['#{pane_synchronized}', '#{pane_in_mode}']],
-    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'list of choices', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
+    ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
     ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
     ['load-buffer', failure(SAMPLE_TEXT), 'load-buffer could not complete', [
       '#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane', 'load-buffer', 'delete-buffer',
@@ -215,6 +215,14 @@ describe('free text input', () => {
     expect(outcome).toMatchObject({ kind: FOR_NOW, error: { message: expect.stringContaining(reason) } });
     expect(JSON.stringify(outcome)).not.toContain(SAMPLE_TEXT);
   });
+
+  it.each([['one\\', 'one\\ '], ['one\\\\', 'one\\\\ '], ['one\\ two', 'one\\ two']])(
+    'puts a space after a final backslash, so that Enter submits (%j)', async (input, loaded) => {
+      const world = setup();
+      expect((await typeText(world.deps, PANE, input, AGAIN, { rebind: passBind })).kind).toBe('typed');
+      expect(world.deps.calls.find(({ args }) => args[0] === 'load-buffer')?.input).toBe(loaded);
+    },
+  );
 
   it('rejects a malformed pane id before any tmux call', async () => {
     const world = setup();
@@ -434,6 +442,52 @@ describe('the capture refuses a dialog list', () => {
     const inside = `❯ 1. Yes\n  2. No\n${'x\n'.repeat(typing.captureLines - 2)}`;
     expect((await typeLine(setup(above).deps, PANE, typing.lines.clear, AGAIN)).ok).toBe(true);
     expect(exitCodeOf[errorOf(await typeLine(setup(inside).deps, PANE, typing.lines.clear, AGAIN)).kind]).toBe(3);
+  });
+});
+
+describe('the dialog check before free text and a checked clear', () => {
+  const recorded = (name: string): string => readFileSync(new URL(`../fixtures/claude/screens/${name}.txt`, import.meta.url), 'utf8');
+  const box = (draft = '', below = '  manual mode on') => `──── a1 ─\n❯\u00a0${draft}\n────────\n${below}\n`;
+  const refused = 'the pane %7 shows a dialog or a text that looks like one';
+
+  it.each([
+    ['a permission question', recorded('permission')],
+    ['a wrapped choice', recorded('wrapped')],
+    ['a question with descriptions', recorded('question')],
+    ['a question that fills a small pane', recorded('question-small')],
+    ['the trust question', recorded('trust')],
+    ['a selected choice far above the end', `❯ 1. Red\n${'     about red\n'.repeat(30)}  2. Blue\n`],
+    ['a selected choice with the other choices out of view', '❯ 4. Green\n     about green\n'],
+    ['a dialog with no numbers', ' Pick a model\n ❯ Small\n   Large\n\n Enter to confirm · Esc to cancel\n'],
+    ['a settings list', ' Theme  Dark ›\n Language  English ›\n\n  ↓ to navigate · ↑ to switch tabs · esc to go back\n'],
+    ['a dialog below an input box in the talk', `${box()}\n${recorded('permission')}`],
+    ['choices directly below the input box', box('', '❯ 1. Yes\n  2. No')],
+    ['a dialog footer below the input box', box('', '  Enter to confirm · Esc to cancel')],
+    ['choices with no numbers between two rules', '────\n❯ Small\n  Large\n Enter to confirm · Esc to cancel\n────\n'],
+    ['choices between two rules', '────\n❯ 1. Yes\n  2. No\n────\n'],
+    ['numbered text and no input box', '❯ 1. Reply\n\n⏺ 1. Apple\n  2. Pear\n'],
+  ])('refuses %s', async (_name, screen) => {
+    const free = setup(screen);
+    expect(await typeText(free.deps, PANE, 'text', AGAIN, { rebind: passBind })).toMatchObject({
+      kind: 'not-typed', error: { message: refused, hint: `Look at pane %7 and answer the dialog there. ${AGAIN}` },
+    });
+    expectNoKeys(free);
+    const clear = setup(screen);
+    expect((await typeLine(clear.deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind })).kind).toBe('not-typed');
+    expectNoKeys(clear);
+  });
+
+  it.each([
+    ['a sent text and an answer that start with "1."', recorded('numbered')],
+    ['a busy session after a text that starts with "1."', recorded('busy')],
+    ['a dialog in the talk above the input box', `${recorded('permission')}\n${box()}`],
+    ['a draft that starts with "1."', box('1. a draft\n  2. more')],
+    ['an empty screen', ''],
+  ])('types below %s', async (_name, screen) => {
+    const free = setup(screen);
+    expect((await typeText(free.deps, PANE, 'text', AGAIN, { rebind: passBind })).kind).toBe('typed');
+    const clear = setup(screen);
+    expect((await typeLine(clear.deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind })).kind).toBe('typed');
   });
 });
 
