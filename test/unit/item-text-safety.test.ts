@@ -332,6 +332,7 @@ describe('doc links', () => {
     [`${page}/guide?next=/team-pages/${random}`, 4, 'the web address looks like a token'],
     [`${page}/guide?key=${random}`, 4, 'the web address looks like a token'],
     [`${page}/guide#${random}`, 4, 'the web address looks like a token'],
+    [`${page}/guide?key=${random.slice(0, 20)}/${random.slice(20)}`, 4, 'the web address looks like a token'],
     [`https://docs.google.com/document/d/pre-${hex}/edit`, 4, 'the web address looks like a token'],
     [`https://docs.google.com/document/d/one?key=${random}`, 4, 'the web address looks like a token'],
     [`https://docs.google.com.example.test/d/${random}`, 4, 'the web address looks like a token'],
