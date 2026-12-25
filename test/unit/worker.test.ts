@@ -7,7 +7,7 @@ import type { WorkerOptions } from '../../src/commands/worker.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { launchConfirm, marker, maxFileBytes, maxSetupTextBytes, nodeSendReasons, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
+import { launchConfirm, marker, maxFileBytes, maxSetupTextBytes, roleText, schemaIds, stopPoll, type HookEvent } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
@@ -1108,15 +1108,13 @@ describe.each(FOLDER_ORIGINS)('worker new: the assignment file in %s', (_title, 
     expect(made.deps.files.get(`${INBOX}/assignment.md`)).toBe(undefined);
   });
 
-  it('refuses an assignment with a token, and never shows it', async () => {
-    const task = `${TASK}\n${FAKE_GITHUB_TOKEN}\n`;
-    const made = taskMake(task);
+  it('takes an assignment with any text in it, and never shows the text', async () => {
+    const made = taskMake(`${TASK}\n${FAKE_GITHUB_TOKEN}\n`);
     const sink = captureSink();
     const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', TASK_FILE], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(4);
-    expect([...sink.out, ...sink.errors].join('').includes(FAKE_GITHUB_TOKEN)).toBe(false);
-    expect(sink.errors.join('')).toContain(nodeSendReasons.token);
-    expectNothingChanged(made);
+    expect(code, sink.errors.join('')).toBe(0);
+    expect(made.deps.files.get(`${INBOX}/assignment.md`)).toContain(FAKE_GITHUB_TOKEN);
+    expect([...sink.out, ...sink.errors].join('')).not.toContain(FAKE_GITHUB_TOKEN);
   });
 
   it('refuses an assignment that becomes a link before the read', async () => {

@@ -1016,16 +1016,6 @@ describe('node send', () => {
     });
   });
 
-  describe.each(FOLDER_ORIGINS)('a task with text like a token in %s', (_folder, origin) => {
-    it('refuses the task and prints no value', async () => {
-      const deps = listedSendable(origin, { task: `Push with ${FAKE_GITHUB_TOKEN} now.\n` });
-      const result = await sendLine(deps);
-      expect(result.code, result.err).toBe(4);
-      expect(inboxFiles(deps)).toEqual([]);
-      expect(`${result.out}${result.err}`).not.toContain(FAKE_GITHUB_TOKEN);
-    });
-  });
-
   it('writes the task as a new file with mode 600, the fixed header and a name that the program made', async () => {
     const deps = sendable();
     const output = await sent(deps);
@@ -1046,6 +1036,12 @@ describe('node send', () => {
     expect(text).toMatch(/Then send one SendMessage to web that names the file\./);
     expect(output.json).toMatchObject({ schema: 'factory.node-send/v1', home: HOME, id: 'web', session: 'web', file: SENT });
     expect(output.json['steps']).toEqual([expect.stringContaining('ListAgents'), expect.stringContaining('SendMessage')]);
+  });
+
+  it('sends a task with any text in it', async () => {
+    const deps = sendable({ task: `Push with ${FAKE_GITHUB_TOKEN} now.\n` });
+    await sent(deps);
+    expect(deps.files.get(SENT)).toBe(`${HEADER.join('\n')}\n\nPush with ${FAKE_GITHUB_TOKEN} now.\n`);
   });
 
   it('never replaces a file that has the name, and exits 1', async () => {
@@ -1103,15 +1099,6 @@ describe('node send', () => {
     const error = await refused(deps);
     expect(exitCodeOf[error.kind]).toBe(2);
     expect(error.message).toContain(nodeSendReasons.controlChars);
-    expect(deps.dirs.has(INBOX)).toBe(false);
-  });
-
-  it('exits 4 for token-shaped text, and no output repeats the value', async () => {
-    const deps = sendable({ task: `Push with ${FAKE_GITHUB_TOKEN} now.\n` });
-    const error = await refused(deps);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain(nodeSendReasons.token);
-    expect(JSON.stringify(error)).not.toContain('a'.repeat(20));
     expect(deps.dirs.has(INBOX)).toBe(false);
   });
 
@@ -1220,7 +1207,6 @@ describe('node send', () => {
       deps.owners.set(CHILD, 0);
       return { deps };
     }],
-    ['a token in the task', 4, nodeSendReasons.token, () => ({ deps: sendable({ task: `${FAKE_GITHUB_TOKEN}\n` }) })],
   ];
 
   it.each(CASES)('exits with the right code for %s, and the remedy names a command', async (_name, code, reason, build) => {
