@@ -20,7 +20,7 @@
 
 A read or a command that makes no change keeps the old board bytes. Upgrade needs no board conversion. Version 0.7.0 refuses `epics` in the board file, fields of kind `item` in the shared config, and `doc_folders` in the local config. Do these steps in order. Use the current version for steps 1 to 4.
 
-1. For each open or closed item that names an epic record, run `factory item update ID --clear epic`. Use `factory item list --all --json` to find the items.
+1. First write down the epic labels, because they do not come back. This includes each text label that `epic add --from-label` moved to a record. Use `factory epic list` to see the records. Then, for each open or closed item that names an epic record, run `factory item update ID --clear epic`. Use `factory item list --all --json` to find the items.
 2. Run `factory epic remove ID` for each record. The last removal deletes the `epics` key. If the file has a manually added empty `epics` list, delete that key.
 3. Remove each field of kind `item` from the `board` block of `factory.yaml`.
 4. Remove `doc_folders` from `factory.local.yaml`.
@@ -29,6 +29,8 @@ A read or a command that makes no change keeps the old board bytes. Upgrade need
 7. Copy only your text from outside the managed blocks in the saved file. Paste it outside the blocks in the new `coordinator/CLAUDE.md`.
 
 Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name.
+
+Version 0.7.0 keeps parent values in the board file but does not show them. Epic records and epic values do not come back. A text label that `epic add --from-label` moved to a record does not come back either, so write the labels down before step 1.
 
 ## [0.7.0] - 2026-12-23
 
