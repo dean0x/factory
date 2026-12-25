@@ -72,6 +72,7 @@ import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { approvalLinkRemedy, linkOfFields, optionKeysOf, requestTitleOf, type RequestLinkRules } from './requests.js';
 import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
+import { epicOf, findEpic } from './epics.js';
 import { holdsBreak, lineIssue, visibleLineIssue } from './text.js';
 import { trackIdIssue, trackNameIssue } from './tracks.js';
 
@@ -164,8 +165,6 @@ export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<
   if (!title.ok) return title;
   const text = optionalLineOf('text', input.text, boardTextLimits.maxTextChars);
   if (!text.ok) return text;
-  const epic = optionalShownLineOf(boardKeys.epic, input.epic, boardTextLimits.maxEpicChars);
-  if (!epic.ok) return epic;
   const fields = resolveFields(setup.config, itemTarget, inputsOf(input.fields), { complete: true });
   if (!fields.ok) return fields;
   const issues = checkIssues(input.issues);
@@ -175,7 +174,7 @@ export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<
     title: title.value,
     text: text.value,
     track: input.track,
-    epic: epic.value,
+    epic: input.epic,
     status,
     stage: firstStageOf(setup.recipe),
     stages: [...stagesOf(setup.recipe)],
@@ -206,8 +205,6 @@ export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemC
   if (!title.ok) return title;
   const text = optionalLineOf('text', patch.text, boardTextLimits.maxTextChars);
   if (!text.ok) return text;
-  const epic = optionalShownLineOf(boardKeys.epic, patch.epic, boardTextLimits.maxEpicChars);
-  if (!epic.ok) return epic;
   const inputs = inputsOf(patch.fields);
   const workerField = setup.config?.worker_field;
   const emptied = inputs.filter((input) => input.name === workerField && input.value === '');
@@ -222,7 +219,7 @@ export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemC
     title: title.value,
     text: text.value,
     track: patch.track,
-    epic: epic.value,
+    epic: patch.epic,
     fields: fields.value,
     emptyWorker: refusal === undefined || refusal.ok ? undefined : refusal,
   });
@@ -538,6 +535,13 @@ const withKeys = (record: Stored, entries: readonly (readonly [string, unknown])
 
 const withItems = (doc: BoardDoc, items: readonly unknown[]): Stored => ({ ...doc.top, [boardKeys.items]: items });
 
+/** Before the first epic record, keep the free text rules. With records, require an exact id. */
+const epicValueIn = (doc: BoardDoc, value: string | undefined): CliResult<string | undefined> => {
+  if (value === undefined || doc.epics.length === 0) return optionalShownLineOf(boardKeys.epic, value, boardTextLimits.maxEpicChars);
+  const epic = findEpic(doc, value);
+  return epic.ok ? ok(epic.value.id) : epic;
+};
+
 /** The top object with the record of one item replaced. */
 const withItem = (doc: BoardDoc, id: string, record: Stored): Stored =>
   withItems(doc, doc.items.map((item) => (item.id === id ? record : item.record)));
@@ -552,6 +556,8 @@ export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<E
     const track = requireTrack(doc, item.track);
     if (!track.ok) return track;
   }
+  const epic = epicValueIn(doc, item.epic);
+  if (!epic.ok) return epic;
   const id = nextId('B-', doc.items.map((entry) => entry.id));
   if (!id.ok) return id;
   const entries: [string, unknown][] = [
@@ -563,7 +569,7 @@ export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<E
   if (item.stages.length > 0) entries.push([boardKeys.stages, item.stages]);
   if (item.track !== undefined) entries.push([boardKeys.track, item.track]);
   if (item.text !== undefined) entries.push([boardKeys.text, item.text]);
-  if (item.epic !== undefined) entries.push([boardKeys.epic, item.epic]);
+  if (epic.value !== undefined) entries.push([boardKeys.epic, epic.value]);
   const issues = issuesAfter(undefined, item.issues);
   if (!issues.ok) return issues;
   if (issues.value !== undefined) entries.push([boardKeys.issues, issues.value]);
@@ -610,7 +616,11 @@ export const changeItemIn = (
   if (changes.title !== undefined) entries.push([boardKeys.title, changes.title]);
   if (changes.track !== undefined) entries.push([boardKeys.track, changes.track]);
   if (changes.text !== undefined) entries.push([boardKeys.text, changes.text]);
-  if (changes.epic !== undefined) entries.push([boardKeys.epic, changes.epic]);
+  if (changes.epic !== undefined && changes.epic !== epicOf(found.value)) {
+    const epic = epicValueIn(doc, changes.epic);
+    if (!epic.ok) return epic;
+    if (epic.value !== undefined) entries.push([boardKeys.epic, epic.value]);
+  }
   const issues = issuesAfter(found.value, changes.issues);
   if (!issues.ok) return issues;
   if (issues.value !== undefined && issues.value !== null) entries.push([boardKeys.issues, issues.value]);

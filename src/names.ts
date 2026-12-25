@@ -291,6 +291,7 @@ export const flags = {
   last: 'last',
   priority: 'priority',
   epic: 'epic',
+  fromLabel: 'from-label',
   issue: 'issue',
   remove: 'remove',
   removeIssue: 'remove-issue',

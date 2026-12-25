@@ -17,7 +17,7 @@ import { readUsage, usageIsFresh } from '../workers/usage.js';
 import type { WorkItemPort } from '../workers/work-items.js';
 import { openBoard, type OpenBoard } from './board-open.js';
 import { boardBox, boardQueueLines, boardWorkersView, boxInnerWidth } from './board-view.js';
-import { epicOf } from './item.js';
+import { epicOf } from '../board/epics.js';
 import { machineFactsOf, machineOutput } from './machine.js';
 import { queueRowsJsonOf } from './queue.js';
 import { requestRowsOf } from './request.js';

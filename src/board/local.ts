@@ -15,6 +15,7 @@ import {
   commandText,
   dirs,
   env,
+  epicLimits,
   files,
   flags,
   flagText,
@@ -628,9 +629,23 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async addEpic(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
-      const patch = await checkedEpic(input);
+      const { fromLabel, project, priority } = input;
+      if (fromLabel !== undefined) {
+        const safe = checkBoardText('epic label', fromLabel, await nodeGuards());
+        if (!safe.ok) return safe;
+        if (input.title === undefined && fromLabel.length > epicLimits.maxTitleChars) {
+          return usageError(`the label is longer than ${epicLimits.maxTitleChars} characters; use ${flagText(flags.title)} TEXT`);
+        }
+      }
+      const title = input.title ?? fromLabel;
+      if (title === undefined) return usageError(`epic add needs ${flagText(flags.title)} TEXT`);
+      const patch = await checkedEpic({ title, ...(project === undefined ? {} : { project }), ...(priority === undefined ? {} : { priority }) });
       if (!patch.ok) return patch;
-      return boardWrite({ message: 'chore: add an epic', edit: (doc) => addEpicIn(doc, { ...patch.value, title: input.title }), resultOf: (_doc, epic) => ok(epic) });
+      return boardWrite({
+        message: 'chore: add an epic',
+        edit: (doc) => addEpicIn(doc, { ...patch.value, title }, fromLabel),
+        resultOf: (_doc, added) => ok(added),
+      });
     },
 
     async updateEpic(id, input) {

@@ -758,8 +758,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. One line of at most ${boardTextLimits.maxEpicChars} characters. ` +
-          'A new text replaces the old one. The epic can not be cleared.',
+          `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. Use an id from ${commandText(commandLines.epicList)} when the board has epic records. ` +
+          `With no epic records, use one line of at most ${boardTextLimits.maxEpicChars} characters.`,
       },
       [flags.issue]: {
         type: 'string',
@@ -924,6 +924,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     summary: 'Add, change, list or remove epics. An epic groups items.',
     usage: [
       `${commandText(commandLines.epicAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.project)} ID] [${flagText(flags.priority)} ${epicLimits.priorities.join('|')}] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.epicAdd)} ${flagText(flags.fromLabel)} TEXT [${flagText(flags.title)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.epicUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.project)} ID] [${flagText(flags.priority)} ${epicLimits.priorities.join('|')}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.epicList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.epicRemove)} ID [${flagText(flags.home)} DIR]`,
@@ -934,10 +935,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.title]: { type: 'string', placeholder: 'TEXT', description: `The title of the epic. Use at most ${epicLimits.maxTitleChars} characters.` },
       [flags.project]: { type: 'string', placeholder: 'ID', description: 'The id of a project in the config.' },
       [flags.priority]: { type: 'string', placeholder: epicLimits.priorities.join('|'), description: 'The priority of the epic.' },
+      [flags.fromLabel]: { type: 'string', placeholder: 'TEXT', description: 'Move all items with this exact epic label to the new epic.' },
     },
     run: (given, deps) => runEpic(deps, {
       home: given.string(flags.home), words: given.positionals(), title: given.string(flags.title),
-      project: given.string(flags.project), priority: given.string(flags.priority),
+      project: given.string(flags.project), priority: given.string(flags.priority), fromLabel: given.string(flags.fromLabel),
     }, registry),
   },
   {

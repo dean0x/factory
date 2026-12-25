@@ -671,6 +671,31 @@ describe('item rank: the order of the items on the board', () => {
 
 describe('item add and update with an epic', () => {
   const EPIC = 'Launch week';
+  const withRecord = (label = EPIC) => `${boardText([itemRecord('B-1', { epic: label })]).trimEnd().slice(0, -2)},\n  "epics": [{"id":"E-1","title":"Launch"}]\n}\n`;
+
+  it('needs a known epic id on add or update when the board has epic records', async () => {
+    const board = withRecord();
+    const repo = await boardNode({ board });
+    for (const options of [{ words: ['add'], title: 'New', fields: ['priority=P1'] }, { words: ['update', 'B-1'] }]) {
+      const error = errorOf(await run(repo, { ...options, epic: 'E-9' }));
+      expect(exitCodeOf[error.kind]).toBe(2);
+      expect(error.message).toContain('the epics are: E-1');
+    }
+    expectUntouched(repo, board);
+    const saved = valueOf(await run(repo, { words: ['update', 'B-1'], epic: 'E-1' }));
+    expect(saved.json).toMatchObject({ item: { epic: 'E-1' } });
+    const added = valueOf(await run(repo, { words: ['add'], title: 'New', fields: ['priority=P1'] }));
+    expect(added.json).toMatchObject({ item: { epic: null } });
+  });
+
+  it('keeps the exact stored legacy label even if it exceeds the write limit', async () => {
+    const epic = ` ${'x'.repeat(61)} `;
+    const board = withRecord(epic);
+    const repo = await boardNode({ board });
+    const output = valueOf(await run(repo, { words: ['update', 'B-1'], epic }));
+    expect(output.json).toMatchObject({ item: { epic } });
+    expectUntouched(repo, board);
+  });
 
   it('stores the epic on add, shows it in the JSON, and makes one commit', async () => {
     const repo = await boardNode({ board: START });

@@ -58,6 +58,13 @@ export interface EpicInput {
   readonly priority?: string;
 }
 
+export type EpicAddInput = EpicInput & ({ readonly title: string; readonly fromLabel?: never } | { readonly fromLabel: string });
+
+export interface EpicAdded {
+  readonly epic: BoardEpic;
+  readonly moved: number;
+}
+
 export interface EpicList {
   readonly epics: readonly BoardEpic[];
   readonly unmatchedItems: number;
@@ -445,7 +452,7 @@ export interface DecisionRecorded {
  * does.
  */
 export interface LocalBoard extends BoardConnector {
-  addEpic(input: EpicInput & { readonly title: string }): Promise<CliResult<BoardEpic>>;
+  addEpic(input: EpicAddInput): Promise<CliResult<EpicAdded>>;
   updateEpic(id: string, patch: EpicInput): Promise<CliResult<{ readonly epic: BoardEpic; readonly changed: boolean }>>;
   removeEpic(id: string): Promise<CliResult<{ readonly id: string; readonly freeText: boolean }>>;
   listEpics(): Promise<CliResult<EpicList>>;

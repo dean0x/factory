@@ -1,4 +1,4 @@
-import type { BoardEpic, EpicInput, EpicList, LocalBoard } from '../board/contract.js';
+import type { BoardEpic, EpicAddInput, EpicInput, EpicList, LocalBoard } from '../board/contract.js';
 import type { CliResult } from '../cli/errors.js';
 import { displayLine, tableLines, type CommandOutput, type JsonDoc } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
@@ -14,10 +14,11 @@ export interface EpicOptions {
   readonly title: string | undefined;
   readonly project: string | undefined;
   readonly priority: string | undefined;
+  readonly fromLabel: string | undefined;
 }
 
 type Action =
-  | { readonly kind: typeof epicCommands.add; readonly input: EpicInput & { readonly title: string } }
+  | { readonly kind: typeof epicCommands.add; readonly input: EpicAddInput }
   | { readonly kind: typeof epicCommands.update; readonly id: string; readonly input: EpicInput }
   | { readonly kind: typeof epicCommands.list }
   | { readonly kind: typeof epicCommands.remove; readonly id: string };
@@ -26,21 +27,27 @@ const needsUsage = usageFor(commands.epic);
 
 const parseAction = (options: EpicOptions): CliResult<Action> => {
   const [word, id, ...rest] = options.words;
-  const { title, project, priority } = options;
+  const { title, project, priority, fromLabel } = options;
+  if (fromLabel !== undefined && word !== epicCommands.add) return needsUsage(`${flagText(flags.fromLabel)} is for ${epicCommands.add} only`);
   const input: EpicInput = {
     ...(title === undefined ? {} : { title }),
     ...(project === undefined ? {} : { project }),
     ...(priority === undefined ? {} : { priority }),
   };
-  const takesPatch = word === epicCommands.add || word === epicCommands.update;
   if ((word === epicCommands.list || word === epicCommands.remove) && Object.keys(input).length > 0) {
     return needsUsage(`the title, project and priority flags are for ${epicCommands.add} or ${epicCommands.update} only`);
   }
-  if (takesPatch && Object.keys(input).length === 0) return needsUsage(`${word} needs ${flagText(flags.title)}, ${flagText(flags.project)} or ${flagText(flags.priority)}`);
+  if (word === epicCommands.update && Object.keys(input).length === 0) {
+    return needsUsage(`${word} needs ${flagText(flags.title)}, ${flagText(flags.project)} or ${flagText(flags.priority)}`);
+  }
   switch (word) {
     case epicCommands.add:
       if (id !== undefined) return needsUsage(`${word} takes no argument`);
-      return title === undefined ? needsUsage(`${word} needs ${flagText(flags.title)} TEXT`) : ok({ kind: word, input: { ...input, title } });
+      if (fromLabel !== undefined) {
+        if (project !== undefined || priority !== undefined) return needsUsage(`${flagText(flags.fromLabel)} takes only the ${flagText(flags.title)} option`);
+        return ok({ kind: word, input: { ...input, fromLabel } });
+      }
+      return title === undefined ? needsUsage(`${word} needs ${flagText(flags.title)} TEXT or ${flagText(flags.fromLabel)} TEXT`) : ok({ kind: word, input: { ...input, title } });
     case epicCommands.update:
       return id === undefined || rest.length > 0 ? needsUsage(`${word} takes one epic id`) : ok({ kind: word, id, input });
     case epicCommands.list:
@@ -78,7 +85,12 @@ const execute = async (board: LocalBoard, action: Action): Promise<CliResult<Com
   switch (action.kind) {
     case epicCommands.add: {
       const added = await board.addEpic(action.input);
-      return added.ok ? ok(changeAnswer(action.kind, added.value, true)) : added;
+      if (!added.ok) return added;
+      const { epic, moved } = added.value;
+      if (moved === 0) return ok(changeAnswer(action.kind, epic, true));
+      return ok(answer(`Added epic ${epic.id}. Moved ${moved} item(s).`, {
+        schema: schemaIds.epic, action: action.kind, epic: { ...epic }, changed: true, moved,
+      }));
     }
     case epicCommands.update: {
       const updated = await board.updateEpic(action.id, action.input);

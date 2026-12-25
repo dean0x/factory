@@ -3,7 +3,7 @@ import { slug } from '../config/primitives.js';
 import { ok } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
 import { boardIds, boardKeys, epicKeys, epicLimits, files } from '../names.js';
-import type { BoardEpic, BoardItem, EpicInput, EpicList, EpicPriority } from './contract.js';
+import type { BoardEpic, BoardItem, EpicAdded, EpicInput, EpicList, EpicPriority } from './contract.js';
 import type { Edit } from './edit.js';
 import type { BoardDoc } from './files.js';
 import { visibleLineIssue } from './text.js';
@@ -86,12 +86,21 @@ const nextEpicId = (doc: BoardDoc): CliResult<string> => {
   return ok(`${prefix}${highest + 1}`);
 };
 
-export const addEpicIn = (doc: BoardDoc, input: EpicPatch): CliResult<Edit<BoardEpic>> => {
+export const addEpicIn = (doc: BoardDoc, input: EpicPatch, fromLabel?: string): CliResult<Edit<EpicAdded>> => {
   if (doc.epics.length >= epicLimits.maxRecords) return usageError(`the board has at most ${epicLimits.maxRecords} epics`);
   const id = nextEpicId(doc);
   if (!id.ok) return id;
   const epic = { id: id.value, ...input };
-  return ok({ top: { ...doc.top, [boardKeys.epics]: [...doc.epics, epic] }, value: epic });
+  const top = { ...doc.top, [boardKeys.epics]: [...doc.epics, epic] };
+  if (fromLabel === undefined) return ok({ top, value: { epic, moved: 0 } });
+  let moved = 0;
+  const items = doc.items.map((item) => {
+    if (epicOf(item) !== fromLabel) return item.record;
+    moved++;
+    return { ...item.record, [boardKeys.epic]: epic.id };
+  });
+  if (moved === 0) return usageError('no item has that exact epic label');
+  return ok({ top: { ...top, [boardKeys.items]: items }, value: { epic, moved } });
 };
 
 export const updateEpicIn = (doc: BoardDoc, id: string, patch: Partial<EpicPatch>): CliResult<Edit<BoardEpic>> => {

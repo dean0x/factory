@@ -15,6 +15,7 @@ import { docEntryOf } from '../board/doc-entry.js';
 import { checkItemId, checkNoteText } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
+import { epicOf } from '../board/epics.js';
 import { itemDataOf } from '../board/item-data.js';
 import { displayOf } from '../board/item-display.js';
 import { boardView, trackView } from '../board/list-view.js';
@@ -317,11 +318,6 @@ const titleText = (item: BoardItem): string => displayLine(item.title, itemWords
 
 const isTextList = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((entry) => typeof entry === 'string');
 
-/** The stored epic of an item, or null when the item has none or the key holds other than text. */
-export const epicOf = (item: BoardItem): string | null => {
-  const stored = item.record[boardKeys.epic];
-  return typeof stored === 'string' ? stored : null;
-};
 
 /** The stored copy of the stage list, or null for an item from before the key and for a key that is not a list of text. */
 const stageCopyOf = (item: BoardItem): readonly string[] | null => {

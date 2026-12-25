@@ -88,6 +88,44 @@ describe('epic records', () => {
     await refuses(repo, 2, 'longer than 100 characters', 'add', '--title', 'x'.repeat(101));
   });
 
+  it('moves open and closed items with the exact label in one commit', async () => {
+    const board = boardText([
+      itemRecord('B-1', { epic: 'Launch', issues: 'old text' }),
+      itemRecord('B-2', { epic: 'Launch', status: 'done', result: [] }),
+      itemRecord('B-3', { epic: 'launch' }),
+      itemRecord('B-4', { epic: 'Launch ' }),
+    ]);
+    const repo = await boardNode({ board });
+    const added = await run(repo, 'add', '--from-label', 'Launch', '--json');
+    expect(added.code).toBe(0);
+    expect(JSON.parse(added.out)).toMatchObject({ epic: { id: 'E-1', title: 'Launch' }, moved: 2 });
+    expect(JSON.parse(repo.textOf(files.board) ?? '')).toMatchObject({ items: [
+      { id: 'B-1', epic: 'E-1', issues: 'old text' }, { id: 'B-2', epic: 'E-1', result: [] },
+      { id: 'B-3', epic: 'launch' }, { id: 'B-4', epic: 'Launch ' },
+    ] });
+    const before = board.slice(board.indexOf('    {\n      "id": "B-3"'));
+    expect(repo.textOf(files.board)).toContain(before.slice(0, before.lastIndexOf('\n}')));
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[files.board]]);
+    await refuses(repo, 2, 'no item has that exact epic label', 'add', '--from-label', 'Launch');
+  });
+
+  it('needs a separate title when the old label exceeds 100 characters', async () => {
+    const label = 'Long label '.repeat(10);
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: label })]) });
+    await refuses(repo, 2, 'use --title', 'add', '--from-label', label);
+    const added = await run(repo, 'add', '--from-label', label, '--title', 'Long label', '--json');
+    expect(added.code).toBe(0);
+    expect(JSON.parse(added.out)).toMatchObject({ epic: { title: 'Long label' }, moved: 1 });
+  });
+
+  it('checks label text even when a title is supplied', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: 'Launch' })]) });
+    await refuses(repo, 2, 'screen does not show', 'add', '--from-label', 'Launch\u200b', '--title', 'Launch');
+    await refuses(repo, 2, 'owner prefix', 'add', '--from-label', ownerText, '--title', 'Launch');
+    const stopped = await refuses(repo, 4, 'looks like a token', 'add', '--from-label', token, '--title', 'Launch');
+    expect(stopped.err).not.toContain(token);
+  });
+
   it('counts only items with epic text and no matching record', async () => {
     const repo = await boardNode({ board: withEpics([epic('E-1')], [
       itemRecord('B-1', { epic: 'Legacy' }), itemRecord('B-2', { epic: 'E-1' }), itemRecord('B-3'),
