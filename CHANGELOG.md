@@ -18,14 +18,17 @@
 
 ### Return to 0.7.0
 
-A read or a command that makes no change keeps the old board bytes. Upgrade needs no board conversion. Version 0.7.0 refuses `epics` in the board file, fields of kind `item` in the shared config, and `doc_folders` in the local config. Before you go back, use this version to do the following in order:
+A read or a command that makes no change keeps the old board bytes. Upgrade needs no board conversion. Version 0.7.0 refuses `epics` in the board file, fields of kind `item` in the shared config, and `doc_folders` in the local config. Do these steps in order. Use the current version for steps 1 to 4.
 
 1. For each open or closed item that names an epic record, run `factory item update ID --clear epic`. Use `factory item list --all --json` to find the items.
 2. Run `factory epic remove ID` for each record. The last removal deletes the `epics` key. If the file has a manually added empty `epics` list, delete that key.
 3. Remove each field of kind `item` from the `board` block of `factory.yaml`.
 4. Remove `doc_folders` from `factory.local.yaml`.
+5. Move `coordinator/CLAUDE.md` to a safe place outside the factory. This keeps any text you wrote outside the managed blocks.
+6. Use version 0.7.0 for the next command. From the factory folder, run `factory upgrade --overwrite coordinator --overwrite safety --overwrite work-rules --overwrite context --overwrite setup`. This restores the state hook and creates a new coordinator file.
+7. Copy only your text from outside the managed blocks in the saved file. Paste it outside the blocks in the new `coordinator/CLAUDE.md`.
 
-Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name. If a write stops because the state hook differs, run `factory upgrade` with 0.7.0 to restore its hook.
+Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name.
 
 ## [0.7.0] - 2026-12-23
 
