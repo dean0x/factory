@@ -327,12 +327,14 @@ describe('worker mark: a hold file that is a link', () => {
     return { deps, removed };
   };
   describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    it('removes no hold file that is a link', async () => {
+    it('removes a hold file that is a link, and leaves its target as it is', async () => {
       const hold = workerPathsOf(HOME, 'alpha').holdFile;
       const { deps, removed } = await linkedNode(origin, { [hold]: '/elsewhere/hold' }, [{ id: 'alpha' }]);
+      deps.seed('/elsewhere/hold', 'parked\n');
       const sink = captureSink();
-      expect(await runCli(['worker', 'mark', 'alpha', 'none', '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
-      expect(removed).toEqual([]);
+      expect(await runCli(['worker', 'mark', 'alpha', 'none', '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
+      expect(removed).toEqual([hold]);
+      expect(deps.files.get('/elsewhere/hold')).toBe('parked\n');
     });
     it('never removes a hold file under a linked folder of the workers or of the worker', async () => {
       for (const linked of [layoutOf(HOME).workersDir, workerPathsOf(HOME, 'alpha').dir]) {
@@ -897,14 +899,12 @@ describe('worker mark: the hold word of a worker', () => {
     expect(output.warnings).toEqual(['cannot read the hold word of the worker alpha: larger than 64 bytes']);
   });
 
-  it('stops with a security refusal for a hold file that is a link, for a set and for a clear, and keeps the link', async () => {
-    for (const word of ['parked', 'none']) {
-      const made = await make({ workers: [{ id: 'alpha' }], links: { [holdFile('alpha')]: '/elsewhere/hold' } });
-      const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', word] }));
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.kind).toBe('safety');
-      expect(made.deps.files.has('/elsewhere/hold')).toBe(false);
-    }
+  it('stops with a security refusal for a new hold word when the hold file is a link', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], links: { [holdFile('alpha')]: '/elsewhere/hold' } });
+    const result = await runWorker(made.deps, options({ words: ['mark', 'alpha', 'parked'] }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.kind).toBe('safety');
+    expect(made.deps.files.has('/elsewhere/hold')).toBe(false);
   });
 
   it('refuses a folder of the worker that is a link with exit 2, and writes nothing', async () => {
