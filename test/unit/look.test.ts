@@ -151,11 +151,43 @@ it('cleans cells and hides the whole word before the short cut, in text and JSON
   }] });
 });
 
+it.each([
+  ['a long mixed word', 'k7Qz2L'.repeat(7)],
+  ...['u', 's', 'r'].map((kind) => [`GitHub kind ${kind}`, ['gh', kind, '_', 'abZ9'.repeat(3)].join('')] as const),
+] as const)('hides %s in text and JSON', async (_name, word) => {
+  const row = session(1, 'alpha');
+  const deps = fixture([row]);
+  deps.seed(pathOf(row), answer(row, `Use KEY=${word} now.`, 3));
+
+  const text = await look([], deps);
+  const json = await look(['--json'], deps);
+
+  expect(text.code).toBe(0);
+  expect(json.code).toBe(0);
+  expect.soft(text.out === 'alpha idle 3m 182k Use <key> now.\n', 'text does not hide the whole word').toBe(true);
+  expect(JSON.parse(json.out).sessions[0].text === 'Use <key> now.', 'JSON does not hide the whole word').toBe(true);
+});
+
+it.each([
+  ['a long path', '/Documents/Reports/2025/Quarter4/FinalVersion/summary.md'],
+  ['a long title with hyphens', 'Design-Notes-For-The-2025-Release-Of-The-Platform'],
+  ['a web address', 'https://example.test/Guides/Release2025/GettingStarted/Overview.html'],
+])('keeps %s in text and JSON', async (_name, word) => {
+  const row = session(1, 'alpha');
+  const deps = fixture([row]);
+  deps.seed(pathOf(row), answer(row, `See ${word} for details.`, 3));
+
+  expect(await look([], deps)).toEqual({ code: 0, err: '', out: `alpha idle 3m 182k See ${word} for details.\n` });
+  const json = await look(['--json'], deps);
+  expect(json.code).toBe(0);
+  expect(JSON.parse(json.out)).toMatchObject({ sessions: [{ text: `See ${word} for details.` }] });
+});
+
 it('keeps answer breaks and hides the whole word before the full cut, in text and JSON', async () => {
   const row = session(1, 'alpha', 'busy');
   const deps = fixture([row]);
   const prefix = `First.\n${'x'.repeat(3987)}`;
-  deps.seed(pathOf(row), answer(row, `${prefix} KEY=ghp_\u2060abCDabCDabCD\r\nDone.`, 3));
+  deps.seed(pathOf(row), answer(row, `${prefix} KEY=ghp_\u2060${'abCD'.repeat(3)}\r\nDone.`, 3));
 
   const result = await look(['alpha', '--full'], deps);
   expect(result.code).toBe(0);

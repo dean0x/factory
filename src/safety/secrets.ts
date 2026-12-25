@@ -1,6 +1,6 @@
 const TOKEN_PREFIXES: readonly RegExp[] = [
   /sk-ant-[A-Za-z0-9_-]{4,}/,
-  /gh[po]_[A-Za-z0-9]{8,}/,
+  /gh[pousr]_[A-Za-z0-9]{8,}/,
   /github_pat_[A-Za-z0-9_]{8,}/,
   /xox[abp]-[A-Za-z0-9-]{8,}/,
   /AKIA[A-Z0-9]{8,}/,
@@ -18,7 +18,7 @@ const MIN_CHANGE_SHARE = 0.4;
 const isRandomLooking = (run: string): boolean => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run);
 
 /** True when the text holds a known token prefix or a hex run of 40 characters or more. */
-export const hasKnownTokenShape = (text: string): boolean =>
+const hasKnownTokenShape = (text: string): boolean =>
   TOKEN_PREFIXES.some((pattern) => pattern.test(text)) || HEX_RUN.test(text);
 
 /**
