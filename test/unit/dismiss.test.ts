@@ -29,7 +29,7 @@ import { countReadsOf } from '../helpers/read-count.js';
 import { createFakeDeps, registerRoot, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
 import { FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
-import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
+import { sampleBoard, sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { COORDINATOR_PANE, HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
 import { tmuxHandler, type PaneFixture, type PaneView, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -1899,7 +1899,7 @@ describe('dismiss ID --closed: the in-session free of a finished worker', () => 
       const given = await world();
       const { port, writes } = askWorld();
       const items = knownItem(null, { closed: ['B-' + '1'.repeat(boardTextLimits.maxFieldTextChars)] });
-      expectRefusal(await runAsk(given, port, portOf({ alpha: items })), 1, '200 characters');
+      expectRefusal(await runAsk(given, port, portOf({ alpha: items })), 1, '500 characters');
       expect(given.made.git.commands()).toEqual([]);
       expect(writes).toEqual([]);
       await expectKept(given);
@@ -2370,6 +2370,42 @@ describe('the guards of dismiss', () => {
   };
 
   const isFreed = async (made: Made): Promise<boolean> => (await recordState(made, 'alpha')) === 'absent';
+
+  it('dismiss ID --closed --ask-owner writes its request while the setup declares a required field for a request', async () => {
+    const { stateDir } = layoutOf(HOME);
+    const waitingFile = join(stateDir, files.waiting);
+    const board = boardText([itemRecord('B-1', { status: 'done', lane: 'alpha' })]);
+    const sample = sampleBoard();
+    const made = await make({
+      workers: [{ id: 'alpha' }],
+      config: sampleConfigWithBoard({
+        ...sample,
+        fields: [...(sample.fields ?? []), { name: 'risk', target: 'request', kind: 'values', values: ['low', 'high'], required: true }],
+      }),
+      ...AS_COORDINATOR,
+      git: { saves: { [stateDir]: { files: { [files.board]: board, [files.waiting]: EMPTY_WAITING, [files.decisionLog]: EMPTY_LOG } } } },
+    });
+    made.deps.seedDir(join(stateDir, '.git'));
+    expect(await installGuard(made.deps, stateDir, stateDir)).toMatchObject({ ok: true });
+    made.deps.seed(BOARD_FILE, board);
+    made.deps.seed(waitingFile, EMPTY_WAITING);
+    made.deps.seed(DECISION_LOG, EMPTY_LOG);
+
+    // The setup is in force: a request of a person needs the field.
+    const plain = captureSink();
+    expect(await runCli(['request', 'add', '--title', 'New', '--question', 'Go?', '--option', 'a=Yes', '--home', HOME], made.deps, plain)).toBe(2);
+    expect(plain.errors.join('')).toContain('the field risk is required');
+    expect(made.deps.files.get(waitingFile)).toBe(EMPTY_WAITING);
+
+    const result = await runOn(made, ['alpha', '--closed', '--ask-owner']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.out).toContain('Opened D-1 for worker alpha. This run freed nothing.');
+    const { items } = JSON.parse(made.deps.files.get(waitingFile) ?? '') as { items: { id: string; title: string; fields: { label: string }[] }[] };
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: 'D-1', title: 'Free the worker alpha' });
+    expect(items[0]?.fields.map(({ label }) => label)).not.toContain('risk');
+    await expectNothingChanged(made, ['alpha']);
+  });
 
   describe.each(FOLDER_ORIGINS)('the dismiss guard in %s', (_folder, origin) => {
     it('dismiss ID --closed keeps a former worker if its item is still open', async () => {

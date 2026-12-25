@@ -7,7 +7,7 @@ import type { CliResult } from '../../src/cli/errors.js';
 import { localBoardOf } from '../../src/commands/board-open.js';
 import { guardReadOf } from '../../src/core/guard-source.js';
 import { ok } from '../../src/core/result.js';
-import { approvalLinkLabels, boardKeys, commands, guardIds } from '../../src/names.js';
+import { approvalLinkLabels, boardKeys, commands, files, guardIds, program } from '../../src/names.js';
 import type { CheckedRecord } from '../../src/recipes/entry.js';
 import { softwareRecipe } from '../../src/recipes/software/entry.js';
 import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
@@ -186,6 +186,17 @@ describe('stored links in work lookup and approval proof', () => {
 });
 
 describe('open requests for work', () => {
+  it('waits only for the item named by an oversized item-only mention', () => {
+    const request = approvalRequest('D-2', { ...APPROVAL_LINK, item: 'B-2', ref: '43' });
+    const fields = [
+      ...request.fields.filter(({ label }) => label === approvalLinkLabels.item),
+      ...Array.from({ length: 12 }, (_, index) => ({ label: `Context ${index}`, text: 'OK' })),
+    ];
+    const waiting = waitingOf({ ...request, fields });
+    expect(openRequestsOf(waiting, rules, { item, ref })).toEqual(ok([]));
+    expect(openRequestsOf(waiting, rules, { item: 'B-2', ref: '43' })).toEqual(ok(['D-2']));
+  });
+
   it('lists open requests that name the item or link the reference', () => {
     const unrelated = (id: string) => approvalRequest(id, { ...APPROVAL_LINK, item: 'B-2', ref: '43' });
     const sameItem = approvalRequest('D-2', { ...APPROVAL_LINK, ref: '43' });
@@ -223,6 +234,30 @@ describe('head conflicts', () => {
   });
 });
 
+it('records one item while an oversized approval request waits for another item', async () => {
+  const checked = { head, ref, stage: check.stage, summary: 'work complete' } as CheckedRecord;
+  const sample = sampleConfigWithBoard();
+  const config = { ...sample, entry: { ...softwareRecipe, recordCheck: { ...check, check: async () => ok(checked) } } };
+  const request = approvalRequest('D-2', { ...APPROVAL_LINK, item: 'B-2', ref: '43' });
+  const fields = [...request.fields, ...Array.from({ length: 9 }, (_, index) => ({ label: `Context ${index}`, text: 'OK' }))];
+  const waiting = JSON.stringify({ intro: '', groups: [], items: [{ ...request, fields }] });
+  const repo = await boardNode({ config, board: boardText([target, ...decoys]), waiting, decisionLog: logText(approvalRelay()) });
+  const board = { home: HOME, config, connector: localBoardOf(repo.deps, HOME, config, commands.item) };
+  const before = new Map(repo.deps.files);
+
+  expect(await recordWork(repo.deps, board, { id: 'B-2', ref: '43', project: 'web' })).toMatchObject({
+    ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' },
+  });
+  expect(repo.deps.files).toEqual(before);
+  expect(repo.commits).toEqual([]);
+
+  expect(await recordWork(repo.deps, board, { id: item, ref, project: 'web' })).toMatchObject({
+    ok: true, value: { recorded: { changed: true, item: { id: item } } },
+  });
+  expect(repo.textOf('waiting.json')).toBe(waiting);
+  expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
+});
+
 it.each([{ off: [] }, { off: [softwareGuardIds.prRules, guardIds.ownerGo] }])('returns record data and off guard ids: $off', async ({ off }) => {
   const checked = { head, ref, stage: check.stage, summary: 'work complete' } as CheckedRecord;
   const sample = withGuardsOff(sampleConfigWithBoard(), off);
@@ -248,4 +283,69 @@ it.each([{ off: [] }, { off: [softwareGuardIds.prRules, guardIds.ownerGo] }])('r
   expect(await record()).toMatchObject({ ok: true, value: { checked, recorded: { changed: false }, offGuards: off } });
   expect(repo.textOf('board.json')).toBe(written);
   expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
+});
+
+describe('item record and an answer that another person or session passed on', () => {
+  const passed_on = 'owner answer, passed on, caller not checked, no owner proof';
+  const answer = approvalAnswer();
+  const relay = approvalRelay();
+  const { decider: _decider, relayed: _relayed, ...noMarks } = relay;
+  const checked = { head, ref, stage: check.stage, summary: 'work complete' } as CheckedRecord;
+
+  const worldOf = async (row: Row, off: readonly string[]) => {
+    const sample = withGuardsOff(sampleConfigWithBoard(), off);
+    const config = { ...sample, entry: { ...softwareRecipe, recordCheck: { ...check, check: async () => ok(checked) } } };
+    const repo = await boardNode({ config, board: boardText([target]), decisionLog: logText(row) });
+    repo.deps.seed(GUARD_STORE, guardStoreText(config.core.node.id, HOME, off, repo.deps.now()));
+    repo.deps.seed(`/state/${program}/${files.ownerDecisions}`, JSON.stringify({ schema: 1, records: [answer.record] }));
+    const { deps } = await guardReadOf(repo.deps, HOME, config, 'always');
+    const board = { home: HOME, config, connector: localBoardOf(deps, HOME, config, commands.item) };
+    return { repo, record: () => recordWork(deps, board, { id: item, ref, project: 'web' }), prove: () => board.connector.proveApproval(item, point, ref, head) };
+  };
+  const OFF = [[], [guardIds.sessionChecks, guardIds.boardEdits, softwareGuardIds.prRules]];
+  /** The store holds a go for the same id, so a relay stops on that conflict. A relay of another id has no such record. */
+  const relayRow = approvalRelay('D-2');
+  const ROWS = [['a relayed go', relayRow, 'D-2'], ['an owner answer', answer.row, 'D-1']] as const;
+
+  it.each(OFF.flatMap((off) => ROWS.map(([name, row, id]) => ({ name, row, id, off }))))(
+    'refuses $name that also holds the passed-on key, with these guards off: $off', async ({ row, id, off }) => {
+      const valid = await worldOf(row, off);
+      expect(await valid.prove()).toMatchObject({ ok: true });
+      expect(await valid.record()).toMatchObject({ ok: true });
+      expect(valid.repo.commits).toHaveLength(1);
+
+      const world = await worldOf({ ...row, passed_on }, off);
+      const before = new Map(world.repo.deps.files);
+      const refusal = { ok: false, error: { kind: 'failure', message: `request "${id}" has no settled approval` } };
+      expect(await world.prove()).toMatchObject(refusal);
+      expect(await world.record()).toMatchObject(refusal);
+      expect(world.repo.deps.files).toEqual(before);
+      expect(world.repo.commits).toEqual([]);
+    },
+  );
+
+  it.each([guardIds.ownerGo, softwareGuardIds.approvalMerge])('gives no proof with %s off, although the record then needs none', async (guard) => {
+    const valid = await worldOf(relayRow, [guard]);
+    expect(await valid.prove()).toMatchObject({ ok: true });
+    const world = await worldOf({ ...relayRow, passed_on }, [guard]);
+    expect(await world.prove()).toMatchObject({ ok: false, error: { message: 'request "D-2" has no settled approval' } });
+  });
+
+  it('refuses a plain passed-on row, also with an owner record of the same id', async () => {
+    const world = await worldOf({ ...noMarks, passed_on, relayed_by: 'session-2' }, []);
+    expect(await world.record()).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-1" has no settled approval' } });
+    expect(world.repo.commits).toEqual([]);
+  });
+
+  it('does not clear an earlier stop of the owner with an answer that holds the passed-on key', () => {
+    const stop = approvalAnswer(approvalRequest('D-1'), 'stop');
+    const go = approvalAnswer(approvalRequest('D-2'));
+    const last = approvalRelay('D-3');
+    const proof = (middle: Row) => {
+      const docs = { waiting: waitingOf(), log: valueOf(parseDecisionLog(logText(stop.row, middle, last))) };
+      return approvalProof({ docs, linked: linkedApprovalsOf(docs.waiting, docs.log, item, point, rules), stored: ok([stop.record, go.record]), rules, ref, head });
+    };
+    expect(proof(go.row)).toEqual(ok({ kind: 'relayed', id: 'D-3', decider: 'coordinator' }));
+    expect(proof({ ...go.row, passed_on })).toMatchObject({ ok: false, error: { message: 'the owner answered stop on request "D-1"' } });
+  });
 });

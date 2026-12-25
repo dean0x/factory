@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
@@ -6,7 +7,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { files, program, stateGuard } from '../../src/names.js';
 import { stateRel } from '../../src/state/layout.js';
 import { runInTerminal, scriptGate, type Exchange } from './fake-terminal.js';
-import { DIST, makeSandbox, removeOpenSandboxes, type RunResult, type Sandbox } from './harness.js';
+import { DIST, makeSandbox, removeOpenSandboxes, withoutTmux, type RunResult, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 /**
@@ -143,6 +144,30 @@ describe.skipIf(gate !== 'run')('decide in a fake terminal (built binary)', () =
       const read = await box.run(['decide', 'read', 'D-1', '--json', '--home', box.node]);
       expect(read.code, read.stderr).toBe(0);
       expect(JSON.parse(read.stdout)).toMatchObject({ proof: 'record', option: 'a', at: record?.at });
+    },
+    CASE_MS,
+  );
+
+  it(
+    'stops when a request update commits during the question, and writes no owner record',
+    async () => {
+      const before = await commitCount();
+      const change = (): string => {
+        const done = spawnSync(process.execPath, [DIST, 'request', 'update', 'D-1', '--title', 'Pick again', '--home', box.node], {
+          cwd: box.root, env: withoutTmux(box.env), encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL',
+        });
+        if (done.status !== 0) throw new Error(`the update failed: ${done.stderr}`);
+        return 'y';
+      };
+
+      const result = await runInTerminal(box, decideWords(), { exchanges: [{ prompt: QUESTION, answer: change }], promptMs: PROMPT_MS, totalMs: TOTAL_MS });
+
+      expect(result.code, result.screen).toBe(1);
+      expect(result.screen).toContain('changed after the prompt');
+      expect(existsSync(decisionFile())).toBe(false);
+      expect(existsSync(decisionsFolder())).toBe(false);
+      expect(await commitCount()).toBe(before + 1);
+      expect(await textOf(files.waiting)).toContain('"title": "Pick again"');
     },
     CASE_MS,
   );

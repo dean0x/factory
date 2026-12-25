@@ -5958,7 +5958,7 @@ describe('upgrade: older role and safety blocks', () => {
   };
 
   const changes = [
-    'block coordinator: version 11 to 13',
+    'block coordinator: version 11 to 14',
     'block safety: version 2 to 3',
     'block context: add version 1',
     'block worker: version 7 to 8',
@@ -5989,7 +5989,7 @@ describe('upgrade: older role and safety blocks', () => {
       level: 'ok', text: '8 managed blocks are intact',
     });
     const state = parseJsonText(text(deps, NODE_JSON));
-    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 13, safety: 3, context: 1, worker: 8, 'worker-context': 1 } });
+    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 14, safety: 3, context: 1, worker: 8, 'worker-context': 1 } });
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 

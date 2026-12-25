@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BLOCK_MARK,
@@ -113,6 +115,27 @@ describe('the strict read of a request', () => {
     expect(request.hash).not.toBe(strictOf().hash);
   });
 
+  it('covers the change time with the hash, and gives null for a row with no such key', () => {
+    const request = strictOf({ changed_at: OPENED_AT });
+    expect(request.changedAt).toBe(OPENED_AT);
+    expect(request.canonical).toContain(`"changed_at":"${OPENED_AT}"`);
+    expect(request.hash).not.toBe(strictOf({ changed_at: '2030-01-02T10:11:12.346Z' }).hash);
+    expect(strictOf().changedAt).toBeNull();
+  });
+
+  it.each(['2030-01-02', '2030-01-02T10:11:12Z', 5, null])('refuses the change time %j with exit 1, also next to a valid open time', (changedAt) => {
+    const error = errorOf(strictRequestOf(waitingOf(entry({ opened_at: OPENED_AT, changed_at: changedAt })), 'D-3'));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe('waiting.json: D-3 has the key "changed_at" with a value that is not an exact ISO time in UTC');
+    expect(error.hint).toContain('Restore the entry in waiting.json');
+  });
+
+  it('keeps the hash of an open request of version 0.7.0', () => {
+    const text = readFileSync(join(__dirname, '../fixtures/waiting-0.7.0.json'), 'utf8');
+    const request = unwrap(strictRequestOf(unwrap(parseWaiting(text)), 'D-1'));
+    expect(request.hash).toBe('2654bf198013e3d3168708dafb32200eb3b12768e2e15f2ac4fe8219a79835e9');
+  });
+
   it.each(['now', 'later'])('accepts the group %s alone, and the open time alone', (group) => {
     expect(strictOf({ group }).group).toBe(group);
     expect(strictOf({ group }).openedAt).toBeNull();
@@ -187,7 +210,7 @@ describe('the strict read of a request', () => {
     ['a title of spaces', entry({ title: '   ' })],
     ['a title over its cap', entry({ title: LONG(101) })],
     ['a question over its cap', entry({ question: LONG(501) })],
-    ['an option text over its cap', entry({ options: [{ key: 'a', text: LONG(201) }] })],
+    ['an option text over its cap', entry({ options: [{ key: 'a', text: LONG(501) }] })],
     ['an option key that is not a token', entry({ options: [{ key: 'a b EVIL', text: 'x' }] })],
     ['an empty option key', entry({ options: [{ key: '', text: 'x' }] })],
     ['an option key that starts with a hyphen', entry({ options: [{ key: '-a', text: 'x' }] })],
@@ -251,11 +274,19 @@ describe('the strict read of request context', () => {
     expect(JSON.stringify(stored)).toBe(before);
   });
 
+  it('reads a web link and a folder link by the form alone, and hashes the stored text', () => {
+    const docs = ['guides:plan.md', 'https://example.test/a?b=1#c', 'docs/plan.md'];
+    const request = strictOf({ docs });
+    expect(request.docs).toEqual(docs);
+    expect(request.canonical).toContain('"docs":["guides:plan.md","https://example.test/a?b=1#c","docs/plan.md"]');
+    expect(request.hash).not.toBe(strictOf({ docs: ['guides:plan.md', 'https://example.test/a?b=1#d', 'docs/plan.md'] }).hash);
+  });
+
   it('accepts empty context lists and the exact write caps without a trim', () => {
     expect(strictOf({ fields: [], docs: [] })).toMatchObject({ fields: [], docs: [] });
-    const fields = Array.from({ length: 6 }, (_, index) => ({ label: `${index}${'l'.repeat(59)}`, text: 't'.repeat(200) }));
-    const docs = Array.from({ length: 5 }, (_, index) => `${index}${'d'.repeat(196)}.md`);
-    const options = [{ key: 'a', text: 'Yes', why: ` ${'w'.repeat(198)} ` }];
+    const fields = Array.from({ length: 12 }, (_, index) => ({ label: `${index}`.padEnd(60, 'l'), text: 't'.repeat(500) }));
+    const docs = Array.from({ length: 10 }, (_, index) => `${index}${'d'.repeat(196)}.md`);
+    const options = [{ key: 'a', text: 'y'.repeat(500), why: ` ${'w'.repeat(498)} ` }];
     expect(strictOf({ fields, docs, options })).toMatchObject({ fields, docs, options });
     expect(strictOf({ fields: [{ label: ' Cost ', text: ' Small ' }] }).fields).toEqual([{ label: ' Cost ', text: ' Small ' }]);
   });
@@ -264,7 +295,7 @@ describe('the strict read of request context', () => {
     ...['EVIL', 'Decision', 'decision ', '', null, 1, [], {}].map((kind) => ['a bad kind', 'kind', { kind }] as const),
     ['fields that are not a list', 'fields', { fields: 'EVIL' }],
     ['null fields', 'fields', { fields: null }],
-    ['seven fields', 'fields', { fields: Array.from({ length: 7 }, (_, index) => ({ label: String(index), text: 'x' })) }],
+    ['thirteen fields', 'fields', { fields: Array.from({ length: 13 }, (_, index) => ({ label: String(index), text: 'x' })) }],
     ['a field that is not an object', 'fields', { fields: ['EVIL'] }],
     ['a null field', 'fields', { fields: [null] }],
     ['a field with no label', 'fields', { fields: [{ text: 'EVIL' }] }],
@@ -272,14 +303,16 @@ describe('the strict read of request context', () => {
     ['a field with an extra key', 'fields', { fields: [{ label: 'Cost', text: 'Small', extra: 'EVIL' }] }],
     ['a field with a proto key', 'fields', { fields: [JSON.parse('{"label":"Cost","text":"Small","__proto__":{}}')] }],
     ...[null, 1, '', '   ', 'l'.repeat(61)].map((label) => ['a bad field label', 'fields', { fields: [{ label, text: 'EVIL' }] }] as const),
-    ...[null, 1, '', '   ', 't'.repeat(201)].map((text) => ['bad field text', 'fields', { fields: [{ label: 'EVIL', text }] }] as const),
+    ...[null, 1, '', '   ', 't'.repeat(501)].map((text) => ['bad field text', 'fields', { fields: [{ label: 'EVIL', text }] }] as const),
     ['a repeated label', 'fields', { fields: [{ label: 'EVIL', text: 'x' }, { label: 'EVIL', text: 'y' }] }],
-    ...[null, 1, '', '   ', 'w'.repeat(201)].map((why) => ['a bad why', 'why', { options: [{ key: 'a', text: 'Yes', why }] }] as const),
+    ...[null, 1, '', '   ', 'w'.repeat(501)].map((why) => ['a bad why', 'why', { options: [{ key: 'a', text: 'Yes', why }] }] as const),
     ['docs that are not a list', 'docs', { docs: 'EVIL' }],
     ['null docs', 'docs', { docs: null }],
-    ['six docs', 'docs', { docs: Array.from({ length: 6 }, (_, index) => `docs/${index}.md`) }],
+    ['eleven docs', 'docs', { docs: Array.from({ length: 11 }, (_, index) => `docs/${index}.md`) }],
     ['a doc that is not text', 'docs', { docs: [1] }],
     ...['', '/EVIL.md', '../EVIL.md', 'docs/../EVIL.md', 'docs//EVIL.md', 'docs\\EVIL.md', '.EVIL', 'docs/.EVIL', '.factory/orders/EVIL.md', 'factory.local.yaml', 'FaCtOrY.LoCaL.YaMl', 'd'.repeat(201)].map((path) => ['a bad doc path', 'docs', { docs: [path] }] as const),
+    ...['guides:..\\EVIL.md', 'guides:/EVIL/..', 'http://EVIL.test', 'https://EVIL@x.test/', 'https://EVIL.test/a b', `https://${'EVIL'.repeat(80)}.test`].map((text) => ['a bad link', 'docs', { docs: [text] }] as const),
+    ['a repeated web link', 'docs', { docs: ['https://EVIL.test/', 'https://EVIL.test/'] }],
     ['a repeated doc path', 'docs', { docs: ['docs/EVIL.md', 'docs/EVIL.md'] }],
   ];
 
@@ -427,6 +460,34 @@ describe('the state of a request', () => {
     expect(unwrap(requestStateOf(waitingOf(), logOf(row), 'D-3')).kind).toBe('answered');
   });
 
+  describe('a row of an answer that a caller with no check passed on', () => {
+    const PASSED_ON = { ...ROW, passed_on: 'owner answer, passed on, caller not checked, no owner proof', relayed_by: 'session-2' };
+
+    it('is closed and passed on, with no decider', () => {
+      expect(unwrap(requestStateOf(waitingOf(), logOf(PASSED_ON), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02', passedOn: true });
+    });
+
+    it.each(['', 7, null, false, 'any other text'])('is passed on when the key holds %j, because the key is the mark', (value) => {
+      expect(unwrap(requestStateOf(waitingOf(), logOf({ ...PASSED_ON, passed_on: value }), 'D-3'))).toMatchObject({ kind: 'closed', passedOn: true });
+    });
+
+    it.each([
+      ['by', { by: 'owner', request: 'the text of the row' }], ['decider', { decider: 'coordinator' }],
+      ['relayed', { relayed: 'owner answer, relayed by the coordinator, no owner proof' }],
+    ])('is refused with exit 1 when it also holds the key %s', (key, mark) => {
+      expect(requestStateOf(waitingOf(), logOf({ ...ROW, ...mark }), 'D-3').ok).toBe(true);
+      const error = errorOf(requestStateOf(waitingOf(), logOf({ ...PASSED_ON, ...mark }), 'D-3'));
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toBe(`decision-log.json: D-3 holds the key passed_on and also the key ${key}, so it is no answer`);
+      expect(error.hint).toBe('Add a new request with "factory request add".');
+    });
+
+    it.each(['Passed_On', 'PASSED_ON', 'passed-on', 'passedOn', 'passed on'])('counts the key in the form %s too, and never reads it as absent', (key) => {
+      expect(unwrap(requestStateOf(waitingOf(), logOf({ ...ROW, [key]: 'x' }), 'D-3'))).toEqual({ kind: 'closed', date: '2030-01-02', passedOn: true });
+      expect(requestStateOf(waitingOf(), logOf({ ...ROW, relayed: 'x', [key]: 'x' }), 'D-3').ok).toBe(false);
+    });
+  });
+
   it('exits 1 and names both files for a number that is in the waiting file and in the log', () => {
     const error = errorOf(requestStateOf(waitingOf(entry()), logOf(ROW), 'D-3'));
     expect(exitCodeOf[error.kind]).toBe(1);
@@ -512,6 +573,31 @@ describe('request proof', () => {
     const docs = ok({ waiting: waitingOf(), log: logOf({ item: 'D-3: Pick', by: 'owner', request, ...mark }) });
     expect(proofOf('D-3', docs, stored, rules)).toMatchObject({ kind, option: null, decider });
   });
+
+  it('gives no proof for a row that also holds the passed-on key, with the same store record', () => {
+    const row = { item: 'D-3: Pick', by: 'owner', request: boundText };
+    const docsOf = (extra: Record<string, unknown>) => ok({ waiting: waitingOf(), log: logOf({ ...row, ...extra }) });
+    expect(proofOf('D-3', docsOf({}), stored, rules)).toMatchObject({ kind: 'record', option: 'b' });
+    expect(proofOf('D-3', docsOf({ passed_on: 'x' }), stored, rules)).toMatchObject({ kind: 'error', option: null, decider: null });
+  });
+
+  it('reads a passed-on row as closed with no decider, also when a store record has the same id', () => {
+    const log = logOf({ item: 'D-3: Pick', decision: 'b', passed_on: 'x', relayed_by: 'session-2' });
+    expect(proofOf('D-3', ok({ waiting: waitingOf(), log }), stored, rules)).toMatchObject({
+      kind: 'closed', option: null, decider: null, passedOn: true, relayedBy: 'session-2',
+    });
+  });
+
+  it('gives a relay the same proof with a name, with no name and with a name in a wrong form', () => {
+    const row = { item: 'D-3: Pick', decision: 'approve', decider: 'coordinator', relayed: relayedMarker };
+    const proofWith = (extra: Record<string, unknown>) =>
+      proofOf('D-3', ok({ waiting: waitingOf(), log: logOf({ ...row, ...extra }) }), ok({ record: null }), rules);
+    const plain = proofWith({});
+    expect(plain).toMatchObject({ kind: 'relayed', settled: true, decider: 'coordinator' });
+    expect(plain).not.toHaveProperty('relayedBy');
+    expect(proofWith({ relayed_by: 'session-2' })).toEqual({ ...plain, relayedBy: 'session-2' });
+    for (const name of ['Owner', 'two words', '', 7, null]) expect(proofWith({ relayed_by: name })).toEqual(plain);
+  });
 });
 
 describe('the states that stop decide', () => {
@@ -552,6 +638,13 @@ describe('the states that stop decide', () => {
     expect(error.message).toContain(relayedMarker);
     expect(error.message).toContain('2030-01-02');
     expect(error.hint).toContain(commandText(commandLines.requestAdd));
+  });
+
+  it('says that a closed number holds a passed-on answer with no owner proof, and names no decider', () => {
+    const error = errorOf(requireOpen({ kind: 'closed', date: '2030-01-02', passedOn: true }, 'D-3'));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toBe('request "D-3" is closed ("2030-01-02"), owner answer, passed on, caller not checked, no owner proof');
+    expect(error.hint).toBe('Add a new request with "factory request add".');
   });
 
   it('names no decider for a closed number that holds none', () => {
@@ -773,6 +866,13 @@ describe('the request block', () => {
     expect(lines.slice(question + 1, lines.indexOf('Options:'))).toEqual(['Opened:   2030-01-02T10:11:12.345Z', 'Group:    later']);
   });
 
+  it('shows the time of the last change after the open time, and shows no such line for a request that never changed', () => {
+    const changed = blockOf(strictOf({ opened_at: '2030-01-02T10:11:12.345Z', changed_at: '2030-01-03T01:02:03.004Z', group: 'later' }), 'a', null);
+    const opened = changed.indexOf('Opened:   2030-01-02T10:11:12.345Z');
+    expect(changed.slice(opened, opened + 3)).toEqual(['Opened:   2030-01-02T10:11:12.345Z', 'Changed:  2030-01-03T01:02:03.004Z', 'Group:    later']);
+    expect(blockOf(strictOf({ opened_at: '2030-01-02T10:11:12.345Z' }), 'a', null).some((line) => line.startsWith('Changed:'))).toBe(false);
+  });
+
   it('shows the group alone and the open time alone when the row holds one of them', () => {
     const groupOnly = blockOf(strictOf({ group: 'now' }), 'a', null);
     expect(groupOnly).toContain('Group:    now');
@@ -800,7 +900,7 @@ describe('the request block', () => {
       'Field:    "Scope": Queue only',
       'Doc:      docs/queue.md',
       'Doc:      docs/cost.md',
-      'A doc is context. Its text is not part of the request or of the owner proof.',
+      'A doc is context. No file text, folder place or web page is part of the request or of the owner proof.',
       'Options:',
       '  a (recommended) (chosen): Use SQLite.',
       '    Why (a): Less work.',

@@ -1366,6 +1366,25 @@ describe('node deps: exclusive write', () => {
       expect(await exists(file)).toBe(false);
     });
 
+    it('returns a sync error and removes the file that it created', async () => {
+      const file = fresh('exclusive-sync.lock');
+      vi.spyOn(await handleClass(), 'sync').mockRejectedValueOnce(full());
+      expect(await deps.fs.writeTextExclusive(file, 'text', 0o600, true)).toEqual({
+        ok: false,
+        error: { kind: 'failure', message: `cannot write ${file}: ENOSPC` },
+      });
+      expect(await exists(file)).toBe(false);
+    });
+
+    it.each(['EINVAL', 'EIO'])('handles directory sync error %s', async (code) => {
+      const folder = fresh('sync-dir');
+      await mkdir(folder);
+      vi.spyOn(await handleClass(), 'sync').mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+      const result = await deps.fs.syncDirectory(folder);
+      expect(result).toEqual(code === 'EINVAL' ? { ok: true, value: undefined }
+        : { ok: false, error: { kind: 'failure', message: `cannot sync ${folder}: EIO` } });
+    });
+
     it('leaves a file that another process put at the path in the meantime', async () => {
       const file = fresh('exclusive-replaced.lock');
       vi.spyOn(await handleClass(), 'writeFile').mockImplementationOnce(async () => {

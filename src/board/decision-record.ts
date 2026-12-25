@@ -1,9 +1,9 @@
 import { join } from 'node:path';
-import { z } from 'zod';
 import { failure, type CliResult } from '../cli/errors.js';
-import { isSlug, slugify } from '../config/primitives.js';
+import { isSlug } from '../config/primitives.js';
 import { ok } from '../core/result.js';
-import { boardIds, boardLimits, requestWords, roles } from '../names.js';
+import { boardIds, boardLimits, decisionRecordName, requestWords, roles } from '../names.js';
+import { decisionRecordFileName, isUtcTime } from '../state/decision-path.js';
 import { stateRel } from '../state/layout.js';
 import type { RequestField, RequestKind } from './contract.js';
 
@@ -68,7 +68,8 @@ export interface DecisionRecord {
 const FIRST_LOG = '# Decision log\n\n';
 
 const DATE_CHARS = 10;
-const MD_SUFFIX = '.md';
+
+export { isUtcTime } from '../state/decision-path.js';
 
 /**
  * The characters that a JSON string leaves as they are and that a reader of the text can still take for a link, for a tag or for the
@@ -79,9 +80,6 @@ const ESCAPED = /[[\]<>\u0085\p{Zl}\p{Zp}]/gu;
 /** The text as a JSON string literal on one line, with each bracket and each separator of lines as a six-character escape. */
 export const jsonText = (text: string): string =>
   JSON.stringify(text).replace(ESCAPED, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
-
-/** True when the text is an ISO time in UTC with a `Z` end: the form that the program writes in a record or prints in a report. */
-export const isUtcTime = (text: string): boolean => z.iso.datetime().safeParse(text).success;
 
 /** What the path of a record file comes from: the id and the title of the request, and the time of the record. */
 export interface DecisionRecordPathInput {
@@ -98,9 +96,7 @@ export interface DecisionRecordPathInput {
 export const decisionRecordPath = (input: DecisionRecordPathInput): CliResult<string> => {
   if (!boardIds.canonicalRequest.test(input.id)) return failure('the decision id is not of the form D-n');
   if (!isUtcTime(input.at)) return failure('the time of the decision is not an ISO time in UTC');
-  const slug = slugify(input.title);
-  const name = `${input.at.slice(0, DATE_CHARS)}-${input.id.toLowerCase()}${slug === null ? '' : `-${slug}`}${MD_SUFFIX}`;
-  return ok(join(stateRel.profileDecisions, name));
+  return ok(join(stateRel.profileDecisions, decisionRecordFileName(input.at.slice(0, DATE_CHARS), input.id, input.title)));
 };
 
 /** The option text and marks, then the reason of the asker when present. This reason is not the owner note. */
@@ -183,7 +179,7 @@ export const buildDecisionRecord = (input: DecisionRecordInput): CliResult<Decis
     '',
   ].join('\n');
 
-  const stem = path.value.slice(path.value.lastIndexOf('/') + 1, -MD_SUFFIX.length);
+  const stem = path.value.slice(path.value.lastIndexOf('/') + 1, -decisionRecordName.suffix.length);
   const line = `- ${date} ${request.id}: ${option} ([[${stem}]])`;
   return ok({ path: path.value, text, log: logWith(input.log, line) });
 };

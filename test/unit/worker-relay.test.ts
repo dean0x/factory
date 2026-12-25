@@ -163,6 +163,7 @@ const LOG = `${LAYOUT.stateDir}/${files.decisionLog}`;
 const WAITING = `${LAYOUT.stateDir}/${files.waiting}`;
 const REQUEST = { id: APPROVAL_ID, title, question, kind: RECORD.requestKind, options: [{ key: RECORD.option, text: RECORD.optionText }] };
 const CLOSED = { item: `${APPROVAL_ID}: ${title}`, date: '2030-01-02', decision: 'Use the plan' };
+const PASSED_ON = 'owner answer, passed on, caller not checked, no owner proof';
 
 const seedLog = (deps: FakeDeps, ...rows: readonly Record<string, unknown>[]) => deps.seed(LOG, JSON.stringify({ rows }));
 const seedWaiting = (deps: FakeDeps, ...items: readonly Record<string, unknown>[]) => deps.seed(WAITING, JSON.stringify({ intro: '', groups: [], items }));
@@ -243,6 +244,22 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
     ...['coordinator', 'delegate'].map((decider) => refusal(`a decision from the ${decider}`, 1, decideProofReasons.closed, 'factory decide', {
       change: ({ deps }) => seedLog(deps, { ...CLOSED, decider }),
     })),
+    ...[{}, { [guardIds.ownerGo]: guardValues.off, [guardIds.sessionChecks]: guardValues.off }].flatMap((values) => {
+      const guards = guardSourceOf({ home: HOME, values, state: null });
+      const off = Object.keys(values).join(' and ') || 'none';
+      return [
+        refusal(`a passed-on answer with an owner record of the same id, guards off: ${off}`, 1, decideProofReasons.closed, 'factory decide', {
+          change: ({ deps }) => { seedLog(deps, { ...CLOSED, passed_on: PASSED_ON, relayed_by: 'session-2' }); return { ...deps, guards }; },
+        }),
+        refusal(`an owner answer that also holds the passed-on key, guards off: ${off}`, 4, decideProofReasons.error, 'factory doctor', {
+          change: ({ deps }) => {
+            const { rows } = JSON.parse(deps.files.get(LOG) ?? '') as { rows: Record<string, unknown>[] };
+            seedLog(deps, { ...rows[0], passed_on: PASSED_ON });
+            return { ...deps, guards };
+          },
+        }),
+      ];
+    }),
     refusal('a proof mismatch', 4, decideProofReasons.mismatch, 'factory doctor', {
       change: ({ deps }) => seedAnswer(deps, REQUEST, RECORD.option, '0'.repeat(64)),
     }),

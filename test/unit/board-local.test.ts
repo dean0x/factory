@@ -557,6 +557,8 @@ const SAMPLE = readFileSync(join(__dirname, '..', 'fixtures', 'board-sample.json
 const EMPTY_BOARD = jsonOf({ [QUEUE]: [], items: [], tracks: [] });
 const LOCK_FILE = join(LAYOUT.locksDir, `${stateLock.name}${stateLock.lock.suffix}`);
 const PRIORITY = { priority: 'P1' } as const;
+/** An environment that gives the owner store a place. A change of a request needs one. */
+const STORE_ENV = { PATH: '/bin', XDG_STATE_HOME: '/state' };
 const DOC_PATH = 'docs/design.md';
 
 const DECISION: DecisionAskInput = {
@@ -582,7 +584,7 @@ const connectorOf = (repo: BoardRepo, overrides: Partial<LocalBoardOptions> = {}
     ...overrides,
   });
 
-const repoWith = async (board: string, others: { waiting?: string; decisionLog?: string } = {}): Promise<BoardRepo> => {
+const repoWith = async (board: string, others: { waiting?: string; decisionLog?: string; env?: Readonly<Record<string, string | undefined>> } = {}): Promise<BoardRepo> => {
   const repo = await boardRepo({ board, ...others });
   repo.deps.seed(join(HOME, DOC_PATH), '# Design\n');
   return repo;
@@ -1230,26 +1232,25 @@ describe('the local connector: request context writes', () => {
 
   it('stores ordered fields, docs and each option reason at the exact caps', async () => {
     const repo = await repoWith(EMPTY_BOARD);
-    const fields = Array.from({ length: 6 }, (_, at) => ({ label: `${at}${'l'.repeat(59)}`, text: 't'.repeat(200) }));
-    const docs = Array.from({ length: 5 }, (_, at) => `docs/context-${at}.md`);
+    const fields = Array.from({ length: 12 }, (_, at) => ({ label: String(at).padEnd(60, 'l'), text: 't'.repeat(500) }));
+    const docs = Array.from({ length: 10 }, (_, at) => `docs/context-${at}.md`);
     for (const path of docs) repo.deps.seed(join(HOME, path), '# Context\n');
-    valueOf(await connectorOf(repo).askDecision({
-      ...DECISION, fields, docs, options: [{ key: 'a', text: 'Plan A', rec: true, why: 'w'.repeat(200) }],
-    }));
-    expect(recordOf(repo)).toMatchObject({ fields, docs, options: [{ key: 'a', text: 'Plan A', rec: true, why: 'w'.repeat(200) }] });
+    const options = [{ key: 'a', text: 'Plan A', rec: true, why: 'w'.repeat(500) }];
+    valueOf(await connectorOf(repo).askDecision({ ...DECISION, fields, docs, options }));
+    expect(recordOf(repo)).toMatchObject({ fields, docs, options });
   });
 
   const invalid: readonly (readonly [string, DecisionAskInput])[] = [
     ['an unknown kind', { ...DECISION, kind: 'other' }],
-    ['seven fields', { ...DECISION, fields: Array.from({ length: 7 }, (_, at) => ({ label: `Field ${at}`, text: 'Text' })) }],
+    ['thirteen fields', { ...DECISION, fields: Array.from({ length: 13 }, (_, at) => ({ label: `Field ${at}`, text: 'Text' })) }],
     ['an empty field label', { ...DECISION, fields: [{ label: ' ', text: 'Text' }] }],
     ['a long field label', { ...DECISION, fields: [{ label: 'l'.repeat(61), text: 'Text' }] }],
     ['an empty field text', { ...DECISION, fields: [{ label: 'Label', text: '' }] }],
-    ['a long field text', { ...DECISION, fields: [{ label: 'Label', text: 't'.repeat(201) }] }],
+    ['a long field text', { ...DECISION, fields: [{ label: 'Label', text: 't'.repeat(501) }] }],
     ['repeated field labels after trim', { ...DECISION, fields: [{ label: 'Label', text: 'One' }, { label: ' Label ', text: 'Two' }] }],
-    ['a long reason', { ...DECISION, options: [{ key: 'a', text: 'A', why: 'w'.repeat(201) }] }],
+    ['a long reason', { ...DECISION, options: [{ key: 'a', text: 'A', why: 'w'.repeat(501) }] }],
     ['a repeated option key with reasons', { ...DECISION, options: [{ key: 'a', text: 'A', why: 'One' }, { key: 'a', text: 'B', why: 'Two' }] }],
-    ['six docs', { ...DECISION, docs: Array.from({ length: 6 }, (_, at) => `docs/${at}.md`) }],
+    ['eleven docs', { ...DECISION, docs: Array.from({ length: 11 }, (_, at) => `docs/${at}.md`) }],
     ['a repeated doc', { ...DECISION, docs: [DOC_PATH, DOC_PATH] }],
   ];
 
@@ -1261,13 +1262,17 @@ describe('the local connector: request context writes', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  it.each(['decision', 'command', 'information'] as const)('requires one to nine options for kind %s', async (kind) => {
+  it.each(['decision', 'command', 'information'] as const)('checks the allowed option counts for kind %s', async (kind) => {
     const repo = await repoWith(EMPTY_BOARD);
     const connector = connectorOf(repo);
-    for (const length of [0, 10]) {
-      expect(exitOf(await connector.askDecision({ ...DECISION, kind, options: Array.from({ length }, (_, at) => ({ key: `k${at}`, text: 'Text' })) }))).toBe(2);
+    const before = new Map(repo.deps.files);
+    for (const length of kind === 'information' ? [10] : [0, 10]) {
+      const input = { ...DECISION, kind, options: Array.from({ length }, (_, at) => ({ key: `k${at}`, text: 'Text' })) };
+      expect(await connector.askDecision(input)).toMatchObject({ ok: false, error: { kind: 'usage', message: 'a decision needs 1 to 9 options' } });
+      expect(repo.deps.files).toEqual(before);
+      expect(repo.commits).toEqual([]);
     }
-    for (const length of [1, 9]) {
+    for (const length of kind === 'information' ? [0, 1, 9] : [1, 9]) {
       expect((await connector.askDecision({ ...DECISION, kind, options: Array.from({ length }, (_, at) => ({ key: `k${at}`, text: 'Text' })) })).ok).toBe(true);
     }
   });
@@ -1379,7 +1384,7 @@ describe('the local connector: the ids of a write', () => {
   });
 
   it('keeps doc paths through add, strict read and link, and changes the hash', async () => {
-    const repo = await repoWith(EMPTY_BOARD);
+    const repo = await repoWith(EMPTY_BOARD, { env: STORE_ENV });
     repo.deps.seed(join(HOME, 'docs/other.md'), '# Other\n');
     const connector = connectorOf(repo);
     valueOf(await connector.askDecision({ ...DECISION, docs: [DOC_PATH] }));
@@ -1816,8 +1821,8 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
 });
 
 describe('the local connector: request doc links', () => {
-  const waitingWithDocs = (docs?: unknown): string => jsonOf({ intro: 'Keep', groups: [{ name: 'Keep group' }], items: [
-    { id: 'D-1', title: 'Open', question: 'Choose?', options: [{ key: 'a', text: 'Yes' }], extra: 'kept', ...(docs === undefined ? {} : { docs }) },
+  const waitingWithDocs = (docs?: unknown, changedAt?: string): string => jsonOf({ intro: 'Keep', groups: [{ name: 'Keep group' }], items: [
+    { id: 'D-1', title: 'Open', question: 'Choose?', options: [{ key: 'a', text: 'Yes' }], extra: 'kept', ...(docs === undefined ? {} : { docs }), ...(changedAt === undefined ? {} : { changed_at: changedAt }) },
     { id: 'D-2', extra: 'untouched' },
   ] });
   const link = async (connector: LocalBoard, path = DOC_PATH, id = 'D-1'): Promise<CliResult<boolean>> => {
@@ -1827,18 +1832,18 @@ describe('the local connector: request doc links', () => {
 
   it('adds one path in one commit, preserves other data, and makes no commit for a repeat', async () => {
     const waiting = waitingWithDocs(['docs/old.md']);
-    const repo = await repoWith(EMPTY_BOARD, { waiting });
+    const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
     const connector = connectorOf(repo);
     expect(valueOf(await link(connector))).toBe(true);
     expect(valueOf(await link(connector))).toBe(false);
-    expect(repo.textOf(fileNames.waiting)).toBe(waitingWithDocs(['docs/old.md', DOC_PATH]));
+    expect(repo.textOf(fileNames.waiting)).toBe(waitingWithDocs(['docs/old.md', DOC_PATH], repo.deps.now().toISOString()));
     expect(repo.commits.map(({ message, staged }) => ({ message, staged }))).toEqual([
       { message: 'chore: link a file to request D-1', staged: [fileNames.waiting] },
     ]);
   });
 
-  it('adds a fifth path and refuses a sixth, but allows a repeat at the cap', async () => {
-    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(Array.from({ length: 4 }, (_, at) => `docs/${at}.md`)) });
+  it('adds a tenth path and refuses an eleventh, but allows a repeat at the cap', async () => {
+    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(Array.from({ length: 9 }, (_, at) => `docs/${at}.md`)), env: STORE_ENV });
     const connector = connectorOf(repo);
     valueOf(await link(connector));
     const waiting = repo.textOf(fileNames.waiting);
@@ -1851,7 +1856,7 @@ describe('the local connector: request doc links', () => {
 
   it.each(['unknown', 'D-99'])('refuses request id %s with exit 2 and no change', async (id) => {
     const waiting = waitingWithDocs();
-    const repo = await repoWith(EMPTY_BOARD, { waiting });
+    const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
     expect(exitOf(await link(connectorOf(repo), DOC_PATH, id))).toBe(2);
     expect(repo.textOf(fileNames.waiting)).toBe(waiting);
     expect(repo.commits).toEqual([]);
@@ -1859,7 +1864,7 @@ describe('the local connector: request doc links', () => {
 
   it('refuses a malformed stored docs value rather than replace it', async () => {
     const waiting = waitingWithDocs('not a list');
-    const repo = await repoWith(EMPTY_BOARD, { waiting });
+    const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
     expect(exitOf(await link(connectorOf(repo)))).toBe(1);
     expect(repo.textOf(fileNames.waiting)).toBe(waiting);
     expect(repo.commits).toEqual([]);
@@ -1869,7 +1874,7 @@ describe('the local connector: request doc links', () => {
     ['a path outside the folder', ['../outside.md', DOC_PATH]],
     ['a path with a dot part', ['docs/.plan.md', DOC_PATH]],
     ['a repeated path', [DOC_PATH, DOC_PATH]],
-    ['more than five paths', [DOC_PATH, ...Array.from({ length: boardTextLimits.maxRequestDocs }, (_, at) => `docs/${at}.md`)]],
+    ['more than ten paths', [DOC_PATH, ...Array.from({ length: 10 }, (_, at) => `docs/${at}.md`)]],
   ];
 
   describe.each(invalidStoredDocs)('a stored doc list with %s', (_name, docs) => {
@@ -1878,7 +1883,7 @@ describe('the local connector: request doc links', () => {
       ['a stored path', DOC_PATH],
     ])('refuses a link of %s with a failure and changes nothing', async (_action, path) => {
       const waiting = waitingWithDocs(docs);
-      const repo = await repoWith(EMPTY_BOARD, { waiting });
+      const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
       repo.deps.seed(join(HOME, path), '# Context\n');
       const before = new Map(repo.deps.files);
       expect(await link(connectorOf(repo), path)).toMatchObject({ ok: false, error: { kind: 'failure' } });
@@ -1909,7 +1914,7 @@ describe('the local connector: request doc links', () => {
 
   it.each(badPaths)('refuses doc path %s with exit %s on add and link', async (path, exit) => {
     const waiting = waitingWithDocs();
-    const repo = await repoWith(EMPTY_BOARD, { waiting });
+    const repo = await repoWith(EMPTY_BOARD, { waiting, env: STORE_ENV });
     repo.deps.seedDir(join(HOME, 'docs'));
     if (exit === 4) repo.deps.seed(join(HOME, path), '# Context\n');
     const connector = connectorOf(repo);
@@ -1920,7 +1925,7 @@ describe('the local connector: request doc links', () => {
   });
 
   it.each(['add', 'link'] as const)('refuses a linked doc parent on %s with exit 4', async (operation) => {
-    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs() });
+    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
     const linked = createLocalBoard(linkAt(repo.deps, join(HOME, 'docs')), LAYOUT, {
       queueKey: QUEUE, recipe: softwareBoard, config: sampleBoard(), command: commands.request, tracker: values.trackerLocal, node: NODE,
     });
@@ -1929,7 +1934,7 @@ describe('the local connector: request doc links', () => {
   });
 
   it.each(['add', 'link'] as const)('checks the doc file size on %s and takes the exact limit', async (operation) => {
-    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs() });
+    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
     const connector = connectorOf(repo);
     const write = (): Promise<CliResult<unknown>> => operation === 'add' ? connector.askDecision({ ...DECISION, docs: [DOC_PATH] }) : link(connector);
     repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(10_485_761));
@@ -1941,13 +1946,42 @@ describe('the local connector: request doc links', () => {
   });
 
   it.each(['add', 'link'] as const)('fails closed when the doc file check fails on %s', async (operation) => {
-    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs() });
+    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs(), env: STORE_ENV });
     const deps: Deps = { ...repo.deps, fs: { ...repo.deps.fs, lstatInfo: async (path) =>
       path === join(HOME, DOC_PATH) ? failure('cannot read the doc file') : repo.deps.fs.lstatInfo(path) } };
     const connector = createLocalBoard(deps, LAYOUT, {
       queueKey: QUEUE, recipe: softwareBoard, config: sampleBoard(), command: commands.request, tracker: values.trackerLocal, node: NODE,
     });
     expect(exitOf<unknown>(await (operation === 'add' ? connector.askDecision({ ...DECISION, docs: [DOC_PATH] }) : link(connector)))).toBe(1);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
+describe('the local connector: the version of a relay', () => {
+  const OPENED = '2030-01-01T00:00:00.000Z';
+  const CHANGED = '2030-01-01T00:00:00.001Z';
+  const waitingAt = (extra: Record<string, unknown> = {}): string => jsonOf({ intro: '', groups: [], items: [
+    { id: 'D-1', title: 'Open', question: 'Choose?', options: [{ key: 'a', text: 'Yes' }], opened_at: OPENED, group: 'now', ...extra },
+  ] });
+
+  it.each([
+    ['an old time', OPENED, 1, 'request D-1 is not the version of --since "2030-01-01T00:00:00.000Z"'],
+    ['no time', undefined, 2, 'request D-1 changed after it was added, so a relay needs --since STAMP'],
+  ] as const)('stops a relay with %s when the request changes before the lock', async (_name, since, exit, message) => {
+    const repo = await repoWith(EMPTY_BOARD, { waiting: waitingAt(), env: STORE_ENV });
+    let changed = false;
+    const deps = withFsWatch(repo.deps, (_method, path) => {
+      if (path !== LOCK_FILE || changed) return;
+      changed = true;
+      repo.deps.seed(WAITING_PATH, waitingAt({ title: 'New', changed_at: CHANGED }));
+    });
+    const board = connectorOf({ ...repo, deps });
+    expect(valueOf(await board.listRequests())[0]?.changedAt).toBeNull();
+    const result = await board.closeRequest('D-1', { decider: 'coordinator', decision: 'a', relayed: true, ...(since === undefined ? {} : { since }) });
+    expect(changed).toBe(true);
+    expect(exitOf(result)).toBe(exit);
+    expect(errorOf(result).message).toBe(message);
+    expect(repo.textOf(fileNames.waiting)).toBe(waitingAt({ title: 'New', changed_at: CHANGED }));
     expect(repo.commits).toEqual([]);
   });
 });
@@ -3303,7 +3337,7 @@ describe('the checked settlement of a close', () => {
     const close = valueOf(checkRequestClose(valueOf(waiting), valueOf(log), 'D-1', checked, [], undefined));
     const edited = closeRequestIn(valueOf(waiting), valueOf(log), close, DATE);
     expect(edited.closed).toEqual({ id: 'D-1', title: 'Pick a plan', decider: requestDeciders.delegate });
-    expect(edited.log).toEqual({ rows: [{ item: 'D-1: Pick a plan', decision: 'Use plan A', date: DATE, decider: requestDeciders.delegate }] });
+    expect(edited.log).toEqual({ rows: [{ item: 'D-1: Pick a plan', decision: '  Use plan A  ', date: DATE, decider: requestDeciders.delegate }] });
   });
 
   it('does not compile a settlement that checkSettlement did not check', () => {
@@ -3867,7 +3901,7 @@ describe('the local connector: log a decision', () => {
 
   it.each([
     ['the owner as the decider', { ...LOGGED, decider: 'owner' as RequestDecider }],
-    ['a decision with a line break', { ...LOGGED, decision: 'one\ntwo' }],
+    ['a decision with a carriage return', { ...LOGGED, decision: 'one\rtwo' }],
     ['an empty decision', { ...LOGGED, decision: '  ' }],
     ['a title with a line break', { ...LOGGED, title: 'one\ntwo' }],
     ['an empty title', { ...LOGGED, title: '' }],
@@ -3962,17 +3996,39 @@ describe('the local connector: close a request with a relayed answer', () => {
     expect(repo.deps.files).toEqual(before);
   });
 
-  it('refuses a relayed decision with a line break with exit 2, and writes nothing', async () => {
+  it('keeps the lines of a relayed decision for an unlinked request', async () => {
     const repo = await decideRepo();
-    const before = new Map(repo.deps.files);
-    expect(exitOf(await localOf(repo.deps).closeRequest('D-1', { ...RELAYED, decision: 'one\ntwo' }))).toBe(2);
-    expect(repo.deps.files).toEqual(before);
+    const decision = 'one\n\ntwo\n';
+    expect((await localOf(repo.deps).closeRequest('D-1', { ...RELAYED, decision })).ok).toBe(true);
+    expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows[0]?.record).toMatchObject({ decision });
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('keeps the row of a close with no relay free of the relayed marker', async () => {
     const repo = await decideRepo();
     valueOf(await localOf(repo.deps).closeRequest('D-1', { decider: requestDeciders.coordinator, decision: 'Yes' }));
     expect(repo.textOf(fileNames.decisionLog)).not.toContain('relayed');
+  });
+
+  it('adds the name of who passed on the answer only when it is given', async () => {
+    const row = { decision: 'Use plan A', date: expect.stringMatching(/^[0-9-]{10}$/) as unknown, decider: 'coordinator', relayed: 'owner answer, relayed by the coordinator, no owner proof' };
+    for (const extra of [{}, { relayed_by: 'session-2' }]) {
+      const repo = await decideRepo();
+      const settlement: RequestSettlement = { ...RELAYED, ...('relayed_by' in extra ? { relayedBy: 'session-2' } : {}) };
+      valueOf(await localOf(repo.deps).closeRequest('D-1', settlement));
+      const rows = valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows.map(({ record }) => record);
+      expect(rows).toEqual([{ item: 'D-1: Pick a plan', ...row, ...extra }]);
+      expect(repo.commits).toHaveLength(1);
+    }
+  });
+
+  it.each(['Owner', 'two words', ''])('refuses the name %j of a relay with exit 2 and writes nothing', async (relayedBy) => {
+    const repo = await decideRepo();
+    const before = new Map(repo.deps.files);
+    const settlement: RequestSettlement = { ...RELAYED, relayedBy };
+    expect(exitOf(await localOf(repo.deps).closeRequest('D-1', settlement))).toBe(2);
+    expect(repo.commits).toEqual([]);
+    expect(repo.deps.files).toEqual(before);
   });
 });
 

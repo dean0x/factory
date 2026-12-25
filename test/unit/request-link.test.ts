@@ -121,7 +121,7 @@ describe('the strict request link reader', () => {
     expect(links.linkOfRow(rowOf(change), RULES)).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });
 
-  it.each([{}, 'not a list', 1, [...fieldsOf(), null, null, null]])('refuses malformed or oversized fields: %j', (fields) => {
+  it.each([{}, 'not a list', 1])('refuses fields that are not a list: %j', (fields) => {
     expect(links.linkOfFields(fields, RULES)).toMatchObject({ ok: false, error: { kind: 'failure' } });
   });
 

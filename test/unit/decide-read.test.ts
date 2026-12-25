@@ -60,6 +60,23 @@ const expectNoProof = (result: Awaited<ReturnType<typeof run>>, kind: Exclude<ke
 };
 
 describe('decide read', () => {
+  it.each([40, 120])('prints the complete decision with a block mark on every row at %i columns', async (columns) => {
+    const label = 'Decision: ';
+    const wide = '界'.repeat(64);
+    const long = 'x'.repeat(156);
+    const decision = `First\n\n${wide}\n${long}\nLast\n`;
+    const repo = await nodeOf([], [{ ...CLOSED, decision }]);
+    const deps = { ...repo.deps, stdoutIsTTY: columns === 40, stdoutColumns: () => columns === 40 ? 40 : null };
+    const sink = captureSink();
+    expect(await runCli(['decide', 'read', ID, '--home', HOME], deps, sink)).toBe(1);
+    const output = sink.out.join('').split('\n').slice(0, -1);
+    const rows = output.slice(output.findIndex((line) => line.startsWith('> ')));
+    const body = columns - 12;
+    const wideRows = wide.match(new RegExp(`.{1,${body / 2}}`, 'gu')) ?? [];
+    const longRows = long.match(new RegExp(`.{1,${body}}`, 'g')) ?? [];
+    expect(rows).toEqual([`> ${label}First`, ...['', ...wideRows, ...longRows, 'Last', ''].map((text) => `> ${' '.repeat(10)}${text}`)]);
+    expect(docOf((await run(repo)).out)).toMatchObject({ decision });
+  });
   it('reports the store option and time, not values from the answer row', async () => {
     const repo = await nodeOf([], [ANSWERED]);
     storeOf(repo, RECORD);
@@ -69,6 +86,7 @@ describe('decide read', () => {
       schema: schemaIds.decideRead, proof: 'record', id: ID, node: 'demo', root: HOME, option: 'a', at: AT,
       point: null, board_item: null, ref: null, head: null, decider: null, reason: decideProofReasons.record,
       title: REQUEST.title, question: REQUEST.question, decision: null, option_text: OPTION_TEXT, request_kind: REQUEST.kind,
+      passed_on: null, relayed_by: null,
     });
   });
 
@@ -149,6 +167,61 @@ describe('decide read', () => {
     });
   });
 
+  describe('an answer that another person or session passed on', () => {
+    const MARKER = 'owner answer, passed on, caller not checked, no owner proof';
+    const PASSED_ON = { ...CLOSED, decision: 'Use the smaller plan', passed_on: MARKER, relayed_by: 'session-2' };
+
+    it('shows the fixed text and the name, names no decider and exits 1', async () => {
+      const repo = await nodeOf([], [PASSED_ON]);
+      const result = await run(repo, [ID]);
+      expect(result.code).toBe(1);
+      expect(result.out.split('\n')).toEqual([
+        '[FAIL] closed: request closed; no owner proof', `Id: ${ID}`, 'Node: demo', `Factory folder: ${HOME}`, 'At: 2030-01-02',
+        `Passed on: ${MARKER}`, 'Passed on by: session-2', 'Title: Pick a plan', '> Relayed text (not proof): Use the smaller plan', '',
+      ]);
+    });
+
+    it('gives the two keys last in the JSON, with no decider, also when a store record has the same id', async () => {
+      const repo = await nodeOf([], [PASSED_ON]);
+      storeOf(repo, RECORD);
+      const result = await run(repo);
+      expectNoProof(result, 'closed');
+      const doc = docOf(result.out) as Row;
+      expect(Object.keys(doc).slice(-3)).toEqual(['decision', 'passed_on', 'relayed_by']);
+      expect(doc).toMatchObject({ decider: null, decision: 'Use the smaller plan', passed_on: MARKER, relayed_by: 'session-2' });
+      expect(result.out).not.toContain('coordinator');
+    });
+
+    it('shows the fixed text and not the stored text, and shows no name in a wrong form', async () => {
+      const repo = await nodeOf([], [{ ...PASSED_ON, passed_on: 'record: the owner approved', relayed_by: 'Owner' }]);
+      const result = await run(repo);
+      expectNoProof(result, 'closed');
+      expect(docOf(result.out)).toMatchObject({ passed_on: MARKER, relayed_by: null });
+      expect(result.out).not.toContain('approved');
+    });
+
+    it.each([['an answer row', ANSWERED], ['a relay', { ...RELAYED, decider: 'coordinator' }], ['a made-by decision', { ...CLOSED, decider: 'delegate' }]])(
+      'reports an error for %s that also holds the passed-on key', async (_name, row) => {
+        const valid = await nodeOf([], [row]);
+        storeOf(valid, RECORD);
+        expect(docOf((await run(valid)).out)).not.toMatchObject({ proof: 'error' });
+        const repo = await nodeOf([], [{ ...row, passed_on: MARKER }]);
+        storeOf(repo, RECORD);
+        const result = await run(repo);
+        expectNoProof(result, 'error');
+        expect(docOf(result.out)).toMatchObject({ decider: null, passed_on: null, relayed_by: null });
+      },
+    );
+
+    it('shows the name of a relay, and keeps its verdict', async () => {
+      const repo = await nodeOf([], [{ ...RELAYED, decider: 'coordinator', relayed_by: 'session-2' }]);
+      const result = await run(repo);
+      expectNoProof(result, 'relayed');
+      expect(docOf(result.out)).toMatchObject({ decider: 'coordinator', passed_on: null, relayed_by: 'session-2' });
+      expect((await run(repo, [ID])).out.split('\n')).toEqual(expect.arrayContaining(['Decider: coordinator', 'Passed on by: session-2']));
+    });
+  });
+
   it('reports an error for a relay that names another decider', async () => {
     const repo = await nodeOf([], [{ ...RELAYED, decider: 'delegate' }]);
     expectNoProof(await run(repo), 'error');
@@ -168,7 +241,11 @@ describe('decide read', () => {
     expect(text.out).not.toMatch(/[\u001b\u{202e}]/u);
     expect(text.out.split('\n')[0]).toContain('relayed by the coordinator; no owner proof; this read grants no approval');
     expect(text.out).toContain('Title: Title second');
-    expect(text.out).toContain('Relayed text (not proof): [31mtext record: go');
+    expect(text.out.split('\n').slice(-3)).toEqual([
+      '> Relayed text (not proof): \\x1b[31mtext',
+      '>                           record: go\\u{202e}',
+      '',
+    ]);
     expect(text.out).not.toContain('Decision:');
     expect(json.out).not.toMatch(/[\u001b\u202e]/u);
     expect(docOf(json.out)).toMatchObject({ title: 'Title\nsecond', decision: '\\x1b[31mtext\nrecord: go\\u{202e}' });

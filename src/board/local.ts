@@ -13,6 +13,7 @@ import {
   commandLines,
   commands,
   commandText,
+  decisionKeys,
   dirs,
   env,
   epicLimits,
@@ -63,8 +64,8 @@ import {
   requireLogRoom, requireOpen, strictRequestOf, type ApprovalCheck, type RequestState,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
-import { checkDocEntryTokens, docEntryOf, type DocEntry } from './doc-entry.js';
-import { DOC_FOLDER_LINK_REMEDY, DOC_FOLDER_REMEDY, docFolderOf, factoryDocExists } from './doc-folders.js';
+import { checkDocEntryTokens, type LinkEntry } from './doc-entry.js';
+import { DOC_FOLDER_REMEDY, docFolderLinkRemedy, docFolderOf, docLinkLine, factoryDocExists, type DocCommand } from './doc-folders.js';
 
 import {
   addItemIn,
@@ -73,7 +74,6 @@ import {
   changeItemIn,
   checkClose,
   checkDecision,
-  checkDocPath,
   checkItemId,
   checkLogEntry,
   checkMessageLine,
@@ -88,10 +88,13 @@ import {
   checkTrackName,
   checkRequestId,
   checkRequestClose,
+  checkRequestPatch,
+  checkRequestPlace,
   checkSettlement,
   checkWorkerField,
   closeItemIn,
   closeRequestIn,
+  docEntryOf,
   hasItemMove,
   hasMovePin,
   itemAt,
@@ -101,8 +104,10 @@ import {
   moveItemIn,
   noteItemIn,
   rankItemIn,
+  rankRequestIn,
   recordCheckedIn,
   recordMessage,
+  removeRequestDocIn,
   requireTrack,
   removeRowIn,
   removeTrackIn,
@@ -110,14 +115,16 @@ import {
   setRowIn,
   settleRequestIn,
   unassignIn,
+  updateRequestIn,
   type BoardSetup,
   type Edit,
 } from './edit.js';
-import { parentFieldOf, parentIdOf } from './fields.js';
+import { checkRequestFields, itemTarget, parentFieldOf, parentIdOf, requestTarget, rowTarget, textFieldNames } from './fields.js';
+import { isReservedFreeForm } from './free-request.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
-import { requestsOf, type RequestLinkRules } from './requests.js';
+import { hasNoInformationOptions, requestsOf, type RequestLinkRules } from './requests.js';
 import { checkResultPatch } from './item-data.js';
 import { trackTaskWindows } from './task-windows.js';
 
@@ -170,6 +177,9 @@ const commitMessages = {
   unassignItem: (id: string): string => `chore: take the ${roles.worker} off item ${id}`,
   askDecision: 'chore: add a decision to the board',
   linkRequestDoc: (id: string): string => `chore: link a file to ${requestWords.request} ${id}`,
+  removeRequestDoc: (id: string): string => `chore: remove a doc from ${requestWords.request} ${id}`,
+  updateRequest: (id: string): string => `chore: change ${requestWords.request} ${id}`,
+  rankRequest: (id: string): string => `chore: rank ${requestWords.request} ${id}`,
   logDecision: 'chore: log a decision',
   closeDecision: (id: string): string => `chore: close decision ${id}`,
   recordDecision: (id: string): string => `chore: record decision ${id}`,
@@ -234,23 +244,23 @@ export const requireLocalKind = (kind: string, command: CommandName, guards: Gua
 const recordNeedsApproval = (guards: GuardValues): boolean => isGuardOn(guards, guardIds.ownerGo);
 
 /** The errors of the file calls hold the path of the machine. A link refusal names only a path below the root, so it stays. */
-const withoutMachinePath = <T>(result: CliResult<T>, path: string): CliResult<T> =>
+const withoutMachinePath = <T>(result: CliResult<T>, path: string, command: DocCommand): CliResult<T> =>
   result.ok || result.error.kind === 'safety'
     ? result
-    : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(commandLines.itemDoc)}" again.`);
+    : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(command)}" again.`);
 
 /**
  * Each file link needs a plain file below the chosen root. Refuse a link on the way (exit 4) or a file over `maxDocBytes`
  * (exit 2). The root and size rules hold with every guard value.
  */
-const requireDocFile = async (deps: Deps, root: string, path: string, folderName?: string): Promise<CliResult<void>> => {
-  const remedy = folderName === undefined ? LINK_REMEDY : DOC_FOLDER_LINK_REMEDY;
+const requireDocFile = async (deps: Deps, root: string, path: string, command: DocCommand, folderName?: string): Promise<CliResult<void>> => {
+  const remedy = folderName === undefined ? LINK_REMEDY : docFolderLinkRemedy(command);
   if (path.split('/').length > maxPathParts) return usageError(`the doc path has more than ${maxPathParts} parts`);
   const full = join(root, path);
-  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path);
+  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path, command);
   if (!linked.ok) return linked;
   const info = await deps.fs.lstatInfo(full);
-  if (!info.ok) return withoutMachinePath(info, path);
+  if (!info.ok) return withoutMachinePath(info, path, command);
   const shownPath = shown(path);
   const place = folderName === undefined ? `the ${places.folder}` : `doc folder ${folderName}`;
   if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of ${place}`);
@@ -258,25 +268,28 @@ const requireDocFile = async (deps: Deps, root: string, path: string, folderName
 };
 
 /** Read only for the token check. The open refuses a link at the file and checks the cap on the handle. */
-const checkDocTokens = async (deps: Deps, root: string, path: string, guards: GuardValues, remedy = LINK_REMEDY): Promise<CliResult<void>> => {
+const checkDocTokens = async (
+  deps: Deps, root: string, path: string, guards: GuardValues, command: DocCommand, remedy = LINK_REMEDY,
+): Promise<CliResult<void>> => {
   if (!isGuardOn(guards, guardIds.secrets)) return ok(undefined);
   const full = join(root, path);
   const read = await deps.fs.openChecked(full, { uid: null, maxBytes: maxDocBytes, access: 'content' });
-  if (!read.ok) return withoutMachinePath(read, path);
+  if (!read.ok) return withoutMachinePath(read, path, command);
   const { value } = read;
   const shownPath = shown(path);
   if (value.state === 'link') return safetyRefusal(`${shownPath} is a link, so ${program} does not use it`, remedy);
   if (value.state === 'refused' && value.fault === 'size') return usageError(`${shownPath} is larger than ${maxDocBytes} bytes`);
   if (value.state !== 'opened' || value.text === null) return failure(`cannot read ${shownPath}`);
-  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path);
+  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path, command);
   if (!linked.ok) return linked;
-  return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(commandLines.itemDoc)}" again.`);
+  return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(command)}" again.`);
 };
 
 const checkFolderDoc = async (
-  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<DocEntry, { kind: 'folder' }>, guards: GuardValues,
+  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<LinkEntry, { kind: 'folder' }>, guards: GuardValues,
+  command: DocCommand,
 ): Promise<CliResult<string>> => {
-  const token = checkDocEntryTokens(entry, guards);
+  const token = checkDocEntryTokens(entry, guards, command);
   if (!token.ok) return token;
   const legacy = await factoryDocExists(deps, factory, entry.text);
   if (!legacy.ok) return legacy;
@@ -284,22 +297,43 @@ const checkFolderDoc = async (
   if (legacy.value) {
     const reason = declared === undefined ? `the ${program} file name has the form of a doc folder link`
       : `the doc entry is not clear: it names a ${program} file and a doc folder`;
-    return usageError(reason, `Rename the ${program} file. Then run "${commandText(commandLines.itemDoc)} ID PATH" with the new path.`);
+    return usageError(reason, `Rename the ${program} file. Then run "${docLinkLine(command, 'PATH')}" with the new path.`);
   }
   if (declared === undefined) return usageError(`folder ${entry.name} is not set here`);
   const folder = await docFolderOf(deps, factory, entry.name, declared);
   if (!folder.ok) return folder;
   if (folder.value.kind === 'missing') return safetyRefusal(`folder ${entry.name} is missing`, DOC_FOLDER_REMEDY);
   const { real } = folder.value;
-  const file = await requireDocFile(deps, real, entry.path, entry.name);
+  const file = await requireDocFile(deps, real, entry.path, command, entry.name);
   if (!file.ok) return file;
-  const tokens = await checkDocTokens(deps, real, entry.path, guards, DOC_FOLDER_LINK_REMEDY);
+  const tokens = await checkDocTokens(deps, real, entry.path, guards, command, docFolderLinkRemedy(command));
   if (!tokens.ok) return tokens;
   // The link walk starts below the root. A new link at the root must also stop this edit.
   const after = await docFolderOf(deps, factory, entry.name, declared);
   if (!after.ok) return after;
   if (after.value.kind !== 'resolved' || after.value.real !== real) return safetyRefusal(`folder ${entry.name} changed`, DOC_FOLDER_REMEDY);
   return ok(join(real, entry.path));
+};
+
+/**
+ * The one check of a new doc link, for an item and for a request. It checks the form, the place and the file, and it reads the file for
+ * the token check. The value is the real file name of a folder link, for the text output only. A request takes no path part that
+ * starts with a dot with any guard value, because the strict read of a request refuses one.
+ */
+const checkDocLink = async (
+  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, text: string, guards: GuardValues, command: DocCommand,
+): Promise<CliResult<string | undefined>> => {
+  const entry = docEntryOf(text, command === commandLines.itemDoc ? guards : allOn, command);
+  if (!entry.ok) return entry;
+  if (entry.value.kind === 'folder') return checkFolderDoc(deps, factory, folders, entry.value, guards, command);
+  if (entry.value.kind === 'web') {
+    const tokens = checkDocEntryTokens(entry.value, guards, command);
+    return tokens.ok ? ok(undefined) : tokens;
+  }
+  const file = await requireDocFile(deps, factory, text, command);
+  if (!file.ok) return file;
+  const tokens = await checkDocTokens(deps, factory, text, guards, command);
+  return tokens.ok ? ok(undefined) : tokens;
 };
 
 const checkItemTokens = (text: string, guards: GuardValues, again: string | undefined, reason: string): CliResult<void> => {
@@ -466,6 +500,40 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return ids.ok ? ids : failure(ids.error);
   };
 
+  /**
+   * The shared owner check of each change of an open request. It runs under the lock. An owner record covers one text of the request, so
+   * a change would take the answer away. A store with no place gives an empty id list, so it stops here and not as "no answer".
+   */
+  const requireNoAnswer = async (place: DecisionPlace, id: string): Promise<CliResult<void>> => {
+    if (place.path === null) return noPlace();
+    const stored = await storedIdsOf(place);
+    if (!stored.ok) return stored;
+    return stored.value.includes(id)
+      ? usageError(`${requestWords.request} ${shown(id)} was answered by the ${roles.owner}, so it cannot change`)
+      : ok(undefined);
+  };
+
+  /** The new text of the waiting file after an edit, or no text for an edit that changes nothing. */
+  const waitingChange = <T>(edited: CliResult<Edit<T>>): CliResult<Applied<T>> => {
+    if (!edited.ok) return edited;
+    if (edited.value.top === null) return ok({ texts: new Map(), value: edited.value.value });
+    const written = newText(files.waiting, edited.value.top, parseWaiting);
+    return written.ok ? ok({ texts: new Map([[files.waiting, written.value.text]]), value: edited.value.value }) : written;
+  };
+
+  /** One change of the text of an open request, in one commit. */
+  const changeRequest = async <T>(id: string, message: string, edit: (waiting: WaitingDoc) => CliResult<Edit<T>>): Promise<CliResult<T>> => {
+    const place = await decisionPlaceOf(deps, layout.home, options.node);
+    if (!place.ok) return place;
+    return commit<T>(decisionFiles, message, async (texts) => {
+      const read = decisionDocsOf(texts);
+      if (!read.ok) return read;
+      const open = await requireNoAnswer(place.value, id);
+      if (!open.ok) return open;
+      return waitingChange(edit(read.value.waiting));
+    });
+  };
+
   /** A close of a request that has a record in the owner decision file. The close could remove the board copy path of the answer. */
   const answeredCannotClose = (id: string): Err<CliError> =>
     failure(
@@ -511,11 +579,17 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   };
 
   /** An open request: the strict read, and the record that the owner decision file holds for its canonical text. */
-  const openRequest = async (place: DecisionPlace, waiting: WaitingDoc, id: string): Promise<CliResult<DecisionRequestRead>> => {
+  const openRequest = async (waiting: WaitingDoc, id: string): Promise<CliResult<DecisionRequestRead>> => {
     const request = strictRequestOf(waiting, id);
     if (!request.ok) return request;
-    const proof = await readDecisionProof(deps, place, id, request.value.canonical);
-    return proof.kind === 'error' ? failure(proof.message) : ok({ request: request.value, stored: proof, place });
+    if (hasNoInformationOptions(request.value.kind, request.value.options)) {
+      return usageError(`${requestWords.request} ${id} has nothing to decide`);
+    }
+    const place = await decisionPlaceOf(deps, layout.home, options.node);
+    if (!place.ok) return place;
+    if (place.value.path === null) return noPlace();
+    const proof = await readDecisionProof(deps, place.value, id, request.value.canonical);
+    return proof.kind === 'error' ? failure(proof.message) : ok({ request: request.value, stored: proof, place: place.value });
   };
 
   /** The folder must be a folder and not a link, as `lstat` sees it. A link is a security stop (exit 4). */
@@ -633,6 +707,19 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return checkItemTokens(text, guards, commandText(command), `the ${what} looks like a token`);
   };
 
+  /** The checks of new text on each given field of the kind `text`. `resolveFields` and `checkRequestFields` check the length. */
+  const checkTextFields = async (
+    target: Parameters<typeof textFieldNames>[1], given: readonly (readonly [string, unknown])[], command: CommandText,
+  ): Promise<CliResult<void>> => {
+    const names = textFieldNames(setup.config, target);
+    for (const [name, text] of given) {
+      if (!names.includes(name) || typeof text !== 'string') continue;
+      const safe = checkBoardText(`text of the field ${name}`, text, await nodeGuards(), command);
+      if (!safe.ok) return safe;
+    }
+    return ok(undefined);
+  };
+
   const checkParentText = async (
     input: { readonly parent?: string | undefined; readonly fields?: Readonly<Record<string, unknown>> }, command: CommandText,
   ) => {
@@ -722,6 +809,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         const safe = checkBoardText(what, text, await nodeGuards(), commandLines.itemAdd);
         if (!safe.ok) return safe;
       }
+      const own = await checkTextFields(itemTarget, Object.entries(input.fields ?? {}), commandLines.itemAdd);
+      if (!own.ok) return own;
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
       if (checked.value.issues.add.length > 0) {
@@ -739,6 +828,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       const parent = await checkParentText(patch, commandLines.itemUpdate);
       if (!parent.ok) return parent;
+      const own = await checkTextFields(itemTarget, Object.entries(patch.fields ?? {}), commandLines.itemUpdate);
+      if (!own.ok) return own;
       const guards = await nodeGuards();
       const changes = checkPatch(setup, id, patch, (what, text) => checkBoardText(what, text, guards, commandLines.itemUpdate));
       if (!changes.ok) return changes;
@@ -972,9 +1063,18 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkDecision(input);
       if (!checked.ok) return checked;
-      for (const path of checked.value.docs) {
-        const file = await requireDocFile(deps, layout.home, path);
-        if (!file.ok) return file;
+      // Only dismiss opens the worker request. Its six fixed fields are not the fields that the setup declares.
+      if (!isReservedFreeForm(checked.value.title, checked.value.fields)) {
+        const own = checkRequestFields(setup.config, checked.value.fields);
+        if (!own.ok) return own;
+        const typed = (input.fields ?? []).map(({ label, text }) => [label.trim(), text] as const);
+        const texts = await checkTextFields(requestTarget, typed, commandLines.requestAdd);
+        if (!texts.ok) return texts;
+      }
+      const guards = await nodeGuards();
+      for (const text of checked.value.docs) {
+        const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, text, guards, commandLines.requestAdd);
+        if (!link.ok) return link;
       }
       const place = await decisionPlaceOf(deps, layout.home, options.node);
       if (!place.ok) return place;
@@ -996,25 +1096,49 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkRequestId(input.id);
       if (!valid.ok) return valid;
-      const path = checkDocPath(input.path, commandLines.requestDoc);
-      if (!path.ok) return path;
-      const file = await requireDocFile(deps, layout.home, path.value);
-      if (!file.ok) return file;
-      const place = await decisionPlaceOf(deps, layout.home, options.node);
-      if (!place.ok) return place;
-      return commit(decisionFiles, commitMessages.linkRequestDoc(input.id), async (texts) => {
+      if (input.remove) {
+        return changeRequest(input.id, commitMessages.removeRequestDoc(input.id), (waiting) =>
+          removeRequestDocIn(waiting, input.id, input.path, deps.now().toISOString()));
+      }
+      const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, input.path, await nodeGuards(), commandLines.requestDoc);
+      if (!link.ok) return link;
+      return changeRequest(input.id, commitMessages.linkRequestDoc(input.id), (waiting) =>
+        linkRequestDocIn(waiting, input.id, input.path, deps.now().toISOString()));
+    },
+
+    async updateRequest(id, patch) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const valid = checkRequestId(id);
+      if (!valid.ok) return valid;
+      const guards = await nodeGuards();
+      const texts: readonly (readonly [string, string | undefined])[] = [
+        [decisionKeys.title, patch.title],
+        [decisionKeys.question, patch.question],
+        ...(patch.options ?? []).flatMap(({ key, text, why }) => [['option key', key], ['option text', text], ['option reason', why]] as const),
+        ...(patch.fields ?? []).flatMap(({ label, text }) => [['field label', label], ['field text', text]] as const),
+      ];
+      for (const [what, text] of texts) {
+        if (text === undefined) continue;
+        const safe = checkBoardText(what, text, guards, commandLines.requestUpdate);
+        if (!safe.ok) return safe;
+      }
+      const checked = checkRequestPatch(patch);
+      if (!checked.ok) return checked;
+      return changeRequest(id, commitMessages.updateRequest(id), (waiting) =>
+        updateRequestIn(waiting, id, checked.value, deps.now().toISOString(), options.requestLinkRules, setup.config));
+    },
+
+    async rankRequest(id, place) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const valid = checkRequestId(id);
+      if (!valid.ok) return valid;
+      const checked = checkRequestPlace(id, place);
+      if (!checked.ok) return checked;
+      return commit(decisionFiles, commitMessages.rankRequest(id), async (texts) => {
         const read = decisionDocsOf(texts);
-        if (!read.ok) return read;
-        const stored = await storedIdsOf(place.value);
-        if (!stored.ok) return stored;
-        if (stored.value.includes(input.id)) {
-          return usageError(`${requestWords.request} ${shown(input.id)} was answered by the ${roles.owner}, so its docs cannot change`);
-        }
-        const edited = linkRequestDocIn(read.value.waiting, input.id, path.value);
-        if (!edited.ok) return edited;
-        if (edited.value.top === null) return ok({ texts: new Map(), value: edited.value.value });
-        const written = newText(files.waiting, edited.value.top, parseWaiting);
-        return written.ok ? ok({ texts: new Map([[files.waiting, written.value.text]]), value: edited.value.value }) : written;
+        return read.ok ? waitingChange(rankRequestIn(read.value.waiting, id, checked.value)) : read;
       });
     },
 
@@ -1100,6 +1224,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async setQueueRow(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
+      const own = await checkTextFields(rowTarget, Object.entries(input.fields ?? {}), commandLines.queueSet);
+      if (!own.ok) return own;
       const checked = checkQueueRow(setup, input);
       if (!checked.ok) return checked;
       return boardWrite<QueueRowSet, QueueRowSet>({
@@ -1116,22 +1242,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       let realPath: string | undefined;
       if (!input.remove) {
-        const guards = await nodeGuards();
-        const entry = docEntryOf(input.path, guards);
-        if (!entry.ok) return entry;
-        if (entry.value.kind === 'web') {
-          const tokens = checkDocEntryTokens(entry.value, guards);
-          if (!tokens.ok) return tokens;
-        } else if (entry.value.kind === 'folder') {
-          const file = await checkFolderDoc(deps, layout.home, options.docFolders ?? {}, entry.value, guards);
-          if (!file.ok) return file;
-          realPath = file.value;
-        } else {
-          const file = await requireDocFile(deps, layout.home, entry.value.text);
-          if (!file.ok) return file;
-          const tokens = await checkDocTokens(deps, layout.home, entry.value.text, guards);
-          if (!tokens.ok) return tokens;
-        }
+        const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, input.path, await nodeGuards(), commandLines.itemDoc);
+        if (!link.ok) return link;
+        realPath = link.value;
       }
       return boardWrite<boolean, DocLinked>({
         message: input.remove ? `chore: remove a doc from item ${input.id}` : commitMessages.linkDoc(input.id),
@@ -1156,6 +1269,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!state.ok) return state;
       const current = state.value;
       if (current.kind === 'closed') return refused(current, id);
+      if (current.kind === 'open') return openRequest(docs.value.waiting, id);
       const place = await decisionPlaceOf(deps, layout.home, options.node);
       if (!place.ok) return place;
       if (place.value.path === null && current.kind !== 'unknown') return noPlace();
@@ -1164,8 +1278,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
           return unknownRequest(place.value, current, id);
         case 'answered':
           return answeredRequest(place.value, id, current.request);
-        case 'open':
-          return openRequest(place.value, docs.value.waiting, id);
         default: {
           const unreachable: never = current;
           return unreachable;

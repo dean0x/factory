@@ -953,14 +953,14 @@ describe('the state command in the command line', () => {
     return { code, out: sink.out.join(''), err: sink.errors.join(''), log };
   };
 
-  it('has one table entry that shows the usage of state guard, and says that git runs it, not a person', async () => {
-    const entry = commandTable.find((command) => command.name === commands.state);
-    expect(entry?.usage).toBe('factory state guard');
+  it('shows the Git hook and the repair command in the help for state', async () => {
     const listed = await run(['help']);
-    expect(listed.out).toMatch(/\n {2}state {5}Check a commit in the state folder\. Git runs it, not a person\./);
+    expect(listed.out).toContain('List or undo board file changes, or check a state commit for Git.');
     const result = await run(['state', '--help']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('Usage: factory state guard');
+    expect(result.out).toContain('factory state repair [--undo] [--home DIR] [--json]');
+    expect(result.out).toContain('Without --undo, repair lists changes and writes nothing.');
   });
 
   it('exits 0 and prints nothing for state guard when the commit changes no board', async () => {
@@ -978,9 +978,12 @@ describe('the state command in the command line', () => {
   });
 
   it.each([
-    ['no subcommand', ['state'], 'needs a subcommand: guard'],
+    ['no subcommand', ['state'], 'needs a subcommand: guard, repair'],
     ['an unknown subcommand', ['state', 'nope'], 'unknown subcommand "nope"'],
     ['a word after guard', ['state', 'guard', 'now'], 'takes no argument'],
+    ['a home flag with guard', ['state', 'guard', '--home', '/other'], 'does not accept --home'],
+    ['an undo flag with guard', ['state', 'guard', '--undo'], 'does not accept --undo'],
+    ['a word after repair', ['state', 'repair', 'now'], 'takes no argument'],
   ])('exits 2 for %s, and runs no program', async (_name, argv, message) => {
     const result = await runInState(argv);
     expect(result.code).toBe(2);
@@ -1255,9 +1258,10 @@ describe('the item and track commands in the command line', () => {
     expect(listed.out).toMatch(/\n {2}queue {2,}\S/);
     const asked = await run(['request', '--help']);
     expect(asked.code).toBe(0);
-    expect(asked.out).toContain('factory request add --title TEXT --question TEXT --option KEY=TEXT... [--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc PATH]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
+    expect(asked.out).toContain('factory request add --title TEXT --question TEXT [--option KEY=TEXT]... [--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc DOC]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
+    expect(asked.out).toMatch(/An information request can have no options\./);
     expect(asked.out).toContain('factory request close ID [--made-by WHO --decision TEXT] [--home DIR]');
-    expect(asked.out).toMatch(/--option KEY=TEXT\s+With add: one answer that the owner can give/);
+    expect(asked.out).toMatch(/--option KEY=TEXT\s+With add and update: one answer that the owner can give/);
     const queue = await run(['queue', '--help']);
     expect(queue.code).toBe(0);
     expect(queue.out).toContain('factory queue set NAME [--item ID]... [--note TEXT] [--release-group TEXT] [--field NAME=VALUE]... [--position N] [--home DIR]');
@@ -1349,8 +1353,9 @@ describe('the item and track commands in the command line', () => {
     expect(refused.code).toBe(2);
     expect(refused.err).toContain('--later is not for');
     const help = await run(['request', '--help']);
-    expect(help.out).toContain('[--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc PATH]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
-    expect(help.out).toMatch(/--later\s+With add: /);
+    expect(help.out).toContain('[--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc DOC]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
+    expect(help.out).toMatch(/--later\s+With add and update: /);
+    expect(help.out).toMatch(/--now\s+With update: /);
   });
 
   it('closes a request with --made-by and --decision from the command line, and the output line names the decider', async () => {
@@ -1369,8 +1374,15 @@ describe('the item and track commands in the command line', () => {
   it('shows the relayed close and the log of a decision in the help of request, with their flags, and no word of the decide command', async () => {
     const asked = await run(['request', '--help']);
     expect(asked.code).toBe(0);
-    expect(asked.out).toContain('factory request close ID --relayed --decision TEXT [--home DIR]');
+    expect(asked.out).toContain('factory request close ID --relayed [--relayed-by NAME] --decision TEXT [--since STAMP] [--home DIR]');
+    expect(asked.out).toContain('factory request update ID [--title TEXT] [--question TEXT] [--kind KIND] [--now | --later] [--option KEY=TEXT]... [--recommend KEY] [--why KEY=TEXT]... [--field LABEL=TEXT]... [--home DIR]');
+    expect(asked.out).toContain('factory request rank ID --after ID|--first|--last [--home DIR]');
+    expect(asked.out).toContain('factory request doc ID PATH|NAME:PATH|https://... [--home DIR]');
+    expect(asked.out).toContain('factory request doc ID TEXT --remove [--home DIR]');
+    expect(asked.out.replace(/\s+/g, ' ')).toContain('Each log call adds a new row.');
     expect(asked.out).toContain('factory request log --title TEXT --made-by WHO --decision TEXT [--home DIR]');
+    expect(asked.out).not.toContain('factory request log --relayed');
+    expect(asked.out).toMatch(/--relayed-by NAME\s+With --relayed: /);
     expect(asked.out).toMatch(/--relayed\s+With close: /);
     expect(asked.out.replace(/\s+/g, ' ')).toContain(relayedMarker);
     expect(asked.out.toLowerCase()).not.toContain('decide');

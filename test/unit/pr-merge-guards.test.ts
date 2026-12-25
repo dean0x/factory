@@ -31,6 +31,8 @@ const workerPane = '%1';
 interface Setup {
   readonly off?: readonly string[];
   readonly proof?: 'owner' | 'relay';
+  /** Keys that the row of the proof holds too. A null value takes the key away. */
+  readonly rowKeys?: Readonly<Record<string, string | null>>;
   readonly caller?: Readonly<Record<string, string>>;
   readonly delegated?: boolean;
   readonly recordHead?: string;
@@ -60,7 +62,7 @@ const ghForMerge = (recordHead: string) => {
 };
 
 const setup = async ({
-  off = [], proof, caller, delegated = false, recordHead = head, hosted = false, noClosedState = false, meterReply,
+  off = [], proof, rowKeys = {}, caller, delegated = false, recordHead = head, hosted = false, noClosedState = false, meterReply,
 }: Setup = {}) => {
   const sample = sampleConfigWithBoard();
   const base = noClosedState ? { ...sample, core: { ...sample.core, board: { ...sample.core.board, closed: undefined } } } : sample;
@@ -69,7 +71,8 @@ const setup = async ({
   const config = withGuardsOff({ ...base, core: { ...base.core, approval, tracker } }, off);
   const { row, record } = approvalAnswer();
   const proofRows = { owner: [row], relay: [approvalRelay()] };
-  const rows = proof === undefined ? [] : proofRows[proof];
+  const rows = proof === undefined ? [] : proofRows[proof].map((entry) =>
+    Object.fromEntries(Object.entries({ ...entry, ...rowKeys }).filter(([, value]) => value !== null)));
   const repo = await boardNode({ config, board: boardText([itemRecord(item, { lane: worker })]), decisionLog: JSON.stringify({ rows }) });
   if (off.length > 0) repo.deps.seed(GUARD_STORE, guardStoreText(node, HOME, off, repo.deps.now()));
   if (proof === 'owner') repo.deps.seed(`/state/${program}/${files.ownerDecisions}`, JSON.stringify({ schema: 1, records: [record] }));
@@ -226,5 +229,69 @@ describe('pr merge guard values', () => {
     expect(result).toMatchObject({ code: 0, out: expect.stringMatching(merged), err: '' });
     expect(result.out.trimEnd().split('\n')).toContain('The guard admin-merge is off. The admin flag needs no additional proof.');
     expect(world.gh.merges().map(({ args }) => args.filter((arg) => arg === '--admin'))).toEqual([['--admin']]);
+  });
+});
+
+describe('pr merge and an answer that another person or session passed on', () => {
+  const passed_on = 'owner answer, passed on, caller not checked, no owner proof';
+  const relayed = 'Proof: go relayed by the coordinator (no owner proof). Decider: coordinator.';
+  const record = 'Proof: owner record. Decider: owner.';
+  const callers = [
+    { place: 'the owner terminal', caller: {}, off: [] },
+    { place: 'the coordinator pane', caller: coordinator, off: [] },
+    { place: 'the coordinator pane with session checks and board edits off', caller: coordinator, off: [guardIds.sessionChecks, guardIds.boardEdits] },
+    { place: 'a worker pane with session checks off', caller: workerInNode, off: [guardIds.sessionChecks] },
+  ];
+  const expectNoMerge = async (world: Awaited<ReturnType<typeof setup>>, need: string, ...flags: string[]) => {
+    const before = new Map(world.files);
+    const result = await world.run(...flags);
+    expect(result).toMatchObject({ code: 1, out: '' });
+    expect(result.err).toContain('request "D-1" has no settled approval');
+    expect(result.err).toContain(need);
+    expect(world.gh.merges()).toEqual([]);
+    expect(world.commits).toEqual([]);
+    expect(world.files).toEqual(before);
+  };
+
+  it.each(callers)('refuses a relayed go that also holds the passed-on key from $place', async ({ caller, off }) => {
+    const valid = await setup({ caller, off, proof: 'relay' });
+    const result = await valid.run();
+    expect(result).toMatchObject({ code: 0, out: expect.stringMatching(merged) });
+    expect(result.out).toContain(relayed);
+    await expectNoMerge(await setup({ caller, off, proof: 'relay', rowKeys: { passed_on } }), needGo);
+  });
+
+  it('refuses an owner answer that also holds the passed-on key, with the same store record', async () => {
+    const valid = await setup({ proof: 'owner' });
+    expect((await valid.run()).out).toContain(record);
+    await expectNoMerge(await setup({ proof: 'owner', rowKeys: { passed_on } }), needGo);
+  });
+
+  it('refuses it as the admin proof with the owner go and merge approval guards off', async () => {
+    const off = [ownerGo, approvalMerge];
+    const valid = await setup({ off, proof: 'owner' });
+    expect((await valid.run('--admin')).out).toContain(record);
+    await expectNoMerge(await setup({ off, proof: 'owner', rowKeys: { passed_on } }), needRecord, '--admin');
+  });
+
+  it('refuses a plain passed-on row of the same request, reference, head and option', async () => {
+    await expectNoMerge(await setup({ proof: 'relay', rowKeys: { passed_on, relayed_by: 'session-2', relayed: null, decider: null } }), needGo);
+  });
+
+  it.each([ownerGo, approvalMerge])('reports no proof from the row when %s is off and no proof is needed', async (guard) => {
+    const world = await setup({ off: [guard], proof: 'relay', rowKeys: { passed_on } });
+    const lines = (await world.run()).out.trimEnd().split('\n');
+    expect(lines).toContain(noProof);
+    expect(lines).not.toContain(relayed);
+  });
+
+  it('gives a relayed go with a name the same result as one with no name', async () => {
+    const plain = await setup({ proof: 'relay' });
+    const named = await setup({ proof: 'relay', rowKeys: { relayed_by: 'session-2' } });
+    expect(await named.run('--json')).toEqual(await plain.run('--json'));
+    expect(named.gh.merges()).toHaveLength(1);
+    const admin = await setup({ proof: 'relay', rowKeys: { relayed_by: 'session-2' } });
+    expect(await admin.run('--admin')).toMatchObject({ code: 1, err: expect.stringContaining(needRecord) });
+    expect(admin.gh.merges()).toEqual([]);
   });
 });

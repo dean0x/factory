@@ -5,9 +5,10 @@ import { isPlainPath, requireStateRepoCommit } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
 import { LINK_REMEDY } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { dirs, maxFileBytes, type CommandText } from '../names.js';
+import { commandLines, commandText, dirs, maxFileBytes, type CommandText } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
 import { requireGuardOn } from './guard.js';
+import { isRepairPath } from './repair.js';
 import { saveState, type SaveFile, type UndoKind } from './save.js';
 import type { Layout } from './layout.js';
 import { withStateLock } from './state-lock.js';
@@ -129,7 +130,10 @@ const commitLocked = async (
   checkLock: CheckLock,
 ): Promise<BoardCommitResult> => {
   const { command, message } = request;
-  const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, 'the board change', command);
+  const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, 'the board change', command, {
+    dirtyHint: (entries) => entries.some(({ path }) => isRepairPath(path))
+      ? `Run "${commandText(commandLines.stateRepair)}" to check the changed board files.` : undefined,
+  });
   if (!ready.ok) return ready;
   // The refusal for a guard that is off comes before any write, and before the change of the caller runs.
   const guarded = await requireGuardOn(deps, layout.stateDir);

@@ -4,18 +4,19 @@ import { projectFolderKey } from '../core/project-path.js';
 import { plainHostPattern } from '../core/clone-url.js';
 import { maxPathParts } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
-import { allOn, isGuardOn } from '../guards/effective.js';
+import { isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
-import { boardTextLimits, commandLines, commandText, docFolderLimits, files, guardIds } from '../names.js';
+import { boardTextLimits, docFolderLimits, files, guardIds } from '../names.js';
 import { visibleLineIssue } from './text.js';
-import { DOC_FOLDER_LINK_REMEDY } from './doc-folders.js';
+import { docFolderLinkRemedy, docLinkLine, type DocCommand } from './doc-folders.js';
 import { hasKnownTokenShape, pathHasToken, textHasToken } from '../safety/secrets.js';
-import { checkDocPath } from './edit.js';
 
-export type DocEntry =
-  | { readonly kind: 'factory-path'; readonly text: string }
+/** A doc entry that is no path of the factory folder. */
+export type LinkEntry =
   | { readonly kind: 'web'; readonly text: string }
   | { readonly kind: 'folder'; readonly text: string; readonly name: string; readonly path: string };
+
+export type DocEntry = { readonly kind: 'factory-path'; readonly text: string } | LinkEntry;
 
 const HTTPS = 'https://';
 const URL_MARK = '://';
@@ -26,7 +27,7 @@ const FILE_ID_HOST = /^(?:docs|drive)\.google\.com$|\.sharepoint\.com$/i;
 /** A chat webhook address is a secret as a whole, also when its random part is short. */
 const WEBHOOK = /^(?:hooks\.slack(?:-gov)?\.com\/(?:services|triggers|workflows)|(?:[a-z]+\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks)\/./i;
 
-const webEntryOf = (text: string): CliResult<DocEntry> => {
+const webEntryOf = (text: string): CliResult<LinkEntry> => {
   if (!text.startsWith(HTTPS)) return usageError('the web address must start with https://');
   const cap = boardTextLimits.maxDocWebChars;
   if (text.length > cap) return usageError(`the web address has more than ${cap} characters`);
@@ -44,7 +45,7 @@ export const folderNameOf = (text: string): string | undefined => {
   return docFolderLimits.name.test(name) && !docFolderLimits.reserved.some((word) => word === name) ? name : undefined;
 };
 
-const folderEntryOf = (text: string, name: string): CliResult<DocEntry> => {
+const folderEntryOf = (text: string, name: string, command: DocCommand): CliResult<LinkEntry> => {
   const path = text.slice(name.length + 1);
   if (visibleLineIssue(path) !== null || path.length > boardTextLimits.maxDocPathChars || path.includes('\\')) {
     return usageError(`the doc folder path must use one visible line of at most ${boardTextLimits.maxDocPathChars} characters and no backslash`);
@@ -53,18 +54,23 @@ const folderEntryOf = (text: string, name: string): CliResult<DocEntry> => {
   if (parts.length > maxPathParts) return usageError(`the doc folder path has more than ${maxPathParts} parts`);
   const config = projectFolderKey(files.localConfig);
   if (parts.some((part) => part.startsWith('.') || projectFolderKey(part) === config)) {
-    return safetyRefusal('the doc folder path has a refused part', DOC_FOLDER_LINK_REMEDY);
+    return safetyRefusal('the doc folder path has a refused part', docFolderLinkRemedy(command));
   }
   return isPlainPath(path) ? ok({ kind: 'folder', text, name, path }) : usageError('the doc folder path must be a plain relative path');
 };
 
-/** Read the typed entry without opening a page or a file. Requests use the factory path rule directly. */
-export const docEntryOf = (text: string, guards: GuardValues = allOn): CliResult<DocEntry> => {
+/** Read a typed web link or folder link without opening a page or a file. The value is null for a text that is neither. */
+export const linkEntryOf = (text: string, command: DocCommand): CliResult<LinkEntry> | null => {
   if (text.includes(URL_MARK) || /^(?:https?|file):/i.test(text)) return webEntryOf(text);
   const name = folderNameOf(text);
-  if (name !== undefined) return folderEntryOf(text, name);
-  const path = checkDocPath(text, commandLines.itemDoc, guards);
-  return path.ok ? ok({ kind: 'factory-path', text }) : path;
+  return name === undefined ? null : folderEntryOf(text, name, command);
+};
+
+/** The most characters of a doc entry of this form. A folder link has its name and a colon before the path. */
+export const docTextCap = (text: string): number => {
+  if (text.startsWith(HTTPS)) return boardTextLimits.maxDocWebChars;
+  const name = folderNameOf(text);
+  return boardTextLimits.maxDocPathChars + (name === undefined ? 0 : name.length + 1);
 };
 
 /**
@@ -82,12 +88,12 @@ const webHasToken = (text: string): boolean => {
 };
 
 /** Check the text of a web link or a folder link for tokens. The message never repeats the text. */
-export const checkDocEntryTokens = (entry: Exclude<DocEntry, { kind: 'factory-path' }>, guards: GuardValues): CliResult<void> => {
+export const checkDocEntryTokens = (entry: LinkEntry, guards: GuardValues, command: DocCommand): CliResult<void> => {
   const web = entry.kind === 'web';
   return isGuardOn(guards, guardIds.secrets) && (web ? webHasToken(entry.text) : pathHasToken(entry.text))
     ? safetyRefusal(
         `the ${web ? 'web address' : 'doc entry'} looks like a token`,
-        `Use a text with no token. Then run "${commandText(commandLines.itemDoc)} ID TEXT" again.`,
+        `Use a text with no token. Then run "${docLinkLine(command, 'TEXT')}" again.`,
       )
     : ok(undefined);
 };

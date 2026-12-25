@@ -39,7 +39,7 @@ const managerFor = (input: BlockInput): BlockTemplate => ({
  */
 const coordinatorFor = (input: BlockInput): BlockTemplate => ({
   name: blockNames.coordinator,
-  version: 13,
+  version: 14,
   target: 'claudeFile',
   body: fillTemplate(
     coordinatorLines(

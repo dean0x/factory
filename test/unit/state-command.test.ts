@@ -6,7 +6,8 @@ import { runState } from '../../src/commands/state.js';
 import { commandLines, commands, commandText, dirs, guardIds, maxFileBytes, schemaIds, stateCommands, stateGuard } from '../../src/names.js';
 import { createFakeDeps, exited, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { STATE_GIT, STATE_GIT_WORDS, withoutStateWords } from '../helpers/git-fake.js';
-import { FOLDER_ORIGINS, GUARDED_HOME, guardedNode, guardStatesOf, unloadableConfig } from '../helpers/guarded-node.js';
+import { FOLDER_ORIGINS, GUARDED_HOME, OTHER_HOME, guardedNode, guardStatesOf, seedGuardedHome, unloadableConfig } from '../helpers/guarded-node.js';
+import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
 const STATE = '/h/node/.factory';
@@ -446,4 +447,28 @@ describe.each(FOLDER_ORIGINS)('the state guard command in %s, as git runs it in 
     const deps = guardedNode({ cwd: `${GUARDED_HOME}/other`, run: gitFor({ head: board(['B-1', 'B-2']), index: board(['B-1']) }) }, { off: [guardIds.deleteGuard], origin });
     expect(await runCli([commands.state, stateCommands.guard], deps, captureSink())).toBe(1);
   });
+});
+
+it.each([false, true])('uses the board guard of the explicit home (off at the target: %s)', async (offAtTarget) => {
+  const sample = sampleConfig();
+  const hosted = {
+    ...sample,
+    core: { ...sample.core, tracker: { kind: 'github' as const, items: 'acme/items', decisions: 'acme/decisions', watch_interval: '5m' } },
+  };
+  const run = (call: RunCall) => call.args.includes('check-attr')
+    ? exited(0, (call.input ?? '').split('\0').filter(Boolean).map((path) => `${path}\0filter\0unspecified\0`).join(''))
+    : gitFor({ commit: false })(call);
+  const deps = guardedNode({ cwd: `${GUARDED_HOME}/.factory`, run },
+    { config: hosted, off: offAtTarget ? [] : ['board-edits'], record: !offAtTarget });
+  seedGuardedHome(deps, OTHER_HOME, {
+    config: { ...hosted, core: { ...hosted.core, node: { ...hosted.core.node, id: 'peer' } } },
+    off: offAtTarget ? ['board-edits'] : [], record: offAtTarget,
+  });
+  deps.seedDir(`${OTHER_HOME}/.factory/.git`);
+  const before = [...deps.files];
+  const sink = captureSink();
+  const code = await runCli(['state', 'repair', '--home', OTHER_HOME, '--json'], deps, sink);
+  expect(code, sink.errors.join('')).toBe(offAtTarget ? 0 : 4);
+  expect(sink.out.join('')).toContain(offAtTarget ? 'factory.state-repair/v1' : 'github');
+  expect([...deps.files]).toEqual(before);
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { docEntryOf } from '../../src/board/doc-entry.js';
+import { docEntryOf } from '../../src/board/edit.js';
 
 const address = 'https://Example.test/Guide%20One?view=full#part';
 

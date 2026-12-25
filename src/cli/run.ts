@@ -4,7 +4,7 @@ import { allGuardsOn, guardedHomeOf } from '../guards/effective.js';
 import type { GuardSource } from '../guards/types.js';
 import { hasFactoryHome, hookOutputOf, runHook } from '../hooks/hook.js';
 import { runStatusline } from '../hooks/statusline.js';
-import { commands, commandText, env, flags, flagShorts, flagText, helpTopics, hookNames, program, schemaIds, type CommandName } from '../names.js';
+import { commands, commandText, env, flags, flagShorts, flagText, helpTopics, hookNames, program, schemaIds, stateCommands, type CommandName } from '../names.js';
 import { exitCodeFor, exitCodeOf, failure } from './errors.js';
 import { foundHomeOption } from './home-option.js';
 import { detectStyle, printable, renderError, renderJson, renderText, renderWarnings } from './output.js';
@@ -61,11 +61,11 @@ const runHookRoute = async (words: readonly string[], deps: Deps, sink: Sink, re
 /**
  * The guard source of a command row. A row with the home flag finds its node home, so its pre-read uses that flag in the order of
  * the command. `init` reads the node of its home flag in the same order: a new folder is no node yet, so every guard is on there.
- * Git runs `state` in the state folder, so its node home is the folder above it, and a folder with another name keeps every guard
+ * Git runs `state guard` in the state folder, so its node home is the folder above it, and a folder with another name keeps every guard
  * on. Every other row has every guard on. The name only fills a remedy line that the pre-read never shows.
  */
 const guardSourceOfRow = (deps: Deps, command: Command, given: Given, registry: RecipeRegistry): GuardSource => {
-  if (command.name === commands.state) {
+  if (command.name === commands.state && given.positionals()[0] === stateCommands.guard) {
     const home = guardedHomeOf(deps.cwd);
     return home === null ? allGuardsOn : guardSourceFor(deps, home, registry, commands.state);
   }

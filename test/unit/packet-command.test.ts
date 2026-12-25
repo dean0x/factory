@@ -570,7 +570,7 @@ describe('packet apply', () => {
   });
 
   it('lets a shorter draft fit after a full diff exceeds the display limit', async () => {
-    const ownerExtra = `\n${'Owner note. '.padEnd(1_000, '.').concat('\n').repeat(9).trimEnd()}`;
+    const ownerExtra = `\n${'Owner note. '.padEnd(1_000, '.').concat('\n').repeat(3).trimEnd()}`;
     const { deps, draftPath, draft } = await packetNode({ ownerExtra });
     const decline = afterQuestion(deps, () => undefined, 'no');
     const extra = Array.from({ length: mergeLimits.maxEdits + 1 }, (_, index) => `Draft line ${index}.`.padEnd(80, '.')).join('\n');

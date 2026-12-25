@@ -4,11 +4,14 @@ import { isRecord } from '../migrate/inspect.js';
 import {
   approvalLinkLabels,
   boardIds,
+  boardLimits,
   boardTextLimits,
+  commandLines,
   commands,
   commandText,
   decisionKeys,
   decisionLogKeys,
+  files,
   keys,
   optionKeys,
   requestFieldKeys,
@@ -20,6 +23,7 @@ import {
 } from '../names.js';
 import { parseJsonText } from '../state/load.js';
 import type { BoardRequest, RequestGroup, RequestKind, RequestLink } from './contract.js';
+import { docTextCap } from './doc-entry.js';
 import type { DecisionRow, WaitingDoc, WaitingItem } from './files.js';
 import { storedTimeOf } from './stored-time.js';
 
@@ -62,6 +66,62 @@ const questionOf = (item: WaitingItem): string | null => {
   return typeof question === 'string' ? question : null;
 };
 
+const longerThan = (value: unknown, limit: number): boolean => typeof value === 'string' && value.length > limit;
+
+/** Check caps without changing which stored shapes a close or doc edit accepts. */
+export const requestPartLimitIssue = (row: Readonly<Record<string, unknown>>): string | null => {
+  const limits = boardTextLimits;
+  if (longerThan(row[decisionKeys.title], limits.maxTitleChars)) return `the title is longer than ${limits.maxTitleChars} characters`;
+  if (longerThan(row[decisionKeys.question], limits.maxQuestionChars)) return `the question is longer than ${limits.maxQuestionChars} characters`;
+  const options = row[decisionKeys.options];
+  if (Array.isArray(options)) {
+    if (options.length > limits.maxOptions) return `a ${requestWords.request} holds at most ${limits.maxOptions} options`;
+    for (const option of options as readonly unknown[]) {
+      if (!isRecord(option)) continue;
+      if (longerThan(option[optionKeys.key], boardLimits.maxTokenChars)) return `an option key is longer than ${boardLimits.maxTokenChars} characters`;
+      if (longerThan(option[optionKeys.text], limits.maxOptionChars)) return `the option text is longer than ${limits.maxOptionChars} characters`;
+      if (longerThan(option[optionKeys.why], limits.maxWhyChars)) return `the option reason is longer than ${limits.maxWhyChars} characters`;
+    }
+  }
+  const fields = row[decisionKeys.fields];
+  if (Array.isArray(fields)) {
+    if (fields.length > limits.maxRequestFields) return `a ${requestWords.request} holds at most ${limits.maxRequestFields} fields`;
+    for (const field of fields as readonly unknown[]) {
+      if (!isRecord(field)) continue;
+      if (longerThan(field[requestFieldKeys.label], limits.maxFieldLabelChars)) return `the field label is longer than ${limits.maxFieldLabelChars} characters`;
+      if (longerThan(field[requestFieldKeys.text], limits.maxFieldTextChars)) return `the field text is longer than ${limits.maxFieldTextChars} characters`;
+    }
+  }
+  const docs = row[decisionKeys.docs];
+  if (Array.isArray(docs)) {
+    if (docs.length > limits.maxRequestDocs) return `a ${requestWords.request} holds at most ${limits.maxRequestDocs} docs`;
+    for (const doc of docs as readonly unknown[]) {
+      if (typeof doc === 'string' && doc.length > docTextCap(doc)) return `a doc is longer than ${docTextCap(doc)} characters`;
+    }
+  }
+  return null;
+};
+
+/** The remedy of a fault of a stored entry: restore it, or, when it was never changed, close it and add it again. */
+export const requestEntryRemedy = (id: string): string =>
+  `Restore the entry in ${files.waiting} from the last commit. If the ${requestWords.request} is not changed, close it with "${commandText(commandLines.requestClose)} ${id}" and add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`;
+
+/**
+ * The time that names the version of a stored request: the change time, or the open time of a request that never changed, or null
+ * for an old entry with no time. A stored time with a wrong form is a failure. A wrong change time never falls back to the open time.
+ */
+export const requestVersionOf = (id: string, record: Readonly<Record<string, unknown>>): CliResult<string | null> => {
+  const timeKeys = [decisionKeys.changedAt, decisionKeys.openedAt].filter((key) => Object.hasOwn(record, key));
+  const wrong = timeKeys.find((key) => storedTimeOf(record[key]) === null);
+  if (wrong !== undefined) return failure(`${files.waiting}: the "${wrong}" of ${id} is not an exact ISO time in UTC`, requestEntryRemedy(id));
+  const [current] = timeKeys;
+  return ok(current === undefined ? null : storedTimeOf(record[current]));
+};
+
+/** Only a stored information request with an empty list has nothing to decide. */
+export const hasNoInformationOptions = (kind: unknown, options: unknown): boolean =>
+  kind === requestKinds.information && Array.isArray(options) && options.length === 0;
+
 export const requestsOf = (waiting: WaitingDoc): readonly BoardRequest[] =>
   waiting.items.map((item) => ({
     id: item.id,
@@ -71,6 +131,7 @@ export const requestsOf = (waiting: WaitingDoc): readonly BoardRequest[] =>
     group: groupOf(item),
     kind: kindOf(item),
     question: questionOf(item),
+    changedAt: storedTimeOf(item.record[decisionKeys.changedAt]),
   }));
 
 /** The recipe supplies its approval point ids and its reference and head parsers. */
@@ -105,9 +166,7 @@ const linkOfParts = (parts: LinkParts, rules: RequestLinkRules | undefined): Cli
 /** No board item label means no link. Once present, every link label must occur once with a valid value. */
 export const linkOfFields = (fields: unknown, rules: RequestLinkRules | undefined): CliResult<RequestLink | null> => {
   if (fields === undefined || fields === null) return ok(null);
-  if (!Array.isArray(fields) || fields.length > boardTextLimits.maxRequestFields) {
-    return linkFault(`needs a list of at most ${boardTextLimits.maxRequestFields} fields`);
-  }
+  if (!Array.isArray(fields)) return linkFault('needs a list of fields');
   const list: readonly unknown[] = fields;
   if (!list.some((field) => isRecord(field) && field[requestFieldKeys.label] === approvalLinkLabels.item)) return ok(null);
   const values = new Map<string, unknown>();
@@ -182,7 +241,7 @@ const storedFieldsLink = (
   const link = linkOfFields(fields, rules);
   if (link.ok && link.value !== null && id !== null) return ok({ link: link.value });
   if (link.ok && link.value === null && (!Array.isArray(fields) || !fields.some(reservedField))) return unlinked;
-  if (allowMention && Array.isArray(fields) && fields.length <= boardTextLimits.maxRequestFields) {
+  if (allowMention && Array.isArray(fields)) {
     const [first, ...rest] = fields.filter(reservedField);
     const item = first?.[requestFieldKeys.text];
     if (rest.length === 0 && first?.[requestFieldKeys.label] === approvalLinkLabels.item && typeof item === 'string' && boardIds.item.test(item)) {

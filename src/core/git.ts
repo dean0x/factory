@@ -795,6 +795,8 @@ export interface StateReadyOptions {
   readonly folderMoves?: readonly StateFolderMove[];
   /** Paths that can have work tree changes. Staged changes and conflicts still have their own checks. */
   readonly allowDirty?: readonly string[];
+  /** Repair handles these exact staged paths itself or leaves them alone. A conflict still stops the repair. */
+  readonly allowStaged?: readonly string[];
   /** A hint for a dirty-path stop. Undefined keeps the general hint. */
   readonly dirtyHint?: (entries: readonly StatusEntry[], message: string) => string | undefined;
 }
@@ -924,6 +926,29 @@ const objectFrom = async (run: GitRun, words: readonly string[], what: string): 
 export const stateBlobId = (deps: Deps, dir: string, input: string, store: boolean): Promise<CliResult<string>> =>
   objectFrom(saveGit(deps, dir, { input }), ['hash-object', ...(store ? ['-w'] : []), '--stdin'],
     store ? 'store the state text' : 'get the id of the state text');
+
+/** Hash a plain work tree file without decoding it or applying a Git filter. */
+export const stateFileBlobId = (deps: Deps, dir: string, path: string): Promise<CliResult<string>> =>
+  objectFrom(saveGit(deps, dir), ['hash-object', '--no-filters', '--', path], 'get the id of the state file');
+
+/** Hash plain work tree files without decoding them or applying Git filters. */
+export const stateFileBlobIds = async (deps: Deps, dir: string, paths: readonly string[]): Promise<CliResult<ReadonlyMap<string, string>>> => {
+  if (paths.length === 0) return ok(new Map());
+  if (paths.some((path) => path.includes('\n'))) return failure('A state path contains a line feed.');
+  const what = 'get the ids of the state files';
+  const result = await saveGit(deps, dir, { input: `${paths.join('\n')}\n` })(['hash-object', '--no-filters', '--stdin-paths']);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+  const ids = result.value.stdout.replace(/\n$/, '').split('\n');
+  if (ids.length !== paths.length) return failure(`cannot ${what}: Git printed an unexpected number of object ids`);
+  const entries = new Map<string, string>();
+  for (const [index, path] of paths.entries()) {
+    const id = ids[index];
+    if (id === undefined || !isObjectId(id)) return failure(`cannot ${what}: Git printed an invalid object id`);
+    entries.set(path, id);
+  }
+  return ok(entries);
+};
 
 /** A row that removes a path has zeros as long as the ids of the repo. `knownId` gives that length; with no commit there is no path to remove. */
 export const changeStateIndex = async (
@@ -1088,7 +1113,7 @@ const inConflict = ({ index, tree }: StatusEntry): boolean => index === 'U' || t
 
 const readReadyState = async (
   deps: Deps, dir: string, touched: readonly string[], command: CommandText, moves: readonly StateFolderMove[],
-  strict: boolean, otherPaths: readonly string[] = [],
+  strict: boolean, otherPaths: readonly string[] = [], repair = false,
 ): Promise<CliResult<{ readonly checked: StateRepoReady; readonly status: readonly StatusEntry[] }>> => {
   const direct = [...new Set([...touched, ...moves.flatMap(({ from, to }) => [from, to])])];
   const all = [...new Set([...direct, ...otherPaths])];
@@ -1121,9 +1146,9 @@ const readReadyState = async (
   if (!named.ok) return named;
   const unmarked = requireNoIndexMarks(tracked.value, command);
   if (!unmarked.ok) return unmarked;
-  const status = await stateStatusOf(deps, dir, strict ? ['--no-renames'] : []);
+  const status = await (repair ? stateRepairStatusOf(deps, dir) : stateStatusOf(deps, dir, strict ? ['--no-renames'] : []));
   if (!status.ok) return unreadable(status.error);
-  const conflicts = status.value.filter((entry) => inConflict(entry) && all.some((path) => pathWithin(entry.path, path)));
+  const conflicts = status.value.filter((entry) => inConflict(entry) && (repair || all.some((path) => pathWithin(entry.path, path))));
   if (conflicts.length > 0) return unfinishedChange(conflicts.map(({ path }) => path), command);
   return ok({ checked: { head: head.value, paths: [...paths], oldEntries: oldEntries.value }, status: status.value });
 };
@@ -1135,12 +1160,13 @@ export const requireStateRepoReady = async (
   touched: readonly string[],
   changing: string,
   command: CommandText,
-  { folderMoves = [], allowDirty = [], dirtyHint }: StateReadyOptions = {},
+  { folderMoves = [], allowDirty = [], allowStaged, dirtyHint }: StateReadyOptions = {},
 ): Promise<CliResult<StateRepoReady>> => {
-  const ready = await readReadyState(deps, stateDir, touched, command, folderMoves, false);
+  const repair = allowStaged !== undefined;
+  const ready = await readReadyState(deps, stateDir, touched, command, folderMoves, repair, [], repair);
   if (!ready.ok) return ready;
   const { checked, status } = ready.value;
-  const staged = stagedChanges(status);
+  const staged = stagedChanges(status).filter(({ path }) => !allowStaged?.includes(path));
   const changed = status.filter(({ path }) => checked.paths.some((root) => pathWithin(path, root)) && !allowDirty.includes(path));
   if (staged.length + changed.length === 0 || !(await guardOnAtState(deps, guardIds.gitSafety, stateDir))) return ok(checked);
   const [entries, what] = staged.length > 0 ? [staged, 'staged changes'] : [changed, `changes in files that ${changing} changes`];
@@ -1226,6 +1252,10 @@ export const stateStatusOf = async (
     await stateGit(deps, dir)([...STATUS_WORDS, '--ignore-submodules=dirty', ...extra]),
     dir,
   );
+
+/** Read both names of a rename, without refreshing the index on disk. */
+export const stateRepairStatusOf = async (deps: Deps, dir: string): Promise<CliResult<readonly StatusEntry[]>> =>
+  statusEntriesOf(await stateGit(deps, dir)(['--no-optional-locks', ...STATUS_WORDS, '--no-renames', '--ignore-submodules=dirty']), dir);
 
 /**
  * The value of one local setting of the state folder as git reads it, or null when it is not set. This read leaves the hooks as they

@@ -30,6 +30,13 @@ export const stateRel = {
   locks: dirs.locks,
 } as const;
 
+const requiredRepairFiles = [stateRel.board, stateRel.waiting, stateRel.decisionLog];
+export const repairPaths = {
+  required: requiredRepairFiles,
+  fixed: [...requiredRepairFiles, stateRel.profileLog],
+  recordFolder: stateRel.profileDecisions,
+} as const;
+
 export interface Layout {
   /** The root: the top folder of the config repo. */
   readonly home: string;

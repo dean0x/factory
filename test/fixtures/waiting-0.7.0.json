@@ -1,0 +1,35 @@
+{
+  "intro": "Items that wait.",
+  "groups": [],
+  "items": [
+    {
+      "id": "D-1",
+      "title": "Pick a guide",
+      "question": "Use the caf\u00e9 guide?",
+      "options": [
+        {
+          "key": "a",
+          "text": "Use the guide.",
+          "rec": true,
+          "why": "It is short."
+        },
+        {
+          "key": "b",
+          "text": "Wait."
+        }
+      ],
+      "opened_at": "2030-01-02T03:04:05.678Z",
+      "group": "now",
+      "kind": "information",
+      "fields": [
+        {
+          "label": "Scope",
+          "text": "Caf\u00e9"
+        }
+      ],
+      "docs": [
+        "docs/guide.md"
+      ]
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 import { join, resolve } from 'node:path';
-import { docEntryOf, folderNameOf } from '../board/doc-entry.js';
-import { DOC_FOLDER_LINK_REMEDY, docFolderOf, factoryDocExists } from '../board/doc-folders.js';
+import { folderNameOf } from '../board/doc-entry.js';
+import { docFolderLinkRemedy, docFolderOf, factoryDocExists } from '../board/doc-folders.js';
+import { docEntryOf } from '../board/edit.js';
 import { readBoard, type BoardDoc } from '../board/files.js';
 
 import { sha256Hex, linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
@@ -979,7 +980,7 @@ const storedDocFaults = async (
     } else if (!legacy.ok) faults.set(name, check(id, 'fail', `the file name for folder ${name} cannot be checked`));
     else if (legacy.value) faults.set(name, check(id, 'fail', `a doc entry for folder ${name} is not clear`));
     else {
-      const linked = await requireNoLinks(deps, root, [join(root, entry.value.path)], DOC_FOLDER_LINK_REMEDY);
+      const linked = await requireNoLinks(deps, root, [join(root, entry.value.path)], docFolderLinkRemedy(commandLines.itemDoc));
       if (!linked.ok) faults.set(name, check(id, 'fail', `folder ${name} has a refused doc path`));
     }
   }

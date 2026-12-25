@@ -38,6 +38,7 @@ import {
   actionTreeWords,
   approvalOptions,
   assignmentSource,
+  boardLimits,
   boardTextLimits,
   boardWords,
   commandLines,
@@ -57,6 +58,7 @@ import {
   helpTopics,
   hookNames,
   itemCommands,
+  keys,
   lockLine,
   lockWords,
   nodeCommands,
@@ -70,6 +72,7 @@ import {
   requestDeciders,
   requestGroups,
   requestKinds,
+  requestRowKeys,
   requestWords,
   roles,
   schemaIds,
@@ -967,14 +970,17 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.request,
     summary:
       `Add a ${requestWords.request} for the ${roles.owner}, list the open ${requestWords.requests}, close a ${requestWords.request} with no answer or with a decision that the ${requestDeciders.coordinator} or a ${requestDeciders.delegate} made, ` +
-      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, or link a file to an open ${requestWords.request}.`,
+      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, add or remove a doc of an open ${requestWords.request}, correct one, or move one in the list.`,
     usage: [
-      `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT ${flagText(flags.option)} KEY=TEXT... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} PATH]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} DOC]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestClose)} ID [${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} [${flagText(flags.relayedBy)} NAME] ${flagText(flags.decision)} TEXT [${flagText(flags.since)} STAMP] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestLog)} ${flagText(flags.title)} TEXT ${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestDoc)} ID PATH [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestDoc)} ID PATH|NAME:PATH|https://... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestDoc)} ID TEXT ${flagText(flags.remove)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.question)} TEXT] [${flagText(flags.kind)} KIND] [${flagText(flags.now)} | ${flagText(flags.later)}] [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestRank)} ID ${flagText(flags.after)} ID|${flagText(flags.first)}|${flagText(flags.last)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
     options: {
@@ -983,40 +989,41 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${requestCommands.add}: the title of the ${requestWords.request}. With ${requestCommands.log}: the title of the decision. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: the title of the ${requestWords.request}. With ${requestCommands.log}: the title of the decision. Each ${requestCommands.log} call adds a new row. ` +
           `One line of at most ${boardTextLimits.maxTitleChars} characters.`,
       },
       [flags.question]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${requestCommands.add}: the question for the ${roles.owner}. One line of at most ${boardTextLimits.maxQuestionChars} characters.`,
+        description: `With ${requestCommands.add} and ${requestCommands.update}: the question for the ${roles.owner}. One line of at most ${boardTextLimits.maxQuestionChars} characters.`,
       },
       [flags.option]: {
         type: 'string',
         multiple: true,
         placeholder: 'KEY=TEXT',
         description:
-          `With ${requestCommands.add}: one answer that the ${roles.owner} can give. The key is one word, and the text is one line of at most ${boardTextLimits.maxOptionChars} characters. ` +
-          `Repeat the flag for more answers, at most ${boardTextLimits.maxOptions}.`,
+          `With ${requestCommands.add} and ${requestCommands.update}: one answer that the ${roles.owner} can give. The key is one word, and the text is one line of at most ${boardTextLimits.maxOptionChars} characters. ` +
+          `Repeat the flag for more answers, at most ${boardTextLimits.maxOptions}. With ${requestCommands.update}, the options that you give replace all stored options.`,
       },
       [flags.recommend]: {
         type: 'string',
         placeholder: 'KEY',
-        description: `With ${requestCommands.add}: the key of the answer that you recommend.`,
+        description: `With ${requestCommands.add} and ${requestCommands.update}: the key of the answer that you recommend. It names the key of an ${flagText(flags.option)} that you give.`,
       },
       [flags.kind]: {
         type: 'string',
         placeholder: 'KIND',
         description:
-          `With ${requestCommands.add}: ${Object.values(requestKinds).join('|')}. Default: ${requestKinds.decision}. ` +
-          `Every kind needs 1 to ${boardTextLimits.maxOptions} options and uses the same answer and close rules.`,
+          `With ${requestCommands.add} and ${requestCommands.update}: ${Object.values(requestKinds).join('|')}. The default of ${requestCommands.add} is ${requestKinds.decision}. ` +
+          `Use 1 to ${boardTextLimits.maxOptions} options. An information ${requestWords.request} can have no options. If it has none, close it without an answer.`,
       },
       [flags.field]: {
         type: 'string',
         multiple: true,
         placeholder: 'LABEL=TEXT',
         description:
-          `With ${requestCommands.add}: a free label and its text, not a field of the ${roles.owner}. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: a label and its text. If the setup declares a field of this name for a ${requestWords.request}, its rule checks the text. Another label is a free label. ` +
+          `With ${requestCommands.update}, the fields that you give replace all stored free fields. The fields of a link stay. ` +
           `Use no repeated label or reserved link label. A ${requestWords.request} has at most ${boardTextLimits.maxRequestFields} fields, and a link uses four. ` +
           `The label has 1 to ${boardTextLimits.maxFieldLabelChars} characters; the text has 1 to ${boardTextLimits.maxFieldTextChars}. ` +
           `Use one line with no hidden character. Split at the first equals sign.`,
@@ -1026,25 +1033,34 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         multiple: true,
         placeholder: 'KEY=TEXT',
         description:
-          `With ${requestCommands.add}: the asker's reason for the option with this key. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: the asker's reason for the option with this key. ` +
           `Each key must name an ${flagText(flags.option)} and can appear only once. ` +
           `Use one line of 1 to ${boardTextLimits.maxWhyChars} characters with no hidden character. Split at the first equals sign.`,
       },
       [flags.doc]: {
         type: 'string',
         multiple: true,
-        placeholder: 'PATH',
+        placeholder: 'DOC',
         description:
-          `With ${requestCommands.add}: link a file path, not its text. Repeat at most ${boardTextLimits.maxRequestDocs} times with no repeated path. ` +
-          `Use a relative path inside the ${program} folder, with no dot part, no link and no ${files.localConfig}. ` +
-          `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID PATH in the pane of the ${roles.coordinator}. ` +
-          `Both forms need a local tracker. A repeated ${requestCommands.doc} action makes no commit.`,
+          `With ${requestCommands.add}: link a doc, not its text. Repeat at most ${boardTextLimits.maxRequestDocs} times with no repeated doc. ` +
+          `Use a relative path inside the ${program} folder, NAME:PATH for a file of a folder in ${keys.root.docFolders}, or an https address. ` +
+          `Use no dot part, no link and no ${files.localConfig}. The token check reads each file. ` +
+          `For an open ${requestWords.request}, use ${commandText(commandLines.requestDoc)} ID DOC in the pane of the ${roles.coordinator}. ` +
+          `The ${requestCommands.doc} command needs a place for the ${roles.owner} store. A repeated ${requestCommands.doc} action makes no commit.`,
+      },
+      [flags.remove]: {
+        type: 'boolean',
+        description: `With ${requestCommands.doc}: remove the doc with this exact stored text. It needs no file and no folder.`,
       },
       [flags.later]: {
         type: 'boolean',
         description:
-          `With ${requestCommands.add}: put the ${requestWords.request} in the group ${requestGroups.later}, for a ${requestWords.request} that can wait. ` +
-          `Without it the ${requestWords.request} is in the group ${requestGroups.now}. The group is set when you add the ${requestWords.request} and it does not change.`,
+          `With ${requestCommands.add} and ${requestCommands.update}: put the ${requestWords.request} in the group ${requestGroups.later}, for a ${requestWords.request} that can wait. ` +
+          `Without it, ${requestCommands.add} puts the ${requestWords.request} in the group ${requestGroups.now}, and ${requestCommands.update} keeps the group.`,
+      },
+      [flags.now]: {
+        type: 'boolean',
+        description: `With ${requestCommands.update}: put the ${requestWords.request} in the group ${requestGroups.now}. It does not go with ${flagText(flags.later)}.`,
       },
       [flags.item]: {
         type: 'string',
@@ -1078,8 +1094,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${requestCommands.close} and ${flagText(flags.madeBy)}, with ${requestCommands.close} and ${flagText(flags.relayed)}, and with ${requestCommands.log}: ` +
-          `the decision. One line of at most ${boardTextLimits.maxTextChars} characters. Type the decision as it is, with no prefix.`,
+          `With ${flagText(flags.madeBy)}, or with ${flagText(flags.relayed)} on ${requestCommands.close}: ` +
+          `the decision. Use at most ${boardTextLimits.maxDecisionChars} characters and ${boardTextLimits.maxDecisionLines} lines. ` +
+          `Type the decision as it is, with no prefix. For a linked relay, give the exact option key.`,
       },
       [flags.relayed]: {
         type: 'boolean',
@@ -1088,6 +1105,35 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `Run it only in the pane of the ${requestDeciders.coordinator}. It needs ${flagText(flags.decision)}. ` +
           `The row of the log names the ${requestDeciders.coordinator} and says: ${relayedMarker}. ` +
           `It is never an answer of the ${roles.owner}, and the ${requestWords.request} can not get one afterwards.`,
+      },
+      [flags.relayedBy]: {
+        type: 'string',
+        placeholder: 'NAME',
+        description:
+          `With ${flagText(flags.relayed)}: the person or the session that passed the answer of the ${roles.owner} on to you. ` +
+          `It is one word of at most ${boardLimits.maxTokenChars} letters, digits, dots, hyphens and underscores, and not ${roles.owner}, ${requestDeciders.coordinator} or ${requestDeciders.delegate}. ` +
+          `The row of the log keeps the name. It is no proof and changes no rule.`,
+      },
+      [flags.since]: {
+        type: 'string',
+        placeholder: 'STAMP',
+        description:
+          `With ${requestCommands.close} and ${flagText(flags.relayed)}: the time of the ${requestWords.request} text that the ${roles.owner} answered. ` +
+          `Copy "${requestRowKeys.changedAt}" from "${commandText(commandLines.requestList)} ${flagText(flags.json)}", or "${requestRowKeys.openedAt}" if the ${requestWords.request} never changed. ` +
+          `A ${requestWords.request} that changed needs it. If the ${requestWords.request} changed after that time, the relay stops.`,
+      },
+      [flags.after]: {
+        type: 'string',
+        placeholder: 'ID',
+        description: `With ${requestCommands.rank}: put the ${requestWords.request} directly after this open ${requestWords.request}. A rank changes only the order.`,
+      },
+      [flags.first]: {
+        type: 'boolean',
+        description: `With ${requestCommands.rank}: put the ${requestWords.request} at the start of the list.`,
+      },
+      [flags.last]: {
+        type: 'boolean',
+        description: `With ${requestCommands.rank}: put the ${requestWords.request} at the end of the list.`,
       },
     },
     run: (given, deps) =>
@@ -1107,7 +1153,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           decider: given.string(flags.madeBy),
           decision: given.string(flags.decision),
           relayed: given.bool(flags.relayed),
+          relayedBy: given.string(flags.relayedBy),
           later: given.bool(flags.later),
+          now: given.bool(flags.now),
+          since: given.string(flags.since),
+          after: given.string(flags.after),
+          first: given.bool(flags.first),
+          last: given.bool(flags.last),
+          remove: given.bool(flags.remove),
           item: given.string(flags.item),
           ref: given.string(flags.ref),
           head: given.string(flags.head),
@@ -1223,11 +1276,16 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   hookCommandFor(registry),
   {
     name: commands.state,
-    summary: 'Check a commit in the state folder. Git runs it, not a person.',
-    usage: commandText(commandLines.stateGuard),
+    summary: 'List or undo board file changes, or check a state commit for Git.',
+    usage: [commandText(commandLines.stateGuard),
+      `${commandText(commandLines.stateRepair)} [${flagText(flags.undo)}] [${flagText(flags.home)} DIR] [${flagText(flags.json)}]`].join('\n       '),
     positionals: true,
-    options: {},
-    run: (given, deps) => runState(deps, { words: given.positionals() }),
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.undo]: { type: 'boolean', description: `Copy changed board files before you restore them from the last commit. Without ${flagText(flags.undo)}, repair lists changes and writes nothing.` },
+    },
+    run: (given, deps) => runState(deps,
+      { words: given.positionals(), home: given.string(flags.home), undo: given.bool(flags.undo), json: given.bool(flags.json) }, registry),
   },
   {
     name: commands.version,

@@ -44,7 +44,7 @@ const meterFixture = async () => {
 
 const expected = {
   schema: 'factory.board/v1', home: BOARD_HOME,
-  requests: [{ id: 'D-1', title: 'Choose the view', options: ['a'], openedAt: BOARD_TIME, group: 'later', kind: 'decision', question: 'Which view?' }],
+  requests: [{ id: 'D-1', title: 'Choose the view', options: ['a'], openedAt: BOARD_TIME, group: 'later', kind: 'decision', question: 'Which view?', changedAt: null }],
   queue: [{ position: 1, name: 'Ship the board', items: ['B-1'], note: 'Check the view', releaseGroup: 'Next', fields: { release: true } }],
   workers: [{
     id: 'alpha', project: 'web', pane: null, dead: false, state: 'unknown', contextPct: null, mark: null,
@@ -80,6 +80,15 @@ describe('board', () => {
     expect(result.json).toEqual(expected);
     expect([...deps.files]).toEqual(before);
     expect(deps.calls.some((call) => call.command === 'git')).toBe(false);
+  });
+
+  it('ends each request row with the time of the last change', async () => {
+    const deps = await boardFixture();
+    const path = join(layoutOf(BOARD_HOME).stateDir, files.waiting);
+    const waiting = JSON.parse(deps.files.get(path) ?? '') as { items: Record<string, unknown>[] };
+    deps.seed(path, JSON.stringify({ ...waiting, items: waiting.items.map((item) => ({ ...item, changed_at: '2030-02-03T04:05:06.789Z' })) }));
+    const { requests } = (await boardCommand(deps, ['board', '--json'])).json as { requests: Record<string, unknown>[] };
+    expect(requests.map((row) => Object.entries(row).at(-1))).toEqual([['changedAt', '2030-02-03T04:05:06.789Z']]);
   });
 
   it('puts limits first and keeps the standalone usage facts without the schema', async () => {
