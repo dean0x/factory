@@ -30,7 +30,7 @@ const usageViewOf = (read: UsageRead) => {
     return {
       faultLine: read.line,
       facts: {
-        state: read.state, reason: read.reason, collect: null, [names.limitsKey]: null, noLimit: null,
+        state: read.state, reason: read.reason, collect: null, [names.limitsKey]: null, noLimit: null, noPercent: null,
         skippedProviders: null, d7: null, d30: null, cache: null,
       },
     } as const;
@@ -48,6 +48,7 @@ const usageViewOf = (read: UsageRead) => {
         forecast: { fiveHour: forecastFactsOf(row.forecast.five_hour), sevenDay: forecastFactsOf(row.forecast.seven_day) },
       }] : []) ?? null,
       noLimit: rows?.flatMap((row) => row.has_limit ? [] : [row.id]) ?? null,
+      noPercent: limits?.noPercent.map(({ id, prompts }) => ({ id, prompts30d: prompts })) ?? null,
       skippedProviders: limits?.skippedProviders ?? null,
       d7: rolling === null ? null : windowFactsOf(rolling.d7),
       d30: rolling === null ? null : windowFactsOf(rolling.d30),
@@ -174,10 +175,21 @@ const providerLines = ({ id, fiveHour, sevenDay, forecast }: LimitFacts, width: 
   return [...lines, burn.length + 2 <= width ? `  ${burn}` : burn, ...shortWindow];
 };
 
-const limitLines = ({ limits, noLimit }: UsageFacts, width: number, now: number, budget: number): readonly string[] => {
+type NoPercentFacts = NonNullable<UsageFacts['noPercent']>[number];
+
+const noPercentLines = ({ id, prompts30d }: NoPercentFacts, width: number): string[] => {
+  const use = `${names.noPercentLabels[id]} ${prompts30d === null ? 'no data yet' : `30d prompts: ${prompts30d}`}`;
+  const whole = `${use} ${names.noPercentText}`;
+  return whole.length <= width ? [whole] : [use, `  ${names.noPercentText}`];
+};
+
+const limitLines = ({ limits, noLimit, noPercent }: UsageFacts, width: number, now: number, budget: number): readonly string[] => {
   if (limits === null) return ['limits ?'];
   const notes = noLimitLines(noLimit ?? [], width);
-  const groups = limits.map((row) => providerLines(row, width, now));
+  const groups = [
+    ...limits.map((row) => providerLines(row, width, now)),
+    ...(noPercent ?? []).map((row) => noPercentLines(row, width)),
+  ];
   const lines: string[] = [];
   // Keep whole providers in priority order. A long forecast must not displace the current totals.
   for (const [index, group] of groups.entries()) {

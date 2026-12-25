@@ -8,7 +8,12 @@
 - `item update` can set state, stage and other fields in one commit. Use `--clear` to remove an optional value. `item add` can choose a state and ID. An add without `--id` creates a new item each time.
 - `epic add`, `epic update`, `epic list` and `epic remove` manage optional epic records. Each `epic add --title` creates a new record. Use `epic add --from-label` to move items with an exact label to one record.
 - `item doc` can add an HTTPS address or a file from a named local doc folder. Use `--remove` to remove a link by exact text. Linked files can hold up to 10 MiB. The board file limit stays at 1 MiB.
+- The Limits box shows Devin use with tokenmeter 0.15.0 or newer, for example `Devin 30d prompts: 12 (gives no percent)`. The usage JSON adds `noPercent`.
 - `track update` renames a track. `track remove` removes a track with no open items. `queue remove` removes a row by name.
+
+### Fixed
+
+- The token totals no longer show `?` when tokenmeter also reports Devin use. The limits no longer show `?` when it reports eight providers.
 
 ### Changed
 

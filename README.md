@@ -603,7 +603,7 @@ The mod passes its options to both the board read and the refresh. It does not s
 
 The program defaults to `tokenmeter` on `PATH`. If you supply a path, use an absolute path to a regular file with an execute bit. Do not add arguments. Use an absolute path for a custom data folder. If you omit `--usage-data-dir`, tokenmeter uses its default. Do not use `--home` with `status --usage`.
 
-The panel shows seven-day limits, the hourly burn rate, five-hour limits when available, rolling token totals and tokens by model. An unknown burn rate shows `burn ?`. The `7d in`, `7d out`, `30d in` and `30d out` highlights compare the current totals with earlier full windows of the same length. Each comparison shows a bar from the lowest to the highest earlier total, with a mark at their average. The panel also shows 7-day cache hit rates for Claude and Codex.
+The panel shows seven-day limits, the hourly burn rate, five-hour limits when available, rolling token totals and tokens by model. An unknown burn rate shows `burn ?`. Devin gives no percent, so its line shows the prompts of the last 30 days. This line needs tokenmeter 0.15.0 or newer. The `7d in`, `7d out`, `30d in` and `30d out` highlights compare the current totals with earlier full windows of the same length. Each comparison shows a bar from the lowest to the highest earlier total, with a mark at their average. The panel also shows 7-day cache hit rates for Claude and Codex.
 
 `--json` prints `factory.usage/v1`. Status exits 0 for an accepted answer, 1 when there is no usable answer, and 2 for invalid options. For the marks and the result states, see [the usage panel design](docs/design.md#411-sessions-in-tmux-workers-view-and-the-lifecycle).
 
