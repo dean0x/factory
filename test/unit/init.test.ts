@@ -3021,6 +3021,20 @@ describe('init: the root .gitignore and the setup text', () => {
     expect(deps.files.get(BACKUP.replace(`${HOME}/.factory/`, `${KEPT}/`))).toBe(ORIGINAL);
   });
 
+  it('reports both absent commits if the last settings write fails without a git identity', async () => {
+    const { deps } = setup({ identity: false });
+    const fs = {
+      ...deps.fs,
+      writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) =>
+        args[0].includes('settings.local.json') ? failure('Cannot save hook settings.') : deps.fs.writeTextExclusive(...args),
+    };
+    const result = await runInit({ ...deps, fs }, options());
+    expect(result.ok).toBe(false);
+    expect(messageOf(result)).toContain('Cannot save hook settings.');
+    expect(messageOf(result)).toContain('the first commit of .factory was not made');
+    expect(messageOf(result)).toContain('the first commit of the config repo was not made');
+  });
+
   it('names the backup but not the owner line after a failed hook settings step', async () => {
     const deps = withOldShareList({ stdinIsTTY: true, stdoutIsTTY: true });
     const settings = `${HOME}/coordinator/.claude/settings.local.json`;

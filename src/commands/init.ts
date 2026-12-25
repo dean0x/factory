@@ -158,8 +158,6 @@ export interface InitResult {
   readonly rootCommitted: boolean;
   /** The path of a share list backup, relative to the home. */
   readonly gitignoreBackup: string | null;
-  /** The warnings about the state commit. They are also in `warnings`. */
-  readonly stateWarnings: readonly string[];
   readonly warnings: readonly string[];
 }
 
@@ -913,12 +911,10 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   // An entry that is saved with only its lock file left counts as written: the run keeps its work and warns.
   const listWarnings = recorded.value.warning === null ? [] : [recorded.value.warning];
 
-
   return ok({
     committed: identity,
     rootCommitted,
     gitignoreBackup: shareBackup === null ? null : relative(layout.home, shareBackup.path),
-    stateWarnings: madeState.value.warnings,
     warnings: [
       ...(identity
         ? []
@@ -988,7 +984,7 @@ export const runInit = async (
   const dropped = checked.value.root.dropped;
   const dropWarning = async (): Promise<string | null> => shareDropWarning(dropped, false, await backupPath());
   const hook = await writeHookSettings(deps, plan.value.home, idleCompaction);
-  if (!hook.ok) return err(withErrorFacts(withShareDrop(hook.error, await dropWarning()), applied.value.stateWarnings));
+  if (!hook.ok) return err(withErrorFacts(withShareDrop(hook.error, await dropWarning()), applied.value.warnings));
   if (options.json !== true) await runHomeTrust(deps, home, plan.value.config.core.session.agent);
   const notes = truncated ? [`Only the first ${MAX_SCAN_ENTRIES} entries of ${deps.cwd} were read.`] : [];
   const warnings = [...plan.value.warnings, ...applied.value.warnings, ...notes];

@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { failure, usageError, type CliResult } from '../cli/errors.js';
+import { failure, usageError, withErrorFacts, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type OutLine } from '../cli/output.js';
 import { inspectSharedConfig } from '../config/load.js';
 import { isGithubLogin } from '../config/primitives.js';
@@ -9,7 +9,7 @@ import type { Deps } from '../core/deps.js';
 import { currentConfigValue } from '../core/git.js';
 import { rootRefusalOf } from '../core/home.js';
 import { entryOfHome, readHomeIndex } from '../core/home-index.js';
-import { ok } from '../core/result.js';
+import { err, ok } from '../core/result.js';
 import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
 import { describeIssues } from '../core/zod.js';
 import { refuse } from '../migrate/inspect.js';
@@ -299,7 +299,7 @@ export const runReceived = async (
   const applied = await applyInit(deps, planned.value);
   if (!applied.ok) return undoClones(deps, cloned.value, [], applied.error);
   const hook = await writeHookSettings(deps, home, idleCompaction);
-  if (!hook.ok) return hook;
+  if (!hook.ok) return err(withErrorFacts(hook.error, applied.value.warnings));
 
   const warnings = [...planned.value.warnings, ...applied.value.warnings];
   const written = [files.localConfig, join(dirs.coordinator, files.claudeMd), `${dirs.state}/`, ...hook.value];

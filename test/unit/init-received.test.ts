@@ -622,8 +622,8 @@ describe('init: the hook settings of a received factory', () => {
       expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, id: 'demo' })]);
     };
 
-    it('exits 1 and names the file and the cause when the write of the settings file fails, and writes no settings file', async () => {
-      const { deps } = received({ tracked }, { ...terminal, prompt: person() });
+    it('names the failed settings write and the state files that still need a commit', async () => {
+      const { deps } = received({ tracked, fixture: { identity: false } }, { ...terminal, prompt: person() });
       const full: FakeDeps = {
         ...deps,
         fs: {
@@ -637,6 +637,7 @@ describe('init: the hook settings of a received factory', () => {
       expect(shown).toContain('error: cannot write');
       expect(shown).toContain('settings.local.json');
       expect(shown).toContain('disk full');
+      expect(shown).toContain('No git identity: the first commit of .factory was not made.');
       expectRootKept(deps);
       expect([...deps.files.keys()].filter((path) => path.includes('settings.local.json'))).toEqual([]);
     });
