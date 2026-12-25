@@ -80,9 +80,8 @@ const validRelay = async (setup: Setup = {}) => {
       if (call.command === 'ps') return exited(0, '10:00\n');
       if (call.command === 'git') return git.handler(call);
       if (call.command !== 'tmux') return failure('unexpected command');
-      if (call.args[0] === 'send-keys') order.push('keys');
+      if (call.args.includes('send-keys')) order.push('keys');
       if (call.args[0] === 'capture-pane') order.push('screen');
-      if (call.args[0] === 'load-buffer') order.push('load');
       if (call.args.includes('#{pane_synchronized}')) order.push('single input');
       const result = server.handler(call);
       if (call.args.join(' ') !== bind.value.join(' ')) return result;
@@ -112,7 +111,7 @@ const validRelay = async (setup: Setup = {}) => {
 
 type World = Awaited<ReturnType<typeof validRelay>>;
 
-const sendCalls = (world: World) => world.tmux.calls.filter(({ args }) => args[0] === 'send-keys');
+const sendCalls = (world: World) => world.tmux.calls.filter(({ args }) => args.includes('send-keys'));
 
 const expectRefusal = (result: CliResult<unknown>, code: number, message: string, remedy: string | undefined) => {
   expect(result.ok).toBe(false);
@@ -218,7 +217,7 @@ describe('worker relay, through the command', () => {
     refusal('a permission question', 3, 'shows a dialog', 'answer the dialog there', {
       setup: { pane: { screen: recordedScreen('permission') } },
     }),
-    refusal('a key run fault', 1, 'send-keys failed', undefined, {
+    refusal('a key run fault', 1, 'load-buffer failed', undefined, {
       setup: { tmux: { failing: 'send-keys' } }, keyCalls: 2,
     }),
     refusal('no later turn', 3, 'typed, not confirmed', 'factory worker summon alpha', { keyCalls: 1 }),
@@ -250,7 +249,7 @@ it('pastes one line for the confirmed decision and prints only its identifiers',
   expect(sendCalls(world)).toHaveLength(1);
   expect(world.deps.calls.filter(({ command }) => command === 'git')).toEqual([]);
   expect(world.order.slice(0, world.order.indexOf('keys') + 1)).toEqual([
-    'bind', 'last seen', 'screen', 'single input', 'load', 'bind', 'last seen', 'keys',
+    'bind', 'last seen', 'screen', 'single input', 'bind', 'last seen', 'keys',
   ]);
   expect(output.lines).toHaveLength(2);
   expect(output.lines[0]).toMatchObject({ level: 'ok', text: 'Pointed the worker alpha to D-1 in pane %3.' });
@@ -331,9 +330,8 @@ it.each([
 ] as const)('refuses a final pane read that shows %s', async (rebind, code, message, hint) => {
   const world = await validRelay({ rebind });
   await refuses(world, code, message, hint);
-  expect(world.order).toEqual(['bind', 'last seen', 'screen', 'single input', 'load', 'bind']);
-  const loaded = world.tmux.calls.find(({ args }) => args[0] === 'load-buffer');
-  expect(world.tmux.calls.at(-1)?.args).toEqual(['delete-buffer', '-b', loaded?.args[2]]);
+  expect(world.order).toEqual(['bind', 'last seen', 'screen', 'single input', 'bind']);
+  expect(world.tmux.calls.some(({ args }) => args.includes('load-buffer') || args.includes('delete-buffer'))).toBe(false);
 });
 
 it('refuses tmux mode', async () => {
@@ -397,7 +395,7 @@ it('makes one clean-up call after the key run fails and does not poll for confir
   expect(result.ok).toBe(false);
   if (!result.ok) {
     expect(exitCodeOf[result.error.kind]).toBe(1);
-    expect(result.error.message).toContain('send-keys failed');
+    expect(result.error.message).toContain('load-buffer failed');
   }
   expect(sendCalls(world)).toHaveLength(2);
   expect(sendCalls(world)[1]?.args).toEqual(['send-keys', '-t', PANE, 'C-u']);
