@@ -9,7 +9,7 @@ const TOKEN_PREFIXES: readonly RegExp[] = [
 
 const HEX_RUN = /[0-9a-fA-F]{40,}/;
 const BASE64_RUN = /[A-Za-z0-9+/_-]{40,}/g;
-const HIDDEN_KEY = '<key>';
+export const HIDDEN_KEY = '<key>';
 const PART_RUN = /[A-Za-z0-9+_-]{40,}/g;
 const MIN_RANDOM_CHARS = 16;
 const MIN_CHANGE_SHARE = 0.4;
@@ -18,7 +18,7 @@ const MIN_CHANGE_SHARE = 0.4;
 const isRandomLooking = (run: string): boolean => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run);
 
 /** True when the text holds a known token prefix or a hex run of 40 characters or more. */
-const hasKnownTokenShape = (text: string): boolean =>
+export const hasKnownTokenShape = (text: string): boolean =>
   TOKEN_PREFIXES.some((pattern) => pattern.test(text)) || HEX_RUN.test(text);
 
 /**
