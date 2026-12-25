@@ -28,6 +28,8 @@ export const prMergeLimits = {
   mergeTimeoutMs: 60_000,
   mergeRereads: 3,
   mergeRereadMs: 5_000,
+  /** The most characters of a fault text that `pr merge` repeats. */
+  maxErrorChars: 1_024,
 } as const;
 
 /** The key of the queue in `board.json`: the merge word, because the queue holds the merge order. */
@@ -98,6 +100,7 @@ export const prMergeWords = {
   unknown: 'UNKNOWN',
   'merged-not-recorded': 'MERGED NOT RECORDED',
   checkState: 'Check the PR state before any new merge call.',
+  recordError: 'The board did not record the merge:',
   eventWarning: 'Could not write the event file.',
   eventStop: 'Event file stop:',
 } as const;

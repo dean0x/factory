@@ -76,15 +76,13 @@ export const mergeArgv = (request: MergeRequest): CliResult<readonly string[]> =
   ]);
 };
 
-const MAX_ERROR_CHARS = 1024;
-
 /** Start at most one write. The exit code describes the call, not the PR state. A failure repeats the error text of gh in one clean line. */
 export const runMerge = async (deps: Pick<Deps, 'run'>, request: MergeRequest): Promise<CliResult<void>> => {
   const argv = mergeArgv(request);
   if (!argv.ok) return argv;
   const run = await deps.run(toolNames.gh, argv.value, { timeoutMs: prMergeLimits.mergeTimeoutMs });
   if (run.ok && run.value.exitCode === 0) return ok(undefined);
-  const reason = displayLine((run.ok ? run.value.stderr : run.error.message).trim(), MAX_ERROR_CHARS);
+  const reason = displayLine((run.ok ? run.value.stderr : run.error.message).trim(), prMergeLimits.maxErrorChars);
   return failure(
     reason === '' ? 'gh could not complete the merge call.' : `gh could not complete the merge call: ${reason}`,
     `Run "${commandText(commands.check)} ${request.number}" to check the PR state before a new merge call.`,
