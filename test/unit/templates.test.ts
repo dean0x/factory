@@ -261,16 +261,16 @@ it.each([allOn, { [guardIds.contextLimits]: guardValues.off }])('lists the recip
 // The coordinator and safety hashes follow the merge and release modes.
 it.each([
   [owner, owner,
-    'd1063383a67ea8197937c9ea30dcc7b8ec7c28c446557cab3f9dee5459346e1b',
+    '9933a80abd4e3e4972edd0b66759d4b6ef5b9e410f9965b7397f9e8c37997a2b',
     'd98cbe36ec257ef05b9f271162bc419f89a38e5ac84c093bcfe25ea99fde00ac'],
   [delegated, owner,
-    '5aa574f3c0f0a9ecf49f6e8aeb7cd3950871432e1e633d1879547da09c7e36d9',
+    '79d58ecde09833b4e2a3e214d4dda70ff70186aafc90b4d8d58955e01506fc60',
     'd0c3d1706719309ab2de81e41283b7cef5e30d6cece1ca72e3cbef60a5fb1a3e'],
   [owner, delegated,
-    '0ee2649c113b45e0a677d4870f6a628742ab245e764053e1e379fe2587b9984c',
+    'cb6aab5e95bb2c71a111247c72deba7ed59f65989ccbec9521bf5570acaadb86',
     '3cd528cda9b7e22ab823aace712515aef664f7267d6582e7fe8c83d8fcd9053e'],
   [delegated, delegated,
-    '0a635f86ee40a0ae8bb80ac90ca84880452b052deb0135fbbf40c1115cce9c64',
+    'bc0d5fd2c01e750e72c0602921bf7ab5c0e25cd62d1714f8cbabbef3c6cb622e',
     '0b181d121bdf3c2182a3038f4731935b942f768ffa3eff2c4e4293f8dea57c1d'],
 ] as const)('keeps the base text and block versions with merge %s and release %s when every guard is on',
   (merge, release, coordinatorHash, safetyHash) => {
@@ -282,7 +282,7 @@ it.each([
     const context = ['context', 1, 'claudeFile', 'b87a7b6a7846be03d7e65601660e625236927bbdfcb6aee1dd8fc9136cc68696'];
     expect(blocks).toEqual([
       [
-        ['coordinator', 12, 'claudeFile', coordinatorHash],
+        ['coordinator', 13, 'claudeFile', coordinatorHash],
         safety,
         ['work-rules', 1, 'claudeFile', '3eeed8b66b1b2fa0d093e01fb1cfc7acf24cd1cc1357adad2ae141666fe30261'],
         context,
@@ -419,7 +419,7 @@ const summary = (blocks: readonly { name: string; version: number; target: strin
 describe('block templates', () => {
   it('gives layer 1 the coordinator and worker blocks with their versions and targets', () => {
     expect(summary(blockTemplatesFor(blockInput(1)))).toEqual([
-      ['coordinator', 12, 'claudeFile'],
+      ['coordinator', 13, 'claudeFile'],
       ['safety', 3, 'claudeFile'],
       ['work-rules', 1, 'claudeFile'],
       ['context', 1, 'claudeFile'],
@@ -1227,6 +1227,19 @@ describe('the coordinator text: the board commands and the stages', () => {
     },
   );
 
+  it('names the commands for item details, epics, tracks and queue changes', () => {
+    const text = boardPart();
+    for (const command of [
+      'factory item add', 'factory item update', 'factory item list', 'factory item close', 'factory item doc',
+      'factory epic add', 'factory epic list', 'factory epic update', 'factory epic remove',
+      'factory track update', 'factory track remove', 'factory queue remove',
+    ]) expect(text).toContain(`\`${command}\``);
+  });
+
+  it('calls epic IDs, issues and results display data that prove nothing', () => {
+    expect(boardPart()).toContain('Epic IDs, issues and results are display data. They give no proof.');
+  });
+
   it('says that board files change only through the commands, and that nobody edits them by hand', () => {
     const text = boardPart();
     expect(text).toContain(`Board files change only through the ${program} commands:`);
@@ -1284,8 +1297,8 @@ describe('the coordinator text: the board records', () => {
   it('tells the coordinator how to add a note and close an item with a reason', () => {
     const note = `${commandText(commandLines.itemNote)} ID TEXT`;
     const close = `${commandText(commandLines.itemClose)} ID ${flagText(flags.reason)} TEXT`;
-    expect(sectionOf('Board').split('\n')).toContain(
-      `- To add a note to an item, run \`${note}\`. To close an item with a reason, run \`${close}\`.`,
+    expect(sectionOf('Board')).toContain(
+      `To add a note to an item, run \`${note}\`. To close an item with a reason, run \`${close}\`.`,
     );
   });
 
@@ -2246,7 +2259,7 @@ describe('the work rules block of the coordinator', () => {
 
   it('keeps work rules separate from the coordinator block and its approval point lines', () => {
     const template = layer1Blocks.find((candidate) => candidate.name === 'coordinator');
-    expect(template?.version).toBe(12);
+    expect(template?.version).toBe(13);
     expect(template?.body).not.toContain('Work rules');
     for (const line of approvalLines(points, softwareOwnerModes)) expect(rules()).not.toContain(line);
   });

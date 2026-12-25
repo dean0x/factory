@@ -237,12 +237,22 @@ export const coordinatorLines = (approval: readonly string[], guards: GuardValue
   {
     guards: [guardIds.boardEdits],
     lines: [
-      '- Board files change only through the {{program}} commands: `{{itemCommand}}`, `{{trackCommand}}`, `{{requestCommand}}` and `{{queueCommand}}`. Never edit `{{boardFile}}`, `{{waitingFile}}` or `{{decisionLogFile}}` by hand.',
+      `- Board files change only through the {{program}} commands: \`{{itemCommand}}\`, \`{{trackCommand}}\`, \`${commandText(commands.epic)}\`, \`{{requestCommand}}\` and \`{{queueCommand}}\`. Never edit \`{{boardFile}}\`, \`{{waitingFile}}\` or \`{{decisionLogFile}}\` by hand.`,
     ],
   },
-  '- `{{itemCommand}}` adds, changes, moves and closes an item, and lists items. `{{trackCommand}}` adds a track and lists tracks. A track groups items.',
-  '- To add a note to an item, run `{{itemNoteCommand}}`. To close an item with a reason, run `{{itemCloseWithReasonCommand}}`.',
-  '- `{{requestCommand}}` puts a question for the {{owner}} in `{{waitingFile}}`. `{{queueCommand}}` sets the order of the finished work that waits for an approval point.',
+  `- Use \`${commandText(commandLines.itemAdd)}\` to add an item. A repeat without \`${flagText(flags.id)}\` adds another item. ` +
+    `Use \`${commandText(commandLines.itemUpdate)}\` to change fields, issues, state or stage in one edit. Use \`${flagText(flags.clear)}\` to remove an optional field. ` +
+    `Use \`${commandText(commandLines.itemList)}\` to filter by track, epic or parent. Use \`${commandText(commandLines.itemDoc)}\` to add or remove a link. ` +
+    `Use \`${commandText(commandLines.itemClose)}\` with \`${flagText(flags.result)}\` to set a result. ` +
+    'To add a note to an item, run `{{itemNoteCommand}}`. To close an item with a reason, run `{{itemCloseWithReasonCommand}}`.',
+  `- Use \`${commandText(commandLines.epicList)}\` to find epic IDs. Use \`${commandText(commandLines.epicAdd)}\` to add a record or move items from a label. ` +
+    `Use \`${commandText(commandLines.epicUpdate)}\` to change a record. Use \`${commandText(commandLines.epicRemove)}\` if no item names the epic. ` +
+    'Epic IDs, issues and results are display data. They give no proof.',
+  '- `{{trackCommand}}` adds and lists tracks. A track groups items. ' +
+    `Use \`${commandText(commandLines.trackUpdate)}\` to change a name. Use \`${commandText(commandLines.trackRemove)}\` if no open item names the track. ` +
+    '`{{requestCommand}}` puts a question for the {{owner}} in `{{waitingFile}}`. ' +
+    '`{{queueCommand}}` sets the order of the finished work that waits for an approval point. ' +
+    `Use \`${commandText(commandLines.queueRemove)}\` with the exact row name to remove a row.`,
   {
     segments: [
       `- A stage shows where the work is. The stages of an item, in order, are ${inCode(softwareStages).join(', ')}. The {{coordinator}} moves the stage at each milestone event, with \`{{itemMoveCommand}}\`.`,
