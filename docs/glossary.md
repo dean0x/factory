@@ -84,8 +84,6 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 | state marker | factory marker | scanned | `.factory/node.json`; "state file" is not used, because the state folder holds many files, and "node file" is not used, because it does not say which file |
 | root rule | registration check | scanned |  |
 | allow list | share list | scanned | the factory part of the root `.gitignore` |
-| owner record | (not in user text) | scanned | user text says "the answer" or "the decision" |
-| owner channel | (not in user text) | scanned | user text says "type in the pane" |
 | core block | fixed rules | scanned | the role text of the package |
 | trust step | (not in user text) | scanned |  |
 | tracker | board | by hand | the key `tracker` stays |
@@ -96,7 +94,6 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 | factory marker | stays | - | glossary entry: the file `.factory/node.json`, which shows that `init` made this factory folder |
 | hash | stays | - | glossary entry: a short code that changes when a text changes; the marker of a managed block holds it |
 | session marker | (not in user text) | - | `FACTORY_SESSION` stays; user text says "inside a factory session" |
-| permission-skip list | a setting that skips permission prompts | scanned |  |
 | token-like value | a value that looks like a password or a token | scanned |  |
 | link rule | (not in user text) | - | user text says "symbolic link" and "replace the link with a plain file" |
 | remedy line | (not in user text) | - | user text is the remedy command itself |

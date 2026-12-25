@@ -926,8 +926,8 @@ describe('the old words and the jargon words in the text of the source', () => {
       'commands/sample.ts: "the staging folder" holds staging',
     ]);
     expect(plainWordHits('const a = `a ${x} brief`;', path)).toHaveLength(1);
-    expect(plainWordHits("const a = 'the owner record is stale';", path)).toEqual([
-      'commands/sample.ts: "the owner record is stale" holds owner record',
+    expect(plainWordHits("const a = 'the trust step is stale';", path)).toEqual([
+      'commands/sample.ts: "the trust step is stale" holds trust step',
     ]);
     expect(plainWordHits("// the staging folder\nconst staging = 'plain';", path)).toEqual([]);
     expect(plainWordHits("const schema1 = { keys: { lanes: 'lanes' } };", NAMES_FILE)).toEqual([]);

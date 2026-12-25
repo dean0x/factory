@@ -54,8 +54,6 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
   },
   { term: 'root rule', plain: 'registration check', scan: 'scanned', note: '' },
   { term: 'allow list', plain: 'share list', scan: 'scanned', note: 'the factory part of the root `.gitignore`' },
-  { term: 'owner record', plain: '(not in user text)', scan: 'scanned', note: 'user text says "the answer" or "the decision"' },
-  { term: 'owner channel', plain: '(not in user text)', scan: 'scanned', note: 'user text says "type in the pane"' },
   { term: 'core block', plain: 'fixed rules', scan: 'scanned', note: 'the role text of the package' },
   { term: 'trust step', plain: '(not in user text)', scan: 'scanned', note: '' },
   { term: 'tracker', plain: 'board', scan: 'by hand', note: 'the key `tracker` stays' },
@@ -101,7 +99,6 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     scan: '-',
     note: '`FACTORY_SESSION` stays; user text says "inside a factory session"',
   },
-  { term: 'permission-skip list', plain: 'a setting that skips permission prompts', scan: 'scanned', note: '' },
   {
     term: 'token-like value',
     plain: 'a value that looks like a password or a token',
@@ -212,11 +209,8 @@ export const JARGON_PATTERNS: readonly JargonPattern[] = [
   jargon('state marker', 'state markers?'),
   jargon('root rule', 'root rules?'),
   jargon('allow list', 'allow[ -]lists?'),
-  jargon('owner record', 'owner records?'),
-  jargon('owner channel', 'owner channels?'),
   jargon('core block', 'core blocks?'),
   jargon('trust step', 'trust steps?'),
-  jargon('permission-skip list', 'permission[ -]skip lists?'),
   jargon('token-like value', 'token-like values?'),
 ];
 

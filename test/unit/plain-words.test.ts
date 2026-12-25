@@ -74,9 +74,7 @@ describe('the plain-words table', () => {
 describe('the glossary and the plain words', () => {
   /** Plain words that are no glossary entry: a phrase for one place, a command name, or the record of another owner. */
   const WITHOUT_ENTRY = new Set([
-    'a setting that skips permission prompts',
     'a value that looks like a password or a token',
-    'your own factory, received factory',
     'message',
     'doctor, `STUCK:`',
   ]);
@@ -153,11 +151,8 @@ describe('the docs scan: what it finds', () => {
     ['root rule', 'The root rule stops it.'],
     ['allow list', 'The allow list ignores it.'],
     ['allow list', 'The allow-list file ignores it.'],
-    ['owner record', 'The owner record writer.'],
-    ['owner channel', 'Through the owner channel.'],
     ['core block', 'The core block is fixed.'],
     ['trust step', 'The trust step asks.'],
-    ['permission-skip list', 'The permission-skip list stops it.'],
     ['token-like value', 'A token-like value stops it.'],
   ])('finds the jargon word "%s" in "%s"', (term, text) => {
     const hits = scanDoc('design.md', `${text}\n`);
