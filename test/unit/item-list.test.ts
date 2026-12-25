@@ -141,6 +141,21 @@ describe('item list filters', () => {
     expect(repo.commits).toEqual([]);
   });
 
+  it.each(['no match', 'one match'] as const)('masks a token-like epic filter in JSON with %s', async (match) => {
+    const token = `ghp_${'a'.repeat(36)}`;
+    const stored = boardText([itemRecord('B-1', { epic: 'Delivery' }), itemRecord('B-2', { epic: token })]);
+    const repo = await boardNode({ board: stored });
+    const query = match === 'one match' ? token : `ghp_${'b'.repeat(36)}`;
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--epic', query, '--json', '--home', HOME], repo.deps, sink)).toBe(0);
+    const output = sink.out.join('');
+    const json: unknown = JSON.parse(output);
+    expect(json).toMatchObject({ epic: '<key>', items: match === 'one match' ? [{ id: 'B-2', epic: token }] : [] });
+    if (match === 'no match') expect(`${output}${sink.errors.join('')}`).not.toContain(query);
+    expect(repo.textOf('board.json')).toBe(stored);
+    expect(repo.commits).toEqual([]);
+  });
+
   it('uses an exact legacy label and caps the neutral view at 20 lines', async () => {
     const matching = Array.from({ length: 21 }, (_, index) => itemRecord(`B-${index + 1}`, { track: 'core', epic: 'Delivery' }));
     const repo = await boardNode({ board: boardText([itemRecord('B-22', { track: 'core', epic: 'delivery' }), ...matching], CORE) });

@@ -139,6 +139,37 @@ describe('epic records', () => {
     expect(absent.err).not.toContain(token);
   });
 
+  it('uses a visible title to move only the exact label with a hidden character', async () => {
+    const label = 'Launch\u200b';
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: label }), itemRecord('B-2', { epic: 'Launch' })]) });
+    const added = await run(repo, 'add', '--from-label', label, '--title', 'Launch', '--json');
+    expect(added.code).toBe(0);
+    expect(JSON.parse(added.out)).toMatchObject({ epic: { id: 'E-1', title: 'Launch' }, moved: 1 });
+    expect(JSON.parse(repo.textOf(files.board) ?? '')).toMatchObject({ items: [{ id: 'B-1', epic: 'E-1' }, { id: 'B-2', epic: 'Launch' }] });
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[files.board]]);
+  });
+
+  it('requires a title for a label with a hidden character', async () => {
+    const label = 'Launch\u200b';
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: label })]) });
+    await refuses(repo, 2, 'the label holds a character that the screen does not show; use --title TEXT', 'add', '--from-label', label);
+  });
+
+  it('refuses to read a board with 101 epic records', async () => {
+    const repo = await boardNode({ board: withEpics(Array.from({ length: 101 }, (_, index) => epic(`E-${index + 1}`))) });
+    await refuses(repo, 1, 'the board has more than 100 epics', 'list');
+  });
+
+  it('leaves only the original board keys after the last epic is cleared and removed', async () => {
+    const board = JSON.stringify({ merge: [], items: [itemRecord('B-1', { epic: 'E-1' })], tracks: [], epics: [epic('E-1')] });
+    const repo = await boardNode({ board });
+    const args = ['item', 'update', 'B-1', '--clear', 'epic', '--home', HOME];
+    expect(await runCli(args, repo.deps, captureSink())).toBe(0);
+    expect((await run(repo, 'remove', 'E-1')).code).toBe(0);
+    expect(JSON.parse(repo.textOf(files.board) ?? '')).toEqual({ merge: [], items: [itemRecord('B-1')], tracks: [] });
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[files.board], [files.board]]);
+  });
+
   it('counts only items with epic text and no matching record', async () => {
     const repo = await boardNode({ board: withEpics([epic('E-1')], [
       itemRecord('B-1', { epic: 'Legacy' }), itemRecord('B-2', { epic: 'E-1' }), itemRecord('B-3'),

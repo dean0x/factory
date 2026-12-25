@@ -619,6 +619,19 @@ describe('the local connector: the contract suite', () => {
   });
 });
 
+describe('the local connector: a board from 0.7.0', () => {
+  it.each([['the original', ''], ['an extra final line', '\n']])('keeps every byte on a read and on updates with equal values: %s', async (_format, suffix) => {
+    const board = readFileSync(join(__dirname, '..', 'fixtures', 'board-0.7.0.json'), 'utf8') + suffix;
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    expect(valueOf(await connector.listItems({ all: true })).map((entry) => entry.id)).toEqual(['B-1', 'B-2']);
+    expectUntouched(repo, board);
+    valueOf(await connector.updateItem('B-1', { title: 'One', text: 'Some text', epic: 'Launch', track: 'core', fields: { priority: 'P1' } }));
+    valueOf(await connector.updateItem('B-2', { title: 'Two', fields: { priority: 'P2', type: 'bug' } }));
+    expectUntouched(repo, board);
+  });
+});
+
 describe('the local connector: changes read', () => {
   it('reads no changes: an empty list and no cursor, with a cursor or without', async () => {
     const connector = connectorOf(await repoWith(EMPTY_BOARD));
@@ -722,6 +735,14 @@ describe('the local connector: item results', () => {
     const repo = await repoWith(board);
     const result = await connectorOf(repo).closeItem('B-1', undefined, { version: 'v2' });
     expect(errorOf(result)).toMatchObject({ kind: 'failure', message: 'board.json: the "result" of B-1 has the wrong form' });
+    expectUntouched(repo, board);
+  });
+
+  it('refuses to change a result with an unknown key', async () => {
+    const board = boardWith([item('B-1', { result: { kind: 'shipped', extra: 'keep' } })]);
+    const repo = await repoWith(board);
+    const result = await connectorOf(repo).closeItem('B-1', undefined, { version: 'v1' });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: 'board.json: the "result" of B-1 has the wrong form' } });
     expectUntouched(repo, board);
   });
 
@@ -1679,7 +1700,7 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
   });
 
   it('removes exact stored text from an overfull list without opening a doc', async () => {
-    const rest = Array.from({ length: 9 }, (_, at) => `docs/d${at}.md`);
+    const rest = Array.from({ length: 11 }, (_, at) => `docs/d${at}.md`);
     const bad = 'bad\\path';
     const gone = 'docs/gone.md';
     const repo = await repoWith(boardWith([item('B-1', { docs: [bad, gone, ...rest] })]));

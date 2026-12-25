@@ -1146,6 +1146,7 @@ describe('item issue flags', () => {
     const repo = await boardNode({ board: START });
     const sink = captureSink();
     expect(await runCli(['item', '--home', HOME, 'add', '--title', 'New', '--field', 'priority=P1', '--issue', '#12', '--issue', '.repo#2'], repo.deps, sink)).toBe(0);
+    expect(itemIn(repo, 'B-2')['issues']).toEqual(['#12', '.repo#2']);
     expect(await runCli(['item', '--home', HOME, 'update', 'B-2', '--remove-issue', '#12', '--issue', 'Org/Repo#3', '--issue', '#4'], repo.deps, sink)).toBe(0);
     expect(itemIn(repo, 'B-2')['issues']).toEqual(['.repo#2', 'Org/Repo#3', '#4']);
     expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json'], ['board.json']]);
@@ -1532,6 +1533,21 @@ describe('item record with the software recipe: the record of a merge', () => {
       summary: `PR 12, merge commit ${MERGE_SHA}`,
       changed: true,
     });
+  });
+
+  it('keeps the record JSON form when the item has issues and a result', async () => {
+    const issues = ['#12', '.repo#2'];
+    const result = { kind: 'shipped', version: 'v1' };
+    const world = await mergeWorld();
+    const items = itemsOf(world.repo).map((item) => item.id === 'B-1' ? { ...item, issues, result } : item);
+    const board = boardText(items, TRACKS, [{ name: 'Alone', items: ['B-1'] }, { name: 'Pair', items: ['B-1', 'B-2'] }]);
+    world.repo.deps.seed(BOARD_PATH, board);
+    expect(valueOf(await runMerge(world, { json: true })).json).toEqual({
+      schema: 'factory.item/v1', action: 'record', id: 'B-1', stage: 'merged', ref: '12', head: HEAD_SHA,
+      summary: `PR 12, merge commit ${MERGE_SHA}`, changed: true,
+    });
+    expect(itemIn(world.repo, 'B-1')).toMatchObject({ issues, result });
+    expect(world.repo.commits).toHaveLength(1);
   });
 });
 
