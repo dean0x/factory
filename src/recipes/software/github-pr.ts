@@ -134,7 +134,7 @@ export const runPrView = async (deps: Deps, request: PrViewRequest): Promise<PrV
   ], request.maxOutputChars);
 };
 
-const readGhJson = async (deps: Deps, argv: readonly string[], maxOutputChars: number): Promise<PrViewRead> => {
+export const readGhJson = async (deps: Pick<Deps, 'run'>, argv: readonly string[], maxOutputChars: number): Promise<PrViewRead> => {
   const run = await deps.run(toolNames.gh, argv, { timeoutMs: ghTimeoutMs });
   if (!run.ok || run.value.exitCode !== 0) return { kind: 'unreadable' };
   if (run.value.stdout.length > maxOutputChars) return { kind: 'too-long' };

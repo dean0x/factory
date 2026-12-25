@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
 /**
- * The objects strip the keys that the classifier does not read, such as the name, link or login of a check.
- * An unknown value of an enum fails the parse. An empty or null conclusion means no conclusion yet.
+ * The objects strip the names and logins of checks. Only the retry proof uses the link.
+ * An unknown enum value fails the parse. An empty or null conclusion means no conclusion yet.
  */
 const checkRunSchema = z.object({
   __typename: z.literal('CheckRun'),
@@ -10,6 +10,7 @@ const checkRunSchema = z.object({
   conclusion: z
     .enum(['', 'SUCCESS', 'NEUTRAL', 'SKIPPED', 'FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE'])
     .nullable(),
+  detailsUrl: z.string().optional().catch(undefined),
 });
 
 const statusContextSchema = z.object({
@@ -19,7 +20,7 @@ const statusContextSchema = z.object({
 
 export const checkSchema = z.discriminatedUnion('__typename', [checkRunSchema, statusContextSchema]);
 
-type Check = z.infer<typeof checkSchema>;
+export type Check = z.infer<typeof checkSchema>;
 
 const PASSED_VALUES: ReadonlySet<string> = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 const FAILED_VALUES: ReadonlySet<string> = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE', 'ERROR']);
@@ -40,7 +41,7 @@ const classOfValue = (value: string | null): CheckClass => {
 };
 
 /** A check run counts by its conclusion once it is completed. Before that it is pending. */
-const classOf = (check: Check): CheckClass => {
+export const classOf = (check: Check): CheckClass => {
   if (check.__typename === 'StatusContext') return classOfValue(check.state);
   return check.status === 'COMPLETED' ? classOfValue(check.conclusion) : 'pending';
 };
