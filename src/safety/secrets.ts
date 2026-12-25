@@ -78,8 +78,9 @@ const isLinkAddressPath = (path: readonly string[]): boolean => {
   return first === keys.root.children && rest.length === 2 && ITEM_INDEX.test(rest[0] ?? '') && rest[1] === keys.link.address;
 };
 
-/** The key path of the local source of a project: `sources.<project path>`. */
-const isSourcePath = (path: readonly string[]): boolean => path.length === 2 && path[0] === keys.root.sources;
+/** The key path of a local source or doc folder: `sources.<project path>` or `doc_folders.<name>`. */
+const isLocalPath = (path: readonly string[]): boolean =>
+  path.length === 2 && (path[0] === keys.root.sources || path[0] === keys.root.docFolders);
 
 /** The key path of the clone URL of a project: `recipe.projects.<n>.url`. */
 const isCloneUrlPath = (path: readonly string[]): boolean => {
@@ -94,13 +95,12 @@ const isCloneUrlPath = (path: readonly string[]): boolean => {
 };
 
 /**
- * A file address of a node link, the local source of a project and the clone URL of a project are long paths, and a
- * path holds `/` like base64 does. The schema checks the user and the secret part of the last two. So these values get
- * the tests of the known prefix and of the hex run only. Any other value gets all the tests.
+ * File addresses, local sources, clone URLs and doc folder paths can look like base64. The schema checks the
+ * user and secret parts of sources and clone URLs. For these paths, check only known prefixes and hex runs.
  */
 const looksLikeTokenAt = (path: readonly string[], text: string): boolean => {
   const isPathValue =
-    (isLinkAddressPath(path) && text.startsWith(address.scheme)) || isSourcePath(path) || isCloneUrlPath(path);
+    (isLinkAddressPath(path) && text.startsWith(address.scheme)) || isLocalPath(path) || isCloneUrlPath(path);
   return isPathValue ? hasKnownTokenShape(text) : looksLikeToken(text);
 };
 

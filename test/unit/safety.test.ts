@@ -125,6 +125,16 @@ describe('findTokenPaths', () => {
     });
   });
 
+  it('checks doc folder paths for known prefixes and hex runs only', () => {
+    const folder = '/Users/example/Work/Project2024/DesignNotes2';
+    const hex = 'a1b2c3d4e5'.repeat(4);
+    expect(looksLikeToken(folder)).toBe(true);
+    expect(findTokenPaths({
+      doc_folders: { guides: folder, reference: `/docs/${FAKE_GITHUB_TOKEN}`, reports: `/docs/${hex}` },
+      recipe: { doc_folders: { guides: folder } },
+    })).toEqual(['doc_folders.reference', 'doc_folders.reports', 'recipe.doc_folders.guides']);
+  });
+
   describe('the address of a node link', () => {
     const LONG_ADDRESS = 'file:///Users/example/Work/payments-team-factory-2';
 
