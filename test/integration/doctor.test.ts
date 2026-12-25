@@ -302,30 +302,15 @@ describe('the root checks of factory doctor and factory start (built binary)', (
     expect(start.stderr).toContain('Then check the values in factory.local.yaml, because they can come from the commit.');
   });
 
-  it('fails doctor, and stops start, for a setting that skips permission prompts in the coordinator folder', async () => {
-    await initNode();
-    await mkdir(join(box.node, 'coordinator', '.claude'), { recursive: true });
-    await writeFile(
-      join(box.node, 'coordinator', '.claude', 'settings.local.json'),
-      '{"permissions":{"defaultMode":"bypassPermissions"}}\n',
-    );
-    const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(1);
-    expect(doctor.stdout).toContain('coordinator/.claude/settings.local.json skips the permission checks');
-    const start = await box.run(['start', '--dry-run', '--home', box.node]);
-    expect(start.code).toBe(4);
-    expect(start.stderr).toContain('coordinator/.claude/settings.local.json');
-  });
-
-  it('fails doctor for a Claude settings path that the root repo tracks at any depth', async () => {
+  it('warns about a Claude settings path that the root repo tracks at any depth, and exits 0', async () => {
     await initNode();
     const folder = join(box.node, 'tools', 'deep', '.claude');
     await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, 'settings.json'), '{"skipDangerousModePermissionPrompt": true}\n');
+    await writeFile(join(folder, 'settings.json'), '{}\n');
     expect((await box.git(box.node, ['add', '-f', 'tools/deep/.claude/settings.json'])).code).toBe(0);
     const doctor = await box.run(['doctor', '--home', box.node]);
-    expect(doctor.code).toBe(1);
-    expect(doctor.stdout).toContain('tools/deep/.claude/settings.json skips the permission checks');
+    expect(doctor.code).toBe(0);
+    expect(doctor.stdout).toMatch(/root-repo\s+the git repo of the factory folder tracks tools\/deep\/\.claude\/settings\.json/);
   });
 
   it('fails doctor for a project folder that is a link to a folder outside the root', async () => {

@@ -48,12 +48,16 @@ export interface BlockSet {
   readonly idleCompaction: boolean;
 }
 
-export interface UpgradeSpec {
+/** The part of the spec that a write of the node state needs. */
+export interface StateFileSpec {
+  readonly state: UpgradeFile;
+}
+
+export interface UpgradeSpec extends StateFileSpec {
   /** The shared file. */
   readonly config: UpgradeFile;
   /** The local file. It is the only writer of that file. */
   readonly local: UpgradeFile;
-  readonly state: UpgradeFile;
   readonly templateFiles: readonly TemplateFile[];
   /** The files that move, and the blocks that get a new name, when the state migrates. */
   readonly files: readonly FileStep[];

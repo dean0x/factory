@@ -342,6 +342,30 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect((await box.git(box.node, ['check-ignore', 'factory.local.yaml', '.factory/node.json'])).code).toBe(0);
   });
 
+  it('removes both setup blocks when their setup files have no text, and commits the state files', async () => {
+    await initNode();
+    const [claude, worker, node] = [['coordinator', 'CLAUDE.md'], ['.factory', 'roles', 'worker.md'], ['.factory', 'node.json']]
+      .map((parts) => join(box.node, ...parts)) as [string, string, string];
+    await writeFile(claude, `Mine above.\n\n${await box.read(claude)}\nMine below.\n`);
+    await writeFile(join(box.node, 'setup', 'coordinator.md'), '');
+    await rm(join(box.node, 'setup', 'roles', 'worker.md'));
+    const result = await startFactory();
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('Removed the block setup from coordinator/CLAUDE.md, because setup/coordinator.md has no text.');
+    expect(result.stderr).toContain('Removed the block setup-worker from .factory/roles/worker.md, because setup/roles/worker.md has no text.');
+    const text = await box.read(claude);
+    expect(text).not.toContain('factory:begin setup');
+    expect(text.startsWith('Mine above.\n\n<!-- factory:begin ')).toBe(true);
+    expect(text.endsWith('\nMine below.\n')).toBe(true);
+    expect(await box.read(worker)).not.toContain('factory:begin setup-worker');
+    expect(await box.read(node)).not.toContain('"setup');
+    const state = join(box.node, '.factory');
+    expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');
+    const head = (await box.git(state, ['rev-parse', 'HEAD'])).stdout;
+    expect((await startFactory()).stderr).not.toContain('block setup');
+    expect((await box.git(state, ['rev-parse', 'HEAD'])).stdout).toBe(head);
+  });
+
   it('starts the session with the view and workers windows and one launch of claude in auto mode', async () => {
     const [web, api] = await initNode();
     const result = await startFactory();

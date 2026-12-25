@@ -30,7 +30,7 @@ import { keepText, STAMP_PATTERN, timestampOf } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { planFile, type BlockPlan, type FilePlan, type LocalPlan, type MovePlan } from './plan.js';
 import { fileOfRetired, isEditedRetired, withoutRetiredBlocks, type RetiredBlock } from './retired-blocks.js';
-import type { UpgradeFile, UpgradeSpec } from './spec.js';
+import type { StateFileSpec, UpgradeFile, UpgradeSpec } from './spec.js';
 
 /** Report only mismatches proved by the current marker and block reads. */
 export const blockVersionMismatches = async (
@@ -573,7 +573,7 @@ export const blockFileTexts = async (
 };
 
 export const stateFileText = (
-  state: FilePlan, upgrade: Pick<UpgradeSpec, 'state'>, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
+  state: FilePlan, upgrade: StateFileSpec, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
 ): CliResult<string | null> => {
   if (state.kind === 'current' && changes.length === 0 && files.length === 0 && retired.length === 0) return ok(null);
   const migrated = state.kind === 'migrate' ? runMigrations(state.raw, state.steps) : ok(state.raw);
