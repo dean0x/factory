@@ -1,7 +1,10 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { runCli } from '../../src/cli/run.js';
 import { parseConfig, splitConfigValue } from '../../src/config/schema.js';
+import { layoutOf } from '../../src/state/layout.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { glossary } from '../../src/glossary.js';
 import { isRecord } from '../../src/migrate/inspect.js';
 import { recipes } from '../../src/recipes/index.js';
@@ -15,11 +18,16 @@ import { allOn } from '../../src/guards/effective.js';
 import { fillTemplate } from '../../src/templates/fill.js';
 import { blockNames, commandLines, guardIds, guardKeys, guardKinds, guardValues, keys, roleText } from '../../src/names.js';
 import { blockTemplatesFor, fileTemplates } from '../../src/templates/index.js';
-import { blockInput, softwareOwnerModes, softwareRecipe } from '../helpers/blocks.js';
+import { blockInput, claudeFileText, noSetupTexts, softwareOwnerModes, softwareRecipe, workerFileText } from '../helpers/blocks.js';
+import { gitHandler } from '../helpers/git-fake.js';
+import { GUARDED_HOME, guardedNode } from '../helpers/guarded-node.js';
+import { seedOwnHooks } from '../helpers/role-delivery.js';
+import { captureSink } from '../helpers/sink.js';
+import { tmuxHandler } from '../helpers/tmux-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { jargonIn } from '../helpers/plain-words.js';
 import { publishRecipe } from '../helpers/publish-recipe.js';
-import { sampleObject } from '../helpers/sample-config.js';
+import { sampleConfig, sampleObject } from '../helpers/sample-config.js';
 import * as sourceScan from '../helpers/source-scan.js';
 import { allSourceFiles, importPathsOf, topLevelNamesOf } from '../helpers/source-scan.js';
 
@@ -322,6 +330,33 @@ describe('the guards of a recipe', () => {
     expect(duplicatesOf(ids)).toEqual([]);
     expect(ids.slice(0, 28)).toEqual(Object.values(guardIds));
     expect(ids.slice(28).sort()).toEqual(['admin-merge', 'approval-merge', 'approval-release', 'merge-quality', 'pr-rules']);
+  });
+
+  it('documents the counts that start prints with all settable guards off', async () => {
+    const config = sampleConfig();
+    const layout = layoutOf(GUARDED_HOME);
+    const git = gitHandler({ saves: { [layout.stateDir]: {} } }).handler;
+    const tmux = tmuxHandler().handler;
+    const off = idsOf(software.guards.filter((guard) => !guard.fixed));
+    const deps = guardedNode({ env: { PATH: '/bin' }, run: (call) => call.command === 'git' ? git(call) : tmux(call) }, { config, off });
+    for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
+    deps.seedDir(join(layout.stateDir, '.git'));
+    deps.seed(layout.homeTrustFile, '0\n');
+    deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE);
+    deps.seed(layout.claudeMd, claudeFileText(config));
+    deps.seed(layout.workerMd, workerFileText(config, noSetupTexts));
+    seedOwnHooks(deps, layout.coordinatorDir, GUARDED_HOME);
+    const sink = captureSink();
+    const notice = 'Rendered the role blocks again after a guard change or a package change: 30 guards off.';
+    const summary = 'Guards: 30 off; 29 with H';
+
+    expect(await runCli(['start', '--home', GUARDED_HOME], deps, sink), sink.errors.join('')).toBe(0);
+    expect(deps.warned).toContain(notice);
+    expect(sink.out.join('').split('\n').find((line) => line.startsWith('Guards: '))?.split('; owner prefix')[0]).toBe(summary);
+
+    const readme = readFileSync(join(REPO, 'README.md'), 'utf8');
+    expect(readme.split('\n').find((line) => line.startsWith('The first `factory start`'))).toContain('When all 30 settable guards are off,');
+    expect(readme).toContain(`\nwarning: ${notice}\n${summary}\n`);
   });
 
   it('lists only the core guards for a recipe that names no guard', () => {

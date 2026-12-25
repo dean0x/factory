@@ -178,11 +178,11 @@ If the record write fails, `init` keeps both config files and exits with code 1.
 29 off values do not take effect. Run "factory guard set --all off" to turn the guards off.
 ```
 
-The first `factory start` with a matching record renders intact current blocks again to match the effective values. When all 29 settable guards are off, the notice and summary are:
+The first `factory start` with a matching record renders intact current blocks again to match the effective values. When all 30 settable guards are off, the notice and summary are:
 
 ```text
-warning: Rendered the role blocks again after a guard change or a package change: 29 guards off.
-Guards: 29 off; 28 with H
+warning: Rendered the role blocks again after a guard change or a package change: 30 guards off.
+Guards: 30 off; 29 with H
 ```
 
 `init` also makes sure that `coordinator/.claude/settings.local.json` holds the last-seen hook and the status line wrapper (`factory hook EVENT` and `factory hook statusline`). This holds for a new factory, a received factory and a registered one. `init` asks after its last write, and after the question about the setup text when there is one. In a terminal window it prints the exact change and the file, then asks (the default is no). After your answer, `init` reads the file again. If the file changed in the meantime so that the change differs from the one you saw, `init` writes nothing and exits with code 1. `--yes` is the yes outside a factory session. With no terminal window and no `--yes`, `init` checks this before its first write, writes nothing and exits with code 2, so a script that runs `init` needs `--yes`. Inside a factory session, `--yes` gives no consent, so the exit code is also 2, also in a terminal window. Run the command outside the factory session, or answer the question without `--yes`. If you answer no, `init` goes on without the hook and prints one line: factory has no last-seen record of the coordinator, so a restart or a reboot can not resume the session by its id. To add the hook later, run `init` again and answer yes. When the entries are in place, `init` does not ask about the settings or change them.
