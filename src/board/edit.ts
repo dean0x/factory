@@ -4,7 +4,7 @@ import { failure, safetyRefusal, usageError, type CliResult } from '../cli/error
 import { displayLine, removedByDisplay } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
 import { isPlainPath } from '../core/git.js';
-import { localConfigReason, type NameCompare, type PlaceRule } from '../core/place-rule.js';
+import { localConfigReason, type NameCompare } from '../core/place-rule.js';
 import { projectFolderKey } from '../core/project-path.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
@@ -507,9 +507,6 @@ interface DocPathIssue {
 /** The doc place rule compares a name with a fixed name in any letter case, on every platform. */
 const sameDocName: NameCompare = (a, b) => projectFolderKey(a) === projectFolderKey(b);
 
-/** The place rule of a doc path: the names start at the top of the factory folder. */
-const docPlaceRule: Pick<PlaceRule, 'atFactoryTop' | 'sameName'> = { atFactoryTop: true, sameName: sameDocName };
-
 const plainPathFault = (path: string): string | null => {
   if (path === '') return 'is empty';
   if (visibleLineIssue(path) !== null) return 'holds a line break, a control character, a hidden character or a mark of text direction';
@@ -528,7 +525,7 @@ const plainPathFault = (path: string): string | null => {
 const docPathIssue = (path: string): DocPathIssue | null => {
   const fault = plainPathFault(path);
   if (fault !== null) return { kind: 'form', reason: fault };
-  const place = localConfigReason(path.split('/'), docPlaceRule);
+  const place = localConfigReason(path.split('/'), sameDocName);
   return place === null ? null : { kind: 'place', reason: `is refused: ${displayLine(place, maxEchoChars)}` };
 };
 

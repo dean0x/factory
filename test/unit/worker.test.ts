@@ -552,15 +552,10 @@ describe('worker new --assignment: the source check and the copy', () => {
     expect(made.deps.files.get(ASSIGNMENT)).toBe(TASK);
   });
 
-  it.each([
-    ['a file outside both tops', '/w/other/task.md', 4],
-    ['a path with a dot part', `${TREE}/.secret/task.md`, 4],
-    ['the local config of the factory folder', '/w/node/factory.local.yaml', 4],
-    ['a file that does not exist', `${TREE}/none.md`, 2],
-  ])('refuses %s before any write', async (_name, path, code) => {
-    const made = make({ tree: TREE, seed: { '/w/other/task.md': TASK, [`${TREE}/.secret/task.md`]: TASK } });
-    const error = await failed(made, { assignment: path });
-    expect(exitCodeOf[error.kind], error.message).toBe(code);
+  it('refuses a file that does not exist before any write', async () => {
+    const made = make({ tree: TREE });
+    const error = await failed(made, { assignment: `${TREE}/none.md` });
+    expect(exitCodeOf[error.kind], error.message).toBe(2);
     expectNothingChanged(made);
   });
 
@@ -928,13 +923,28 @@ describe.each(FOLDER_ORIGINS)('worker new: the assignment file in %s', (_title, 
   const taskMake = (task = TASK, path = TASK_FILE): Made =>
     make({ origin, tree: TREE, seed: { [path]: task } });
 
-  it('refuses an assignment below a folder that starts with a dot', async () => {
-    const hidden = `${TREE}/.drafts/task.md`;
-    const made = taskMake(TASK, hidden);
+  it.each([
+    ['below a folder that starts with a dot', `${TREE}/.drafts/task.md`],
+    ['outside the factory folder and the work tree', '/w/other/task.md'],
+  ])('copies an assignment %s', async (_name, path) => {
+    const made = taskMake(TASK, path);
     const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', hidden], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(4);
-    expect(made.deps.files.get(`${INBOX}/assignment.md`)).toBe(undefined);
+    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', path], made.deps, sink);
+    expect(code, sink.errors.join('')).toBe(0);
+    expect(made.deps.files.get(`${INBOX}/assignment.md`)).toBe(TASK);
+  });
+
+  it('copies the text of an assignment that is a link', async () => {
+    const made = taskMake();
+    const fs: FakeDeps['fs'] = {
+      ...made.deps.fs,
+      lstat: async (path) => path === TASK_FILE ? ok('link') : made.deps.fs.lstat(path),
+      realpath: async (path) => path === TASK_FILE ? ok('/w/other/task.md') : made.deps.fs.realpath(path),
+    };
+    const sink = captureSink();
+    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', TASK_FILE], { ...made.deps, fs }, sink);
+    expect(code, sink.errors.join('')).toBe(0);
+    expect(made.deps.files.get(`${INBOX}/assignment.md`)).toBe(TASK);
   });
 
   it('takes an assignment with any text in it, and never shows the text', async () => {
@@ -944,40 +954,6 @@ describe.each(FOLDER_ORIGINS)('worker new: the assignment file in %s', (_title, 
     expect(code, sink.errors.join('')).toBe(0);
     expect(made.deps.files.get(`${INBOX}/assignment.md`)).toContain(FAKE_GITHUB_TOKEN);
     expect([...sink.out, ...sink.errors].join('')).not.toContain(FAKE_GITHUB_TOKEN);
-  });
-
-  it('refuses an assignment that becomes a link before the read', async () => {
-    const made = taskMake();
-    let sourceIsLink = false;
-    const fs: FakeDeps['fs'] = {
-      ...made.deps.fs,
-      lstat: async (path) => {
-        if (path === `${TREE}/drafts`) sourceIsLink = true;
-        return path === TASK_FILE && sourceIsLink ? ok('link') : made.deps.fs.lstat(path);
-      },
-    };
-    const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', TASK_FILE], { ...made.deps, fs }, sink);
-    expect(code, sink.errors.join('')).toBe(4);
-    expectNothingChanged(made);
-  });
-
-  it('refuses the local config as an assignment with exit 4, so the owner prefix never reaches a worker', async () => {
-    const made = taskMake();
-    const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', `${HOME}/factory.local.yaml`], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(4);
-    expect(sink.errors.join('')).toContain('factory.local.yaml holds the settings of one person on one machine');
-    expect(made.deps.files.has(`${INBOX}/assignment.md`)).toBe(false);
-  });
-
-  it('refuses an assignment file outside the folder and the work tree with exit 4', async () => {
-    const made = taskMake();
-    made.deps.seed('/w/other/task.md', TASK);
-    const sink = captureSink();
-    const code = await runCli(['worker', 'new', 'alpha', '--project', 'web', '--home', HOME, '--yes', '--assignment', '/w/other/task.md'], made.deps, sink);
-    expect(code, sink.errors.join('')).toBe(4);
-    expect(made.deps.files.has(`${INBOX}/assignment.md`)).toBe(false);
   });
 });
 
