@@ -26,10 +26,6 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **track**: A track is a named stream of work with its own roadmap. A worker is not a track.
 - **stage**: A stage is where a work item is on the board. It is not a step of the work cycle.
 - **epic**: An epic groups work items under one goal of the owner. A work item can belong to one epic or none.
-- **approval point**: An approval point is a step of the work that needs an approval. The owner sets the mode of each point.
-- **delegated**: Delegated is a mode of an approval point: the coordinator approves for the owner. The other mode is owner.
-- **delegate**: A delegate is another session that decides for the owner outside an approval point, with no owner authority. It is not the mode delegated.
-- **relayed answer**: A relayed answer is an answer of the owner that the coordinator passes on. It is never proof of an answer of the owner.
 - **board**: A board is the system that holds the work items, the requests and the decisions. The config key is `tracker`.
 - **board connector** (was: adapter): A board connector links factory to a board. Local files, the review page and GitHub are connectors on one contract. A plugin adds more.
 - **plugin**: A plugin is an npm package that adds a part to factory, such as a board connector. The user installs it with npm.
@@ -42,13 +38,9 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **share list** (was: allow list): The share list says which files of the factory folder you share with other people. `upgrade` keeps your lines outside the markers.
 - **received factory**: A received factory is a factory folder that you cloned from the shared config of another machine or person.
 - **moved factory**: A moved factory is a factory folder that is now at another path on this machine.
-- **setup acceptance** (was: trust step): Setup acceptance is your yes to the setup text and, on a received factory, to its other tracked files, for one hash.
-- **trust boundary**: A trust boundary is the point where factory stops trusting files from another machine or person. Only the design text uses this word.
-- **hash**: A hash is a short code that changes when the text of a file changes. Output shows it next to the file name.
-- **fixed rules** (was: core block): The fixed rules are the safety text that every session gets. `start` and `doctor` check their hash and stop if it changed.
-- **approval record** (was: owner record): An approval record is the proof that the owner approved a step. A delegated approval point needs one.
-- **owner input** (was: owner channel): Owner input is typed input that starts with the owner prefix. Factory types it only for a decision that the owner recorded.
-- **security stop**: A security stop is a check that stops a command (exit 4) to keep private data, credentials or rules safe. It prints the fix command.
+- **hash**: A hash is a short code that changes when a text changes. The marker of a managed block holds the hash of its text.
+- **fixed rules** (was: core block): The fixed rules are the role text that the package gives to each session. Your setup text comes after them.
+- **security stop**: A security stop is a check that stops a command (exit 4) to keep your files and private data safe. It names the next step.
 - **backup file** (was: block backup): A backup file keeps the old text of a block that factory writes again. Its name shows the block and the time.
 - **terminal window** (was: TTY): A terminal window is a window where you type commands. Some steps need one, because they ask you a question.
 - **last seen** (was: heartbeat): Last seen is a file for each session. It shows the last activity, the session id and the context percent.
@@ -92,41 +84,31 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 | state marker | factory marker | scanned | `.factory/node.json`; "state file" is not used, because the state folder holds many files, and "node file" is not used, because it does not say which file |
 | root rule | registration check | scanned |  |
 | allow list | share list | scanned | the factory part of the root `.gitignore` |
-| owner record | approval record | scanned |  |
-| owner channel | owner input | scanned | typed input that starts with the owner prefix |
-| core block | fixed rules | scanned | the safety block |
-| trust step | setup acceptance | scanned | the verb is "accept", not "approve"; the acceptance of the setup hash is its first part, and FAC-M6 extends it to every setup file; "approval" means only approval points and approval records |
+| owner record | (not in user text) | scanned | user text says "the answer" or "the decision" |
+| owner channel | (not in user text) | scanned | user text says "type in the pane" |
+| core block | fixed rules | scanned | the role text of the package |
+| trust step | (not in user text) | scanned |  |
 | tracker | board | by hand | the key `tracker` stays |
 | checkouts | work copies | by hand | the folder name is `work-copies`; code identifiers can keep a short internal name, but user text, docs and the folder say `work-copies`; "checkout" is also a common git word, so the row is by hand |
 | release scope | (software recipe word) | scanned | glossary entry in the recipe part of the glossary; the scan of `src` finds it outside `src/recipes`, and the docs scan leaves it, because the design text of the software recipe uses it |
 | received factory | stays | - | glossary entry: a factory folder that you cloned from a config repo of another machine or person |
 | moved factory | stays | - | glossary entry: a factory folder that is now at another path on this machine |
-| setup acceptance | stays | - | glossary entry: your yes to the setup text, and on a received factory to the other files that its config repo tracks, for one hash; the command line says "accept" |
 | factory marker | stays | - | glossary entry: the file `.factory/node.json`, which shows that `init` made this factory folder |
-| hash | stays | - | glossary entry: a short code that changes when the text of a file changes; output shows it next to the file name |
-| trust boundary | stays in the design text only | - | glossary entry: the point where factory stops trusting files that came from another machine or person; command output does not use it, and names the check, the file and the fix |
+| hash | stays | - | glossary entry: a short code that changes when a text changes; the marker of a managed block holds it |
 | session marker | (not in user text) | - | `FACTORY_SESSION` stays; user text says "inside a factory session" |
-| permission-skip list | a setting that skips permission prompts | scanned | the list name stays in code (`src/names.ts`) |
+| permission-skip list | a setting that skips permission prompts | scanned |  |
 | token-like value | a value that looks like a password or a token | scanned |  |
 | link rule | (not in user text) | - | user text says "symbolic link" and "replace the link with a plain file" |
 | remedy line | (not in user text) | - | user text is the remedy command itself |
-| security stop | stays | - | glossary entry: a check that stops the command (exit 4) to keep private data, credentials or session rules safe, and prints one remedy command |
+| security stop | stays | - | glossary entry: a check that stops the command (exit 4) to keep files and private data safe, and names the next step |
 | block backup | backup file | by hand | the file name in the state folder names the block and the time |
-| effective mode | (not in user text) | - | user text says "owner" or "delegated" for each approval point |
-| manifest | (not in user text) | - | user text says "the accepted files" and lists each added, removed and changed file by name |
 | registration record | (not in user text) | - | user text says "your entry in the factory list" |
-| origin `own`, `received` | your own factory, received factory | by hand | the field values stay in the factory list file; output says "your own factory" or "received factory" |
 | setup block, role block | (not in user text) | - | user text names the file: "your coordinator text from setup/coordinator.md" and "the role text" |
 | TTY | terminal window | by hand | user text says "in a terminal window"; the remedy line says "run factory init in a terminal window" |
-| accept prompt | (not in user text) | - | the prompt asks "Accept these files?" and lists them |
-| delegated | stays | - | glossary entry: the coordinator approves for the owner |
-| delegate | stays | - | glossary entry: another session that makes a decision outside an approval point, with no owner authority; it differs from the mode delegated |
-| relayed answer | stays | - | glossary entry: an answer of the owner that the coordinator passes on with `request close --relayed`; the log row says that it has no owner proof |
-| approval point | stays | - | glossary entry: a step of the work that needs an approval |
 | proxy | stays | - | glossary entry: a server that passes the model calls on |
 | recipe | stays | - | glossary entry: the kind of work that a factory does |
 | setup, layer | stay | - | Dean's own words |
-| message | stays | - | only for the record from another owner and for a file that `node send` writes into a child inbox |
+| message | stays | - | only for a file that `node send` writes into a child inbox |
 | doctor, `STUCK:` | stay | - | command name and output marker; the help line and the `STUCK:` line say in plain words what they mean |
 | node, owner, project | stay | - | Dean's words |
 

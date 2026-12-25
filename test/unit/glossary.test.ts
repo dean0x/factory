@@ -254,8 +254,6 @@ describe('docs/glossary.md', () => {
       'packet',
       'track',
       'stage',
-      'approval point',
-      'delegated',
       'board',
       'board connector',
       'factory folder',
@@ -267,11 +265,8 @@ describe('docs/glossary.md', () => {
       'share list',
       'received factory',
       'moved factory',
-      'setup acceptance',
       'hash',
       'fixed rules',
-      'approval record',
-      'owner input',
       'security stop',
       'backup file',
       'terminal window',
@@ -279,7 +274,6 @@ describe('docs/glossary.md', () => {
       'worker window',
       'report file',
       'proxy',
-      'relayed answer',
     ];
     expect(words.filter((word) => !core.includes(word))).toEqual([]);
   });
@@ -296,12 +290,6 @@ describe('docs/glossary.md', () => {
   ])('names the path of the %s', (term, path) => {
     const text = docEntries().find((entry) => entry.term === term)?.text ?? '';
     expect(text).toContain(path);
-  });
-
-  it('says that a relayed answer is an answer of the owner that the coordinator passes on, and never a proof', () => {
-    const text = partEntries(CORE_HEADING).find((entry) => entry.term === 'relayed answer')?.text ?? '';
-    expect(text).toContain('A relayed answer is an answer of the owner that the coordinator passes on.');
-    expect(text).toContain('It is never proof of an answer of the owner.');
   });
 
   it('says that a merge record shows a merged pull request and that the item record command writes it', () => {

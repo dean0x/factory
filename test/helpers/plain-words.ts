@@ -54,20 +54,10 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
   },
   { term: 'root rule', plain: 'registration check', scan: 'scanned', note: '' },
   { term: 'allow list', plain: 'share list', scan: 'scanned', note: 'the factory part of the root `.gitignore`' },
-  { term: 'owner record', plain: 'approval record', scan: 'scanned', note: '' },
-  {
-    term: 'owner channel',
-    plain: 'owner input',
-    scan: 'scanned',
-    note: 'typed input that starts with the owner prefix',
-  },
-  { term: 'core block', plain: 'fixed rules', scan: 'scanned', note: 'the safety block' },
-  {
-    term: 'trust step',
-    plain: 'setup acceptance',
-    scan: 'scanned',
-    note: 'the verb is "accept", not "approve"; the acceptance of the setup hash is its first part, and FAC-M6 extends it to every setup file; "approval" means only approval points and approval records',
-  },
+  { term: 'owner record', plain: '(not in user text)', scan: 'scanned', note: 'user text says "the answer" or "the decision"' },
+  { term: 'owner channel', plain: '(not in user text)', scan: 'scanned', note: 'user text says "type in the pane"' },
+  { term: 'core block', plain: 'fixed rules', scan: 'scanned', note: 'the role text of the package' },
+  { term: 'trust step', plain: '(not in user text)', scan: 'scanned', note: '' },
   { term: 'tracker', plain: 'board', scan: 'by hand', note: 'the key `tracker` stays' },
   {
     term: 'checkouts',
@@ -94,12 +84,6 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     note: 'glossary entry: a factory folder that is now at another path on this machine',
   },
   {
-    term: 'setup acceptance',
-    plain: 'stays',
-    scan: '-',
-    note: 'glossary entry: your yes to the setup text, and on a received factory to the other files that its config repo tracks, for one hash; the command line says "accept"',
-  },
-  {
     term: 'factory marker',
     plain: 'stays',
     scan: '-',
@@ -109,13 +93,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     term: 'hash',
     plain: 'stays',
     scan: '-',
-    note: 'glossary entry: a short code that changes when the text of a file changes; output shows it next to the file name',
-  },
-  {
-    term: 'trust boundary',
-    plain: 'stays in the design text only',
-    scan: '-',
-    note: 'glossary entry: the point where factory stops trusting files that came from another machine or person; command output does not use it, and names the check, the file and the fix',
+    note: 'glossary entry: a short code that changes when a text changes; the marker of a managed block holds it',
   },
   {
     term: 'session marker',
@@ -123,12 +101,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     scan: '-',
     note: '`FACTORY_SESSION` stays; user text says "inside a factory session"',
   },
-  {
-    term: 'permission-skip list',
-    plain: 'a setting that skips permission prompts',
-    scan: 'scanned',
-    note: 'the list name stays in code (`src/names.ts`)',
-  },
+  { term: 'permission-skip list', plain: 'a setting that skips permission prompts', scan: 'scanned', note: '' },
   {
     term: 'token-like value',
     plain: 'a value that looks like a password or a token',
@@ -146,7 +119,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     term: 'security stop',
     plain: 'stays',
     scan: '-',
-    note: 'glossary entry: a check that stops the command (exit 4) to keep private data, credentials or session rules safe, and prints one remedy command',
+    note: 'glossary entry: a check that stops the command (exit 4) to keep files and private data safe, and names the next step',
   },
   {
     term: 'block backup',
@@ -155,28 +128,10 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     note: 'the file name in the state folder names the block and the time',
   },
   {
-    term: 'effective mode',
-    plain: '(not in user text)',
-    scan: '-',
-    note: 'user text says "owner" or "delegated" for each approval point',
-  },
-  {
-    term: 'manifest',
-    plain: '(not in user text)',
-    scan: '-',
-    note: 'user text says "the accepted files" and lists each added, removed and changed file by name',
-  },
-  {
     term: 'registration record',
     plain: '(not in user text)',
     scan: '-',
     note: 'user text says "your entry in the factory list"',
-  },
-  {
-    term: 'origin `own`, `received`',
-    plain: 'your own factory, received factory',
-    scan: 'by hand',
-    note: 'the field values stay in the factory list file; output says "your own factory" or "received factory"',
   },
   {
     term: 'setup block, role block',
@@ -191,31 +146,6 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     note: 'user text says "in a terminal window"; the remedy line says "run factory init in a terminal window"',
   },
   {
-    term: 'accept prompt',
-    plain: '(not in user text)',
-    scan: '-',
-    note: 'the prompt asks "Accept these files?" and lists them',
-  },
-  { term: 'delegated', plain: 'stays', scan: '-', note: 'glossary entry: the coordinator approves for the owner' },
-  {
-    term: 'delegate',
-    plain: 'stays',
-    scan: '-',
-    note: 'glossary entry: another session that makes a decision outside an approval point, with no owner authority; it differs from the mode delegated',
-  },
-  {
-    term: 'relayed answer',
-    plain: 'stays',
-    scan: '-',
-    note: 'glossary entry: an answer of the owner that the coordinator passes on with `request close --relayed`; the log row says that it has no owner proof',
-  },
-  {
-    term: 'approval point',
-    plain: 'stays',
-    scan: '-',
-    note: 'glossary entry: a step of the work that needs an approval',
-  },
-  {
     term: 'proxy',
     plain: 'stays',
     scan: '-',
@@ -228,7 +158,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     note: 'glossary entry: the kind of work that a factory does',
   },
   { term: 'setup, layer', plain: 'stay', scan: '-', note: "Dean's own words" },
-  { term: 'message', plain: 'stays', scan: '-', note: 'only for the record from another owner and for a file that `node send` writes into a child inbox' },
+  { term: 'message', plain: 'stays', scan: '-', note: 'only for a file that `node send` writes into a child inbox' },
   {
     term: 'doctor, `STUCK:`',
     plain: 'stay',
