@@ -55,7 +55,7 @@ const blockEventLoop = (ms: number): void => {
 const groupOf = (text: string): number => Number(/PID:(\d+)/.exec(text)?.[1]);
 
 /**
- * Check that the group of the command is gone. The guard comes first: a group that is not a number or is too small would make
+ * Check that the group of the command is gone. The first check matters: a group that is not a number or is too small would make
  * the check pass without a kill. The wait has an upper bound.
  */
 const expectGroupGone = async (group: number): Promise<void> => {

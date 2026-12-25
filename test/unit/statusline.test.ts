@@ -381,7 +381,7 @@ describe('factory hook statusline: the context percent', () => {
   });
 });
 
-describe('factory hook statusline: the guards of the write', () => {
+describe('factory hook statusline: the checks of the write', () => {
   it('writes nothing for a FACTORY_SESSION that is not the id of the node, and still prints a line (one stderr line)', async () => {
     const deps = make({ statusline: OWNER_COMMAND, env: { FACTORY_SESSION: 'someone-else' }, run: () => exited(0, OWNER_OUTPUT) });
     const result = await statusline(deps);

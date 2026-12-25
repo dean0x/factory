@@ -2939,7 +2939,7 @@ describe('the checked settlement of a close', () => {
   });
 });
 
-// The board records: the merge record, the worker mark, the worker field guard, and the decision log.
+// The board records: the merge record, the worker mark, the check of the worker field, and the decision log.
 
 const PR_HEAD = 'a'.repeat(40);
 const MERGE_COMMIT = 'b'.repeat(40);

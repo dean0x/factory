@@ -504,8 +504,8 @@ describe('control characters in error text', () => {
 
   it('adds each fact to an error as its own sentence', () => {
     const error = { kind: 'failure' as const, message: 'cannot write settings.json' };
-    expect(withErrorFacts(error, ['The guard stays', 'The backup is in x.']).message)
-      .toBe('cannot write settings.json. The guard stays. The backup is in x.');
+    expect(withErrorFacts(error, ['The old file stays', 'The backup is in x.']).message)
+      .toBe('cannot write settings.json. The old file stays. The backup is in x.');
     expect(withErrorFacts(error, []).message).toBe('cannot write settings.json');
   });
 

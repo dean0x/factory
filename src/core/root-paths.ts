@@ -68,7 +68,7 @@ export const requireNoLinks = async (
  * the setup folder and its two texts, the coordinator folder and its `CLAUDE.md`, the worker file and the backups. The
  * local file has its own check, with its own remedy line, in `localFileAccess`.
  */
-export const rootGuardPaths = (layout: Layout): readonly string[] => [
+export const linkCheckedPaths = (layout: Layout): readonly string[] => [
   layout.setupCoordinatorFile,
   layout.setupWorkerFile,
   layout.claudeMd,
@@ -78,7 +78,7 @@ export const rootGuardPaths = (layout: Layout): readonly string[] => [
 
 /** Check the link rule for every path that the commands read or write below the factory folder. */
 export const requireNoRootLinks = (deps: Deps, layout: Layout): Promise<CliResult<void>> =>
-  requireNoLinks(deps, layout.home, rootGuardPaths(layout));
+  requireNoLinks(deps, layout.home, linkCheckedPaths(layout));
 
 const lowerKey = (path: string): string => path.normalize('NFKC').toLowerCase();
 

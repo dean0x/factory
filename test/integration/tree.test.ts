@@ -44,7 +44,7 @@ const snapshot = async () => {
 };
 
 describe('read-only tree commands (built binary)', () => {
-  it('leaves both nodes, the factory list and the guard store intact during doctor', async () => {
+  it('leaves both nodes and the factory list intact during doctor', async () => {
     await chmod(layoutOf(child).localConfigFile, 0o640);
     const before = await snapshot();
     const result = await box.run(['doctor', '--tree', '--home', root, '--json']);
@@ -101,7 +101,7 @@ describe('read-only tree commands (built binary)', () => {
     expect(await readFile(layoutOf(child).stateGitignoreFile, 'utf8')).toContain('inbox/\n');
   });
 
-  it('leaves both old nodes, the factory list and the guard store intact during a dry run', async () => {
+  it('leaves both old nodes and the factory list intact during a dry run', async () => {
     for (const home of [root, child]) await writeFile(layoutOf(home).stateGitignoreFile, 'state/\nlocks/\nbackups/\n');
     await chmod(layoutOf(child).localConfigFile, 0o640);
     const before = await snapshot();

@@ -69,7 +69,7 @@ interface Call {
 }
 
 /** Deps whose file system notes the method and every path argument of each call. */
-const recorded = (deps: FakeDeps): { readonly guarded: FakeDeps; readonly calls: readonly Call[] } => {
+const recorded = (deps: FakeDeps): { readonly watched: FakeDeps; readonly calls: readonly Call[] } => {
   const calls: Call[] = [];
   const fs = new Proxy(deps.fs, {
     get: (target, key, receiver) => {
@@ -81,7 +81,7 @@ const recorded = (deps: FakeDeps): { readonly guarded: FakeDeps; readonly calls:
       };
     },
   });
-  return { guarded: { ...deps, fs }, calls };
+  return { watched: { ...deps, fs }, calls };
 };
 
 const withConfig = (change: (config: FactoryConfig) => FactoryConfig): FactoryConfig => change(sampleConfig());
@@ -528,8 +528,8 @@ describe('root files: the user folder of Claude Code is never read', () => {
       const tracked = ['README.md', '.claude/settings.json', '.claude/notes.txt', '.claude/rules/a.md'];
       const deps = make({ env: { HOME: HOME }, tracked });
       deps.seed(`${HOME}/.claude/notes.txt`, ADDRESS);
-      const { guarded, calls } = recorded(deps);
-      const found = await scanRoot(guarded, HOME, sampleConfig());
+      const { watched, calls } = recorded(deps);
+      const found = await scanRoot(watched, HOME, sampleConfig());
       expect(found).toEqual([]);
       expect(calls.filter((call) => call.path === `${HOME}/.claude` || call.path.startsWith(`${HOME}/.claude/`))).toEqual([]);
       expect(calls.some((call) => call.path === `${HOME}/README.md`)).toBe(true);
@@ -549,8 +549,8 @@ describe('root files: the user folder of Claude Code is never read', () => {
 it('reads no settings file of a session folder', async () => {
   const deps = make();
   for (const folder of ['', '/web', '/coordinator']) deps.seed(`${HOME}${folder}/.claude/settings.json`, '{"permissions":{"defaultMode":"plan"}}');
-  const { guarded, calls } = recorded(deps);
-  expect(await scanRoot(guarded, HOME, sampleConfig())).toEqual([]);
+  const { watched, calls } = recorded(deps);
+  expect(await scanRoot(watched, HOME, sampleConfig())).toEqual([]);
   expect(calls.filter((call) => call.path.includes('.claude'))).toEqual([]);
 });
 

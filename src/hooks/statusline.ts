@@ -85,7 +85,7 @@ const percentOf = (input: StatuslineInput): CliResult<number | null> => {
   return parsePercent(Math.round((total * 100) / size));
 };
 
-/** The identity of the session, or null outside a factory session. The error is the reason that the guards refuse the session. */
+/** The identity of the session, or null outside a factory session. The error is the reason that the checks refuse the session. */
 const identityOfSession = async (deps: Deps, registry: RecipeRegistry): Promise<CliResult<SessionIdentity | null>> =>
   hasFactoryHome(deps) ? sessionIdentityOf(deps, registry) : ok(null);
 
@@ -133,7 +133,7 @@ const ownerOutputOf = async (deps: Deps, command: string, stdin: string, stop: A
 };
 
 /**
- * Show the status line and record the context percent. The percent is written only for a session that passes the guards of
+ * Show the status line and record the context percent. The percent is written only for a session that passes the checks of
  * the hook: a factory folder in the environment that passes the registration check, a session marker that is the id of the
  * node or a registered worker, and a session id in the input that is a UUID. The config supplies the prefix and the
  * command only if the factory folder and session marker pass their checks. The text after the prefix is the command

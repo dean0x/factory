@@ -9,9 +9,9 @@ import {
   isClaudeSettingsPath,
   isInstructionPath,
   LINK_REMEDY,
+  linkCheckedPaths,
   requireNoLinks,
   requireNoRootLinks,
-  rootGuardPaths,
   trackedProblems,
   trackedUnder,
 } from '../../src/core/root-paths.js';
@@ -39,14 +39,14 @@ const seeded = (links: Readonly<Record<string, string>> = {}): FakeDeps => {
 
 describe('the paths that the link rule covers', () => {
   it('names the setup texts, the coordinator file, the worker file and the backups, and not the local file', () => {
-    expect(rootGuardPaths(layout)).toEqual([
+    expect(linkCheckedPaths(layout)).toEqual([
       `${ROOT}/setup/coordinator.md`,
       `${ROOT}/setup/roles/worker.md`,
       `${ROOT}/coordinator/CLAUDE.md`,
       `${ROOT}/.factory/roles/worker.md`,
       `${ROOT}/.factory/backups`,
     ]);
-    expect(rootGuardPaths(layout)).not.toContain(layout.localConfigFile);
+    expect(linkCheckedPaths(layout)).not.toContain(layout.localConfigFile);
   });
 });
 
