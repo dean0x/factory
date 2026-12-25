@@ -2838,14 +2838,14 @@ describe('the local connector: record an answer', () => {
           ? Promise.resolve(exited(0, `${'f'.repeat(40)}\n`)) : repo.deps.run(command, args, options),
       };
       const failing = withFailingWrites(racing, (path) => {
-        if (path !== join(LAYOUT.stateDir, fileNames.decisionLog)) return false;
+        if (path !== join(LAYOUT.stateDir, fileNames.waiting)) return false;
         moved = true;
         return true;
       });
       const error = errorOf(await localOf(failing).recordDecision(callOf()));
       expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain(`${fileNames.decisionLog} (not written)`);
-      expect(error.message).toContain(`${fileNames.waiting} (keeps the new state)`);
+      expect(error.message).toContain(`${fileNames.waiting} (not written)`);
+      expect(error.message).toContain(`${fileNames.decisionLog} (keeps the new state)`);
       expectPartSaveOutput(`${error.message}\n${error.hint}`);
     });
   });

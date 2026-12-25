@@ -69,7 +69,7 @@ import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { boardJsonText } from './json.js';
-import { checkSince, checkUnchangedSince, linkOfFields, requestEntryRemedy, requestLinkRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
+import { checkSince, checkUnchangedSince, linkOfFields, requestEntryRemedy, requestInBothFiles, requestLinkRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
 import { firstStageOf, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
 import { storedTimeOf } from './stored-time.js';
@@ -1423,7 +1423,7 @@ export const checkRequestClose = (
 ): CliResult<CheckedClose> => {
   const found = waiting.items.find((entry) => entry.id === id);
   if (found === undefined) return usageError(`${files.waiting} has no ${requestWords.request} ${shown(id)}`);
-  if (log.rows.some((row) => row.id === id)) return failure(`${files.decisionLog}: the id ${id} is used already`);
+  if (log.rows.some((row) => row.id === id)) return requestInBothFiles(id);
   if (settlement !== undefined) {
     const issue = requestPartLimitIssue(found.record);
     if (issue !== null) return usageError(`${requestWords.request} ${id}: ${issue}`);

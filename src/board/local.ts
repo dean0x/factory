@@ -406,8 +406,9 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
 
   /**
    * The change of an answer, under the state lock. It asks nothing and makes no folder. The request is read again, and it must still be
-   * open with the same text. The new texts are the waiting file without the
-   * request, the log with the row, the profile record and `log.md`. The value is the path of the profile record.
+   * open with the same text. The new texts are the log with the row, the waiting file without the request, the profile record and
+   * `log.md`, in the order of the writes. The log is first, so a stop between two writes leaves the request in a file. The value is
+   * the path of the profile record.
    */
   const answerChange = (texts: BoardTexts, input: DecisionRecordCall, recordPath: string): CliResult<Applied<string>> => {
     const read = decisionDocsOf(texts);
@@ -444,12 +445,12 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     if (!profileRoom.ok) return profileRoom;
     return ok({
       texts: new Map([
-        [files.waiting, waiting.value.text],
         [files.decisionLog, log.value.text],
         [built.value.path, built.value.text],
         [stateRel.profileLog, built.value.log],
       ]),
       value: built.value.path,
+        [files.waiting, waiting.value.text],
     });
   };
 
@@ -837,12 +838,13 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         if (!room.ok) return room;
         return ok({
           texts: new Map([
-            [files.waiting, waiting.value.text],
             [files.decisionLog, log.value.text],
+        // The log is first, so a stop between the two writes leaves the request in a file.
           ]),
           value: edited.closed,
         });
       });
+            [files.waiting, waiting.value.text],
     },
 
     async listQueue() {
