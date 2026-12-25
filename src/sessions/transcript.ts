@@ -1,0 +1,169 @@
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { CliResult } from '../cli/errors.js';
+import type { Deps } from '../core/deps.js';
+import { activeClaudeFolderOf } from '../core/paths.js';
+import { ok } from '../core/result.js';
+import { lastSeen, sessionTranscript } from '../names.js';
+import { parseJsonText } from '../state/load.js';
+import type { LiveSession } from './live.js';
+
+type TranscriptSession = Pick<LiveSession, 'sessionId' | 'cwd'>;
+
+export interface TranscriptSummary {
+  readonly answer: {
+    readonly text: string;
+    readonly atMs: number;
+    readonly stopReason: string | null;
+    readonly contextTokens: number | null;
+  } | null;
+  readonly question: string | null;
+}
+
+export type Arrival = 'sent' | 'queued' | 'other-text' | 'no-record';
+
+const unknownSummary: TranscriptSummary = { answer: null, question: null };
+const maxBlocks = 1024;
+
+const fields = {
+  sessionId: z.string().regex(lastSeen.sessionIdPattern),
+  timestamp: z.iso.datetime({ offset: true }).transform((text) => Date.parse(text)),
+  isSidechain: z.literal(false).optional(),
+};
+const textBlock = z.object({ type: z.literal('text'), text: z.string() });
+const questionBlock = z.object({
+  type: z.literal('tool_use'), name: z.literal(sessionTranscript.questionTool),
+  input: z.object({ questions: z.array(z.object({ question: z.string().trim().min(1) })).min(1).max(4) }),
+});
+const tokenCount = z.number().int().nonnegative().max(1_000_000_000);
+const usage = z.object({
+  input_tokens: tokenCount,
+  cache_creation_input_tokens: tokenCount.nullish(),
+  cache_read_input_tokens: tokenCount.nullish(),
+});
+const assistantRecord = z.object({
+  ...fields, type: z.literal('assistant'), message: z.object({
+    role: z.literal('assistant'), content: z.array(z.unknown()).max(maxBlocks),
+    stop_reason: z.string().max(64).nullish().catch(null), usage: usage.nullish().catch(null),
+  }),
+});
+const arrivalRecord = z.discriminatedUnion('type', [
+  z.object({
+    ...fields, type: z.literal('user'), isMeta: z.literal(false).optional(),
+    message: z.object({ role: z.literal('user'), content: z.union([z.string(), z.array(textBlock).min(1).max(maxBlocks)]) }),
+  }),
+  z.object({
+    ...fields, type: z.literal('attachment'), attachment: z.object({
+      type: z.literal('queued_command'), prompt: z.string(),
+      humanTurn: z.literal(true).optional(), origin: z.object({ kind: z.literal('human') }).optional(),
+    }),
+  }),
+  z.object({ ...fields, type: z.literal('queue-operation'), operation: z.literal('enqueue'), content: z.string() }),
+]);
+
+const transcriptPath = (deps: Deps, { sessionId, cwd }: TranscriptSession): string | null => {
+  if (!lastSeen.sessionIdPattern.test(sessionId)) return null;
+  // The project key uses the written path. Long paths and paths outside printable ASCII have no known key here.
+  if (!/^\/[ -~]{0,199}$/.test(cwd)) return null;
+  const folder = activeClaudeFolderOf(deps);
+  return folder === null ? null : join(folder, sessionTranscript.projects, cwd.replace(/[^A-Za-z0-9]/g, '-'), `${sessionId}${sessionTranscript.suffix}`);
+};
+
+const readLines = async (deps: Deps, path: string, maxBytes: number): Promise<CliResult<readonly string[] | null>> => {
+  const read = await deps.fs.readTail(path, maxBytes);
+  if (!read.ok) return read;
+  if (read.value === null) return ok(null);
+  const { text, cut } = read.value;
+  const lines = text.split('\n');
+  return ok(cut ? lines.slice(1) : lines);
+};
+
+const summaryOf = (lines: readonly string[], sessionId: string): TranscriptSummary => {
+  let question: string | null = null;
+  let sawAssistant = false;
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const json = parseJsonText(lines[index] ?? '');
+    if (!json.ok) continue;
+    const row = assistantRecord.safeParse(json.value);
+    if (!row.success || row.data.sessionId !== sessionId) continue;
+    const { content, stop_reason: stopReason, usage: counts } = row.data.message;
+    if (!sawAssistant) {
+      for (const block of content) {
+        const ask = questionBlock.safeParse(block);
+        if (ask.success) {
+          question = ask.data.input.questions[0]?.question ?? null;
+          break;
+        }
+      }
+      sawAssistant = true;
+    }
+    const text = content.flatMap((block) => {
+      const part = textBlock.safeParse(block);
+      return part.success ? [part.data.text] : [];
+    }).join('\n').trim();
+    if (text === '') continue;
+    const contextTokens = counts == null ? null :
+      counts.input_tokens + (counts.cache_creation_input_tokens ?? 0) + (counts.cache_read_input_tokens ?? 0);
+    return { answer: { text, atMs: row.data.timestamp, stopReason: stopReason ?? null, contextTokens }, question };
+  }
+  return { answer: null, question };
+};
+
+/** Read the last answer with text. A question can be in a later record with no answer text. */
+export const readLastAnswer = async (deps: Deps, session: TranscriptSession): Promise<CliResult<TranscriptSummary>> => {
+  const path = transcriptPath(deps, session);
+  if (path === null) return ok(unknownSummary);
+  const read = await readLines(deps, path, sessionTranscript.tailBytes);
+  if (!read.ok) return read;
+  if (read.value === null) return ok(unknownSummary);
+  const summary = summaryOf(read.value, session.sessionId);
+  if (summary.answer !== null) return ok(summary);
+  const wide = await readLines(deps, path, sessionTranscript.largerTailBytes);
+  if (!wide.ok) return wide;
+  return ok(wide.value === null ? unknownSummary : summaryOf(wide.value, session.sessionId));
+};
+
+const pasteWrapper = /^<pasted_content id="([^"\r\n]+)">\r?\n([\s\S]*?)\r?\n<\/pasted_content id="\1">$/;
+const taskNotice = /^<task-notification(?:\s|>)/;
+const equalSpace = (text: string): string => text.trim().replace(/\s+/g, ' ');
+
+const textOf = (row: z.infer<typeof arrivalRecord>): string => {
+  switch (row.type) {
+    case 'queue-operation': return row.content;
+    case 'attachment': return row.attachment.prompt;
+    case 'user': {
+      const { content } = row.message;
+      return typeof content === 'string' ? content : content.map(({ text }) => text).join('\n');
+    }
+  }
+};
+
+/** The record time and the time of the keys use Unix milliseconds. No proof is not a failed read. */
+export const readArrival = async (
+  deps: Deps, session: TranscriptSession, typedAtMs: number, typedText: string,
+): Promise<CliResult<Arrival>> => {
+  const path = transcriptPath(deps, session);
+  const expected = equalSpace(typedText);
+  if (path === null || expected === '' || !Number.isFinite(typedAtMs)) return ok('no-record');
+  const read = await readLines(deps, path, sessionTranscript.tailBytes);
+  if (!read.ok) return read;
+  let proof: Arrival = 'no-record';
+  for (const line of read.value ?? []) {
+    const json = parseJsonText(line);
+    if (!json.ok) continue;
+    const row = arrivalRecord.safeParse(json.value);
+    if (!row.success || row.data.sessionId !== session.sessionId || row.data.timestamp < typedAtMs) continue;
+    const raw = textOf(row.data).trim();
+    const unwrapped = pasteWrapper.exec(raw)?.[2] ?? raw;
+    if (taskNotice.test(unwrapped.trimStart())) continue;
+    const text = equalSpace(unwrapped);
+    if (row.data.type === 'queue-operation') {
+      if (text === expected && proof === 'no-record') proof = 'queued';
+    } else if (text === expected) {
+      return ok('sent');
+    } else if (text.includes(expected)) {
+      proof = 'other-text';
+    }
+  }
+  return ok(proof);
+};

@@ -10,14 +10,14 @@ import { agentSessionList, flags, flagText, sessionNames, values, type CommandTe
 import { parseJsonText } from '../state/load.js';
 
 const pidSchema = z.number().int().positive().max(2_147_483_647);
-const stateSchema = z.enum(['idle', 'busy', 'waiting', 'unknown']);
+const stateSchema = z.enum(agentSessionList.states);
 const rowSchema = z.object({
   kind: z.literal('interactive'),
   pid: pidSchema,
   cwd: z.string().max(4096).refine((path) => isAbsolute(path) && !path.includes('\0')),
   sessionId: z.string().min(1).max(128),
   name: z.string().max(256).nullish(),
-  status: stateSchema.catch('unknown'),
+  status: stateSchema.catch(agentSessionList.states.unknown),
   waitingFor: z.string().max(1024).nullish().catch(null),
 });
 const listSchema = z.array(z.unknown()).max(agentSessionList.maxRows);
@@ -34,9 +34,8 @@ export interface LiveSession {
   readonly stat: string | null;
 }
 
-const agent = values.agent;
 const readRows = async (deps: Deps): Promise<CliResult<readonly z.infer<typeof rowSchema>[]>> => {
-  const list = await deps.run(agent, [agentSessionList.subcommand, flagText(flags.json)], { timeoutMs: agentSessionList.timeoutMs });
+  const list = await deps.run(values.agent, [agentSessionList.subcommand, flagText(flags.json)], { timeoutMs: agentSessionList.timeoutMs });
   if (!list.ok) return list;
   const { exitCode, stdout } = list.value;
   if (exitCode !== 0 || stdout.length > agentSessionList.maxChars) return failure('cannot read the session list');
@@ -113,7 +112,7 @@ export const listLiveSessions = async (deps: Deps): Promise<CliResult<readonly L
     const paneId = direct === undefined && process !== undefined ? panes.value.get(process.parent) : direct;
     return {
       pid: row.pid, cwd: row.cwd, sessionId: row.sessionId, name: row.name || null,
-      state: row.status, waitingFor: row.status === 'waiting' ? row.waitingFor ?? null : null,
+      state: row.status, waitingFor: row.status === agentSessionList.states.waiting ? row.waitingFor ?? null : null,
       stat: process?.stat ?? null, paneId: paneId ?? null,
     };
   }));

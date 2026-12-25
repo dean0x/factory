@@ -1450,10 +1450,13 @@ describe('the agent program', () => {
     expect(withText(/\bchild_process\b/)).toEqual(['core/node-deps.ts']);
   });
 
-  it('holds the name of the agent program in no call that runs a program', () => {
+  it('names the agent program in a run only for the session list', () => {
     const agentName = /\btoolNames\.claude\b|\bvalues\.agent\b|['"`]claude['"`]/;
     const runs = callsIn(['run', 'runAttached', 'spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']);
-    expect(runs.filter(({ args }) => args.some((arg) => agentName.test(arg))).map(({ file }) => file)).toEqual([]);
+    const direct = runs.filter(({ args }) => args.some((arg) => agentName.test(arg)));
+    expect(direct.map(({ file, args }) => [file, ...args.slice(0, 2)])).toEqual([
+      ['sessions/live.ts', 'values.agent', '[agentSessionList.subcommand, flagText(flags.json)]'],
+    ]);
   });
 
   it('uses the tool name of the agent program only to look for it on PATH and to name it in a message', () => {
@@ -1472,6 +1475,39 @@ describe('the agent program', () => {
     for (const { file, args } of calls) {
       expect({ file, passesAgent: /\bagent:\s*[\w.]*\bsession\.agent\b/.test(args.join(' ')) }).toEqual({ file, passesAgent: true });
     }
+  });
+});
+
+describe('the reads of live sessions and their files', () => {
+  const transcript = 'sessions/transcript.ts';
+  const sources = sourceFiles(SRC).map((path) => ({ file: relative(SRC, path), code: stripComments(readFileSync(path, 'utf8')) }));
+
+  it('uses one read of the session list of the agent program', () => {
+    const command = /\bagentSessionList\.subcommand\b|['"`]agents['"`]/;
+    const calls = sources.flatMap(({ file, code }) => ['run', 'runAttached', 'spawn', 'execFile'].flatMap((name) =>
+      callsOf(code, name).filter((args) => args.slice(1).some((arg) => command.test(arg))).map(() => file),
+    ));
+    expect(calls).toEqual(['sessions/live.ts']);
+  });
+
+  it('gives the transcript module the only call of the tail reader and the only transcript path', () => {
+    const reads = sources.filter(({ file }) => file !== 'core/deps.ts').flatMap(({ file, code }) =>
+      callsOf(code, 'readTail').map(() => file),
+    );
+    expect(reads).toEqual([transcript]);
+    const projectPath = /\bsessionTranscript\.(?:projects|suffix)\b|['"`][^'"`\n]*\.claude\/projects\b/;
+    expect(sources.filter(({ code }) => projectPath.test(code)).map(({ file }) => file)).toEqual([transcript]);
+  });
+
+  it('makes no write in the session modules or to a Claude user path', () => {
+    const userPath = /\b(?:activeClaudeFolderOf|userClaudeFolderOf|sessionTranscript|env\.claudeConfigDir)\b|(?:^|[/"'`])\.claude(?:[/"'`]|$)/;
+    const writes = ['writeText', 'writeTextExclusive', 'writeTextAtomic', 'writeFile', 'appendFile', 'chmod',
+      'mkdir', 'mkdirOne', 'rename', 'remove', 'removeFile', 'removeEmptyDir', 'copyTree', 'copyFile', 'unlink', 'rm', 'rmdir'];
+    const violations = sources.flatMap(({ file, code }) => writes.flatMap((name) =>
+      callsOf(code, name).filter((args) => file.startsWith('sessions/') || args.some((arg) => userPath.test(arg)))
+        .map(() => `${file}: ${name}`),
+    ));
+    expect(violations).toEqual([]);
   });
 });
 
