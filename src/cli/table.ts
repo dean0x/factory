@@ -17,6 +17,7 @@ import { runReboot, runRestart, runShutdown } from '../commands/lifecycle.js';
 import { runMachine } from '../commands/machine.js';
 import { runNode } from '../commands/node.js';
 import { runQueue } from '../commands/queue.js';
+import { runEpic } from '../commands/epic.js';
 import { runRefreshCommand } from '../commands/refresh.js';
 import { runReport } from '../commands/report.js';
 import { runRequest } from '../commands/request.js';
@@ -61,6 +62,7 @@ import {
   nodeCommands,
   places,
   program,
+  epicLimits,
   queueCommands,
   queueLimits,
   relayedMarker,
@@ -916,6 +918,27 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         { home: given.string(flags.home), words: given.positionals(), name: given.string(flags.name), roadmap: given.bool(flags.roadmap) },
         registry,
       ),
+  },
+  {
+    name: commands.epic,
+    summary: 'Add, change, list or remove epics. An epic groups items.',
+    usage: [
+      `${commandText(commandLines.epicAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.project)} ID] [${flagText(flags.priority)} ${epicLimits.priorities.join('|')}] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.epicUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.project)} ID] [${flagText(flags.priority)} ${epicLimits.priorities.join('|')}] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.epicList)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.epicRemove)} ID [${flagText(flags.home)} DIR]`,
+    ].join(`\n${' '.repeat('Usage: '.length)}`),
+    positionals: true,
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.title]: { type: 'string', placeholder: 'TEXT', description: `The title of the epic. Use at most ${epicLimits.maxTitleChars} characters.` },
+      [flags.project]: { type: 'string', placeholder: 'ID', description: 'The id of a project in the config.' },
+      [flags.priority]: { type: 'string', placeholder: epicLimits.priorities.join('|'), description: 'The priority of the epic.' },
+    },
+    run: (given, deps) => runEpic(deps, {
+      home: given.string(flags.home), words: given.positionals(), title: given.string(flags.title),
+      project: given.string(flags.project), priority: given.string(flags.priority),
+    }, registry),
   },
   {
     name: commands.request,

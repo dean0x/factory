@@ -1,5 +1,5 @@
 import type { CliResult } from '../cli/errors.js';
-import type { flags, requestDeciders, requestGroups, requestKinds } from '../names.js';
+import type { epicLimits, flags, requestDeciders, requestGroups, requestKinds } from '../names.js';
 import type { ApprovalMode, CheckedRecord } from '../recipes/entry.js';
 import type { ApprovalProofResult, DecideRequest, RequestProof } from './decide.js';
 
@@ -41,6 +41,26 @@ export interface BoardTrack {
   readonly name: string;
   /** True when the track is part of the roadmap. */
   readonly roadmap: boolean;
+}
+
+export type EpicPriority = (typeof epicLimits.priorities)[number];
+
+export interface BoardEpic {
+  readonly id: string;
+  readonly title: string;
+  readonly project?: string;
+  readonly priority?: EpicPriority;
+}
+
+export interface EpicInput {
+  readonly title?: string;
+  readonly project?: string;
+  readonly priority?: string;
+}
+
+export interface EpicList {
+  readonly epics: readonly BoardEpic[];
+  readonly unmatchedItems: number;
 }
 
 export interface ItemAddInput {
@@ -425,6 +445,10 @@ export interface DecisionRecorded {
  * does.
  */
 export interface LocalBoard extends BoardConnector {
+  addEpic(input: EpicInput & { readonly title: string }): Promise<CliResult<BoardEpic>>;
+  updateEpic(id: string, patch: EpicInput): Promise<CliResult<{ readonly epic: BoardEpic; readonly changed: boolean }>>;
+  removeEpic(id: string): Promise<CliResult<{ readonly id: string; readonly freeText: boolean }>>;
+  listEpics(): Promise<CliResult<EpicList>>;
   /** The requests of the waiting file, in file order. */
   listRequests(): Promise<CliResult<readonly BoardRequest[]>>;
   /** Add a doc path before the owner answers. True means a new path; false means no change and no commit. */

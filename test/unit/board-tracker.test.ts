@@ -148,6 +148,28 @@ const DECISION_OPS: readonly (readonly [string, Write])[] = [
 
 const FILES = [fileNames.board, fileNames.waiting, fileNames.decisionLog];
 
+describe('a hosted tracker kind refuses new board writes before any state read', () => {
+  const cases: readonly (readonly [string, Write])[] = [
+    ['epic add', (c) => c.addEpic({ title: 'Launch' })],
+    ['epic update', (c) => c.updateEpic('E-1', { title: 'Release' })],
+    ['epic remove', (c) => c.removeEpic('E-1')],
+  ];
+
+  it.each(cases)('%s exits 4 and leaves the board as it was', async (_name, write) => {
+    const board = JSON.stringify({ merge: [{ name: 'Docs' }], items: [], tracks: [{ id: 'core', name: 'Core', roadmap: true }], epics: [{ id: 'E-1', title: 'Launch' }] });
+    const repo = await boardRepo({ board });
+    const before = new Map(repo.deps.files);
+    const touched: string[] = [];
+    const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
+    const error = errorOf(await write(connectorOf(watched, 'github')));
+    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(error.message).toContain(HOSTED_LINE);
+    expect(touched).toEqual([]);
+    expect(repo.deps.files).toEqual(before);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('a hosted tracker kind: each board write refuses with exit 4 and one line', () => {
   const CASES = values.trackerHosted.flatMap((kind) => WRITES.map(([name, write]) => [kind, name, write] as const));
 

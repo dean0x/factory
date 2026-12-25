@@ -33,7 +33,10 @@ import {
   type CommandText,
 } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
+import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { checkFileTokens } from '../safety/secrets.js';
+import { addEpicIn, checkEpicInput, listEpicsIn, removeEpicIn, updateEpicIn } from './epics.js';
+import { visibleLineIssue } from './text.js';
 import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts } from '../state/board-commit.js';
 import { requireGuardOn } from '../state/guard.js';
 import { stateRel, type Layout } from '../state/layout.js';
@@ -44,6 +47,7 @@ import type {
   DecisionRecordCall,
   DecisionRequestRead,
   DocLinked,
+  EpicInput,
   ItemMoved,
   ItemNote,
   ItemNoted,
@@ -140,6 +144,8 @@ export interface LocalBoardOptions {
   readonly node: string;
   readonly requestLinkRules?: RequestLinkRules | undefined;
   readonly docFolders?: Readonly<Record<string, string>> | undefined;
+  readonly projects?: readonly string[];
+  readonly owner?: { readonly prefix: string; readonly display: string };
 
   readonly afterTaskCommit?: (() => Promise<void>) | undefined;
 }
@@ -596,8 +602,67 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return tokens.ok ? checked : tokens;
   };
 
+  const checkBoardText = (what: string, text: string, guards: GuardValues): CliResult<void> => {
+    const issue = visibleLineIssue(text);
+    if (issue !== null) return usageError(`the ${what} ${issue}`);
+    const owner = options.owner;
+    if (owner !== undefined && hasOwnerPrefixInText(text, owner.prefix, owner.display)) {
+      return usageError(`the ${what} must not include the ${roles.owner} prefix`);
+    }
+    return checkFileTokens(text, guards, 'Remove the token from the text and run the command again.', `the ${what} looks like a token`);
+  };
+
+  const checkedEpic = async (input: EpicInput) => {
+    const guards = await nodeGuards();
+    for (const [what, text] of [['epic title', input.title], ['epic project', input.project], ['epic priority', input.priority]] as const) {
+      if (text === undefined) continue;
+      const safe = checkBoardText(what, text, guards);
+      if (!safe.ok) return safe;
+    }
+    return checkEpicInput(input, options.projects ?? []);
+  };
+
   return {
     kind: options.tracker,
+
+    async addEpic(input) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const patch = await checkedEpic(input);
+      if (!patch.ok) return patch;
+      return boardWrite({ message: 'chore: add an epic', edit: (doc) => addEpicIn(doc, { ...patch.value, title: input.title }), resultOf: (_doc, epic) => ok(epic) });
+    },
+
+    async updateEpic(id, input) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      if (input.title === undefined && input.project === undefined && input.priority === undefined) return usageError('epic update needs a title, project or priority');
+      const patch = await checkedEpic(input);
+      if (!patch.ok) return patch;
+      return boardWrite({
+        message: 'chore: update an epic',
+        edit: (doc) => {
+          const edit = updateEpicIn(doc, id, patch.value);
+          return edit.ok ? ok({ top: edit.value.top, value: { epic: edit.value.value, changed: edit.value.top !== null } }) : edit;
+        },
+        resultOf: (_doc, result) => ok(result),
+      });
+    },
+
+    async removeEpic(id) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      return boardWrite({
+        message: 'chore: remove an epic',
+        edit: (doc) => removeEpicIn(doc, id),
+        resultOf: (doc, removed) => ok({ id: removed, freeText: doc.epics.length === 0 }),
+      });
+    },
+
+    async listEpics() {
+      const doc = await readBoard(deps, layout, queueKey);
+      return doc.ok ? ok(listEpicsIn(doc.value)) : doc;
+    },
 
     async addItem(input) {
       const local = await requireLocalTracker();

@@ -51,7 +51,8 @@ export const localBoardOf = (
     node: config.core.node.id,
     requestLinkRules: requestLinkRulesOf(config),
     docFolders: config.core.doc_folders,
-
+    projects: config.recipe.projects.map((project) => project.id),
+    owner: config.core.owner,
     afterTaskCommit,
   });
 };

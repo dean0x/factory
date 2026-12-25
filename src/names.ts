@@ -62,6 +62,7 @@ export const commands = {
   worker: 'worker',
   item: 'item',
   track: 'track',
+  epic: 'epic',
   request: 'request',
   decide: 'decide',
   queue: 'queue',
@@ -157,6 +158,8 @@ export const itemCommands = {
 /** The subcommands of `track`. The command has no remove subcommand. */
 export const trackCommands = { add: 'add', list: 'list' } as const;
 
+export const epicCommands = { add: 'add', update: 'update', list: 'list', remove: 'remove' } as const;
+
 /**
  * The subcommands of `request`. `log` records a decision that no request asked for. The command has no subcommand that changes the
  * options of a request that is open. The one context change is `doc`, which adds a path before the owner answers.
@@ -206,6 +209,10 @@ export const commandLines = {
   itemRank: `${commands.item} ${itemCommands.rank}`,
   trackAdd: `${commands.track} ${trackCommands.add}`,
   trackList: `${commands.track} ${trackCommands.list}`,
+  epicAdd: `${commands.epic} ${epicCommands.add}`,
+  epicUpdate: `${commands.epic} ${epicCommands.update}`,
+  epicList: `${commands.epic} ${epicCommands.list}`,
+  epicRemove: `${commands.epic} ${epicCommands.remove}`,
   requestAdd: `${commands.request} ${requestCommands.add}`,
   requestList: `${commands.request} ${requestCommands.list}`,
   requestClose: `${commands.request} ${requestCommands.close}`,
@@ -740,6 +747,7 @@ export const boardKeys = {
   title: 'title',
   status: 'status',
   tracks: 'tracks',
+  epics: 'epics',
   track: 'track',
   stage: 'stage',
   name: 'name',
@@ -827,6 +835,7 @@ export const boardIds = {
   request: /^D-[0-9]{1,9}$/,
   canonicalRequest: /^D-[1-9][0-9]{0,8}$/,
   requestAtStart: /^D-[0-9]{1,9}(?![0-9A-Za-z_-])/,
+  epic: /^E-[1-9][0-9]{0,5}$/,
 } as const;
 
 /**
@@ -834,6 +843,9 @@ export const boardIds = {
  * A name is one line of at most `maxNameChars` characters. A factory has at most `maxTracks` tracks.
  */
 export const trackLimits = { idPattern: /^[a-z][a-z0-9-]*$/, maxIdChars: 32, maxNameChars: 60, maxTracks: 30 } as const;
+
+export const epicKeys = { project: 'project', priority: 'priority' } as const;
+export const epicLimits = { prefix: 'E-', maxNumber: 999_999, maxRecords: 100, maxTitleChars: 100, priorities: ['P0', 'P1', 'P2'] } as const;
 
 export const issueLimits = {
   pattern: /^(?:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,38}\/)?([A-Za-z0-9._-]{1,100}))?#[1-9][0-9]{0,8}$/,
@@ -2799,6 +2811,7 @@ export const schemaIds = {
   itemList: `${program}.item-list/v1`,
   track: `${program}.track/v1`,
   trackList: `${program}.track-list/v1`,
+  epic: `${program}.${commands.epic}/v1`,
   request: `${program}.${commands.request}/v1`,
   requestList: `${program}.${commands.request}-list/v1`,
   decide: `${program}.${commands.decide}/v1`,

@@ -9,7 +9,8 @@ import { boardIds, boardKeys, commands, commandText, decisionLogKeys, files, max
 import { readBoardFiles } from '../state/board-commit.js';
 import type { Layout } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
-import type { BoardItem, BoardTrack } from './contract.js';
+import type { BoardEpic, BoardItem, BoardTrack } from './contract.js';
+import { epicsOf } from './epics.js';
 import { tracksOf } from './tracks.js';
 
 /**
@@ -29,6 +30,7 @@ export interface BoardDoc {
   readonly items: readonly BoardItem[];
   /** The tracks. An absent `tracks` key is an empty list. */
   readonly tracks: readonly BoardTrack[];
+  readonly epics: readonly BoardEpic[];
   /** The top object as stored, with every key in the order of the file. A write changes a copy of it. */
   readonly top: Stored;
 }
@@ -138,9 +140,8 @@ const itemOf = (file: string, record: Stored, at: number): CliResult<BoardItem> 
 
 /**
  * The board text as a typed view. The queue key comes from the recipe. The exact top keys are the queue key, `items` and the optional
- * `tracks`. A board that still has the old default queue key stops with the remedy to upgrade. Each item has a `B-n` id, a title and a
- * state, and no id is repeated. The tracks follow `tracksOf`. Text limits are the rules of a write and are not checked here, so a
- * stored long title never blocks a read.
+ * `tracks` and `epics`. A board with the old queue key stops with the remedy to upgrade. Each item has a `B-n` id, a title and a
+ * state, and no id is repeated. The tracks and epics follow their own read rules. A long stored item title does not block a read.
  */
 export const parseBoard = (text: string, queueKey: string): CliResult<BoardDoc> => {
   const file = files.board;
@@ -152,7 +153,7 @@ export const parseBoard = (text: string, queueKey: string): CliResult<BoardDoc> 
       `Run "${commandText(commands.upgrade)}" to rename the key.`,
     );
   }
-  const keyed = requireTopKeys(file, top.value, [queueKey, boardKeys.items], [boardKeys.tracks]);
+  const keyed = requireTopKeys(file, top.value, [queueKey, boardKeys.items], [boardKeys.tracks, boardKeys.epics]);
   if (!keyed.ok) return keyed;
   const queue = recordsAt(file, top.value, queueKey);
   if (!queue.ok) return queue;
@@ -168,7 +169,9 @@ export const parseBoard = (text: string, queueKey: string): CliResult<BoardDoc> 
   if (!unique.ok) return unique;
   const tracks = tracksOf(top.value);
   if (!tracks.ok) return tracks;
-  return ok({ queueKey, queue: queue.value, items, tracks: tracks.value, top: top.value });
+  const epics = epicsOf(top.value);
+  if (!epics.ok) return epics;
+  return ok({ queueKey, queue: queue.value, items, tracks: tracks.value, epics: epics.value, top: top.value });
 };
 
 /** The waiting text as a typed view: the exact top keys, an `intro` text, a list of groups and a list of items with a `D-n` id each. */
