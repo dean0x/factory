@@ -63,7 +63,7 @@ export interface ItemOptions extends UsageTargetOptions {
   readonly id?: string | undefined;
   readonly text: string | undefined;
   readonly track: string | undefined;
-  /** The epic of the item. Only `add` and `update` take it. */
+  /** The epic to set on a write or match on a list. */
   readonly epic: string | undefined;
   readonly parent?: string | undefined;
   readonly clear?: readonly string[];

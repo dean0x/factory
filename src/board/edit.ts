@@ -173,8 +173,8 @@ export interface NewItem {
 }
 
 /**
- * A new item: the first state of the setup, the first stage of the recipe with a copy of the stage list, and the checked title,
- * text, epic and fields.
+ * Check the ID, state and fields of a new item. If there is no state flag, use the first state of the setup.
+ * Keep the first stage of the recipe and a copy of its stage list.
  */
 export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<NewItem> => {
   if (input.id !== undefined && !boardIds.chosenItem.test(input.id)) {
@@ -630,9 +630,8 @@ const withItem = (doc: BoardDoc, id: string, record: Stored): Stored =>
   withItems(doc, doc.items.map((item) => (item.id === id ? record : item.record)));
 
 /**
- * Add the item. The value is its new id: the number after the highest one on the board. A new item that has a stage gets `at`, the
- * exact time of the add, as the time of its stage (`boardKeys.stageAt`). The item keeps a copy of the stage list of the recipe
- * (`boardKeys.stages`), fixed at the add, and a recipe with no list stores no key. The epic is stored only when the add has one.
+ * Add the item and return its ID. A chosen number must exceed the highest board number.
+ * With no chosen number, use the next one. If the recipe has stages, store its stage list and the exact time of the add.
  */
 export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<Edit<string>> => {
   if (item.track !== undefined) {
