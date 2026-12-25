@@ -75,11 +75,11 @@ const sendWords = (pane: string, ...words: readonly string[]): readonly string[]
 /** The clean-up call: it clears the input line of the pane. */
 const clearArgs = (pane: string): TmuxArgs => chainedArgs([sendWords(pane, typing.keys.clearLine)]);
 
-/** Clear the input line, type the text as it is, end the line. One tmux run, so no other input comes between the three calls. */
-const submitArgs = (pane: string, input: readonly string[]): TmuxArgs =>
-  chainedArgs([sendWords(pane, typing.keys.clearLine), input, sendWords(pane, typing.keys.enter)]);
+/** Clear the input line, type the text as it is, then end the line. */
+const submitWords = (pane: string, input: readonly string[]): readonly (readonly string[])[] =>
+  [sendWords(pane, typing.keys.clearLine), input, sendWords(pane, typing.keys.enter)];
 
-const typeArgs = (pane: string, line: TypedLine): TmuxArgs => submitArgs(pane, sendWords(pane, '-l', '--', line));
+const typeArgs = (pane: string, line: TypedLine): TmuxArgs => chainedArgs(submitWords(pane, sendWords(pane, '-l', '--', line)));
 
 type ReadTmux = (args: TmuxArgs) => Promise<CliResult<string>>;
 
@@ -225,18 +225,14 @@ interface PreparedInput {
 const deleteBuffer = (deps: Deps, buffer: string, timeoutMs?: number) =>
   quietStep(deps, [DELETE_BUFFER, '-b', buffer], timeoutMs);
 
-const prepareInput = async (deps: Deps, pane: string, input: Submission, timeoutMs?: number): Promise<CliResult<PreparedInput>> => {
+const prepareInput = (deps: Deps, pane: string, input: Submission): CliResult<PreparedInput> => {
   if (input.kind === 'fixed') return ok({ args: typeArgs(pane, input.line) });
   const random = deps.randomHex(BUFFER_NAME_BYTES);
   if (!random.ok) return random;
   const buffer = `${BUFFER_PREFIX}${random.value}`;
-  const loaded = await quietStep(deps, [LOAD_BUFFER, '-b', buffer, '-'], timeoutMs, input.text);
-  if (!loaded.ok) {
-    // A timed-out load can leave a buffer with no submit.
-    await deleteBuffer(deps, buffer, timeoutMs);
-    return loaded;
-  }
-  return ok({ args: submitArgs(pane, [PASTE_BUFFER, '-p', '-d', '-b', buffer, '-t', pane]), buffer });
+  const paste = [PASTE_BUFFER, '-p', '-d', '-b', buffer, '-t', pane];
+  const args = chainedArgs([[LOAD_BUFFER, '-b', buffer, '-'], ...submitWords(pane, paste)]);
+  return ok({ args, buffer });
 };
 
 const clearFailedLine = async (
@@ -248,19 +244,16 @@ const clearFailedLine = async (
     : failure(`${error.message}; the input line of pane ${pane} may still hold text`).error;
 };
 
-/** Bind after the load. Take the time directly before the one chain, and never retry the chain. */
+/** Take the time after the last target check. Load and submit in one tmux run, with no retry. */
 const submitChecked = async (deps: Deps, pane: string, input: Submission, options: TypingOptions): Promise<TypingOutcome> => {
   const { rebind, timeoutMs } = options;
-  const prepared = await prepareInput(deps, pane, input, timeoutMs);
+  const prepared = prepareInput(deps, pane, input);
   if (!prepared.ok) return notTyped(prepared.error);
   const { args, buffer } = prepared.value;
   const bound = await rebind();
-  if (!bound.ok) {
-    if (buffer !== undefined) await deleteBuffer(deps, buffer, timeoutMs);
-    return notTyped(bound.error);
-  }
+  if (!bound.ok) return notTyped(bound.error);
   const typedAt = deps.now();
-  const sent = await quietStep(deps, args, timeoutMs);
+  const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
   if (sent.ok) return { kind: 'typed', typedAt };
   const bufferCleaned = buffer === undefined || (await deleteBuffer(deps, buffer, timeoutMs)).ok;
   return { kind: 'unconfirmed', error: await clearFailedLine(deps, pane, sent.error, timeoutMs, bufferCleaned) };

@@ -56,6 +56,7 @@ const fixture = (options: Options = {}) => {
         ? (options.tmuxFault === 'mode' ? '1' : '0') : (options.tmuxFault === 'shared' ? '1' : '0'));
       case 'capture-pane': return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0,
         options.tmuxFault === 'choices' ? '❯ 1. Yes\n  2. No' : recordedScreen('numbered'));
+      case 'load-buffer':
       case 'send-keys':
         if (!args.includes('Enter')) return exited(0);
         typedAt = deps.now();
@@ -63,7 +64,7 @@ const fixture = (options: Options = {}) => {
       default: return exited(0);
     }
   } });
-  const chains = () => deps.calls.filter(({ args }) => args[0] === 'send-keys' && args.includes('Enter'));
+  const chains = () => deps.calls.filter(({ args }) => args.includes('send-keys') && args.includes('Enter'));
   const readTail: Deps['fs']['readTail'] = async (path, max) => {
     reads += 1;
     if (options.slow) deps.advance(1_000);
@@ -220,7 +221,7 @@ it.each([
 
 it('does not retry a failed chain and uses the pane in the hint for a non-plain ID', async () => {
   const { send } = fixture({ tmuxFault: 'chain', rows: () => [{ name: 'a 1\u200b' }] });
-  await send(['a 1\u200b', text], 1, 'UNCONFIRMED a 1: tmux send-keys failed (exit code 1). Do not send again. Run "factory look %1"\n');
+  await send(['a 1\u200b', text], 1, 'UNCONFIRMED a 1: tmux load-buffer failed (exit code 1). Do not send again. Run "factory look %1"\n');
 });
 
 it('prints one JSON result and no text of the message', async () => {
@@ -323,7 +324,7 @@ it('does not type if the second check leaves too little time to prove receipt', 
 
 it('reports a proven clear when too little time is left for text', async () => {
   await fixture({ rows: (_list, count) => count === 0 ? [{}] : [{ sessionId: nextId }],
-    clockJump: { onList: 3, ms: 51_000 } }).send(clear, 1, cleared);
+    clockJump: { onList: 3, ms: 52_000 } }).send(clear, 1, cleared);
 });
 
 it('keeps the receipt line in quiet mode', async () => {

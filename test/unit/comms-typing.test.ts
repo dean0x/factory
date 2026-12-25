@@ -26,7 +26,7 @@ const setup = (screen = recorded('numbered'), wrap: Wrap = (handler) => handler,
     ...(inMode ? { panesInMode: [PANE] } : {}),
   });
   const deps = createFakeDeps({ run: wrap(handler) });
-  const sent = (): RunCall[] => deps.calls.filter((call) => call.args[0] === 'send-keys');
+  const sent = (): RunCall[] => deps.calls.filter((call) => call.args.includes('send-keys'));
   return { deps, log, sent };
 };
 
@@ -166,7 +166,7 @@ describe('free text input', () => {
     expect(result.ok && result.value === input).toBe(true);
   });
 
-  it('checks single input, mode and screen, loads on stdin, binds, dates and submits in that order', async () => {
+  it('checks single input, mode and screen, then binds, dates and loads from stdin in the submit run', async () => {
     const order: (string | undefined)[] = [];
     const { deps, log, sent } = setup(undefined, (handler) => (call) => {
       order.push(call.args[0] === 'display-message' ? call.args.at(-1) : call.args[0]);
@@ -180,12 +180,13 @@ describe('free text input', () => {
         return passBind();
       } });
     expect(outcome).toEqual({ kind: 'typed', typedAt: afterBind });
-    expect(order).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane', 'load-buffer', 'bind', 'clock', 'send-keys']);
+    expect(order).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane', 'bind', 'clock', 'load-buffer']);
     const name = deps.calls[3]?.args[2];
     expect(name).toMatch(PASTE_BUFFER);
-    expect(deps.calls[3]).toMatchObject({ args: ['load-buffer', '-b', name, '-'], input: SAMPLE_TEXT });
+    expect(deps.calls[3]?.input).toBe(SAMPLE_TEXT);
     expect(deps.calls.every(({ args, timeoutMs }) => !args.join(' ').includes(SAMPLE_TEXT) && timeoutMs === 300)).toBe(true);
     expect(sent().map(({ args }) => args)).toEqual([[
+      'load-buffer', '-b', name, '-', ';',
       'send-keys', '-t', PANE, 'C-u', ';',
       'paste-buffer', '-p', '-d', '-b', name, '-t', PANE, ';',
       'send-keys', '-t', PANE, 'Enter',
@@ -205,9 +206,6 @@ describe('free text input', () => {
     ['#{pane_in_mode}', exited(0, '1'), 'mode of tmux', ['#{pane_synchronized}', '#{pane_in_mode}']],
     ['capture-pane', exited(0, '❯ 1. Yes\n  2. No'), 'shows a dialog', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
     ['capture-pane', exited(1, '', SAMPLE_TEXT), 'capture-pane failed', ['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']],
-    ['load-buffer', failure(SAMPLE_TEXT), 'load-buffer could not complete', [
-      '#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane', 'load-buffer', 'delete-buffer',
-    ]],
   ] as const)('types nothing when %s does not pass with %j', async (command, answer, reason, calls) => {
     const world = setup(undefined, (handler) => (call) => call.args.includes(command) ? answer : handler(call));
     const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { rebind: passBind });
@@ -232,34 +230,35 @@ describe('free text input', () => {
     expectNoKeys(world);
   });
 
-  it('keeps the second check error, clears the loaded buffer and types nothing', async () => {
+  it('keeps the second check error and neither loads nor types text', async () => {
     const world = setup();
     const refused = failure('the target process changed');
     const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { rebind: async () => {
-      expect(callOrder(world).at(-1)).toBe('load-buffer');
+      expect(callOrder(world)).toEqual(['#{pane_synchronized}', '#{pane_in_mode}', 'capture-pane']);
       return refused;
     } });
     expectNoKeys(world);
-    const name = world.deps.calls[3]?.args[2];
-    expect(name).toMatch(PASTE_BUFFER);
-    expect(world.deps.calls.slice(4).map(({ args }) => args)).toEqual([['delete-buffer', '-b', name]]);
+    expect(world.deps.calls).toHaveLength(3);
     expect(outcome.kind === FOR_NOW && outcome.error === refused.error).toBe(true);
   });
 
   it.each([
-    ['nonzero exit', exited(1, '', SAMPLE_TEXT), null, 'send-keys failed'],
-    ['timeout', failure(`timed out after ${SAMPLE_TEXT}`), 'send-keys', 'send-keys could not complete'],
-    ['nonzero exit and failed delete', exited(1, '', SAMPLE_TEXT), 'delete-buffer', 'send-keys failed'],
+    ['nonzero exit', exited(1, '', SAMPLE_TEXT), null, 'load-buffer failed'],
+    ['timeout', failure(`timed out after ${SAMPLE_TEXT}`), 'send-keys', 'load-buffer could not complete'],
+    ['nonzero exit and failed delete', exited(1, '', SAMPLE_TEXT), 'delete-buffer', 'load-buffer failed'],
   ] as const)('deletes the buffer and clears once after a chain with %s', async (_name, answer, failCleanup, reason) => {
     const world = setup(undefined, (handler) => (call) => {
-      if (call.args.includes('paste-buffer')) return answer;
+      if (call.args.includes('paste-buffer')) {
+        handler({ ...call, args: call.args.slice(0, 4) });
+        return answer;
+      }
       if (call.args[0] === failCleanup) return exited(1, '', SAMPLE_TEXT);
       return handler(call);
     });
     const outcome = await typeText(world.deps, PANE, SAMPLE_TEXT, AGAIN, { timeoutMs: 300, rebind: passBind });
     expect(outcome).toMatchObject({ kind: 'unconfirmed', error: { message: expect.stringContaining(reason) } });
     const name = world.deps.calls[3]?.args[2];
-    expect(world.deps.calls.slice(5).map(({ args }) => args)).toEqual([['delete-buffer', '-b', name], ['send-keys', '-t', PANE, 'C-u']]);
+    expect(world.deps.calls.slice(4).map(({ args }) => args)).toEqual([['delete-buffer', '-b', name], ['send-keys', '-t', PANE, 'C-u']]);
     expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 300)).toBe(true);
     const result = JSON.stringify(outcome);
     expect(result).not.toContain(SAMPLE_TEXT);
@@ -333,16 +332,16 @@ describe('the relay types the line that points to a closed request', () => {
     };
     const result = await typeRelayLine({ ...deps, now: () => { order.push('clock'); return deps.now(); } }, PANE, line, AGAIN, rebind);
     expect(result).toEqual({ ok: true, value: afterBind });
-    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', '#{pane_synchronized}', 'load-buffer', 'bind', 'clock', 'send-keys']);
+    expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', '#{pane_synchronized}', 'bind', 'clock', 'load-buffer']);
     expect(log.typed()).toEqual([KEY_CLEAR, text(line), KEY_ENTER]);
     const name = deps.calls[3]?.args[2];
     expect(name).toMatch(PASTE_BUFFER);
-    expect(deps.calls[3]).toMatchObject({ args: ['load-buffer', '-b', name, '-'], input: line, timeoutMs: 15_000 });
-    expect(sent()[0]?.args).toEqual([
+    expect(sent()[0]).toMatchObject({ input: line, timeoutMs: 15_000, args: [
+      'load-buffer', '-b', name, '-', ';',
       'send-keys', '-t', PANE, 'C-u', ';',
       'paste-buffer', '-p', '-d', '-b', name, '-t', PANE, ';',
       'send-keys', '-t', PANE, 'Enter',
-    ]);
+    ] });
   });
 
   it('refuses a target that is not a pane id before any tmux call', async () => {
@@ -383,7 +382,7 @@ describe('the relay types the line that points to a closed request', () => {
       call.args.includes('paste-buffer') ? exited(1, '', `cannot type: ${line}`) : handler(call),
     );
     const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
-    expect(error).toMatchObject({ kind: 'failure', message: expect.stringContaining('send-keys') });
+    expect(error).toMatchObject({ kind: 'failure', message: expect.stringContaining('load-buffer') });
     expect(sent()).toHaveLength(2);
     expect(log.typed()).toEqual([KEY_CLEAR]);
   });

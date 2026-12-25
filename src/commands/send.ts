@@ -20,10 +20,11 @@ const tmuxMs = 1_000;
 const proofReadMs = 1_000;
 const proofAttempts = 10;
 const reasonWidth = 240;
-// The list has two serial stages (the pane and ps reads run in parallel). Typing uses up to five tmux calls for clear and seven for text, with cleanup.
+// The list has two serial stages. The pane and ps reads run in parallel.
 const listMs = 2 * agentSessionList.timeoutMs;
+// Three pane checks, one submit and one call for each clean-up step (one for clear, two for text).
 const clearTypeMs = 5 * tmuxMs + listMs;
-const textTypeMs = 7 * tmuxMs + listMs;
+const textTypeMs = 6 * tmuxMs + listMs;
 const proofMs = proofAttempts * proofReadMs + (proofAttempts - 1) * intervalMs;
 const sendMs = textTypeMs + proofMs;
 const clearMs = clearTypeMs + newSessionMs + sendMs;

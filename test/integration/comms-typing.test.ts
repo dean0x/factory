@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { typeText } from '../../src/comms/typing.js';
@@ -55,11 +56,33 @@ describe.skipIf(!hasTmux)('the typing entry in a real pane', () => {
     expect(buffers.stdout).not.toBe('');
     const draft = await tmux(['send-keys', '-t', pane, '-l', '--', 'Draft']);
     expect(draft.code, draft.stderr).toBe(0);
-    const refused = await typeText(deps, pane, 'Do not type this', AGAIN, { rebind: async () => failure('target changed') });
+    const refused = await typeText(deps, pane, 'Do not type this', AGAIN, { rebind: async () => {
+      expect(await tmux(['list-buffers'])).toMatchObject({ code: 0, stdout: buffers.stdout });
+      return failure('target changed');
+    } });
     const enter = await tmux(['send-keys', '-t', pane, 'Enter']);
     expect(enter.code, enter.stderr).toBe(0);
     expect(await lab.waitForFile('typed')).toBe('"Draft"\n');
     expect(await tmux(['list-buffers'])).toMatchObject({ code: 0, stdout: buffers.stdout });
     expect(refused).toMatchObject({ kind: 'not-typed', error: { message: 'target changed' } });
+  });
+
+  it('submits no text or Enter when the load fails', async () => {
+    const { deps, pane, tmux } = await start();
+    const run: typeof deps.run = async (command, args, options) => {
+      if (args[0] === 'load-buffer') {
+        return deps.run(command, [...args.slice(0, 3), join(lab.outDir, 'missing'), ...args.slice(4)], options);
+      }
+      if (args[0] === 'delete-buffer') {
+        // Submit the draft before clean-up can erase it. The failed chain must leave it empty.
+        expect(await tmux(['send-keys', '-t', pane, '-l', '--', 'Probe', ';', 'send-keys', '-t', pane, 'Enter']))
+          .toMatchObject({ code: 0 });
+      }
+      return deps.run(command, args, options);
+    };
+    const typed = await typeText({ ...deps, run }, pane, 'Do not type this', AGAIN, { rebind: async () => ok(undefined) });
+    expect(typed).toMatchObject({ kind: 'unconfirmed' });
+    expect(await lab.waitForFile('typed')).toBe('"Probe"\n');
+    await expectNoBuffers(tmux);
   });
 });
