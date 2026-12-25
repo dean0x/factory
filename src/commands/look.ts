@@ -1,13 +1,13 @@
 import { usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, wrapText, type CommandOutput, type OutLine } from '../cli/output.js';
-import { readNodeIdentity } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { agentSessionList, commands, flags, flagText, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { hasKnownTokenShape, HIDDEN_KEY } from '../safety/secrets.js';
-import { listLiveSessions, liveSessionNodeId, resolveLiveSession, type LiveSession } from '../sessions/live.js';
+import { listLiveSessions, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer } from '../sessions/transcript.js';
+import { findSession } from './session-target.js';
 
 const maxOwnLines = 17;
 const maxCellChars = 100;
@@ -119,12 +119,6 @@ const readRows = async (deps: Deps, sessions: readonly LiveSession[], full: bool
   return { rows: rows.sort(rowOrder), warnings, answer };
 };
 
-const findSession = async (deps: Deps, sessions: readonly LiveSession[], id: string, registry: RecipeRegistry): Promise<CliResult<LiveSession>> => {
-  if (sessions.some((row) => row.paneId === id || row.name === id)) return resolveLiveSession(sessions, id);
-  const node = await liveSessionNodeId(deps, undefined, (readDeps, folder) => readNodeIdentity(readDeps, folder, registry), commands.look);
-  return node.ok ? resolveLiveSession(sessions, id, node.value) : node;
-};
-
 export const runLook = async (deps: Deps, ids: readonly string[], full: boolean, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const [id] = ids;
   if (ids.length > 1) return usageError('give at most one session ID');
@@ -133,7 +127,7 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
   if (!listed.ok) return listed;
   let selected = listed.value;
   if (id !== undefined) {
-    const target = await findSession(deps, selected, id, registry);
+    const target = await findSession(deps, selected, id, registry, commands.look);
     if (!target.ok) return target;
     selected = [target.value];
   }

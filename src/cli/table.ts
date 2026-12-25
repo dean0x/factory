@@ -20,6 +20,7 @@ import { runRefreshCommand } from '../commands/refresh.js';
 import { runReport } from '../commands/report.js';
 import { runRequest } from '../commands/request.js';
 import { runSelf } from '../commands/self.js';
+import { invalidSendFlags, runSend } from '../commands/send.js';
 import { runStart } from '../commands/start.js';
 import { runState } from '../commands/state.js';
 import { runStatus } from '../commands/status.js';
@@ -121,6 +122,8 @@ export interface Command {
    * prints it. The command marks its own error lines, so a person can tell them from the output of the child.
    */
   readonly usageMessage?: (message: string) => string;
+  /** For a command that reports flag errors on stdout without the parser's raw error text. */
+  readonly invalidFlags?: (args: readonly string[]) => CommandOutput;
   run(given: Given, deps: Deps): Promise<CliResult<CommandOutput>>;
 }
 
@@ -352,6 +355,20 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.full]: { type: 'boolean', description: 'Show the last answer with its line breaks. Give an ID.' },
     },
     run: (given, deps) => runLook(deps, given.positionals(), given.bool(flags.full), registry),
+  },
+  {
+    name: commands.send,
+    summary: `Send text to a live session. ID is a pane ID, an exact session name, or a short ${roles.worker} name. ` +
+      'C-u deletes a half-typed text in the pane. $() and backticks in the text run in the shell of the caller. ' +
+      'The session treats the text as text from its user.',
+    usage: `${commandText(commands.send)} ID ["text"] [${flagText(flags.file)} F] [${flagText(flags.clear)}]`,
+    positionals: true,
+    options: {
+      [flags.file]: { type: 'string', multiple: true, placeholder: 'F', description: 'Send a line that points to a regular file. Do not give text.' },
+      [flags.clear]: { type: 'boolean', description: `Clear the session before the text. ${flagText(flags.clear)} does not check pushed work or resume notes.` },
+    },
+    invalidFlags: invalidSendFlags,
+    run: (given, deps) => runSend(deps, given.positionals(), given.strings(flags.file), given.bool(flags.clear), registry),
   },
   {
     name: commands.usage,
