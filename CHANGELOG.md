@@ -25,6 +25,9 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - `request update` corrects an open request without a new ID. `request rank` changes its place. Information requests can have no options.
 - Requests accept factory paths, named folder docs and HTTPS links. `request doc --remove` removes an exact link. Fields can use `target: request` or the one-line kind `text`.
 - Request rows in `request list --json` and `board --json` include `changedAt`. Give it to `request close --since TIME` to stop the close if the request changed after that time.
+- `look` shows live Claude Code sessions, their state, context size and last answers.
+- `send` gives text to a live session and reports if it arrived. Use `--clear` to clear the session first or `--file` to send a file path.
+- `pr watch --retry` starts a job again if GitHub confirms that it got no runner.
 
 ### Removed
 
@@ -109,6 +112,7 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 
 - The token totals no longer show `?` when tokenmeter also reports Devin use. The limits no longer show `?` when it reports eight providers.
 - The message for a doc link to `factory.local.yaml` shows its full reason.
+- `worker relay` submits its line with current Claude Code versions.
 - With Git 2.55 or newer, a save in `.factory` runs no hook that a Git config file names.
 
 ### Return to 0.7.0

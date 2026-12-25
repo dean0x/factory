@@ -54,6 +54,7 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 | `shutdown`, `restart`, `reboot`, `status` (the worker states, the work item, the unused state), `dismiss` (with `--idle`; FAC-M5b names it `--unused`) | FAC-M4 |
 | `worker` (new, list, reset, stop, resume, summon, watch) | FAC-M4 |
 | `worker relay` (a pointer to a closed request) | Built in this version |
+| `look`, `send` (live sessions) | Built in this version |
 | `worker recover` | FAC-M5 |
 | `worker adopt` | FAC-M7 |
 | `item`, `request`, `queue`, `decide <D-n> <option>` | FAC-M5 |
@@ -128,13 +129,13 @@ Each command of design §4.2 has one milestone. A command with two milestones na
 
 ### FAC-M4: Worker control
 
-**Goal.** factory starts, talks to, resets, stops and restores workers, with no read under `~/.claude`. The lifecycle verbs `start`, `shutdown`, `restart`, `reboot`, `status` and `dismiss` work, and each has a named test.
+**Goal.** Factory starts, talks to, resets, stops and restores workers. These commands use the hook records for session state. The lifecycle verbs `start`, `shutdown`, `restart`, `reboot`, `status` and `dismiss` work, and each has a named test.
 
 **Scope.** `worker new|list|reset|stop|resume|summon|watch`, `shutdown`, `restart`, `reboot`, `status`, `dismiss`, `layout`, `machine` and `self reset`. The workers and view windows. The last-seen hook and the status line wrapper. Messages between sessions. The recovery after a machine restart in `start`. The idle setting `limits.idle_after`. The agent setting `session.agent`.
 
 **Messages between sessions.** The cross-session messages of Claude Code carry the work:
 - factory starts each session with a name: the coordinator `<node id>`, a worker `<node id>_<worker id>`. The coordinator sends a task with `SendMessage`. A long task is a file in the assignment folder of the worker, and the message names it.
-- One module types into a pane (design §4.12). It accepts fixed reset lines and checked relay lines.
+- One module types into a pane (design §4.12). It uses short keys for reset lines and a private paste buffer for relay and free text.
 - `worker watch` reports what the idle notices of Claude Code do not show: a pane that ended, a worker that waits in a dialog, and a worker that looks stalled.
 - A message from another session is data. `worker relay` types a pointer to a closed request.
 
@@ -525,7 +526,7 @@ There is one checkbox for each of the eight points of Dean's request, in the sam
 - Before FAC-M3 (after the workspace move in FAC-M7): which private repo holds the decision store of this workspace, and which private git remote holds the state repo (`state.remote`) for a second machine.
 - Before FAC-M3: how the `github` connector holds an epic (design §4.10, "Epics").
 - Answered (FAC-M4): the bound of `worker watch`: 2,880 checks of 30 s, which is 24 hours (`watchPoll` in `src/names.ts`), then `NO CHANGE`.
-- Answered (FAC-M5): the bound of `pr watch`: 60 reads, 60 s apart, one `gh` call each (`prWatchPoll` in `src/recipes/software/words.ts`), then `NO CHANGE` with exit 3.
+- Answered (FAC-M5): `pr watch` makes up to 60 PR reads per set, 60 seconds apart. With `--retry`, each rerun attempt starts a new set. See design §4.9.
 - Before the milestone that builds each of the other watch commands (FAC-M11 for `factory watch` with `local` and `artifact`, FAC-M3 for `factory watch` with `github`): the bound of each command. The design gives no value for the number of reads per run of `factory watch` for each connector. It also gives no result when the bound ends. Each value is a named number in `src/names.ts`.
 - The usage view reads all token and limit data from tokenmeter. Factory collects nothing for the usage view. The worker agent setting for an agent other than `claude` stays a separate decision.
 - Before FAC-M10: the old local paths in the git history. The owner decides; the history is not rewritten.

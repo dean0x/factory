@@ -5,6 +5,7 @@ import { ok } from '../../src/core/result.js';
 import { createFakeDeps, exited, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
+import { tokensOf } from '../helpers/token-budget.js';
 
 const cwd = '/placeholder/project';
 const home = '/placeholder/user';
@@ -73,8 +74,10 @@ const fixture = (options: Options = {}) => {
   const send = async (args: readonly string[] = ['a1', text], code = 0, out = 'SENT a1\n', count = 1) => {
     const sink = captureSink();
     const exit = await runCli(['send', ...args], { ...deps, fs: { ...deps.fs, readTail } }, sink);
+    const receipt = sink.out.join('');
     expect(chains()).toHaveLength(count);
-    expect({ code: exit, out: sink.out.join(''), err: sink.errors.join('') }).toEqual({ code, out, err: '' });
+    expect({ code: exit, out: receipt, err: sink.errors.join('') }).toEqual({ code, out, err: '' });
+    return receipt;
   };
   return { deps, send, chains, reads: () => reads };
 };
@@ -88,7 +91,8 @@ it('sends trimmed text once with a record', async () => {
 it('accepts 4,000 characters without an output echo', async () => {
   const input = 'x'.repeat(4000);
   const { send, deps } = fixture({ proof: () => [record(input)] });
-  await send(['a1', input]);
+  const receipt = await send(['a1', input]);
+  expect(tokensOf(receipt)).toBe(2);
   expect(deps.calls.find(({ args }) => args[0] === 'load-buffer')?.input === input).toBe(true);
 });
 

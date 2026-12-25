@@ -152,6 +152,9 @@ One test session measured how a typed text arrives, for `factory look` and `fact
 | The folder trust dialog at the first start | The list has no row for the session yet. |
 | `ps -o stat=` of the session | `S+` at the prompt and while a tool runs. After Ctrl-Z it is `T` without `+`, and the list still says `idle`. After `fg` it is `S+`. |
 | `claude --settings FILE` with command hooks | SessionStart, UserPromptSubmit, Stop and SessionEnd ran. The hook commands were a test script. |
+| First text in a new session (2026-12-26, Claude Code 2.1.358) | Claude Code wrote about 380 to 450 kB of start records after the first text. The text record was near the start of the file, outside the last 256 KiB. |
+
+On 2026-12-26, the built program sent a short text and a text of 3,997 characters to the test session. It reported `QUEUED` for a text to a busy session. It also sent a text to the new session after `--clear`.
 
 ## Not tested
 

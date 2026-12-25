@@ -69,7 +69,7 @@ Rules for the code (Dean's engineering rules):
 - All I/O goes through `Deps`, so every command has unit tests with a fake.
 - `run` never uses a shell: it takes a command and an argument array.
 - Every loop and wait has a fixed bound. The walk up stops at the file-system root or after 64 levels.
-- No reads under `~/.claude`.
+- The FAC-M1 commands read no files under `~/.claude`.
 
 ## 3. Commands
 
