@@ -872,6 +872,23 @@ describe('item doc: link a file to an item', () => {
     expect(repo.textOf(fileNames.board)).toContain(DOC);
   });
 
+  it('prints the full local doc path on one line and keeps it out of item JSON', async () => {
+    const sample = sampleConfigWithBoard();
+    const path = `/exports/${'guide-'.repeat(30)}\tteam`;
+    const config = { ...sample, core: { ...sample.core, doc_folders: { guides: path } } };
+    const repo = await boardNode({ board: START, config, env: { PATH: '/bin', HOME: '/person' } });
+    repo.deps.seed(`${path}/plan.md`, 'Plan');
+    const sink = captureSink();
+    const args = ['item', '--home', HOME, 'doc', 'B-1', 'guides:plan.md'];
+    expect(await runCli(args, repo.deps, sink)).toBe(0);
+    expect(sink.out.join('')).toContain(`File: /exports/${'guide-'.repeat(30)}\\tteam/plan.md\n`);
+    const json = captureSink();
+    expect(await runCli([...args, '--json'], repo.deps, json)).toBe(0);
+    expect(JSON.parse(json.out.join(''))).toMatchObject({ item: { docs: ['guides:plan.md'] } });
+    expect(json.out.join('')).not.toContain('/exports/');
+    expect(repo.commits).toHaveLength(1);
+  });
+
   it('stores a web address as typed and shows it in the item', async () => {
     const url = 'https://Example.test/Design?lang=en#Overview';
     const repo = await withDoc();

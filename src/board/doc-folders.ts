@@ -1,7 +1,7 @@
 import { dirname, join, parse } from 'node:path';
 import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { isSameOrInsideFolder, userClaudeFolderOf } from '../core/paths.js';
+import { isWrittenInside, realPathOf, userClaudeFolderOf } from '../core/paths.js';
 import { absoluteEnv, userStatePlaceOf } from '../core/private-file.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
@@ -15,10 +15,9 @@ export type DocFolder = { readonly kind: 'missing' } | { readonly kind: 'resolve
 /** Check a declared folder without opening a file below it. Keep machine paths out of refusal text. */
 export const docFolderOf = async (deps: Deps, factory: string, name: string, path: string): Promise<CliResult<DocFolder>> => {
   const stop = (reason: string) => safetyRefusal(`folder ${name} ${reason}`, DOC_FOLDER_REMEDY);
-  // A trailing slash can make lstat follow a link at the final part.
-  let end = path.length;
-  for (; end > 1 && path[end - 1] === '/'; end -= 1) { /* leave the root slash */ }
-  const written = path.slice(0, end);
+  if (!path.startsWith('/')) return stop('must have an absolute path');
+  // A trailing slash or dot makes lstat follow the last link. Keep '..' for the file system to resolve after any parent links.
+  const written = `/${path.split('/').filter((part) => part !== '' && part !== '.').join('/')}`;
   const info = await deps.fs.lstatInfo(written);
   if (!info.ok) return stop('cannot be checked');
   if (info.value !== null && info.value.kind !== 'dir') return stop('is not a plain folder');
@@ -27,16 +26,19 @@ export const docFolderOf = async (deps: Deps, factory: string, name: string, pat
   const claude = userClaudeFolderOf(deps);
   if (home === undefined || state === null || claude === null) return stop('cannot be checked because a protected place is unknown');
 
-  const real = info.value === null ? ok(written) : await deps.fs.realpath(written);
+  const real = info.value === null ? await realPathOf(deps, written) : await deps.fs.realpath(written);
   if (!real.ok) return stop('cannot be resolved');
-  for (const candidate of new Set([written, real.value])) {
-    if (parse(candidate).root === candidate) return stop('is in a protected place or contains one');
-    const protectedPlaces = [factory, dirname(state), claude];
-    const bothWays = protectedPlaces.flatMap((place) => [[candidate, place], [place, candidate]] as const);
-    for (const [parent, child] of [[candidate, home] as const, ...bothWays]) {
-      const inside = await isSameOrInsideFolder(deps, parent, child);
-      if (!inside.ok) return stop('cannot be checked');
-      if (inside.value) return stop('is in a protected place or contains one');
+  const candidates = new Set([written, real.value]);
+  const overlap = 'is in a protected place or contains one';
+  if ([...candidates].some((candidate) => parse(candidate).root === candidate)) return stop(overlap);
+  // Compare all four pairs. A doc path can start in the real settings folder and leave it through a parent link.
+  for (const [place, bothWays] of [[home, false], [factory, true], [dirname(state), true], [claude, true]] as const) {
+    const resolved = await realPathOf(deps, place);
+    if (!resolved.ok) return stop('cannot be checked');
+    for (const protectedPath of new Set([place, resolved.value])) {
+      for (const candidate of candidates) {
+        if (isWrittenInside(deps, candidate, protectedPath) || (bothWays && isWrittenInside(deps, protectedPath, candidate))) return stop(overlap);
+      }
     }
   }
   return ok(info.value === null ? { kind: 'missing' } : { kind: 'resolved', real: real.value });

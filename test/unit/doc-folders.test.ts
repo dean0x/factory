@@ -96,6 +96,61 @@ describe('external doc folders', () => {
     expect(repo.commits).toEqual([]);
   });
 
+  it.each([`${dir}/`, `${dir}/./.`])('checks the folder itself with a trailing slash or dot', async (path) => {
+    const repo = await node(path);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    const fs = repo.deps.fs;
+    const deps = { ...repo.deps, fs: { ...fs,
+      lstatInfo: (name: string) => name === dir ? Promise.resolve(ok({ kind: 'link' as const })) : fs.lstatInfo(name),
+    } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('is not a plain folder');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('checks a written path against the real settings folder in either letter case on macOS', async () => {
+    const written = '/Settings/archive/guides';
+    const repo = await node(written);
+    repo.deps.seedDir(`${home}/.claude`);
+    repo.deps.seedDir(written);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    const fs = repo.deps.fs;
+    const aliases = new Map([[`${home}/.claude`, '/settings'], [written, dir]]);
+    const deps = { ...repo.deps, platform: { ...repo.deps.platform, os: 'darwin' as const }, fs: { ...fs,
+      realpath: async (path: string) => {
+        const target = aliases.get(path);
+        return target === undefined ? fs.realpath(path) : ok(target);
+      },
+    } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('is in a protected place or contains one');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('stops if a link replaces the root during the file read', async () => {
+    const repo = await node(dir);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    let replaced = false;
+    const fs = repo.deps.fs;
+    const deps = { ...repo.deps, fs: { ...fs,
+      openChecked: async (...args: Parameters<typeof fs.openChecked>) => {
+        const result = await fs.openChecked(...args);
+        if (args[0] === `${dir}/plan.md`) replaced = true;
+        return result;
+      },
+      lstatInfo: (path: string) => replaced && path === dir ? Promise.resolve(ok({ kind: 'link' as const })) : fs.lstatInfo(path),
+    } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('is not a plain folder');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
   it('checks the whole doc file for a token', async () => {
     const repo = await node(dir);
     const token = 'a1b2c3d4e5'.repeat(4);

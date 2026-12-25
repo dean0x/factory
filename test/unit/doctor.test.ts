@@ -2788,6 +2788,31 @@ describe('doctor: the command', () => {
     expect(output.lines.at(-1)?.text).toBe('33 ok, 1 warnings, 0 failures');
   });
 
+  it.each([
+    ['guides:archive/plan.md', 'has a refused doc path'],
+    ['guides:.private/plan.md', 'has a refused doc path'],
+    ['guides:notes/Factory.Local.yaml', 'has a refused doc path'],
+    ['guides:plan.md', 'is not clear'],
+  ])('checks each stored path below a doc folder without a file read: %s', async (text, reason) => {
+    const deps = await initialized({ env: { HOME: '/person' }, links: { '/exports/guides/archive': '/archive' } });
+    const local = `${HOME}/factory.local.yaml`;
+    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /exports/guides }\n`);
+    deps.seed('/exports/guides/notes.md', 'Notes');
+    deps.seed('/exports/guides/plan.md', 'Plan');
+    deps.seed(`${HOME}/guides:plan.md`, 'Legacy plan');
+    const docs = ['guides:notes.md', text];
+    deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs }] }));
+    const opened: string[] = [];
+    const output = await doctor(withFsWatch(deps, (method, path) => {
+      if (method === 'openChecked' && path.startsWith('/exports/')) opened.push(path);
+    }));
+    const row = (output.json['checks'] as CheckResult[]).find(({ id }) => id === 'doc-folders');
+    expect(row).toMatchObject({ level: 'fail', text: expect.stringContaining(reason) });
+    expect(row?.text).not.toContain('is ready');
+    expect(opened).toEqual([]);
+    expect(JSON.stringify(output.json)).not.toContain('/exports/');
+  });
+
   it('reports each doc folder but keeps resolved folder paths out of JSON', async () => {
     const deps = await initialized({ env: { HOME: '/person', XDG_STATE_HOME: '/local/state' } });
     const local = `${HOME}/factory.local.yaml`;

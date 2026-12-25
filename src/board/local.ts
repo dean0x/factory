@@ -235,19 +235,19 @@ export const requireLocalKind = (kind: string, command: CommandName, guards: Gua
 const recordNeedsApproval = (guards: GuardValues): boolean => isGuardOn(guards, guardIds.ownerGo);
 
 /**
- * The file checks of a doc link, after the name check: the file must be a plain file of the factory folder, with no link on the
- * way (a link is a security stop, exit 4), and it holds at most `maxDocBytes` bytes (exit 2). One look at the file itself gives
- * its kind and its size, and follows no link. A look that fails stops the link, so the check fails closed. The checks run with every
- * guard value, because they keep a doc link inside the factory folder and bound the size of the file.
+ * Each file link needs a plain file below the chosen root. Refuse a link on the way (exit 4) or a file over `maxDocBytes`
+ * (exit 2). The root and size rules hold with every guard value.
  */
-const requireDocFile = async (deps: Deps, root: string, path: string, remedy = LINK_REMEDY): Promise<CliResult<void>> => {
+const requireDocFile = async (deps: Deps, root: string, path: string, folderName?: string): Promise<CliResult<void>> => {
+  const remedy = folderName === undefined ? LINK_REMEDY : DOC_FOLDER_LINK_REMEDY;
   const full = join(root, path);
   const linked = await requireNoLinks(deps, root, [full], remedy);
   if (!linked.ok) return linked;
   const info = await deps.fs.lstatInfo(full);
   if (!info.ok) return info;
-  const shownPath = JSON.stringify(displayLine(path, maxEchoChars));
-  if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of the ${places.folder}`);
+  const shownPath = shown(path);
+  const place = folderName === undefined ? `the ${places.folder}` : `doc folder ${folderName}`;
+  if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of ${place}`);
   return info.value.size > maxDocBytes ? usageError(`${shownPath} is larger than ${maxDocBytes} bytes`) : ok(undefined);
 };
 
@@ -283,10 +283,15 @@ const checkFolderDoc = async (
   if (!folder.ok) return folder;
   if (folder.value.kind === 'missing') return safetyRefusal(`folder ${entry.name} is missing`, DOC_FOLDER_REMEDY);
   const { real } = folder.value;
-  const file = await requireDocFile(deps, real, entry.path, DOC_FOLDER_LINK_REMEDY);
+  const file = await requireDocFile(deps, real, entry.path, entry.name);
   if (!file.ok) return file;
   const tokens = await checkDocTokens(deps, real, entry.path, guards, DOC_FOLDER_LINK_REMEDY);
-  return tokens.ok ? ok(join(real, entry.path)) : tokens;
+  if (!tokens.ok) return tokens;
+  // The link walk starts below the root. A new link at the root must also stop this edit.
+  const after = await docFolderOf(deps, factory, entry.name, declared);
+  if (!after.ok) return after;
+  if (after.value.kind !== 'resolved' || after.value.real !== real) return safetyRefusal(`folder ${entry.name} changed`, DOC_FOLDER_REMEDY);
+  return ok(join(real, entry.path));
 };
 
 const checkItemTokens = (text: string, guards: GuardValues, again: string | undefined, reason: string): CliResult<void> => {

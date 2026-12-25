@@ -1,7 +1,7 @@
 import { join, resolve } from 'node:path';
-import { docEntryOf } from '../board/doc-entry.js';
-import { docFolderOf, factoryDocExists } from '../board/doc-folders.js';
-import { readBoard } from '../board/files.js';
+import { docEntryOf, folderNameOf } from '../board/doc-entry.js';
+import { DOC_FOLDER_LINK_REMEDY, docFolderOf, factoryDocExists } from '../board/doc-folders.js';
+import { readBoard, type BoardDoc } from '../board/files.js';
 
 import { sha256Hex, linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
 import {
@@ -16,7 +16,7 @@ import {
   type BlockStatus,
 } from '../blocks/status.js';
 import { exitCodeOf, type CliError, type CliResult } from '../cli/errors.js';
-import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js';
+import { visibleLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import { probeChildren } from '../comms/children.js';
 import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
 import { agreeWithLister, trustTreeTarget } from '../comms/tree-target.js';
@@ -947,51 +947,74 @@ interface DocFolderReport {
   readonly paths: readonly string[];
 }
 
+const storedDocTexts = (board: BoardDoc): ReadonlySet<string> => {
+  const texts = new Set<string>();
+  for (const { record } of board.items) {
+    const stored = record[boardKeys.docs];
+    if (!Array.isArray(stored)) continue;
+    for (const text of stored) if (typeof text === 'string') texts.add(text);
+  }
+  return texts;
+};
+
+/** Check names and links, not file contents. Keep the paths and the stored text out of the report in JSON. */
+const storedDocFaults = async (
+  deps: Deps, home: string, board: BoardDoc, roots: ReadonlyMap<string, string | null>,
+): Promise<ReadonlyMap<string, CheckResult>> => {
+  const faults = new Map<string, CheckResult>();
+  const id = checkIds.docFolders;
+  for (const text of storedDocTexts(board)) {
+    const name = folderNameOf(text);
+    if (name === undefined || faults.has(name)) continue;
+    const root = roots.get(name);
+    if (root === null) continue;
+    const entry = docEntryOf(text);
+    if (!entry.ok || entry.value.kind !== 'folder') {
+      if (root !== undefined) faults.set(name, check(id, 'fail', `folder ${name} has a refused doc path`));
+      continue;
+    }
+    const legacy = await factoryDocExists(deps, home, text);
+    if (root === undefined) {
+      if (!legacy.ok || !legacy.value) faults.set(name, check(id, 'warn', `folder ${name} is not set here`));
+    } else if (!legacy.ok) faults.set(name, check(id, 'fail', `the file name for folder ${name} cannot be checked`));
+    else if (legacy.value) faults.set(name, check(id, 'fail', `a doc entry for folder ${name} is not clear`));
+    else {
+      const linked = await requireNoLinks(deps, root, [join(root, entry.value.path)], DOC_FOLDER_LINK_REMEDY);
+      if (!linked.ok) faults.set(name, check(id, 'fail', `folder ${name} has a refused doc path`));
+    }
+  }
+  return faults;
+};
+
 /** Check declared folders and names used by the board. Do not open any doc. */
 export const checkDocFolders = async (deps: Deps, home: string, config: DocState<FactoryConfig>): Promise<DocFolderReport | null> => {
   if (config.kind !== 'valid') return null;
-  const folders = config.value.core.doc_folders ?? {};
+  const id = checkIds.docFolders;
   const paths: string[] = [];
-  const notes: string[] = [];
-  let failures = 0;
-  let warnings = 0;
-  for (const [name, path] of Object.entries(folders)) {
+  const notes: CheckResult[] = [];
+  const roots = new Map<string, string | null>();
+  for (const [name, path] of Object.entries(config.value.core.doc_folders ?? {})) {
     const checked = await docFolderOf(deps, home, name, path);
-    if (!checked.ok) {
-      failures += 1;
-      notes.push(checked.error.message);
-    } else if (checked.value.kind === 'missing') {
-      warnings += 1;
-      notes.push(`folder ${name} is missing`);
-    } else {
-      notes.push(`folder ${name} is ready`);
+    roots.set(name, null);
+    if (!checked.ok) notes.push(check(id, 'fail', checked.error.message));
+    else if (checked.value.kind === 'missing') notes.push(check(id, 'warn', `folder ${name} is missing`));
+    else {
       const { real } = checked.value;
-      paths.push(`${name}: ${displayLine(real, real.length)}`);
+      roots.set(name, real);
+      paths.push(`${name}: ${visibleLine(real)}`);
     }
   }
   const board = await readBoard(deps, layoutOf(home), queueKeyOf(config.value.entry));
-  const seen = new Set<string>();
-  const unset = new Set<string>();
   if (board.ok) {
-    for (const { record } of board.value.items) {
-      const stored = record[boardKeys.docs];
-      if (!Array.isArray(stored)) continue;
-      for (const text of stored) {
-        if (typeof text !== 'string' || seen.has(text)) continue;
-        seen.add(text);
-        const entry = docEntryOf(text);
-        if (!entry.ok || entry.value.kind !== 'folder') continue;
-        const { name } = entry.value;
-        if (Object.hasOwn(folders, name) || unset.has(name)) continue;
-        const legacy = await factoryDocExists(deps, home, text);
-        if (!legacy.ok || !legacy.value) unset.add(name);
-      }
+    const faults = await storedDocFaults(deps, home, board.value, roots);
+    for (const [name, root] of roots) {
+      if (root !== null && !faults.has(name)) notes.push(check(id, 'ok', `folder ${name} is ready`));
     }
-  }
-  for (const name of unset) notes.push(`folder ${name} is not set here`);
+    for (const fault of faults.values()) notes.push(fault);
+  } else if (roots.size > 0) notes.push(check(id, 'warn', 'cannot check the doc entries of the board'));
   if (notes.length === 0) return null;
-  const level = failures > 0 ? 'fail' : warnings + unset.size > 0 ? 'warn' : 'ok';
-  return { result: check(checkIds.docFolders, level, notes.join('; ')), paths };
+  const worst = notes.find((note) => note.level === 'fail') ?? notes.find((note) => note.level === 'warn');
+  return { result: check(id, worst?.level ?? 'ok', notes.map((note) => note.text).join('; ')), paths };
 };
 
 /** The entries of a lessons text: the lines that start with the mark of an entry. */

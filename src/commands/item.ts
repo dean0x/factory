@@ -23,7 +23,7 @@ import { requireLocalKind } from '../board/local.js';
 import { recordWork, type RecordedWork, type RecordWorkInput } from '../board/record-flow.js';
 import { stageShown } from '../board/stages.js';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
-import { displayLine, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
+import { displayLine, visibleLine, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import type { BoardField, FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
@@ -40,7 +40,6 @@ import {
   guardIds,
   itemCommands,
   itemWords,
-  places,
   requestWords,
   roles,
   schemaIds,
@@ -182,12 +181,12 @@ const withTrack = (options: ItemOptions): { readonly track?: string } => (option
 
 const withEpic = (options: ItemOptions): { readonly epic?: string } => (options.epic === undefined ? {} : { epic: options.epic });
 
-/** The id of an item and the path of a file, and nothing more. The path is checked by the connector. */
+/** The item ID and one doc entry. The connector checks a new link or removes the exact stored text. */
 const docArguments = (subcommand: Subcommand, args: readonly string[]): CliResult<{ readonly id: string; readonly path: string }> => {
   const [id, path, ...rest] = args;
   return id !== undefined && path !== undefined && rest.length === 0
     ? ok({ id, path })
-    : needsUsage(`${subcommand} takes two arguments: the id of an item and the path of a file of the ${places.folder}`);
+    : needsUsage(`${subcommand} takes two arguments: the id of an item and a doc entry (PATH, NAME:PATH or an HTTPS address)`);
 };
 
 const noteArguments = (args: readonly string[]): CliResult<{ readonly id: string; readonly text: string }> => {
@@ -389,7 +388,7 @@ const linkAnswer = (path: string, linked: DocLinked, guards: GuardValues): Comma
     ? itemAnswer('Linked', itemCommands.doc, linked.item, guards)
     : answer(`Already linked ${displayLine(path)} to ${displayLine(linked.item.id)}.`, itemJson(itemCommands.doc, linked.item, guards));
   if (linked.realPath === undefined) return output;
-  return { ...output, lines: [...output.lines, textLine(`File: ${displayLine(linked.realPath, linked.realPath.length)}`)] };
+  return { ...output, lines: [...output.lines, textLine(`File: ${visibleLine(linked.realPath)}`)] };
 };
 
 /** The one line of a move: the id, the part that moved, and its old and new value. A move to the same value says that nothing changed. */

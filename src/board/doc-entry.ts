@@ -32,9 +32,9 @@ const webEntryOf = (text: string): CliResult<DocEntry> => {
   return ok({ kind: 'web', text });
 };
 
-const folderNameOf = (text: string): string | undefined => {
+export const folderNameOf = (text: string): string | undefined => {
   const colon = text.indexOf(':');
-  if (colon < 1 || colon > 32) return undefined;
+  if (colon < 1 || text.includes(URL_MARK)) return undefined;
   const name = text.slice(0, colon);
   return docFolderLimits.name.test(name) && !docFolderLimits.reserved.some((word) => word === name) ? name : undefined;
 };
