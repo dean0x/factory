@@ -26,7 +26,7 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - Requests accept factory paths, named folder docs and HTTPS links. `request doc --remove` removes an exact link. Fields can use `target: request` or the one-line kind `text`.
 - Request rows in `request list --json` and `board --json` include `changedAt`. Give it to `request close --since TIME` to stop the close if the request changed after that time.
 - `look` shows live Claude Code sessions, their state, context size and last answers. Some words can show as `<key>`.
-- `send` gives text to a live session and reports if it arrived. Use `--clear` to clear the session first or `--file` to send a file path. If Factory cannot confirm the clear, it says that the text was not sent.
+- `send` gives text to a live session and reports if it arrived. Use `--clear` to clear the session first or `--file` to send a file path. If Factory cannot confirm the clear, it says that the text was not sent. It refuses an ID that is both a session name and the ID of a worker in another pane.
 - `pr watch --retry` starts a job again if GitHub confirms that it got no runner. It reports how many rerun attempts GitHub did not confirm.
 
 ### Removed

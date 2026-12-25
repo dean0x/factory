@@ -235,12 +235,13 @@ const prepareInput = (deps: Deps, pane: string, input: Submission): CliResult<Pr
   return ok({ args, buffer });
 };
 
+/** The buffer clean-up fails when no buffer is left, so only the `C-u` tells if the line is clear. */
 const clearFailedLine = async (
-  deps: Deps, pane: string, error: CliError, timeoutMs?: number, bufferCleaned = true,
+  deps: Deps, pane: string, error: CliError, timeoutMs?: number,
 ): Promise<CliError> => {
   const cleaned = await tmuxCall(deps, clearArgs(pane), timeoutMs);
-  return bufferCleaned && cleaned.ok && cleaned.value.exitCode === 0
-    ? error
+  return cleaned.ok && cleaned.value.exitCode === 0
+    ? { ...error, message: `${error.message}; the input line of pane ${pane} was cleared, with any draft in it` }
     : failure(`${error.message}; the input line of pane ${pane} may still hold text`).error;
 };
 
@@ -255,8 +256,8 @@ const submitChecked = async (deps: Deps, pane: string, input: Submission, option
   const typedAt = deps.now();
   const sent = await quietStep(deps, args, timeoutMs, input.kind === 'buffered' ? input.text : undefined);
   if (sent.ok) return { kind: 'typed', typedAt };
-  const bufferCleaned = buffer === undefined || (await deleteBuffer(deps, buffer, timeoutMs)).ok;
-  return { kind: 'unconfirmed', error: await clearFailedLine(deps, pane, sent.error, timeoutMs, bufferCleaned) };
+  if (buffer !== undefined) await deleteBuffer(deps, buffer, timeoutMs);
+  return { kind: 'unconfirmed', error: await clearFailedLine(deps, pane, sent.error, timeoutMs) };
 };
 
 const typeWithRebind = async (

@@ -112,6 +112,19 @@ it('uses the pane before the name and a short worker name only after an exact lo
   expect((await look(['beta'], deps)).out).toBe('beta idle - - -\n');
 });
 
+it('names both panes when the ID is a session name and a worker ID', async () => {
+  const deps = fixture([session(1, 'alpha'), session(2, 'demo_alpha')]);
+  seedConfig(deps, project);
+  registerRoot(deps, project, 'demo');
+  const note = 'this is the session in %1; the ID is also the ID of the worker in %2';
+
+  const text = await look(['alpha'], deps);
+  expect(text).toMatchObject({ code: 0, out: 'alpha idle - - -\n' });
+  expect(text.err).toContain(note);
+  expect(JSON.parse((await look(['alpha', '--json'], deps)).out)).toMatchObject({ sessions: [{ pane: '%1' }], warnings: [note] });
+  expect((await look(['demo_alpha'], deps)).err).toBe('');
+});
+
 it('names both panes on an exact tie even when the factory folder is broken', async () => {
   const deps = fixture([session(1, 'alpha'), session(2, 'alpha')]);
   deps.seed(`${project}/factory.yaml`, 'not valid: [');

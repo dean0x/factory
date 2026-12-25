@@ -81,7 +81,7 @@ describe.skipIf(!hasTmux)('the typing entry in a real pane', () => {
       return deps.run(command, args, options);
     };
     const typed = await typeText({ ...deps, run }, pane, 'Do not type this', AGAIN, { rebind: async () => ok(undefined) });
-    expect(typed).toMatchObject({ kind: 'unconfirmed' });
+    expect(typed).toMatchObject({ kind: 'unconfirmed', error: { message: expect.stringContaining('was cleared, with any draft in it') } });
     expect(await lab.waitForFile('typed')).toBe('"Probe"\n');
     await expectNoBuffers(tmux);
   });

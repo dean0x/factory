@@ -262,7 +262,8 @@ describe('free text input', () => {
     expect(world.deps.calls.every(({ timeoutMs }) => timeoutMs === 300)).toBe(true);
     const result = JSON.stringify(outcome);
     expect(result).not.toContain(SAMPLE_TEXT);
-    expect(result.includes('may still hold text')).toBe(failCleanup !== null);
+    expect(result.includes('may still hold text')).toBe(failCleanup === 'send-keys');
+    expect(result.includes(`input line of pane ${PANE} was cleared, with any draft in it`)).toBe(failCleanup !== 'send-keys');
   });
 });
 

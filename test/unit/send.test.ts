@@ -1,5 +1,5 @@
 import { setImmediate as yieldTurn } from 'node:timers/promises';
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -243,6 +243,46 @@ it('shares the pane, exact name and short worker lookup with look', async () => 
   await short.send(['a1', text]);
 });
 
+describe('an ID that is a session name and a worker ID', () => {
+  const named = { name: 'a1' };
+  const worker = { name: 'demo_a1', pid: 4102, sessionId: nextId, pane: '%2' };
+  const inFactory = (rows: readonly Row[]) => {
+    const world = fixture({ rows: () => rows });
+    seedConfig(world.deps, cwd);
+    registerRoot(world.deps, cwd, 'demo');
+    return world;
+  };
+  const refused = 'NOT SENT a1: the ID is the name of the session in %1 and of the worker in %2. Use the pane ID\n';
+
+  it.each([[['a1', text]], [['a1', text, '--clear']]])('types nothing and names both panes for %j', async (args) => {
+    await inFactory([named, worker]).send(args, 2, refused, 0);
+  });
+
+  it('sends to each of the two by its pane ID', async () => {
+    const world = inFactory([named, worker]);
+    await world.send(['%1', text], 0, 'SENT %1\n');
+    expect(world.chains()[0]?.args).toContain('%1');
+  });
+
+  it('sends to the named session when both are in the same pane and it is in front', async () => {
+    await inFactory([named, { ...worker, pane: '%1', stat: 'T' }]).send(['a1', text]);
+  });
+
+  it('types nothing when both are in the same pane and the worker is in front', async () => {
+    await inFactory([{ ...named, stat: 'T' }, { ...worker, pane: '%1' }]).send(['a1', text], 3, 'NOT SENT a1: the session is not in front\n', 0);
+  });
+
+  it('sends when the other session is a worker of another factory', async () => {
+    await inFactory([named, { ...worker, name: 'other_a1' }]).send(['a1', text]);
+  });
+
+  it('types nothing when the factory folder cannot tell if there is a worker', async () => {
+    const world = fixture({ rows: () => [named, worker] });
+    world.deps.seed(`${cwd}/factory.yaml`, 'not valid: [');
+    await world.send(['a1', text], 3, 'NOT SENT a1: cannot resolve the session\n', 0);
+  });
+});
+
 it.each([
   ['it ends', [], 'NOT SENT a1: the target changed\n'],
   ['its process changes', [{ pid: 4102 }], 'NOT SENT a1: the target changed\n'],
@@ -268,7 +308,7 @@ it.each([
 
 it('does not retry a failed chain and uses the pane in the hint for a non-plain ID', async () => {
   const { send } = fixture({ tmuxFault: 'chain', rows: () => [{ name: 'a 1\u200b' }] });
-  await send(['a 1\u200b', text], 1, 'UNCONFIRMED a 1: tmux load-buffer failed (exit code 1). Do not send again. Run "factory look %1"\n');
+  await send(['a 1\u200b', text], 1, 'UNCONFIRMED a 1: tmux load-buffer failed (exit code 1); the input line of pane %1 was cleared, with any draft in it. Do not send again. Run "factory look %1"\n');
 });
 
 it('prints one JSON result and no text of the message', async () => {
@@ -349,7 +389,7 @@ it('a new session of another process does not prove the clear', async () => {
 });
 
 it('after a failed clear chain, does not type the text', async () => {
-  await fixture({ tmuxFault: 'chain' }).send(clear, 1, 'CLEAR UNCONFIRMED a1, text NOT SENT: tmux send-keys failed (exit code 1). Run "factory look a1" before you send again.\n');
+  await fixture({ tmuxFault: 'chain' }).send(clear, 1, 'CLEAR UNCONFIRMED a1, text NOT SENT: tmux send-keys failed (exit code 1); the input line of pane %1 was cleared, with any draft in it. Run "factory look a1" before you send again.\n');
 });
 
 it('reports the unconfirmed clear in JSON', async () => {

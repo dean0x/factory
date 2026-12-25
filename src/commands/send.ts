@@ -5,11 +5,11 @@ import { checkFreeText, typeLine, typeText, type TypingOptions } from '../comms/
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
-import { agentSessionList, commands, commandText, env, flags, flagText, schemaIds, typing } from '../names.js';
+import { agentSessionList, commands, commandText, env, flags, flagText, roles, schemaIds, typing } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { listLiveSessions, resolveLiveSession, type LiveSession } from '../sessions/live.js';
+import { listLiveSessions, type LiveSession } from '../sessions/live.js';
 import { readArrival } from '../sessions/transcript.js';
-import { findSession } from './session-target.js';
+import { findSession, panesOf } from './session-target.js';
 
 const totalMs = 80_000;
 const waitMs = 30_000;
@@ -115,9 +115,9 @@ const readSessions = async (deps: Deps): Promise<CliResult<readonly LiveSession[
 const currentInPane = async (deps: Deps, target: Target, readMs?: number): Promise<CliResult<Target | null>> => {
   const list = await (readMs === undefined ? readSessions(deps) : readWithin(deps, readMs, () => readSessions(deps)));
   if (!list.ok) return list;
-  const match = resolveLiveSession(list.value, target.paneId);
-  return ok(match.ok && match.value.pid === target.pid && match.value.paneId === target.paneId
-    ? { ...match.value, paneId: target.paneId } : null);
+  // Two sessions can share a shell pane. `ready` then takes only the one in front.
+  const match = list.value.find(({ pid, paneId }) => pid === target.pid && paneId === target.paneId);
+  return ok(match === undefined ? null : { ...match, paneId: target.paneId });
 };
 
 const typingOptions = (deps: Deps, target: Target, clear: boolean, left: Left): TypingOptions => ({
@@ -242,8 +242,12 @@ export const runSend = async (
   const found = await readWithin(deps, left(), () => findSession(deps, listed.value, id, registry, commands.send));
   if (!found.ok) return refuse(found.error.kind === 'usage' ? 2 : 3,
     found.error.kind === 'usage' ? found.error.message : 'cannot resolve the session');
-  if (found.value.paneId === null) return refuse(2, 'the session has no pane');
-  const target = { ...found.value, paneId: found.value.paneId };
+  const { session, workers } = found.value;
+  if (workers.length > 0) {
+    return refuse(2, `the ID is the name of the session in ${panesOf([session])} and of the ${roles.worker} in ${panesOf(workers)}. Use the pane ID`);
+  }
+  if (session.paneId === null) return refuse(2, 'the session has no pane');
+  const target = { ...session, paneId: session.paneId };
   const answer = await (clear ? clearAndSend(deps, target, text, left) : submit(deps, target, text, false, left));
   return ok(output(id, target.paneId, answer));
 };

@@ -430,7 +430,7 @@ factory look %12
 factory look a1 --full
 ```
 
-`factory look` lists live interactive Claude Code sessions, also those that Factory did not start. It needs no factory folder. Use a pane ID, an exact session name, or a short worker ID in the current factory. Factory tries them in that order. If the name is not unique, use the pane ID.
+`factory look` lists live interactive Claude Code sessions, also those that Factory did not start. It needs no factory folder. Use a pane ID, an exact session name, or a short worker ID in the current factory. Factory tries them in that order. If the name is not unique, use the pane ID. An ID can be the name of one session and the worker ID of another. `look` then shows the session with that name and names both panes. `send` sends nothing and names both panes.
 
 The list shows the state, the age of the last answer, and the context size in thousands of tokens. It shows the last sentence where there is room. It groups busy sessions and sessions with only background work on separate lines. A session that waits can show what it waits for and the question, if available. Give an ID and `--full` to see up to 4,000 characters of the last answer with its line breaks.
 

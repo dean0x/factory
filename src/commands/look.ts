@@ -2,12 +2,12 @@ import { usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, wrapText, type CommandOutput, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { agentSessionList, commands, flags, flagText, schemaIds } from '../names.js';
+import { agentSessionList, commands, flags, flagText, roles, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { HIDDEN_KEY, pathHasToken } from '../safety/secrets.js';
 import { listLiveSessions, type LiveSession } from '../sessions/live.js';
 import { readLastAnswer } from '../sessions/transcript.js';
-import { findSession } from './session-target.js';
+import { findSession, panesOf } from './session-target.js';
 
 const maxOwnLines = 17;
 const maxCellChars = 100;
@@ -126,12 +126,18 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
   const listed = await listLiveSessions(deps);
   if (!listed.ok) return listed;
   let selected = listed.value;
+  const shared: string[] = [];
   if (id !== undefined) {
     const target = await findSession(deps, selected, id, registry, commands.look);
     if (!target.ok) return target;
-    selected = [target.value];
+    const { session, workers } = target.value;
+    selected = [session];
+    if (workers.length > 0) {
+      shared.push(`this is the session in ${panesOf([session])}; the ID is also the ID of the ${roles.worker} in ${panesOf(workers)}`);
+    }
   }
-  const { rows, warnings, answer } = await readRows(deps, selected, full);
+  const { rows, warnings: unread, answer } = await readRows(deps, selected, full);
+  const warnings = [...shared, ...unread];
   const lines = id === undefined ? listLines(rows) : rows.map((row) => textLine(ownLine(row, !full)));
   return ok({
     lines: [
