@@ -282,11 +282,20 @@ export const addWorkTree = async (deps: Deps, clone: string, branch: string, fol
 export const gitInit = (deps: Deps, dir: string): Promise<CliResult<void>> =>
   gitStepWith(stateGit(deps, dir, { mode: 'init' }), ['init', '-q'], 'create the state repository');
 
+/** The events of git that a step of this tool can start: a change of the index, a commit, a change of a ref and the clean-up after it. */
+const HOOK_EVENTS = [
+  'post-index-change', 'pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'reference-transaction', 'pre-auto-gc',
+] as const;
+
 /**
  * The hooks of a repo do not run for a step of this tool. `/dev/null` is a file, so git finds no hook below it.
- * That turns off every hook, where the option of a commit turns off only two. An empty value is not documented as "no hooks".
+ * That turns off every hook file, where the option of a commit turns off only two. An empty value is not documented as "no hooks".
+ * From git 2.54 the config can name a hook too, and the folder setting does not turn that off. From git 2.55 the switch of
+ * each event does. An older git ignores the switch.
  */
-const NO_HOOKS = 'core.hooksPath=/dev/null';
+const NO_HOOKS: readonly string[] = [
+  'core.hooksPath=/dev/null', ...HOOK_EVENTS.map((event) => `hook.${event}.enabled=false`),
+].flatMap((setting) => ['-c', setting]);
 
 /** The setting that turns off the signing of a commit. */
 const NO_SIGNING = ['-c', 'commit.gpgsign=false'] as const;
@@ -302,7 +311,7 @@ type StateGitOptions = NonNullable<RunOptions['stateRepo']> & Pick<RunOptions, '
 /** Run Git without parent repo variables. Init has no repo to pin. Only a config read sees the hook path. */
 const stateGit = (deps: Deps, dir: string, { indexFile, mode, timeoutMs = GIT_TIMEOUT_MS, input }: StateGitOptions = {}): GitRun => {
   const lead = ['-C', dir];
-  if (mode === undefined) lead.push('-c', NO_HOOKS);
+  if (mode === undefined) lead.push(...NO_HOOKS);
   if (mode !== 'init') lead.push(...STATE_REPO_WORDS);
   const stateRepo = indexFile === undefined ? {} : { indexFile };
   return (args) => deps.run('git', [...lead, ...args], { timeoutMs, stateRepo, ...(input === undefined ? {} : { input }) });
@@ -359,7 +368,7 @@ export const initRootRepo = async (deps: Deps, root: string, input: RootRepoInpu
   const committed = await gitStep(
     deps,
     root,
-    [...NO_SIGNING, '-c', NO_HOOKS, ...commitWords(input.message)],
+    [...NO_SIGNING, ...NO_HOOKS, ...commitWords(input.message)],
     'commit the config files',
   );
   return committed.ok ? ok({ committed: true }) : committed;

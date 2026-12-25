@@ -52,6 +52,7 @@ import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunHandler } f
 import {
   FILE_MONITOR_OFF_WORD,
   gitHandler,
+  NO_HOOKS,
   NO_REPO_AT_MOUNT_POINT,
   STATE_GIT,
   STATE_GIT_WORDS,
@@ -398,7 +399,7 @@ describe('git: the repo of the root', () => {
       'config user.name',
       'config user.email',
       'add -- .gitignore factory.yaml setup',
-      '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: first',
+      `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: first`,
     ]);
   });
 

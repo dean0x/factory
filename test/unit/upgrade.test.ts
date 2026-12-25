@@ -49,7 +49,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
 import { loadConfig } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
-import { gitHandler, traceGitLimits, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler, NO_HOOKS, traceGitLimits, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import {
@@ -1391,7 +1391,7 @@ describe('upgrade: the root repo', () => {
     expect(gitWrites(gitSince())).toEqual([
       'init -q -b main',
       'add -- .gitignore factory.yaml setup',
-      '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
+      `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
     ]);
     expect(output.json).toMatchObject({ changed: true, gitignore: 'current', rootRepo: true, committed: false });
     expect(output.warnings).toEqual([]);
@@ -2886,7 +2886,7 @@ describe('upgrade: a node of schema 1', () => {
     expect(gitWrites(gitSince())).toEqual([
       'init -q -b main',
       'add -- .gitignore factory.yaml',
-      '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
+      `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
       'update-index protocol.md briefs/.gitkeep roles/worker.md orders/.gitkeep .gitignore roadmaps/README.md node.json',
       'update-ref chore: upgrade the state',
     ]);
@@ -2924,7 +2924,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(commands.slice(0, 3)).toEqual([
         'init -q -b main',
         'add -- .gitignore factory.yaml',
-        '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
+        `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
       ]);
     });
 
@@ -2996,7 +2996,7 @@ describe('upgrade: a node of schema 1', () => {
       expect(gitWrites(node.gitSince())).toEqual([
         'init -q -b main',
         'add -- .gitignore factory.yaml',
-        '-c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m chore: initialize the config repo',
+        `-c commit.gpgsign=false ${NO_HOOKS} commit -q -m chore: initialize the config repo`,
       ]);
     });
   });

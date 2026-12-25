@@ -341,8 +341,10 @@ describe('a state repo whose local config names a program', () => {
 
   it('saves and starts no hook that the local config or the folder names', async () => {
     const { program, marker } = await writeProgram('hook');
+    const named = await writeProgram('named-hook');
+    // Git accepts no hook with the name of an event.
     await appendToLocalConfig(['reference-transaction', 'post-index-change', 'pre-commit', 'post-commit']
-      .map((event) => `[hook "${event}"]\n\tevent = ${event}\n\tcommand = ${program}\n`).join(''));
+      .map((event) => `[hook "own-${event}"]\n\tevent = ${event}\n\tcommand = ${named.program}\n`).join(''));
     const hook = join(stateDir, '.git', 'hooks', 'reference-transaction');
     await mkdir(join(stateDir, '.git', 'hooks'), { recursive: true });
     await writeFile(hook, `#!/bin/sh\nexec '${program}'\n`);
@@ -352,9 +354,13 @@ describe('a state repo whose local config names a program', () => {
     if (!checked.ok) throw new Error(checked.error.message);
     expect(await saveBoard(checked.value)).toMatchObject({ kind: 'saved', committed: true });
     expect(existsSync(marker), 'the hook program ran').toBe(false);
+    expect(existsSync(named.marker), 'the hook program of the config ran').toBe(false);
 
-    // Control: git itself starts the hook of the folder.
+    // Control: git itself starts the hook of the folder, and from git 2.54 also the hook of the config.
     await mustGit(['commit', '-q', '--allow-empty', '-m', 'control']);
     expect(existsSync(marker), 'the control did not start the hook program').toBe(true);
+    const [major = 0, minor = 0] = ((await mustGit(['--version'])).stdout.match(/\d+/g) ?? []).map(Number);
+    const readsNamedHooks = major > 2 || (major === 2 && minor >= 54);
+    expect(existsSync(named.marker), 'the control and the hook of the config').toBe(readsNamedHooks);
   });
 });
