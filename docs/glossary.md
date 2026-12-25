@@ -63,7 +63,6 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **merge event file**: A merge event file describes one pull request merge. Its name is `merge-<pr>-<head>.json`.
 - **release**: A release is a version of a project that you publish.
 - **release check** (was: ship): The release check tests that a release is ready and works after it is out. It never publishes. Not built yet.
-- **release scope**: A release scope lists the items and the version of a release. Not built yet.
 
 ## Plain words
 
@@ -88,7 +87,6 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 | trust step | (not in user text) | scanned |  |
 | tracker | board | by hand | the key `tracker` stays |
 | checkouts | work copies | by hand | the folder name is `work-copies`; code identifiers can keep a short internal name, but user text, docs and the folder say `work-copies`; "checkout" is also a common git word, so the row is by hand |
-| release scope | (software recipe word) | scanned | glossary entry in the recipe part of the glossary; the scan of `src` finds it outside `src/recipes`, and the docs scan leaves it, because the glossary part of the software recipe uses it |
 | received factory | stays | - | glossary entry: a factory folder that you cloned from a config repo of another machine or person |
 | moved factory | stays | - | glossary entry: a factory folder that is now at another path on this machine |
 | factory marker | stays | - | glossary entry: the file `.factory/node.json`, which shows that `init` made this factory folder |

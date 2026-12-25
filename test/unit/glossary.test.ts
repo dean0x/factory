@@ -280,7 +280,7 @@ describe('docs/glossary.md', () => {
 
   it('teaches the words of the software recipe in the second part', () => {
     const recipe = partEntries(RECIPE_HEADING).map((entry) => entry.term);
-    const words = ['release check', 'release scope', 'merge check', 'merge record', 'merge event file', 'pull request'];
+    const words = ['release check', 'merge check', 'merge record', 'merge event file', 'pull request'];
     expect(words.filter((word) => !recipe.includes(word))).toEqual([]);
   });
 

@@ -406,7 +406,7 @@ report 9 "design.md has the headings for core and setup and for extension points
 # "> ") is not checked. The parts c and d have no such line. A line in fenced code is not a heading and ends no part; a
 # fence starts only at column 0. Each part needs at least one line to check. The output names the first hit, or the part
 # that is missing.
-software_words="merge|pull request|release|release check|release scope|CI log|PR|CI"
+software_words="merge|pull request|release|release check|CI log|PR|CI"
 first=$(awk -v software_words="$software_words" '
   function recipe_word(line,   low, word) {
     low = tolower(line)

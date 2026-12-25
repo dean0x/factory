@@ -13,7 +13,6 @@ export const softwareWordList = [
   'pull request',
   'release',
   'release check',
-  'release scope',
   'CI log',
   'PR',
   'CI',
@@ -74,10 +73,6 @@ export const softwareGlossary: readonly GlossaryEntry[] = [
   {
     term: 'release check',
     text: 'The release check tests that a release is ready and works after it is out. It never publishes. Not built yet.',
-  },
-  {
-    term: 'release scope',
-    text: 'A release scope lists the items and the version of a release. Not built yet.',
   },
 ];
 

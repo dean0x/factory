@@ -558,7 +558,6 @@ const RECIPE_WORDS: ReadonlyArray<{ input: string; printed: string }> = [
   { input: 'pull request', printed: 'pull request' },
   { input: 'release', printed: 'release' },
   { input: 'release check', printed: 'release' },
-  { input: 'release scope', printed: 'release' },
   { input: 'CI log', printed: 'ci log' },
   { input: 'PR', printed: 'PR' },
   { input: 'CI', printed: 'CI' },

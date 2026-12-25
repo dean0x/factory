@@ -64,10 +64,10 @@ describe('the plain-words table', () => {
     );
   });
 
-  it('leaves out of the docs scan only the software recipe word', () => {
+  it('has a docs pattern for each scanned row', () => {
     const patterned = new Set(JARGON_PATTERNS.map((entry) => entry.term));
     const left = PLAIN_WORDS.filter((row) => row.scan === 'scanned' && !patterned.has(row.term)).map((row) => row.term);
-    expect(left).toEqual(['release scope']);
+    expect(left).toEqual([]);
   });
 });
 
@@ -97,7 +97,7 @@ describe('the glossary and the plain words', () => {
 
   it('gives each scanned jargon term a plain word that differs from the term', () => {
     const scanned = PLAIN_WORDS.filter((row) => row.scan === 'scanned');
-    expect(scanned.length).toBeGreaterThan(14);
+    expect(scanned.length).toBeGreaterThan(13);
     for (const row of scanned) expect(row.plain.toLowerCase(), row.term).not.toBe(row.term.toLowerCase());
   });
 
