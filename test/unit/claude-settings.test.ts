@@ -17,6 +17,7 @@ import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { commands, hookNames, maxFileBytes } from '../../src/names.js';
+import { settleSessionSettings } from '../../src/state/session-settings.js';
 import { createFakeDeps, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 
 const FOLDER = '/h/factory/coordinator';
@@ -336,6 +337,39 @@ describe('hook settings: the old text before a write that replaces a value of th
     expect(calls).toBe(0);
   });
 
+  it('keeps a later edit if the file changes during the backup', async () => {
+    const deps = makeDeps();
+    deps.seed(FILE, OLD);
+    const edit = '{"model":"other","permissions":{"deny":["Edit(/notes)"]}}';
+    const keepOld = async () => {
+      deps.seed(FILE, edit);
+      return ok(KEPT);
+    };
+    const result = await ensureHookSettings(deps, request({ keepOld }));
+    expect(errorOf(result).message).toContain('the file changed');
+    expect(JSON.stringify(result)).toContain(`A copy of the file is in ${KEPT}.`);
+    expect(deps.files.get(FILE)).toBe(edit);
+  });
+
+  it('keeps the original bytes when the status line is not UTF-8', async () => {
+    const deps = makeDeps();
+    deps.seed(FILE, OLD);
+    deps.invalidUtf8.add(FILE);
+    expect(errorOf(await ensureHookSettings(deps, request())).message).toContain('not valid UTF-8');
+    expect(deps.files.get(FILE)).toBe(OLD);
+  });
+
+  it.each(['/h/factory/.factory', '/h/factory/.factory/backups'])('writes no backup through the link %s', async (link) => {
+    const deps = createFakeDeps({ links: { [link]: '/outside' }, env: { HOME: USER_HOME } });
+    deps.seedDir('/outside');
+    deps.seedDir('/h/factory/.factory');
+    deps.seed(FILE, OLD);
+    const before = snapshot(deps);
+    const result = await settleSessionSettings(deps, { ...request({ home: '/h/factory' }), workerId: null });
+    expect(errorOf(result).message).toContain('is a link');
+    expect(snapshot(deps)).toBe(before);
+  });
+
   it('leaves the file as it was when the old text can not be kept', async () => {
     const log: string[] = [];
     const deps = makeDeps();
@@ -581,6 +615,17 @@ describe('hook settings: the target', () => {
     expect(snapshot(base)).toBe(before);
   });
 
+  it('leaves a work copy alone when the project folder above it is a link', async () => {
+    const parent = '/node/work-copies/project';
+    const folder = `${parent}/alpha`;
+    const deps = createFakeDeps({ links: { [parent]: '/outside' } });
+    deps.seedDir(folder);
+    const before = snapshot(deps);
+    const result = await ensureHookSettings(deps, request({ home: '/node', folder }));
+    expect(errorOf(result).message).toContain('work-copies/project is a link');
+    expect(snapshot(deps)).toBe(before);
+  });
+
   it('refuses with exit 4 when the real path of the file is outside the session folder', async () => {
     const deps = makeDeps();
     deps.seedDir(CLAUDE);
@@ -623,6 +668,25 @@ describe('hook settings: the target', () => {
     expect(error.kind).toBe('safety');
     expect(error.message).toContain('settings folder of Claude Code');
     expect(snapshot(deps)).toBe(before);
+  });
+
+  it.each([CLAUDE, '/alias', 'relative'])('does not write in a configured user folder: %s', async (configured) => {
+    const deps = createFakeDeps({ links: { '/alias': CLAUDE }, env: { HOME: USER_HOME, CLAUDE_CONFIG_DIR: configured } });
+    deps.seedDir('/alias');
+    deps.seedDir(CLAUDE);
+    const result = await ensureHookSettings(deps, request());
+    expect(errorOf(result).kind).toBe('safety');
+    expect(errorOf(result).message).toContain(configured === 'relative' ? 'not an absolute path' : 'settings folder of Claude Code');
+    expect(deps.files.has(FILE)).toBe(false);
+  });
+
+  it('keeps the old settings if the user folder is the backup folder', async () => {
+    const deps = createFakeDeps({ env: { HOME: USER_HOME, CLAUDE_CONFIG_DIR: '/h/factory/.factory/backups' } });
+    const old = '{"statusLine":{"type":"command","command":"other"}}';
+    deps.seed(FILE, old);
+    const result = await settleSessionSettings(deps, { ...request({ home: '/h/factory' }), workerId: null });
+    expect(errorOf(result).message).toContain('settings folder of Claude Code');
+    expect(deps.files.get(FILE)).toBe(old);
   });
 
   it('does not check the user Claude folder when the user home is not set', async () => {

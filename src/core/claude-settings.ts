@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { failure, safetyRefusal, withErrorFacts, type CliResult } from '../cli/errors.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
@@ -21,9 +21,10 @@ import {
 import { parseJsonText } from '../state/load.js';
 import type { Deps } from './deps.js';
 import { blobTextOf, headEntriesAt, isFileMode, LINK_MODE } from './git.js';
-import { comparable, isSameOrInside, isWrittenInside, realPathOf, userClaudeFolderOf } from './paths.js';
+import { comparable, isSameOrInside, isWrittenInside, realPathOf, requireOutsideSettings, userClaudeFolderOf } from './paths.js';
 import { userStatePlaceOf } from './private-file.js';
 import { err, ok } from './result.js';
+import { requireNoLinks } from './root-paths.js';
 import { writeInFolder } from './safe-write.js';
 
 /**
@@ -190,20 +191,6 @@ const requireInsideSession = async (deps: Deps, target: Target, command: string)
   );
 };
 
-/**
- * The path must not be in the user settings folder of Claude Code. The path is compared with the folder as text, as the folder
- * is written, so no call of the file system is made on that folder: it is never resolved, read or listed. The caller gives the
- * written path of the file before it makes any call on the target, and the real path of the file after it.
- */
-const requireOutsideUserFolder = (deps: Deps, target: Target, command: string, path: string): CliResult<void> => {
-  const userFolder = userClaudeFolderOf(deps);
-  if (userFolder === null || !isWrittenInside(deps, userFolder, path)) return ok(undefined);
-  return safetyRefusal(
-    `cannot write ${target.file}: it is inside the settings folder of Claude Code ${userFolder}`,
-    `Claude Code owns that folder. Use a session folder outside it. ${again(command)}`,
-  );
-};
-
 /** The text of the settings file, and the settings object that it holds. */
 interface FileContent {
   readonly text: string;
@@ -219,7 +206,7 @@ const parseSettings = (text: string, file: string, command: string): CliResult<F
 
 /** The text and the settings object of the file. A file that is not a JSON object is a failure, and it stays as it is. */
 const readSettings = async (deps: Deps, file: string, command: string): Promise<CliResult<FileContent>> => {
-  const text = await deps.fs.readTextLimited(file, maxFileBytes);
+  const text = await deps.fs.readTextLimited(file, maxFileBytes, 'fatal');
   return text.ok ? parseSettings(text.value, file, command) : text;
 };
 
@@ -445,18 +432,22 @@ interface TargetRead {
 
 /**
  * The checks of the target, then the read of the file. A path in the user settings folder, a link, a real path outside the
- * session folder or a file that is no object stops it. The first check compares the written path of the file and makes no call
- * of the file system, so it comes before any call on the target.
+ * session folder or a file that is no object stops it. Check the written path before any call on the target.
  */
-const readTarget = async (deps: Deps, place: HookSettingsPlace): Promise<CliResult<TargetRead>> => {
+const readTarget = async (deps: Deps, place: HookSettingsPlace & { readonly home?: string }): Promise<CliResult<TargetRead>> => {
   const target = targetOf(place.folder);
-  const written = requireOutsideUserFolder(deps, target, place.command, target.file);
+  const written = await requireOutsideSettings(deps, target.file, place.command);
   if (!written.ok) return written;
+  const parent = dirname(target.folder);
+  if (place.home !== undefined && isWrittenInside(deps, place.home, parent)) {
+    const plain = await requireNoLinks(deps, place.home, [parent]);
+    if (!plain.ok) return plain;
+  }
   const parts = await checkParts(deps, target, place.command);
   if (!parts.ok) return parts;
   const real = await requireInsideSession(deps, target, place.command);
   if (!real.ok) return real;
-  const resolved = requireOutsideUserFolder(deps, target, place.command, real.value);
+  const resolved = await requireOutsideSettings(deps, real.value, place.command);
   if (!resolved.ok) return resolved;
   const content = parts.value.exists ? await readSettings(deps, real.value, place.command) : ok(null);
   return content.ok ? ok({ target, content: content.value }) : content;
@@ -520,11 +511,20 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
   if (!info.ok) return info;
   const path = text !== null && replaced.length > 0 ? await request.keepOld(text) : ok(null);
   if (!path.ok) return path;
-  const written = await writeInFolder(
-    deps,
-    { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode: info.value?.mode ?? localFileModes.private },
-    `${JSON.stringify(settings, null, 2)}\n`,
-  );
+  // Claude Code can save a permission rule while the backup is made. Do not replace that edit.
+  const current = await readTarget(deps, request);
+  const write = async (): Promise<CliResult<void>> => {
+    if (!current.ok) return current;
+    if ((current.value.content?.text ?? null) !== text) {
+      return failure(`cannot write ${target.file}: the file changed`, `Check the file. ${again(request.command)}`);
+    }
+    return writeInFolder(
+      deps,
+      { parent: target.folder, folder: target.claudeFolder, name: localSettingsFile, mode: info.value?.mode ?? localFileModes.private },
+      `${JSON.stringify(settings, null, 2)}\n`,
+    );
+  };
+  const written = await write();
   if (path.value === null) return written.ok ? ok({ kind: 'written', ...facts }) : written;
   if (!written.ok) return err(withErrorFacts(written.error, [`A copy of the file is in ${path.value}.`]));
   return ok({ kind: 'written', ...facts, kept: { path: path.value, replaced } });
@@ -537,7 +537,7 @@ export const ensureHookSettings = async (deps: Deps, request: HookSettingsReques
  */
 export const requireHookTarget = async (deps: Deps, request: HookSettingsTarget): Promise<CliResult<void>> => {
   const target = targetOf(request.folder);
-  const written = requireOutsideUserFolder(deps, target, request.command, target.file);
+  const written = await requireOutsideSettings(deps, target.file, request.command);
   if (!written.ok) return written;
   const folder = await deps.fs.lstat(request.folder);
   if (!folder.ok) return folder;
@@ -557,7 +557,7 @@ const fixInRepo = (command: string): string => `Fix it in the repo of the projec
 export const requireCheckoutSettings = async (deps: Deps, clone: string, request: HookSettingsTarget): Promise<CliResult<void>> => {
   const { command } = request;
   const { file } = targetOf(request.folder);
-  const outside = requireOutsideUserFolder(deps, targetOf(request.folder), command, file);
+  const outside = await requireOutsideSettings(deps, file, command);
   if (!outside.ok) return outside;
   const refused = (path: string, fault: string): string => `cannot write ${file}: ${path} in the last commit of ${clone} ${fault}`;
   const folders = await headEntriesAt(deps, clone, dirs.claude);

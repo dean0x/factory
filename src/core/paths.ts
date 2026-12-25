@@ -89,11 +89,41 @@ export const isInUserClaudeFolder = (deps: Deps, path: string): boolean => {
   return userFolder !== null && isWrittenInside(deps, userFolder, path);
 };
 
-/** True when `path` is in the user settings folder of Claude Code as it is written, or when a link on it leads there. */
+/** The default or configured user folder that contains this path, or null for a path outside both. */
+const settingsFolderAt = async (deps: Deps, path: string): Promise<CliResult<string | null>> => {
+  const configured = deps.env[env.claudeConfigDir];
+  const standard = userClaudeFolderOf(deps);
+  if (standard !== null && isWrittenInside(deps, standard, path)) return ok(standard);
+  if (configured === undefined || configured === '') return ok(null);
+  if (!isAbsolute(configured)) {
+    return safetyRefusal(`${env.claudeConfigDir} is not an absolute path`, `Set ${env.claudeConfigDir} to an absolute path.`);
+  }
+  if (isWrittenInside(deps, configured, path)) return ok(configured);
+  // Never probe the default user folder. The caller also checks the real path of its target.
+  if (standard !== null && isWrittenInside(deps, standard, configured)) return ok(null);
+  const folder = await realPathOf(deps, configured);
+  if (!folder.ok) return folder;
+  return ok(isWrittenInside(deps, folder.value, path) ? configured : null);
+};
+
+/** Check a settings write or backup against the default folder and the folder that the session uses. */
+export const requireOutsideSettings = async (deps: Deps, path: string, command: string): Promise<CliResult<void>> => {
+  const folder = await settingsFolderAt(deps, path);
+  if (!folder.ok) return folder;
+  return folder.value === null ? ok(undefined) : safetyRefusal(
+    `cannot write ${path}: it is inside the settings folder of Claude Code ${folder.value}`,
+    `Claude Code owns that folder. Use a folder outside it. Then run "${commandText(command)}" again.`,
+  );
+};
+
+/** Treat a user folder that we cannot locate as a possible match. The caller handles a target that does not exist. */
 export const leadsToUserClaudeFolder = async (deps: Deps, path: string): Promise<boolean> => {
-  if (isInUserClaudeFolder(deps, path)) return true;
+  const written = await settingsFolderAt(deps, path);
+  if (!written.ok || written.value !== null) return true;
   const real = await deps.fs.realpath(path);
-  return real.ok && isInUserClaudeFolder(deps, real.value);
+  if (!real.ok || real.value === path) return false;
+  const resolved = await settingsFolderAt(deps, real.value);
+  return !resolved.ok || resolved.value !== null;
 };
 
 /**

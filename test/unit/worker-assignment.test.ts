@@ -203,6 +203,18 @@ describe('a fault of the file system is exit 1', () => {
 });
 
 describe('the user settings folder of Claude Code', () => {
+  it.each(['/config', '/alias'])('reads no task from the configured folder %s', async (folder) => {
+    const deps = createFakeDeps({ env: { HOME: '/user', CLAUDE_CONFIG_DIR: folder }, links: { '/alias': '/config' } });
+    deps.seedDir('/alias');
+    deps.seed('/config/task.md', TEXT);
+    const opened: string[] = [];
+    const watched = withFsWatch(deps, (method, path) => void (method.startsWith('read') && opened.push(path)));
+    const error = errorOf(await read(watched, '/config/task.md'));
+    expect(error.message).toContain('settings folder of Claude Code');
+    expect(exitCodeOf[error.kind]).toBe(4);
+    expect(opened).toEqual([]);
+  });
+
   it.each([
     ['the path names it', '/user/.claude/task.md'],
     ['a link leads there', `${TREE}/link/task.md`],

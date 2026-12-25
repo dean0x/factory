@@ -1,6 +1,8 @@
 import { join, relative } from 'node:path';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
+import { realPathOf, requireOutsideSettings } from '../core/paths.js';
+import { requireNoLinks } from '../core/root-paths.js';
 import { ok } from '../core/result.js';
 import { claudeSettings, commandText, keptTexts, localFileModes, program, roles } from '../names.js';
 import { layoutOf } from './layout.js';
@@ -43,6 +45,14 @@ export const keepText = async (
 ): Promise<CliResult<string>> => {
   const { backupsDir } = layoutOf(home);
   const path = join(backupsDir, `${timestampOf(deps)}-${suffix}`);
+  const outside = await requireOutsideSettings(deps, backupsDir, command);
+  if (!outside.ok) return outside;
+  const plain = await requireNoLinks(deps, home, [backupsDir]);
+  if (!plain.ok) return plain;
+  const real = await realPathOf(deps, backupsDir);
+  if (!real.ok) return real;
+  const checked = await requireOutsideSettings(deps, real.value, command);
+  if (!checked.ok) return checked;
   const folder = await deps.fs.mkdir(backupsDir);
   if (!folder.ok) return folder;
   const created = await deps.fs.writeTextExclusive(path, text, localFileModes.private, sync);
