@@ -340,9 +340,7 @@ const scanProjects = async (deps: Deps, home: string, config: RootConfig | null)
 
 // ---- The scan, and what doctor and start do with it ----
 
-/**
- * Run every root check. The scan only reads. A config that is not valid gives no project folders, and the checks that need them say so.
- */
+/** Run every root check. The scan only reads. A config that is not valid gives no project folders, and the checks that need them say so. */
 export const scanRoot = async (deps: Deps, home: string, config: RootConfig | null): Promise<readonly RootFinding[]> => {
   const projectPaths =
     config === null ? [] : config.recipe.projects.map((project) => project.path).filter((path) => projectPathIssue(path) === null);

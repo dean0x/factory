@@ -83,8 +83,8 @@ const requireStateFolderOrNone = async (deps: Deps, layout: Layout): Promise<Cli
 
 /**
  * The checks of a received root that need no answer and write nothing: the paths that the commands use are no links, the shared
- * file is valid, and the state path is not there. The findings of the root checks are warnings. A root that holds both config files has a state folder of
- * its own: with `keepState`, a folder is right, and a state path of any other form is a stop.
+ * file is valid, and the state path is not there. The findings of the root checks are warnings. A root that holds both config files
+ * has a state folder of its own: with `keepState`, a folder is right, and a state path of any other form is a stop.
  */
 export const checkReceivedRoot = async (
   deps: Deps,
