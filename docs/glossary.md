@@ -122,7 +122,7 @@ Text that a user reads uses the plain word of this table. Code identifiers, conf
 | accept prompt | (not in user text) | - | the prompt asks "Accept these files?" and lists them |
 | delegated | stays | - | glossary entry: the coordinator approves for the owner |
 | delegate | stays | - | glossary entry: another session that makes a decision outside an approval point, with no owner authority; it differs from the mode delegated |
-| relayed answer | stays | - | glossary entry: an answer of the owner that the coordinator passes on with `request close --relayed`; the log row says that it has no owner proof |
+| relayed answer | stays | - | glossary entry: an answer of the owner that the coordinator passes on with `request close --relayed` or `request log --relayed`; the log row says that it has no owner proof |
 | approval point | stays | - | glossary entry: a step of the work that needs an approval |
 | proxy | stays | - | glossary entry: a server that passes the model calls on |
 | recipe | stays | - | glossary entry: the kind of work that a factory does |

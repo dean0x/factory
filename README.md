@@ -682,6 +682,7 @@ factory request rank D-2 --first
 factory request list
 factory request close D-1 --relayed --decision "Use Tool A" --since 2030-01-02T03:04:05.678Z
 factory request log --made-by coordinator --title "Plan of the shop" --decision "Build the login page first"
+factory request log --relayed --relayed-by session-2 --title "Name of the shop" --decision "Use Name A"
 factory queue set release-1 --item B-1
 factory queue set release-1 --release-group "Shop launch"
 factory queue show
@@ -729,6 +730,8 @@ factory queue show
 - **Correct a request.** `request update ID` changes the title, question, kind, group, options or fields of an open request. Use the flags of `request add`, with `--now` or `--later` for the group. A given part replaces the stored part. `--option` replaces the whole option list, with its recommendation and reasons. `--field` replaces the whole field list. The other keys keep their values. The command takes no docs. The whole new entry must pass the rules of a new request. It refuses an unknown id and a request with an owner store record, with exit code 2. If it cannot read or find the owner store, it exits with code 1. It does not change a worker free request. A linked approval request keeps its kind, its options and its four link fields. An update with the stored values makes no commit. 
 - **Change time.** Each change by `request update` or `request doc` stores `changed_at`, an exact UTC time of the same form as `opened_at`. The new time is always later than the stored time, also when the clock goes back. The request hash covers it. If a request changes while `decide` waits for the answer, `decide` stops and records nothing.
 - **Relay a changed request.** `request close ID --relayed --decision TEXT --since STAMP` passes on an answer to one version of the request. `STAMP` is the `changedAt` of the text that the owner answered, or its `openedAt` if the request never changed. A changed request needs `--since`. If it is absent, the command exits with code 2. If the request has another time, the command exits with code 1 and closes nothing.
+- **Name who passed on the answer.** `request close ID --relayed` and `request log --relayed` take `--relayed-by NAME`. Use it when a person or another session passed the answer of the owner on to the coordinator. `NAME` is one word of at most 40 letters, digits, dots, hyphens and underscores, and it is not `owner`, `coordinator` or `delegate`. The log row keeps it in the key `relayed_by`. The name is no proof and changes no rule.
+- **Relay an answer that no request asked for.** `request log --relayed --title TEXT --decision TEXT` runs only in the coordinator pane and writes one row to the log. It is never proof of an answer of the owner.
 - **Order of the requests.** `request rank ID --first|--last|--after ID` moves one open request in the file order. `request list` shows that order. No entry changes, so the change time and the hash stay. A rank to the same place makes no commit.
 - **Request limits.** `request add`, `request update` and `request doc` cap the entry at 49,152 bytes in board JSON, including escapes. `decide` checks the parts, not the total. A request with an over-limit part can close only without an answer. A plain close keeps any valid approval link.
 - **Information without options.** Omit `--option` with `request add --kind information` to store `options: []`. Use `request close ID` without an answer. `decide` and `request close --relayed` refuse this form.
@@ -801,7 +804,7 @@ The review desk page only reads. A page answer is a board event: it shows and wa
 
 Run `factory decide read <D-n> [--json] [--home DIR]` to check one request on the local board. The read works in any session. It takes no lock and changes no files.
 
-The first text line gives the verdict. Each verdict includes the node id and the real path of the factory folder. With `--json`, the command prints `factory.decide-read/v1`. The `title`, `question`, `decision` and `option_text` keys hold display text with escapes for hidden characters. `request_kind` holds the kind of the request. `option_text` and `request_kind` are `null` when not available or when the verdict is not `record`. None of these keys gives the verdict.
+The first text line gives the verdict. Each verdict includes the node id and the real path of the factory folder. With `--json`, the command prints `factory.decide-read/v1`. The `title`, `question`, `decision` and `option_text` keys hold display text with escapes for hidden characters. `request_kind` holds the kind of the request. `option_text` and `request_kind` are `null` when not available or when the verdict is not `record`. None of these keys gives the verdict. The last two keys are `passed_on` and `relayed_by`. They are `null` when the row does not hold them.
 
 The exit code of `factory decide read` grants no approval.
 
@@ -816,7 +819,7 @@ The command uses these exit codes:
 | --- | --- |
 | `record` | An owner store record matches the request text. |
 | `relayed` | The coordinator passed on an answer. The verdict says `this read grants no approval`. The text form labels the answer `Relayed text (not proof)`. |
-| `closed` | The request closed with no owner answer. This includes a decision by the coordinator or a delegate. |
+| `closed` | The request closed with no owner answer. This includes a decision by the coordinator or a delegate. It also includes an answer that was passed on with no check of the caller, which the text form labels `Passed on`. |
 | `open` | The request is open and has no owner store record. |
 | `none` | The request has no owner store record and is not open or closed. This includes an unknown id. |
 | `mismatch` | An owner store record exists but the request text does not match it. |
