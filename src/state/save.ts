@@ -10,7 +10,7 @@ import { namedItems, requireNoLinks, shownPath } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
-import { commandText, commands, dirs, files, guardIds, maxFileBytes, stateSaveWords, type CommandText } from '../names.js';
+import { commandText, commands, dirs, files, guardIds, maxFileBytes, stateLandStop, stateSaveWords, type CommandText } from '../names.js';
 import { applyMoves, readSaveText, removeComparedFile, restoreWithOutcome, writeAll, type Moved, type Written } from '../upgrade/apply.js';
 import { BOARD_RESTORE_COMMAND, boardOfEntry } from './head-board.js';
 import { lostItemIds } from './item-ids.js';
@@ -218,9 +218,11 @@ export const writeSave = async (
   return ok(undefined);
 };
 
+type LandStop = (typeof stateLandStop)[keyof typeof stateLandStop];
+
 export type LandResult =
   | { readonly kind: 'saved'; readonly committed: boolean; readonly warnings: readonly string[] }
-  | { readonly kind: 'undo' | 'keep'; readonly cause: CliError; readonly submitted: StateEntries; readonly keptIndex: readonly string[];
+  | { readonly kind: LandStop; readonly cause: CliError; readonly submitted: StateEntries; readonly keptIndex: readonly string[];
       readonly lockLost: boolean; readonly lockFile: string | null; readonly headMoved: boolean };
 
 const overlap = (a: string, b: string): boolean => a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
@@ -245,7 +247,7 @@ export const landSave = async (
   const keptIndex: string[] = [];
   // Entries that differ from the save. The same version in the index is no reason for a warning after a complete save.
   const otherIndex: string[] = [];
-  const stop = (kind: 'keep' | 'undo', cause: CliError, lockLost = false, lockFile: string | null = null, headMoved = false): LandResult =>
+  const stop = (kind: LandStop, cause: CliError, lockLost = false, lockFile: string | null = null, headMoved = false): LandResult =>
     ({ kind, cause, submitted, keptIndex, lockLost, lockFile, headMoved });
   const held = await checkLock();
   if (!held.ok) return stop('keep', held.error, true);
@@ -263,7 +265,7 @@ export const landSave = async (
   const afterFailure = async (cause: CliError, lockFile: string | null = null): Promise<LandResult> => {
     const head = await stateHeadOf(deps, stateDir);
     if (head.ok && head.value === commit) return saved();
-    if (head.ok && head.value === ready.head) return stop('undo', cause, false, lockFile);
+    if (head.ok && head.value === ready.head) return stop(stateLandStop.undo, cause, false, lockFile);
     if (head.ok && head.value !== null) {
       const found = await stateEntriesForCommit(deps, stateDir, head.value, paths);
       if (found.ok && paths.every((path) => sameEntry(entries.get(path), found.value.get(path)))) return saved(true);

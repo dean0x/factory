@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, readdir, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { repairAnswerCheck } from '../../src/board/repair-answers.js';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -309,11 +310,11 @@ const ask = async () => {
   expect(result.code, result.err).toBe(0);
 };
 const ownerFile = () => join(box.env['HOME'] ?? '', '.local/state/factory/owner-decisions.json');
-const decide = (target = deps) => call(['decide', 'D-1', 'a', '--home', box.node], {
+const decide = (target = deps, id = 'D-1') => call(['decide', id, 'a', '--home', box.node], {
   ...target, stdinIsTTY: true, stdoutIsTTY: true, stdoutIsTerminal: () => true, promptTerminal: () => ({ columns: 90 }),
   writeStdout: async () => ok(undefined), prompt: async () => ok('yes'),
 });
-const cutDecision = async (boundary: 'before waiting' | 'waiting' | 'log' | 'record' | 'profile log' | 'index') => {
+const cutDecision = async (boundary: 'before waiting' | 'waiting' | 'log' | 'record' | 'profile log' | 'index', id = 'D-1') => {
   const target: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args) => {
     const name = args[0];
     if (boundary === 'before waiting' && name === path(WAITING)) throw new Stop();
@@ -327,8 +328,54 @@ const cutDecision = async (boundary: 'before waiting' | 'waiting' | 'log' | 'rec
     if (boundary === 'index' && args.includes('--index-info') && options?.stateRepo?.indexFile === undefined) throw new Stop();
     return result;
   } };
-  await expect(decide(target)).rejects.toBeInstanceOf(Stop);
+  await expect(decide(target, id)).rejects.toBeInstanceOf(Stop);
 };
+
+const BROKEN_JSON = Buffer.from('{"unterminated":\r\n');
+
+const answerFirst = async () => {
+  await ask();
+  const result = await decide();
+  expect(result.code, result.err).toBe(0);
+};
+
+it.each([WAITING, LOG])('restores broken %s when the last commit holds the complete answer', async (name) => {
+  await answerFirst();
+  const original = await readFile(path(name));
+  const head = await git('rev-parse', 'HEAD');
+  const proof = await readFile(ownerFile());
+  await put(name, BROKEN_JSON);
+
+  const result = await repair(true);
+
+  expect(result.code, result.err).toBe(0);
+  expect(JSON.parse(result.out)).toMatchObject({ restored: [name], left: [] });
+  expect(await readFile(path(name))).toEqual(original);
+  const saved = await copies();
+  expect(saved).toHaveLength(1);
+  const copy = path(`backups/${saved[0]}`);
+  expect(await readFile(copy)).toEqual(BROKEN_JSON);
+  expect((await stat(copy)).mode & 0o777).toBe(0o600);
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  expect(await readFile(ownerFile())).toEqual(proof);
+});
+
+it('refuses broken waiting JSON when the last commit lacks an answered request', async () => {
+  await answerFirst();
+  const head = (await git('rev-parse', 'HEAD')).trim();
+  await ask();
+  await cutDecision('before waiting', 'D-2');
+  await git('reset', '--mixed', head);
+  await put(WAITING, BROKEN_JSON);
+  const before = await snapshot();
+  const proof = await readFile(ownerFile());
+
+  const result = await repair(true);
+
+  expect(result).toMatchObject({ code: 1, err: expect.stringContaining('cannot undo D-2: the last commit does not hold the request or complete owner answer') });
+  expect(await snapshot()).toEqual(before);
+  expect(await readFile(ownerFile())).toEqual(proof);
+});
 
 it.each(['waiting', 'log', 'record', 'profile log', 'index'] as const)('keeps the answer after a stopped decide at %s and permits a retry', async (boundary) => {
   await ask();
@@ -367,7 +414,8 @@ it('refuses a request change when there is no place for the owner store', async 
   await cutDecision('waiting');
   const before = await snapshot();
   const { HOME: _home, XDG_STATE_HOME: _state, ...env } = deps.env;
-  const result = await undoRepair({ ...deps, env }, layoutOf(box.node), { node: 'demo', rules: undefined });
+  const target = { ...deps, env };
+  const result = await undoRepair(target, layoutOf(box.node), repairAnswerCheck(target, box.node, 'demo', undefined));
   expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringMatching(/owner.*store.*no place.*D-1/) } });
   expect(await snapshot()).toEqual(before);
 });
@@ -384,7 +432,7 @@ it('names an owner record that had no request before repair and gives no advice 
   for (const args of [[], ['--undo']]) {
     const result = await call(['state', 'repair', '--home', box.node, ...args]);
     expect(result.code, result.err).toBe(0);
-    expect(result.out).toContain('Owner record with no request: D-1');
+    expect(result.out).toContain('Saved owner answer with no request: D-1');
     expect(result.out).not.toContain('decide');
     expect(await readFile(ownerFile(), 'utf8')).toBe(proof);
   }

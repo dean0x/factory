@@ -1,8 +1,4 @@
 import { join, relative } from 'node:path';
-import { proofOf, recheckRequest, requestStateOf } from '../board/decide.js';
-import { decisionRecordPath } from '../board/decision-record.js';
-import { parseDecisionLog, parseWaiting, type DecisionLogDoc, type WaitingDoc } from '../board/files.js';
-import type { RequestLinkRules } from '../board/requests.js';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
@@ -10,32 +6,20 @@ import {
   requireStateRepoReady, sameEntry, stateBlobId, stateBlobTextOf, stateEntriesForCommit, stateFileBlobId, stateHeadOf, stateRepairStatusOf,
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
-import { decisionPlaceOf, readScopedDecisions, type DecisionRecord } from '../core/owner-record.js';
 import { ok } from '../core/result.js';
 import { LINK_REMEDY, requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { commandLines, decisionLogKeys, decideProof, dirs, files, keptTexts, maxFileBytes, roles, stateRepair } from '../names.js';
+import { commandLines, dirs, keptTexts, maxFileBytes, stateRepair } from '../names.js';
+import { decisionRecordIdOf } from './decision-path.js';
 import { keepText, pruneKeptTexts } from './kept-texts.js';
-import { type Layout, stateRel } from './layout.js';
+import { repairPaths, type Layout } from './layout.js';
 import { saveState, type SaveFile } from './save.js';
 import { withStateLock } from './state-lock.js';
 
-const REQUIRED = [files.board, files.waiting, files.decisionLog] as const;
-const FIXED: readonly string[] = [...REQUIRED, stateRel.profileLog];
-const RECORD_NAME = /^(\d{4}-\d{2}-\d{2})-d-([1-9]\d{0,8})(?:-([a-z0-9][a-z0-9-]{0,39}))?\.md$/u;
-const recordIdOf = (path: string): string | undefined => {
-  const prefix = `${stateRel.profileDecisions}/`;
-  if (!path.startsWith(prefix)) return undefined;
-  const [, date, number, title = ''] = RECORD_NAME.exec(path.slice(prefix.length)) ?? [];
-  if (date === undefined || number === undefined) return undefined;
-  const id = `D-${number}`;
-  const canonical = decisionRecordPath({ id, title, at: `${date}T00:00:00Z` });
-  return canonical.ok && path === canonical.value ? id : undefined;
-};
-export const isRepairPath = (path: string): boolean => FIXED.includes(path) || recordIdOf(path) !== undefined;
+export const isRepairPath = (path: string): boolean => repairPaths.fixed.includes(path) || decisionRecordIdOf(path) !== undefined;
 
 const foldersOf = (layout: Layout) => [layout.stateDir, join(layout.stateDir, GIT_ENTRY), layout.backupsDir,
-  join(layout.stateDir, dirs.profile), join(layout.stateDir, stateRel.profileDecisions)];
+  join(layout.stateDir, dirs.profile), join(layout.stateDir, repairPaths.recordFolder)];
 
 const checkFolders = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
   const folders = foldersOf(layout);
@@ -83,17 +67,16 @@ interface RepairSurvey {
   readonly changed: readonly RepairEntry[];
   readonly other: readonly string[];
   readonly index: StateEntries;
-  readonly requestFiles: ReadonlyMap<string, RepairEntry>;
-  readonly recordedIds: ReadonlySet<string>;
+  readonly entries: readonly RepairEntry[];
 }
 
-const exactRecordNames = async (deps: Deps, layout: Layout): Promise<CliResult<readonly string[]>> => {
-  const folder = join(layout.stateDir, stateRel.profileDecisions);
+const namesIn = async (deps: Deps, layout: Layout, dir: string): Promise<CliResult<readonly string[]>> => {
+  const folder = join(layout.stateDir, dir);
   const kind = await deps.fs.lstat(folder);
   if (!kind.ok) return kind;
   if (kind.value === null) return ok([]);
   const entries = await deps.fs.list(folder);
-  return entries.ok ? ok(entries.value.map((name) => `${stateRel.profileDecisions}/${name}`)) : entries;
+  return entries.ok ? ok(entries.value.map((name) => `${dir}/${name}`)) : entries;
 };
 
 /** Git omits ignored work tree records. Join the names in Git with the names in the records folder. */
@@ -107,11 +90,11 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   if (!config.ok) return config;
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return head;
-  const tree = await stateEntriesForCommit(deps, dir, head.value, [...FIXED, stateRel.profileDecisions]);
+  const tree = await stateEntriesForCommit(deps, dir, head.value, [...repairPaths.fixed, repairPaths.recordFolder]);
   if (!tree.ok) return tree;
-  const records = await exactRecordNames(deps, layout);
+  const records = await namesIn(deps, layout, repairPaths.recordFolder);
   if (!records.ok) return records;
-  const known = [...FIXED, ...tree.value.keys(), ...records.value];
+  const known = [...repairPaths.fixed, ...tree.value.keys(), ...records.value];
   const plain = await requireNoStateFilters(deps, dir, new Set(known.filter(isRepairPath)), commandLines.stateRepair);
   if (!plain.ok) return plain;
   const status = await stateRepairStatusOf(deps, dir);
@@ -123,8 +106,7 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   const inIndex = await readStateIndex(deps, dir, targets);
   if (!inIndex.ok) return inIndex;
   const changed: RepairEntry[] = [];
-  const requestFiles = new Map<string, RepairEntry>();
-  const recordedIds = new Set<string>();
+  const entries: RepairEntry[] = [];
   let total = 0;
   for (const path of targets) {
     const headEntry = tree.value.get(path) ?? null;
@@ -132,9 +114,7 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
     const disk = await diskEntryOf(deps, layout, path);
     if (!disk.ok) return disk;
     const entry = { path, head: headEntry, index, disk: disk.value };
-    if (path === files.waiting || path === files.decisionLog) requestFiles.set(path, entry);
-    const record = recordIdOf(path);
-    if (record !== undefined && (headEntry !== null || disk.value !== null)) recordedIds.add(record);
+    entries.push(entry);
     if (sameEntry(headEntry, index) && sameEntry(headEntry, disk.value)) continue;
     if (changed.length === stateRepair.maxChanged) return failure(`more than ${stateRepair.maxChanged} changed board files`);
     if ((headEntry?.size ?? 0) > maxFileBytes) return tooLarge(path);
@@ -143,10 +123,10 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
     changed.push(entry);
   }
   const other = [...new Set(status.value.map(({ path }) => path).filter((path) => !isRepairPath(path)))].sort();
-  return ok({ head: head.value, changed, other, index: inIndex.value, requestFiles, recordedIds });
+  return ok({ head: head.value, changed, other, index: inIndex.value, entries });
 };
 
-interface AnswerNotes {
+export interface AnswerNotes {
   readonly orphaned: readonly string[];
   readonly retry: boolean;
 }
@@ -157,15 +137,21 @@ export interface RepairList {
   readonly answers: AnswerNotes;
 }
 
-interface RepairNode {
-  readonly node: string;
-  readonly rules: RequestLinkRules | undefined;
+export type RepairSide = 'last-commit' | 'disk';
+
+export interface RepairFile {
+  readonly changedOnDisk: boolean;
+  readonly present: boolean;
+  readonly readText: (side: RepairSide) => Promise<CliResult<string | null>>;
 }
 
-export const listRepair = async (deps: Deps, layout: Layout, node: RepairNode): Promise<CliResult<RepairList>> => {
+/** A read-only check. For undo, it runs under the state lock and before the first copy. */
+export type CheckRepair = (files: ReadonlyMap<string, RepairFile>, undo: boolean) => Promise<CliResult<AnswerNotes>>;
+
+export const listRepair = async (deps: Deps, layout: Layout, check: CheckRepair): Promise<CliResult<RepairList>> => {
   const survey = await surveyRepair(deps, layout);
   if (!survey.ok) return survey;
-  const answers = await checkAnswers(deps, layout, node, survey.value, [], false);
+  const answers = await check(repairFilesOf(deps, layout, survey.value.entries, []), false);
   return answers.ok ? ok({ changed: survey.value.changed.map(({ path }) => path), other: survey.value.other, answers: answers.value }) : answers;
 };
 
@@ -188,14 +174,15 @@ const diskTextOf = async (deps: Deps, layout: Layout, name: string): Promise<Cli
 };
 
 const readCheckedText = async (
-  deps: Deps, layout: Layout, file: RepairEntry, side: 'head' | 'disk',
+  deps: Deps, layout: Layout, file: RepairEntry, side: RepairSide,
 ): Promise<CliResult<string | null>> => {
-  const entry = file[side];
+  const inCommit = side === 'last-commit';
+  const entry = inCommit ? file.head : file.disk;
   if (entry === null) return ok(null);
-  const place = side === 'head' ? 'the last commit' : 'the work tree';
+  const place = inCommit ? 'the last commit' : 'the work tree';
   if (!isFileMode(entry.mode) || entry.size === null) return badFile(file.path, `${place} does not hold a plain file`);
   if (entry.size > maxFileBytes) return tooLarge(file.path);
-  const read = side === 'head' ? await stateBlobTextOf(deps, layout.stateDir, entry.id) : await diskTextOf(deps, layout, file.path);
+  const read = inCommit ? await stateBlobTextOf(deps, layout.stateDir, entry.id) : await diskTextOf(deps, layout, file.path);
   if (!read.ok) return read;
   const id = await stateBlobId(deps, layout.stateDir, read.value, false);
   if (!id.ok) return id;
@@ -210,7 +197,7 @@ const loadRepairTexts = async (deps: Deps, layout: Layout, changed: readonly Rep
     if (!sameEntry(index, head) && !sameEntry(index, disk)) {
       return badFile(path, 'the staged entry differs from both the last commit and the work tree');
     }
-    const after = await readCheckedText(deps, layout, file, 'head');
+    const after = await readCheckedText(deps, layout, file, 'last-commit');
     if (!after.ok) return after;
     const before = await readCheckedText(deps, layout, file, 'disk');
     if (!before.ok) return before;
@@ -219,95 +206,20 @@ const loadRepairTexts = async (deps: Deps, layout: Layout, changed: readonly Rep
   return ok(texts);
 };
 
-type RequestDocs = { readonly waiting: WaitingDoc; readonly log: DecisionLogDoc };
-const EMPTY_DOCS: RequestDocs = { waiting: { top: {}, items: [] }, log: { top: {}, rows: [] } };
-const NO_ANSWERS: AnswerNotes = { orphaned: [], retry: false };
-
-const readRequestDocs = async (
-  deps: Deps, layout: Layout, survey: RepairSurvey, texts: readonly RepairText[], side: 'head' | 'disk',
-): Promise<CliResult<RequestDocs>> => {
-  const requestText = async (path: string) => {
-    const loaded = texts.find((file) => file.path === path);
-    if (loaded !== undefined) return ok(side === 'head' ? loaded.after : loaded.before);
-    const entry = survey.requestFiles.get(path);
-    return entry === undefined ? ok(null) : readCheckedText(deps, layout, entry, side);
-  };
-  const waitingText = await requestText(files.waiting);
-  if (!waitingText.ok) return waitingText;
-  const waiting = waitingText.value === null ? ok(EMPTY_DOCS.waiting) : parseWaiting(waitingText.value);
-  if (!waiting.ok) return waiting;
-  const logText = await requestText(files.decisionLog);
-  if (!logText.ok) return logText;
-  const log = logText.value === null ? ok(EMPTY_DOCS.log) : parseDecisionLog(logText.value);
-  return log.ok ? ok({ waiting: waiting.value, log: log.value }) : log;
-};
-
-/** Use the rows independently: a stop between writes can leave an id in neither file or in both. */
-const requestRowsOf = ({ waiting, log }: RequestDocs): ReadonlyMap<string, string> => {
-  const rows = new Map<string, string>();
-  for (const { id, record } of waiting.items) rows.set(id, JSON.stringify([record]));
-  for (const { id, record } of log.rows) if (id !== null) rows.set(id, `${rows.get(id) ?? ''}${JSON.stringify([record])}`);
-  return rows;
-};
-
-const answerAtHead = (head: RequestDocs, record: DecisionRecord, rules: RequestLinkRules | undefined): 'open' | 'answered' | 'missing' => {
-  const { id, hash, option, at } = record;
-  const state = requestStateOf(head.waiting, head.log, id);
-  if (!state.ok) return 'missing';
-  if (state.value.kind === 'open') {
-    const request = recheckRequest(head.waiting, head.log, id, hash);
-    return request.ok && request.value.options.some(({ key }) => key === option) ? 'open' : 'missing';
-  }
-  if (state.value.kind !== 'answered') return 'missing';
-  const proof = proofOf(id, ok(head), ok({ record }), rules);
-  const row = head.log.rows.find((item) => item.id === id)?.record;
-  return proof.kind === decideProof.record && proof.optionText !== null && row?.[decisionLogKeys.by] === roles.owner &&
-    row[decisionLogKeys.decision] === option && state.value.date === at.slice(0, 10) ? 'answered' : 'missing';
-};
-
-const checkAnswers = async (
-  deps: Deps, layout: Layout, node: RepairNode, survey: RepairSurvey, texts: readonly RepairText[], undo: boolean,
-): Promise<CliResult<AnswerNotes>> => {
-  const head = await readRequestDocs(deps, layout, survey, texts, 'head');
-  const disk = await readRequestDocs(deps, layout, survey, texts, 'disk');
-  const changes = survey.changed.filter((file) => !sameEntry(file.head, file.disk) &&
-    (survey.requestFiles.has(file.path) || recordIdOf(file.path) !== undefined));
-  const unproved = changes.length > 0 && (!head.ok || !disk.ok);
-  const oldRows = head.ok ? requestRowsOf(head.value) : new Map<string, string>();
-  const newRows = disk.ok ? requestRowsOf(disk.value) : new Map<string, string>();
-  const known = new Set([...oldRows.keys(), ...newRows.keys()]);
-  const affected = new Set([...known].filter((id) => oldRows.get(id) !== newRows.get(id)));
-  for (const { path } of changes) {
-    const id = recordIdOf(path);
-    if (id !== undefined) affected.add(id);
-  }
-  const scope = affected.size === 0 ? 'the changed requests' : [...affected].sort().join(', ');
-  const check = undo && (unproved || affected.size > 0);
-  const place = await decisionPlaceOf(deps, layout.home, node.node);
-  if (!place.ok || place.value.path === null) {
-    if (!check) return ok(NO_ANSWERS);
-    const reason = place.ok ? 'has no place' : `cannot be found: ${place.error.message}`;
-    return failure(`the owner store ${reason}; cannot check ${scope}`);
-  }
-  const records = await readScopedDecisions(deps, place.value);
-  if (!records.ok) return check ? failure(`cannot read the owner store for ${scope}: ${records.error}`) : ok(NO_ANSWERS);
-  if (unproved && undo && records.value.length > 0) return failure(`cannot check the changed requests for owner answers in ${files.waiting} or ${files.decisionLog}`);
-  const orphaned: string[] = [];
-  let retry = false;
-  for (const record of records.value) {
-    const id = record.id;
-    if (head.ok && disk.ok && !known.has(id) && !survey.recordedIds.has(id)) {
-      orphaned.push(id);
-      continue;
-    }
-    if (!head.ok) continue;
-    const answer = answerAtHead(head.value, record, node.rules);
-    if (check && affected.has(id) && answer === 'missing') {
-      return failure(`cannot undo ${id}: the last commit does not hold the request or complete owner answer for this owner record`);
-    }
-    retry ||= answer === 'open';
-  }
-  return ok({ orphaned: orphaned.sort(), retry });
+const repairFilesOf = (
+  deps: Deps, layout: Layout, entries: readonly RepairEntry[], texts: readonly RepairText[],
+): ReadonlyMap<string, RepairFile> => {
+  const loaded = new Map(texts.map((file) => [file.path, file]));
+  return new Map(entries.map((file) => {
+    const text = loaded.get(file.path);
+    return [file.path, {
+      changedOnDisk: !sameEntry(file.head, file.disk),
+      present: file.head !== null || file.disk !== null,
+      readText: async (side: RepairSide) => text === undefined
+        ? readCheckedText(deps, layout, file, side)
+        : ok(side === 'last-commit' ? text.after : text.before),
+    }];
+  }));
 };
 
 export interface RepairUndo {
@@ -399,7 +311,7 @@ const finishUndo = async (
     answers: { ...answers, retry: done.ok && left.length === 0 && answers.retry } };
 };
 
-export const undoRepair = async (deps: Deps, layout: Layout, node: RepairNode): Promise<CliResult<RepairUndo>> => {
+export const undoRepair = async (deps: Deps, layout: Layout, check: CheckRepair): Promise<CliResult<RepairUndo>> => {
   const plain = await checkFolders(deps, layout);
   if (!plain.ok) return plain;
   return withStateLock(deps, layout, async (held) => {
@@ -407,11 +319,11 @@ export const undoRepair = async (deps: Deps, layout: Layout, node: RepairNode): 
     if (!survey.ok) return survey;
     const { changed, head, other } = survey.value;
     const paths = changed.map(({ path }) => path);
-    const ready = await requireStateRepoReady(deps, layout.stateDir, [...new Set([...FIXED, ...paths])], 'the repair', commandLines.stateRepairUndo,
+    const ready = await requireStateRepoReady(deps, layout.stateDir, [...new Set([...repairPaths.fixed, ...paths])], 'the repair', commandLines.stateRepairUndo,
       { allowDirty: paths, allowStaged: [...paths, ...other] });
     if (!ready.ok) return ready;
     if (ready.value.head !== head) return failure('The last state commit changed before the repair.');
-    for (const path of REQUIRED) {
+    for (const path of repairPaths.required) {
       if (!ready.value.oldEntries.has(path)) return failure(`the last commit does not hold ${path}`);
     }
     for (const { path, head: entry } of changed) {
@@ -419,7 +331,7 @@ export const undoRepair = async (deps: Deps, layout: Layout, node: RepairNode): 
     }
     const texts = await loadRepairTexts(deps, layout, changed);
     if (!texts.ok) return texts;
-    const answers = await checkAnswers(deps, layout, node, survey.value, texts.value, true);
+    const answers = await check(repairFilesOf(deps, layout, survey.value.entries, texts.value), true);
     if (!answers.ok) return answers;
     const copies: string[] = [];
     const done = await copyAndSave(deps, layout, texts.value, ready.value, copies, held);

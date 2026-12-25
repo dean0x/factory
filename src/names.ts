@@ -752,6 +752,8 @@ export const stateSaveWords = {
   finishMerge: 'Finish the merge. ',
 } as const;
 
+export const stateLandStop = { undo: 'undo', keep: 'keep' } as const;
+
 /**
  * The keys of `board.json`. The top keys are the queue (its key comes from the recipe), the list of items and the list of
  * tracks. `defaultQueue` is the key of the queue when the recipe gives none. The other keys belong to an item (`id`, `title`,
@@ -855,6 +857,11 @@ export const boardIds = {
   canonicalRequest: /^D-[1-9][0-9]{0,8}$/,
   requestAtStart: /^D-[0-9]{1,9}(?![0-9A-Za-z_-])/,
   epic: /^E-[1-9][0-9]{0,5}$/,
+} as const;
+
+export const decisionRecordName = {
+  pattern: /^(\d{4}-\d{2}-\d{2})-d-([1-9]\d{0,8})(?:-([a-z0-9][a-z0-9-]{0,39}))?\.md$/u,
+  suffix: '.md',
 } as const;
 
 /**

@@ -1,5 +1,6 @@
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { requireLocalKind } from '../board/local.js';
+import { repairAnswerCheck } from '../board/repair-answers.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { guardReadOf } from '../core/guard-source.js';
@@ -18,6 +19,8 @@ import {
   flagText,
   guardIds,
   maxFileBytes,
+  requestWords,
+  roles,
   schemaIds,
   stateCommands,
   stateGuard,
@@ -185,7 +188,8 @@ const textLine = (text: string): OutLine => ({ level: 'text', text });
 const pathLines = (title: string, paths: readonly string[]): OutLine[] =>
   paths.length === 0 ? [] : [textLine(title), ...paths.map((path) => textLine(`  ${shownPath(path)}`))];
 const NOTHING = 'No board files need repair. The previous write can be saved already. Look at the board before you repeat a command.';
-const orphanLines = (ids: readonly string[]): OutLine[] => ids.map((id) => textLine(`Owner record with no request: ${id}`));
+const orphanLines = (ids: readonly string[]): OutLine[] =>
+  ids.map((id) => textLine(`Saved ${roles.owner} answer with no ${requestWords.request}: ${id}`));
 
 const runRepair = async (deps: Deps, options: StateOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const opened = await openNodeConfig(deps, options.home, registry, commands.state);
@@ -195,10 +199,10 @@ const runRepair = async (deps: Deps, options: StateOptions, registry: RecipeRegi
   const local = requireLocalKind(config.core.tracker.kind, commands.state, await guardValuesFor(guards.deps, home));
   if (!local.ok) return local;
   const layout = layoutOf(home);
-  const node = { node: config.core.node.id, rules: requestLinkRulesOf(config) };
+  const check = repairAnswerCheck(guards.deps, home, config.core.node.id, requestLinkRulesOf(config));
   const schema = schemaIds.stateRepair;
   if (options.undo !== true) {
-    const listed = await listRepair(guards.deps, layout, node);
+    const listed = await listRepair(guards.deps, layout, check);
     if (!listed.ok) return listed;
     const { changed, other, answers } = listed.value;
     const lines = changed.length === 0 ? [textLine(NOTHING)] : pathLines('Board files that changed:', changed);
@@ -207,14 +211,14 @@ const runRepair = async (deps: Deps, options: StateOptions, registry: RecipeRegi
     return ok({ lines: [...lines, ...pathLines('Other changes:', other), ...notes],
       json: { schema, action: stateRepair.list, changed, other }, warnings: [], failed: false });
   }
-  const undone = await undoRepair(guards.deps, layout, node);
+  const undone = await undoRepair(guards.deps, layout, check);
   if (!undone.ok) return undone;
   const { restored, removed, left, copies, problem, answers } = undone.value;
   const lines = [...pathLines('Restored:', restored), ...pathLines('Removed:', removed), ...pathLines('Still changed:', left), ...pathLines('Private copies:', copies)];
   if (problem !== null) lines.unshift(textLine(problem));
   if (lines.length === 0) lines.push(textLine(NOTHING));
   const notes = orphanLines(answers.orphaned);
-  if (answers.retry) notes.push(textLine('An owner answer stays saved. Run `decide` again with the same option.'));
+  if (answers.retry) notes.push(textLine(`An ${roles.owner} answer stays saved. Run \`${commands.decide}\` again with the same option.`));
   if (options.json === true) {
     if (problem !== null) deps.warn(problem);
     for (const { text } of notes) deps.warn(text);
