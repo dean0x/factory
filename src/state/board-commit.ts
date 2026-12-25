@@ -1,13 +1,13 @@
 import { join } from 'node:path';
-import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { isPlainPath, requireStateRepoCommit, stateBlobId, type StateRepoReady } from '../core/git.js';
-import { err, ok, type Result } from '../core/result.js';
+import { err, ok } from '../core/result.js';
 import { LINK_REMEDY, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { dirs, maxFileBytes, type CommandText } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
-import { saveState, type SaveFile, type UndoKind } from './save.js';
+import { saveState, type SaveFile } from './save.js';
 import type { Layout } from './layout.js';
 import { withStateLock } from './state-lock.js';
 
@@ -37,8 +37,8 @@ export interface BoardChange {
   readonly change: (texts: BoardTexts) => Promise<CliResult<BoardTexts>>;
   /**
    * A step that runs inside the state lock, after every check of the helper and before the first file write. It gets the files
-   * that really change. A failure stops the helper before any file write, and the error reaches the caller as it is, with no
-   * outcome field. The step does not run when no file changes. It calls no step that takes the state lock.
+   * that really change. A failure stops the helper before any file write, and the error reaches the caller as it is.
+   * The step does not run when no file changes. It calls no step that takes the state lock.
    */
   readonly beforeWrite?: (updates: BoardTexts) => Promise<CliResult<void>>;
 }
@@ -47,13 +47,6 @@ export interface BoardCommit {
   /** True when the helper made a commit. False when the change left every file as it was. */
   readonly committed: boolean;
 }
-
-export type CommitOutcome = UndoKind;
-
-/** The error of the helper. A failure after the first file write has `commitOutcome`; a failure before it has none. */
-export type BoardCommitError = CliError & { readonly commitOutcome?: CommitOutcome };
-
-export type BoardCommitResult = Result<BoardCommit, BoardCommitError>;
 
 const requirePlainPaths = (paths: readonly string[]): CliResult<readonly string[]> => {
   if (paths.length === 0) return failure('a board change names no file');
@@ -149,7 +142,7 @@ const commitLocked = async (
   request: BoardChange,
   touched: readonly string[],
   checkLock: CheckLock,
-): Promise<BoardCommitResult> => {
+): Promise<CliResult<BoardCommit>> => {
   const { command, message } = request;
   const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, command);
   if (!ready.ok) return ready;
@@ -176,11 +169,11 @@ const commitLocked = async (
     if (saved.committed && edited.value.length > 0) deps.warn(earlierChangesWarning(edited.value));
     return ok({ committed: saved.committed });
   }
-  return err(saved.kind === 'refused' ? saved.error : { ...saved.error, commitOutcome: saved.kind });
+  return err(saved.error);
 };
 
 /** Check and save one board change under the state lock. The callbacks must not take the state lock. */
-export const commitBoardChange = async (deps: Deps, layout: Layout, request: BoardChange): Promise<BoardCommitResult> => {
+export const commitBoardChange = async (deps: Deps, layout: Layout, request: BoardChange): Promise<CliResult<BoardCommit>> => {
   const touched = requirePlainPaths(request.touched);
   if (!touched.ok) return touched;
   return withStateLock(deps, layout, (checkLock) => commitLocked(deps, layout, request, touched.value, checkLock));

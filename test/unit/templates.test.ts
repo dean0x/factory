@@ -197,9 +197,8 @@ describe('block templates', () => {
 describe('the approval points of the software recipe', () => {
   const points = softwareRecipe.approvalPoints;
 
-  it('lists the approval points merge and release, each with a label', () => {
+  it('lists the approval points merge and release', () => {
     expect(points.map((point) => point.id)).toEqual(['merge', 'release']);
-    for (const point of points) expect(point.label.trim()).not.toBe('');
   });
 
   it('has the same list of points in the registry of the recipes', () => {

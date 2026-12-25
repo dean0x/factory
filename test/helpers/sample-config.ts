@@ -1,6 +1,5 @@
 import { renderConfig } from '../../src/config/render.js';
 import { splitConfigValue, type BoardConfig, type FactoryConfig } from '../../src/config/schema.js';
-import { describeIssues } from '../../src/core/zod.js';
 import { files } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { FakeDeps } from './fake-deps.js';
@@ -91,13 +90,6 @@ export const sampleFiles = (mixed: Record<string, any> = sampleObject()): { shar
 export const parseMixed = (mixed: unknown): ReturnType<typeof parseConfig> => {
   const { shared, local } = splitConfigValue(mixed);
   return parseConfig(shared, local);
-};
-
-/** The merged config of a mixed document. It throws with the issues when the document is not valid. */
-export const configOfMixed = (mixed: unknown): FactoryConfig => {
-  const parsed = parseMixed(mixed);
-  if (!parsed.success) throw new Error(`${parsed.file}: ${describeIssues(parsed.error)}`);
-  return parsed.data;
 };
 
 /** Write both config files of a node into the fake file system. The local file gets no mode, so it counts as mode 600. */

@@ -18,7 +18,7 @@ const SIZE_REMEDY = `Move old text out of the file. "${commandText(commands.doct
  * Every new text is within `maxFileBytes`, counted in bytes: the reader refuses a larger file, so a write must never make one. A file
  * that the change removes has no text.
  */
-export const requireWithinCap = (updates: ReadonlyMap<string, string | null>): CliResult<void> => {
+const requireWithinCap = (updates: ReadonlyMap<string, string | null>): CliResult<void> => {
   for (const [path, text] of updates) {
     if (text !== null && Buffer.byteLength(text, 'utf8') > maxFileBytes) {
       return failure(`cannot commit ${path}: the new text is larger than ${maxFileBytes} bytes`, SIZE_REMEDY);
@@ -250,7 +250,7 @@ export const landSave = async (
   return advanced.ok ? saved() : afterFailure(advanced.error, lockFileIn(advanced.error.message));
 };
 
-export type UndoKind = 'restored' | 'stays' | 'part';
+type UndoKind = 'restored' | 'stays' | 'part';
 const partialSave = Symbol();
 export const isPartialSave = (error: CliError): boolean => partialSave in error && error[partialSave] === true;
 type DiskState = 'old' | 'new' | 'other';

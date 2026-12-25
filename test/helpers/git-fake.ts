@@ -129,9 +129,6 @@ export const STATE_GIT_WORDS: readonly string[] = ['-c', 'core.hooksPath=/dev/nu
 /** The same words as one text, for the pin of a command line. */
 export const STATE_GIT = STATE_GIT_WORDS.join(' ');
 
-/** The same words as one text, for the pin of a command line. */
-export const STATE_READ = STATE_READ_WORDS.join(' ');
-
 const wordsAt = (args: readonly string[], at: number, words: readonly string[]): boolean =>
   words.every((word, index) => args[at + index] === word);
 

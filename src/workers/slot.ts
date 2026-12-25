@@ -353,7 +353,7 @@ export const boardJoinHint = (state: SlotState, outcome: RestoreOutcome): string
  * another pane, or no summon mark, changes nothing. Slot marks that cannot be read, or that factory did not write, change nothing
  * too: the slot is never changed on marks that factory can not trust, and `layout` and `summon` name the fault of the marks.
  */
-export const releaseSlot = async (deps: Deps, session: string, pane: string): Promise<CliResult<void>> => {
+const releaseSlot = async (deps: Deps, session: string, pane: string): Promise<CliResult<void>> => {
   const rows = await readSlotRows(deps, session);
   const state = rows.ok ? slotStateOf(rows.value) : rows;
   if (!state.ok || state.value.summon?.pane !== pane) return ok(undefined);

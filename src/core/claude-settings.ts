@@ -83,7 +83,7 @@ export const ownSettingsEntriesFor = (idleCompaction: boolean): OwnSettings => (
 export const ownSettingsEntries: OwnSettings = ownSettingsEntriesFor(values.defaultIdleCompaction);
 
 /** The session folder whose settings file a call reads, and the command that a person runs again after a fix. */
-export interface HookSettingsPlace {
+interface HookSettingsPlace {
   /** The session folder. The settings file is below it. */
   readonly folder: string;
   /** The command line without the program name. The remedy of a stop names it. */
@@ -106,7 +106,7 @@ export interface HookSettingsRequest extends HookSettingsTarget {
 }
 
 /** The old text of a settings file: its path, and the keys whose value the write replaced. */
-export interface KeptSettingsText {
+interface KeptSettingsText {
   readonly path: string;
   readonly replaced: readonly string[];
 }

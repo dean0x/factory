@@ -44,7 +44,7 @@ import { stopWorker, type StopOutcome } from './stop.js';
  */
 
 /** What names a worker for the checks: the id and the project of its record. */
-export interface DismissTarget {
+interface DismissTarget {
   readonly id: string;
   readonly project: string;
 }
@@ -69,7 +69,7 @@ export const dismissLine = (id: string): string => `${commands.dismiss} ${id}`;
  * How a command names itself in the refusals of `planDismiss`: the command to run again (without the program name), the command as a
  * message names it, and the verb for what the command does not do with a folder that failed a check.
  */
-export interface PlanWords {
+interface PlanWords {
   readonly again: string;
   readonly command: string;
   readonly verb: string;
@@ -299,7 +299,7 @@ export interface PushedCheck {
 }
 
 /** What a caller knows of the work before the check reads it. */
-export interface KnownWork {
+interface KnownWork {
   /** The commits that the caller has proof for, for example the head that the board recorded for a closed item. They count as pushed. */
   readonly acceptedHeads?: readonly string[];
   /** The cause of a fetch that failed. The local copies of the remote branches are then an old answer, and the check reads none. */

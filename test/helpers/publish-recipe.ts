@@ -11,14 +11,8 @@ import type { BlockInput, BlockTemplate } from '../../src/templates/types.js';
  * core runs a recipe that it does not know: two approval points, one role text, and a project that has an id and a path.
  */
 export const publishApprovalPoints: readonly ApprovalPoint[] = [
-  {
-    id: 'publish',
-    label: 'publish a book',
-  },
-  {
-    id: 'send',
-    label: 'send a letter to readers',
-  },
+  { id: 'publish' },
+  { id: 'send' },
 ];
 
 export const publishRecipeId = 'publishing';

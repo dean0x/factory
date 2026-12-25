@@ -15,7 +15,7 @@ export const absoluteEnv = (environment: Environment, name: string): string | un
   return value !== undefined && value !== '' && isAbsolute(value) ? resolve(value) : undefined;
 };
 
-export interface StateFilePlace {
+interface StateFilePlace {
   readonly path: string | null;
   readonly inside: boolean;
 }

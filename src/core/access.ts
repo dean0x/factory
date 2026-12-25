@@ -2,13 +2,13 @@ import { localFileModes } from '../names.js';
 import type { CheckedFault, CheckedOpenRequest, Deps, PathInfo } from './deps.js';
 
 /** What is wrong with a path for a reader that trusts it: another account owns it, or a group or other users can write it. */
-export type AccessFault = 'otherOwner' | 'writableByOthers';
+type AccessFault = 'otherOwner' | 'writableByOthers';
 
 /**
  * The first fault in the owner and the mode of a path, or null. The owner must be `uid`: a platform with no user ids (`uid` is null)
  * has no owner check. The mode check holds on every platform.
  */
-export const accessFaultFor = (uid: number | null, info: PathInfo): AccessFault | null => {
+const accessFaultFor = (uid: number | null, info: PathInfo): AccessFault | null => {
   if (uid !== null && info.uid !== uid) return 'otherOwner';
   if ((info.mode & localFileModes.groupOtherWrite) !== 0) return 'writableByOthers';
   return null;

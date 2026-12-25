@@ -4,7 +4,6 @@ import { failure, safetyRefusal, usageError, type CliResult } from '../cli/error
 import { displayLine, removedByDisplay } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
 import { isPlainPath } from '../core/git.js';
-import { localConfigReason, type NameCompare } from '../core/place-rule.js';
 import { projectFolderKey } from '../core/project-path.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
@@ -504,8 +503,14 @@ interface DocPathIssue {
   readonly reason: string;
 }
 
-/** The doc place rule compares a name with a fixed name in any letter case, on every platform. */
-const sameDocName: NameCompare = (a, b) => projectFolderKey(a) === projectFolderKey(b);
+/**
+ * The reason that a path names the local config at the top of the factory folder, or null. The local config holds the personal values
+ * of the owner, so no doc link names it, in any letter case and on every platform.
+ */
+const localConfigReason = (path: string): string | null =>
+  projectFolderKey(path) === projectFolderKey(files.localConfig)
+    ? `${files.localConfig} holds the settings of one person on one machine`
+    : null;
 
 const plainPathFault = (path: string): string | null => {
   if (path === '') return 'is empty';
@@ -525,7 +530,7 @@ const plainPathFault = (path: string): string | null => {
 const docPathIssue = (path: string): DocPathIssue | null => {
   const fault = plainPathFault(path);
   if (fault !== null) return { kind: 'form', reason: fault };
-  const place = localConfigReason(path.split('/'), sameDocName);
+  const place = localConfigReason(path);
   return place === null ? null : { kind: 'place', reason: `is refused: ${displayLine(place, maxEchoChars)}` };
 };
 

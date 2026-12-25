@@ -16,7 +16,7 @@ export const WAITING_PATH = join(STATE, files.waiting);
 export const LOG_PATH = join(STATE, files.decisionLog);
 
 export const EMPTY_WAITING = `${JSON.stringify({ intro: '', groups: [], items: [] }, null, 2)}\n`;
-export const EMPTY_LOG = `${JSON.stringify({ rows: [] }, null, 2)}\n`;
+const EMPTY_LOG = `${JSON.stringify({ rows: [] }, null, 2)}\n`;
 
 export interface RepoCommit {
   readonly message: string;

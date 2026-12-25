@@ -602,7 +602,6 @@ export const privateFile = {
   lockWaitMs: 50,
   /** A lock that is older than this was left by a process that ended. The next writer takes it. */
   lockStaleMs: 5_000,
-  ageOnlyPolicy: 'an age-only lock cannot use a liveness policy',
 } as const;
 
 /**

@@ -11,7 +11,6 @@ import type { BlockInput, BlockTemplate } from '../templates/types.js';
 /** A step of the work that the link of a request can name, as a recipe names it. */
 export interface ApprovalPoint {
   readonly id: string;
-  readonly label: string;
 }
 
 /**

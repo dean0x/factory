@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { BoardConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { ok, type Result } from '../core/result.js';
+import { ok } from '../core/result.js';
 import { LINK_REMEDY, maxPathParts, requireNoLinks } from '../core/root-paths.js';
 import {
   commandLines,
@@ -27,7 +27,7 @@ import {
 import type { RecipeBoard } from '../recipes/entry.js';
 import { addEpicIn, checkEpicInput, epicOf, findEpic, listEpicsIn, removeEpicIn, updateEpicIn } from './epics.js';
 import { shown, visibleLineIssue } from './text.js';
-import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts } from '../state/board-commit.js';
+import { commitBoardChange, readBoardFiles, type BoardTexts } from '../state/board-commit.js';
 import { stateRel, type Layout } from '../state/layout.js';
 import type {
   BoardItem,
@@ -280,7 +280,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     apply: (texts: BoardTexts) => CliResult<Applied<T>> | Promise<CliResult<Applied<T>>>,
     beforeWrite?: (updates: BoardTexts) => Promise<CliResult<void>>,
     command: CommandText = options.command,
-  ): Promise<Result<T, BoardCommitError>> => {
+  ): Promise<CliResult<T>> => {
     const outcome: { current: Applied<T> | undefined } = { current: undefined };
     const done = await commitBoardChange(deps, layout, {
       touched,

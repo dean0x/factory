@@ -8,7 +8,6 @@ import {
   commitBoardChange,
   readBoardFiles,
   type BoardChange,
-  type BoardCommitError,
   type BoardTexts,
 } from '../../src/state/board-commit.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
@@ -336,8 +335,8 @@ describe('the board commit helper: a write or a commit that fails', () => {
   });
 });
 
-/** The error of a call that must fail, with the typed field of the helper. */
-const failureOf = async (deps: Deps, change: BoardChange): Promise<BoardCommitError> => {
+/** The error of a call that must fail. */
+const failureOf = async (deps: Deps, change: BoardChange): Promise<CliError> => {
   const result = await commitBoardChange(deps, LAYOUT, change);
   if (result.ok) throw new Error('the call worked');
   return result.error;
@@ -417,7 +416,6 @@ describe('the board commit helper: the beforeWrite step', () => {
     expect(stateFiles(deps)).toEqual(before);
     expect(writesOf(seen)).toEqual([]);
     expect(deps.files.has(LOCK_FILE)).toBe(false);
-    expect(error.commitOutcome).toBeUndefined();
   });
 
   it('leaves a change with no step as it was', async () => {
@@ -427,7 +425,7 @@ describe('the board commit helper: the beforeWrite step', () => {
   });
 });
 
-describe('the board commit helper: the typed outcome after the first file write', () => {
+describe('the board commit helper: a failure after the first file write', () => {
   const NEXT = board(['B-1', 'B-2', 'B-3']);
   const adding = (): ReturnType<typeof changing> => changing(ok(texts({ 'board.json': NEXT })));
 
@@ -435,7 +433,7 @@ describe('the board commit helper: the typed outcome after the first file write'
     const { deps } = await setup({ commitExit: 1 });
     const { change } = adding();
     const error = await failureOf(deps, request({ change }));
-    expect(error.commitOutcome).toBe('restored');
+    expect(error.message).toContain('The files are as they were.');
     expect(deps.files.get(BOARD)).toBe(board(['B-1', 'B-2']));
   });
 
@@ -446,14 +444,13 @@ describe('the board commit helper: the typed outcome after the first file write'
     const error = await failureOf(failing, request({ touched: ['board.json', 'waiting.json'], change }));
     expect(error.message).toBe(`cannot write ${WAITING}: disk full. The files are as they were.`);
     expect(error.hint).toBe('Run "factory start" again.');
-    expect(error.commitOutcome).toBe('restored');
   });
 
   it('says restored when the first write itself fails', async () => {
     const { deps } = await setup();
     const failing = withFailingWrites(deps, (path) => path === BOARD);
     const { change } = adding();
-    expect((await failureOf(failing, request({ change }))).commitOutcome).toBe('restored');
+    expect((await failureOf(failing, request({ change }))).message).toContain('The files are as they were.');
   });
 
   it('says part when a file cannot be put back, and the message keeps the reason', async () => {
@@ -462,7 +459,6 @@ describe('the board commit helper: the typed outcome after the first file write'
     const failing = withFailingWrites(deps, (path, attempt) => path === BOARD && attempt === 2);
     const { change } = adding();
     const error = await failureOf(failing, request({ change }));
-    expect(error.commitOutcome).toBe('part');
     expect(error.message).toContain('disk full');
     expectPartSaveOutput(`${error.message}\n${error.hint}`);
   });
@@ -471,16 +467,8 @@ describe('the board commit helper: the typed outcome after the first file write'
     const { deps } = await setup({ commitExit: 1, headFailsAfterCommit: true });
     const { change } = adding();
     const error = await failureOf(deps, request({ change }));
-    expect(error.commitOutcome).toBe('stays');
+    expect(error.message).toContain('The commit can be there. Back: none. Files and entries that stay: ');
     expect(deps.files.get(BOARD)).toBe(NEXT);
-  });
-
-  it('gives no outcome to a failure that comes before the first file write', async () => {
-    const { deps } = await setup();
-    const sized = changing(ok(texts({ 'waiting.json': OVER })));
-    expect((await failureOf(deps, request({ touched: ['waiting.json'], change: sized.change }))).commitOutcome).toBeUndefined();
-    const failed = changing(failure('the request changed'));
-    expect((await failureOf(deps, request({ change: failed.change }))).commitOutcome).toBeUndefined();
   });
 
   it('reports the branch failure and confirms that the files are back', async () => {

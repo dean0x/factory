@@ -16,7 +16,7 @@ import { repairPaths, type Layout } from './layout.js';
 import { saveState, type SaveFile } from './save.js';
 import { withStateLock } from './state-lock.js';
 
-export const isRepairPath = (path: string): boolean => repairPaths.fixed.includes(path) || decisionRecordIdOf(path) !== undefined;
+const isRepairPath = (path: string): boolean => repairPaths.fixed.includes(path) || decisionRecordIdOf(path) !== undefined;
 
 const foldersOf = (layout: Layout) => [layout.stateDir, join(layout.stateDir, GIT_ENTRY), layout.backupsDir,
   join(layout.stateDir, dirs.profile), join(layout.stateDir, repairPaths.recordFolder)];
