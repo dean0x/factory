@@ -111,3 +111,8 @@ it('uses the id of a checked Factory folder', async () => {
   const identity = async () => ok({ id: 'demo', schema: 2 });
   expect(await liveSessionNodeId(deps, '/placeholder/node', identity, 'doctor')).toEqual({ ok: true, value: 'demo' });
 });
+
+it('keeps the list when a process is about to exit', async () => {
+  const deps = withList(agents, undefined, ' 4101  1 ?Es\n 4102  4010 T\n 4103  4001 S\n');
+  expect((await rowsOf(deps)).map(({ stat }) => stat)).toEqual(['?Es', 'T', 'S']);
+});

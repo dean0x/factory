@@ -30,9 +30,9 @@ const assistant = { ...head, type: 'assistant', message: {
 } };
 
 describe('the latest answer', () => {
-  it('reads the answer, UTC time, stop reason and all input tokens from the fixture', async () => {
+  it('reads the answer, UTC time, end of the turn and all input tokens from the fixture', async () => {
     expect(await readLastAnswer(withFile(fixture), session)).toEqual({ ok: true, value: {
-      answer: { text: 'There are 12 boxes. There are 11 lids.', atMs: 1798192832000, stopReason: 'end_turn', contextTokens: 42000 },
+      answer: { text: 'There are 12 boxes. There are 11 lids.', atMs: 1798192832000 }, turnEnded: true, contextTokens: 42000,
       question: null,
     } });
   });
@@ -40,7 +40,7 @@ describe('the latest answer', () => {
   it('skips a bad line and a newer subagent answer', async () => {
     const newer = { ...assistant, isSidechain: true, message: { ...assistant.message, content: [{ type: 'text', text: 'Subagent answer.' }] } };
     const got = await readLastAnswer(withFile(`${line(assistant)}broken json\n${line(newer)}`), session);
-    expect(got).toMatchObject({ ok: true, value: { answer: { text: 'Count complete.', contextTokens: 50 } } });
+    expect(got).toMatchObject({ ok: true, value: { answer: { text: 'Count complete.' }, turnEnded: true, contextTokens: 50 } });
   });
 
   it('sees a question from the last assistant record, apart from the last answer text', async () => {
@@ -49,6 +49,24 @@ describe('the latest answer', () => {
     }] } };
     const deps = withFile(`${line(assistant)}${line(ask)}`);
     expect(await readLastAnswer(deps, session)).toMatchObject({ ok: true, value: { answer: { text: 'Count complete.' }, question: 'Which box?' } });
+  });
+
+  it('does not call a turn ended when newer input has no answer yet', async () => {
+    const tool = { ...assistant, message: { ...assistant.message, stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Bash', input: {} }],
+      usage: { input_tokens: 60 } } };
+    const result = { ...head, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: '12' }] } };
+    const ended = { ok: true, value: { answer: { text: 'Count complete.' }, turnEnded: true, contextTokens: 50 } };
+    expect(await readLastAnswer(withFile(line(assistant)), session)).toMatchObject(ended);
+    for (const [newer, contextTokens] of [[line(user), 50], [line(attachment), 50], [line(tool), 60], [`${line(tool)}${line(result)}`, 60]] as const) {
+      expect(await readLastAnswer(withFile(`${line(assistant)}${newer}`), session)).toMatchObject({
+        ok: true, value: { answer: { text: 'Count complete.' }, turnEnded: false, contextTokens },
+      });
+    }
+  });
+
+  it('takes no context size from a record with zero counts', async () => {
+    const own = { ...assistant, message: { ...assistant.message, content: [{ type: 'text', text: 'Program error.' }], usage: { input_tokens: 0 } } };
+    expect(await readLastAnswer(withFile(line(own)), session)).toMatchObject({ ok: true, value: { answer: { text: 'Program error.' }, contextTokens: null } });
   });
 
   it('drops the cut first line, then retries with the larger size', async () => {
@@ -63,14 +81,14 @@ describe('the latest answer', () => {
   it('returns unknown after two reads with no answer text', async () => {
     const deps = withFile(line(user));
     const read = vi.spyOn(deps.fs, 'readTail');
-    expect(await readLastAnswer(deps, session)).toEqual({ ok: true, value: { answer: null, question: null } });
+    expect(await readLastAnswer(deps, session)).toEqual({ ok: true, value: { answer: null, turnEnded: false, contextTokens: null, question: null } });
     expect(read.mock.calls).toEqual([[path, 262144], [path, 1048576]]);
   });
 
   it('makes no path for a non-UUID session id', async () => {
     const deps = withFile(line(assistant));
     const read = vi.spyOn(deps.fs, 'readTail');
-    expect(await readLastAnswer(deps, { ...session, sessionId: '../another' })).toEqual({ ok: true, value: { answer: null, question: null } });
+    expect(await readLastAnswer(deps, { ...session, sessionId: '../another' })).toEqual({ ok: true, value: { answer: null, turnEnded: false, contextTokens: null, question: null } });
     expect(read).not.toHaveBeenCalled();
   });
 
@@ -87,7 +105,7 @@ describe('the latest answer', () => {
     const deps = createFakeDeps({ env: { HOME: '/placeholder/user', CLAUDE_CONFIG_DIR: 'relative' } });
     deps.seed(path, line(assistant));
     const read = vi.spyOn(deps.fs, 'readTail');
-    expect(await readLastAnswer(deps, session)).toEqual({ ok: true, value: { answer: null, question: null } });
+    expect(await readLastAnswer(deps, session)).toEqual({ ok: true, value: { answer: null, turnEnded: false, contextTokens: null, question: null } });
     expect(read).not.toHaveBeenCalled();
   });
 });

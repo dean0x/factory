@@ -1947,7 +1947,7 @@ export const agentSessionList = {
 
 /** The file of a session in the user folder of Claude Code. */
 export const sessionTranscript = {
-  projects: 'projects', suffix: '.jsonl', questionTool: 'AskUserQuestion',
+  projects: 'projects', suffix: '.jsonl', questionTool: 'AskUserQuestion', turnEnd: 'end_turn',
   tailBytes: 256 * 1024, largerTailBytes: 1024 * 1024,
 } as const;
 

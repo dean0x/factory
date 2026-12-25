@@ -11,18 +11,17 @@ import type { LiveSession } from './live.js';
 type TranscriptSession = Pick<LiveSession, 'sessionId' | 'cwd'>;
 
 export interface TranscriptSummary {
-  readonly answer: {
-    readonly text: string;
-    readonly atMs: number;
-    readonly stopReason: string | null;
-    readonly contextTokens: number | null;
-  } | null;
+  readonly answer: { readonly text: string; readonly atMs: number } | null;
+  /** True when the newest record is an answer that ended its turn. A busy session with an ended turn has only background work. */
+  readonly turnEnded: boolean;
+  /** The context size of the newest answer record, also when that record has no text. */
+  readonly contextTokens: number | null;
   readonly question: string | null;
 }
 
 export type Arrival = 'sent' | 'queued' | 'other-text' | 'no-record';
 
-const unknownSummary: TranscriptSummary = { answer: null, question: null };
+const unknownSummary: TranscriptSummary = { answer: null, turnEnded: false, contextTokens: null, question: null };
 const maxBlocks = 1024;
 
 const fields = {
@@ -47,6 +46,27 @@ const assistantRecord = z.object({
     stop_reason: z.string().max(64).nullish().catch(null), usage: usage.nullish().catch(null),
   }),
 });
+/** The records that show whose turn it is: an answer, or input that the session has not answered yet. */
+const turnRecord = z.discriminatedUnion('type', [
+  assistantRecord,
+  z.object({ ...fields, type: z.literal('user') }),
+  z.object({ ...fields, type: z.literal('attachment'), attachment: z.object({ type: z.literal('queued_command') }) }),
+]);
+
+const questionOf = (content: readonly unknown[]): string | null => {
+  for (const block of content) {
+    const ask = questionBlock.safeParse(block);
+    if (ask.success) return ask.data.input.questions[0]?.question ?? null;
+  }
+  return null;
+};
+
+/** A record that Claude Code writes itself, such as an error, has only zero counts. It gives no context size. */
+const contextTokensOf = (counts: z.infer<typeof usage> | null | undefined): number | null => {
+  if (counts == null) return null;
+  return counts.input_tokens + (counts.cache_creation_input_tokens ?? 0) + (counts.cache_read_input_tokens ?? 0) || null;
+};
+
 const arrivalRecord = z.discriminatedUnion('type', [
   z.object({
     ...fields, type: z.literal('user'), isMeta: z.literal(false).optional(),
@@ -79,34 +99,27 @@ const readLines = async (deps: Deps, path: string, maxBytes: number): Promise<Cl
 };
 
 const summaryOf = (lines: readonly string[], sessionId: string): TranscriptSummary => {
-  let question: string | null = null;
-  let sawAssistant = false;
+  let last: { readonly turnEnded: boolean; readonly question: string | null } | null = null;
+  let contextTokens: number | null = null;
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const json = parseJsonText(lines[index] ?? '');
     if (!json.ok) continue;
-    const row = assistantRecord.safeParse(json.value);
+    const row = turnRecord.safeParse(json.value);
     if (!row.success || row.data.sessionId !== sessionId) continue;
-    const { content, stop_reason: stopReason, usage: counts } = row.data.message;
-    if (!sawAssistant) {
-      for (const block of content) {
-        const ask = questionBlock.safeParse(block);
-        if (ask.success) {
-          question = ask.data.input.questions[0]?.question ?? null;
-          break;
-        }
-      }
-      sawAssistant = true;
+    if (row.data.type !== 'assistant') {
+      last ??= { turnEnded: false, question: null };
+      continue;
     }
+    const { content, stop_reason: stopReason, usage: counts } = row.data.message;
+    last ??= { turnEnded: stopReason === sessionTranscript.turnEnd, question: questionOf(content) };
+    contextTokens ??= contextTokensOf(counts);
     const text = content.flatMap((block) => {
       const part = textBlock.safeParse(block);
       return part.success ? [part.data.text] : [];
     }).join('\n').trim();
-    if (text === '') continue;
-    const contextTokens = counts == null ? null :
-      counts.input_tokens + (counts.cache_creation_input_tokens ?? 0) + (counts.cache_read_input_tokens ?? 0);
-    return { answer: { text, atMs: row.data.timestamp, stopReason: stopReason ?? null, contextTokens }, question };
+    if (text !== '') return { answer: { text, atMs: row.data.timestamp }, ...last, contextTokens };
   }
-  return { answer: null, question };
+  return { ...unknownSummary, ...last, contextTokens };
 };
 
 /** Read the last answer with text. A question can be in a later record with no answer text. */

@@ -76,7 +76,7 @@ interface ProcessRow {
   readonly stat: string;
 }
 
-const processLine = /^([1-9][0-9]{0,9})\s+([0-9]{1,10})\s+([A-Za-z][A-Za-z+<>-]{0,15})$/;
+const processLine = /^([1-9][0-9]{0,9})\s+([0-9]{1,10})\s+([A-Za-z?][A-Za-z+<>-]{0,15})$/;
 
 const readProcesses = async (deps: Deps, pids: ReadonlySet<number>): Promise<CliResult<ReadonlyMap<number, ProcessRow>>> => {
   const args = ['-p', [...pids].join(','), '-o', 'pid=', '-o', 'ppid=', '-o', 'stat='];
