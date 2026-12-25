@@ -471,81 +471,17 @@ export const localSettingsFile = `${claudeSettings.prefix}.local${claudeSettings
 export const settingsCommandType = 'command';
 
 /**
- * The keys of a Claude Code settings file that the checks of the root read. The settings page
- * (https://code.claude.com/docs/en/settings) and its reference (https://code.claude.com/docs/en/settings-reference) name
- * `permissions` (with `allow` and `defaultMode`) and `env`. The MCP page (https://code.claude.com/docs/en/mcp) names the
- * two settings that approve the servers of a project: `enableAllProjectMcpServers` (all of them) and
- * `enabledMcpjsonServers` (a list).
+ * The keys of a Claude Code settings file that the hook settings read or write, as the settings reference names them
+ * (https://code.claude.com/docs/en/settings-reference). `deny` is a list in `permissions`.
  */
 export const claudeSettingKeys = {
   permissions: 'permissions',
-  allow: 'allow',
-  defaultMode: 'defaultMode',
-  env: 'env',
+  deny: 'deny',
   hooks: 'hooks',
   statusLine: 'statusLine',
-  /** The setting that turns off every hook of a session, so that the role text never reaches it. */
-  disableAllHooks: 'disableAllHooks',
-  approveAllMcp: 'enableAllProjectMcpServers',
-  approveMcpList: 'enabledMcpjsonServers',
-  /** The setting that tells a session what to do with the input of other sessions: accept it, hold it for approval, or refuse it. */
-  crossSessionInbound: 'crossSessionInbound',
   /** The setting (a boolean) that lets the program compact a session that has had no turn for about one hour. */
   idleCompaction: 'idleCompaction',
 } as const;
-
-/** The permission mode that accepts file edits with no prompt. A settings file with it gives a warning, not a stop. */
-export const acceptEditsMode = 'acceptEdits';
-
-/** The permission mode that plans first. A session in it holds the input of other sessions for approval. A settings file with it gives a warning. */
-export const planMode = 'plan';
-
-/** The values of `crossSessionInbound` that keep the input of other sessions from reaching a session at once. Any other value gives no warning. */
-export const crossSessionHeldValues = ['hold', 'refuse'] as const;
-
-export type CrossSessionHeldValue = (typeof crossSessionHeldValues)[number];
-
-/** What a warning about a setting says about the reach of the check: user-level settings and a mode set in a pane stay unseen. */
-export const settingsSeenNote = 'This check reads project and local settings only, not user-level settings or a mode set in a pane.';
-
-/** One item of the permission-skip list: a setting at a path with a value, or a text that stands anywhere in the file. */
-export type PermissionSkip =
-  | {
-      readonly kind: 'setting';
-      readonly label: string;
-      readonly path: readonly string[];
-      readonly value: string | boolean;
-    }
-  | { readonly kind: 'text'; readonly label: string; readonly text: string };
-
-/**
- * The permission-skip list (design 4.4): the settings of Claude Code that skip permission prompts. A checked
- * settings file with one of them makes `doctor` fail and `start` exit 4, on every root and also after a setup acceptance.
- * Only a setting that skips permission prompts is on the list: an allow rule is not, because it gives a warning only, and
- * `skipAutoPermissionPrompt` is not, because it hides a notice and skips no prompt.
- *
- * Sources: the permissions page (https://code.claude.com/docs/en/permissions) says that the mode `bypassPermissions` skips
- * the permission prompts and that the flag `--dangerously-skip-permissions` starts it. The settings reference
- * (https://code.claude.com/docs/en/settings-reference) names `permissions.defaultMode` (the default mode) and
- * `skipDangerousModePermissionPrompt` (it skips the dialog before that mode). The setting `dangerouslySkipPermissions` is
- * not in the public settings reference; an earlier check of factory read it, so it stays on the list.
- */
-export const permissionSkipList: readonly PermissionSkip[] = [
-  {
-    kind: 'setting',
-    label: 'permissions.defaultMode set to bypassPermissions',
-    path: [claudeSettingKeys.permissions, claudeSettingKeys.defaultMode],
-    value: 'bypassPermissions',
-  },
-  { kind: 'text', label: 'the text dangerously-skip-permissions', text: 'dangerously-skip-permissions' },
-  {
-    kind: 'setting',
-    label: 'skipDangerousModePermissionPrompt set to true',
-    path: ['skipDangerousModePermissionPrompt'],
-    value: true,
-  },
-  { kind: 'setting', label: 'dangerouslySkipPermissions set to true', path: ['dangerouslySkipPermissions'], value: true },
-];
 
 /**
  * The paths of the instruction files of agents, from the folder that holds them (design 4.3, the instruction-file
@@ -575,8 +511,6 @@ export const env = {
   proxyBaseUrl: 'ANTHROPIC_BASE_URL',
   /** The folders where the shell looks for a program. */
   path: 'PATH',
-  /** The start of the name of every variable that the program sets for a session. A settings file may not set one. */
-  factoryPrefix: 'FACTORY_',
   home: 'FACTORY_HOME',
   session: 'FACTORY_SESSION',
   /** The inbox folder of a worker. Only the launch of a worker sets it. */
@@ -625,41 +559,6 @@ export const claudeEnvStrip = {
   scriptName: 'factory-launch',
 } as const;
 
-/**
- * The settings of Claude Code that run a command with no permission prompt: the hooks, the status line and the helpers that
- * give a credential or a header (the settings reference, https://code.claude.com/docs/en/settings-reference). A checked
- * settings file with one of them gives a finding, except for the hook and the status line that the program writes itself.
- */
-export const commandSettingKeys = [
-  claudeSettingKeys.hooks,
-  claudeSettingKeys.statusLine,
-  'apiKeyHelper',
-  'awsAuthRefresh',
-  'awsCredentialExport',
-  'otelHeadersHelper',
-] as const;
-
-/** The command of a hook or of the status line that the program writes: `<program> hook <event>` or `<program> hook statusline`. */
-export const ownHookCommand = new RegExp(`^${program} hook [A-Za-z][A-Za-z-]{0,31}$`);
-
-/**
- * The `env` variables of a settings file that set the proxy or the credential of a session. The launch removes the proxy
- * variable and sets it from the config only (design 4.6), so a checked settings file must not set any of these.
- */
-export const trafficEnvNames = [
-  env.proxyBaseUrl,
-  'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_CUSTOM_HEADERS',
-] as const;
-
-/**
- * The `env` variables of a settings file that set the state folder or the home folder of the user. The hook of a worker finds
- * the factory list in the state folder of the user, so a work copy must not set either of these: the hook would not find the
- * worker, and the worker would get no role text.
- */
-export const stateEnvNames = [env.stateHome, env.userHome] as const;
-
 /** The most bytes that factory reads from one config, state or index file. A larger file is refused. */
 export const maxFileBytes = 1_048_576;
 
@@ -667,7 +566,6 @@ export const maxFileBytes = 1_048_576;
 export const maxDocBytes = 10_485_760;
 
 export const docFolderLimits = { maxCount: 10, name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
-
 
 /** The share of `maxFileBytes`, in percent, at which `doctor` warns about the board, the waiting file or the decision log. */
 export const boardWarnPercent = 80;
@@ -2039,7 +1937,6 @@ export const treeReasons = {
   upgradePart: 'Only a part of the failed upgrade went back. Do not commit yet.',
   setupConsent: `Accept the setup files with "${program} ${commands.upgrade} --${flags.home} <path>" in a terminal.`,
   setupFirstConsent: `Accept the setup files with "${program} ${commands.init} --${flags.home} <path>" in a terminal.`,
-  settingsConsent: `Add --${flags.yes} to agree to the Claude settings changes.`,
   notReached: 'the walk could not reach the nodes below this node',
   overwriteUsage: `--${flags.overwrite} cannot be used with --${flags.tree}`,
   cycle: childReasons.cycle,
@@ -2081,14 +1978,8 @@ export const dismissWords = {
  */
 export const workCopyGit = { linkPrefix: 'gitdir:', adminFolder: 'worktrees', backPointer: 'gitdir', maxBytes: 4096 } as const;
 
-/** The session folders that get the hook settings: the folder of the coordinator, and the work copy of a worker. */
-export const hookSessions = { coordinator: roles.coordinator, workCopy: 'work-copy' } as const;
-
 /** The names after the timestamp of the old text that a run keeps in the backups folder, and the most entries of each kind that stay. */
 export const keptTexts = { guard: 'delete-guard', settings: 'claude-settings', repair: 'state-repair', maxEntries: 10 } as const;
-
-/** The kind of a session folder that gets the hook settings. */
-export type HookSession = (typeof hookSessions)[keyof typeof hookSessions];
 
 /** The command of a settings entry for an event, for example `factory hook Stop`. */
 export const hookCommandOf = (event: string): string => commandText(`${hookNames.command} ${event}`);
@@ -2437,13 +2328,10 @@ export const checkIds = {
   idleCompaction: 'idle-compaction',
   children: 'children',
   secrets: 'secrets',
-  permissionMode: 'permission-mode',
   /** What the root repo tracks and what git ignores. */
   rootRepo: 'root-repo',
   /** The path from the setup text of the workers to their sessions: the hook, the role text, and the work copies. */
   roleDelivery: 'role-delivery',
-  /** The Edit rules for the files that the program owns, in the settings of each session folder. */
-  ownRules: 'own-rules',
   /** The tracked text files of the root: tokens, `file` URLs and user folder paths. */
   rootFiles: 'root-files',
   /** The folder of each project: it resolves inside the root and not into a folder that the root keeps. */
@@ -2547,9 +2435,6 @@ export type RoleSizeUnit = 'bytes' | 'characters';
 
 const ROLE_TEXT_MAX_CHARS = 9_000;
 
-/** The remedy for a work copy whose hook settings hold some own hooks: `upgrade` adds the rest, and `resume` starts the worker again. */
-const upgradeThen = (resume: string): string => `Run "${commandText(commands.upgrade)}", then "${resume}".`;
-
 /**
  * The role text that a session of a worker gets at its start (`hook SessionStart`): the cap, the fixed lines and the
  * fixed reasons. The text is the package worker rules and the text that the owner accepted in the setup folder, and it is
@@ -2604,39 +2489,23 @@ export const roleText = {
     hooks: (withHooks: number, copies: number): string => `every hook event in ${withHooks} of ${copies} work copies`,
     size: (chars: number): string => `role text ${chars} of ${ROLE_TEXT_MAX_CHARS} characters`,
     acceptance: `The acceptance of the setup text is recorded in ${files.setupAcceptances}, in the ${program} folder of the state folder of the user.`,
-    /** A work copy whose hook settings lack the own hook of these events: the launch of the worker refuses the same work copy. */
+    /** A work copy whose hook settings lack the own hook of these events. */
     gap: (id: string, events: readonly HookEvent[]): string =>
-      `${id}: the hook settings of the work copy lack the hook of these events: ${events.join(', ')}. The worker does not start until they are in place.`,
+      `${id}: the hook settings of the work copy lack the hook of these events: ${events.join(', ')}.`,
     /** A work copy with a link at the session folder, its `.claude` folder or the hook settings file. */
     linkGap: (id: string, part: 'file' | 'folder'): string => `${id}: the hook settings ${part} of the work copy is a link, and the check does not read it.`,
     /** A work copy whose hook settings the check cannot read. `reason` is the read fault. */
     unreadGap: (id: string, reason: string): string => `${id}: the hook settings of the work copy are not checked (${reason}).`,
     remedies: {
-      /** Some own hooks are there. `upgrade` adds the missing ones. `resume` is the command that starts the worker again. */
-      upgrade: upgradeThen,
-      /** No own hook is there: `upgrade` leaves such a work copy as it is, so only a new worker asks for the hook settings. */
-      recreate: (dismiss: string, create: string): string =>
-        `Run "${dismiss}", then "${create}", and answer yes to the question about the hook settings.`,
-      link: (id: string, resume: string, part: 'file' | 'folder'): string => `Replace the hook settings ${part} of ${id} with a plain ${part}. ${upgradeThen(resume)}`,
+      /** Each start of the worker adds the missing hooks. `resume` is the command that starts the worker again. */
+      resume: (resume: string): string => `The next start of the ${roles.worker} adds them. Stop the ${roles.worker} if it runs, then run "${resume}".`,
+      /** A file that a start can not add the hooks to. */
+      broken: (id: string, resume: string): string => `Fix the hook settings file of ${id}, or move it away. Then run "${resume}".`,
+      link: (id: string, resume: string, part: 'file' | 'folder'): string =>
+        `Replace the hook settings ${part} of ${id} with a plain ${part}. Then run "${resume}".`,
       unread: (id: string): string => `Make the hook settings of ${id} readable, then run "${commandText(commands.doctor)}" again.`,
     },
   },
-  /**
-   * The remedy for a work copy whose hook settings lack an own event, so that its session would get no role text. Each command
-   * stands on its own line. The first two add the own entries and start the worker again. The next two are for a work copy that
-   * never had the hook: only a new worker asks the question about the hook settings. The last line is a sentence, so a text that
-   * a caller adds after it cannot read as part of a command.
-   */
-  hookRemedy: (steps: { readonly again: string; readonly dismiss: string; readonly create: string }): string =>
-    [
-      'Run these commands, one after the other:',
-      commandText(commands.upgrade),
-      steps.again,
-      'If the work copy has no factory hook, the worker gets no role text. Run these commands instead:',
-      steps.dismiss,
-      steps.create,
-      'Answer yes to the question about the hook settings.',
-    ].join('\n'),
 } as const;
 
 /**
@@ -2731,8 +2600,6 @@ export const usageOptionHints = {
  */
 export const guardIds = {
   boardEdits: 'board-edits',
-  settingsCheck: 'settings-check',
-  settingsWrite: 'settings-write',
   cloneRules: 'clone-rules',
   contextLimits: 'context-limits',
   deleteGuard: 'delete-guard',
@@ -2743,9 +2610,7 @@ export const guardIds = {
   launchCommands: 'launch-commands',
   machineLimits: 'machine-limits',
   taskFiles: 'task-files',
-  sessionChecks: 'session-checks',
   paneSafety: 'pane-safety',
-  permissionMode: 'permission-mode',
   proxy: 'proxy',
   resumeRoutines: 'resume-routines',
   rootScan: 'root-scan',
@@ -2765,15 +2630,6 @@ export const guardKeys = { local: 'guards', shared: 'shared_guards' } as const;
 
 /** The other keys of an earlier version: the mode of each approval point, and the text that marked input of the owner. They have no effect, and they stay in the file. */
 export const ignoredKeys = { approval: 'approval', ownerPrefix: 'prefix' } as const;
-
-/** The names and notice of the Edit rules for files that the program owns. */
-export const guardDenyWords = {
-  edit: 'Edit',
-  missing: 'Own file Edit rules are incomplete.',
-  complete: 'Each session folder has the own file Edit rules.',
-  noRule: (path: string): string => `There is no exact Edit rule for ${path}.`,
-  remedy: `Run "${commandText(commands.upgrade)}" to add the own file Edit rules.`,
-} as const;
 
 /**
  * The fixed word of each outcome of `lock run` that the program itself decides. The line of an outcome starts with `lockLine`, which

@@ -9,7 +9,6 @@ import {
   boardKeys,
   boardTextLimits,
   checkIds,
-  claudeSettingKeys,
   claudeSettings,
   commandLines,
   commands,
@@ -21,7 +20,6 @@ import {
   flags,
   ghTimeoutMs,
   guardIds,
-  guardDenyWords,
   guardKeys,
   guardValues,
   heavyLock,
@@ -45,7 +43,6 @@ import {
   nodeCommands,
   nodeInbox,
   nodeSendReasons,
-  permissionSkipList,
   powerKeys,
   powerSources,
   program,
@@ -1427,7 +1424,7 @@ describe('the instruction files', () => {
     const joinsUserHome = ['core/instruction-files.ts', 'core/paths.ts', 'core/private-file.ts'];
     // These modules join the name with a folder that the command gives them: a session folder or a root. They never take
     // the home of the user, so the settings writer can not reach the user folder by a join.
-    const joinsGivenFolder = ['commands/root-content.ts', 'core/claude-settings.ts', 'core/root-paths.ts'];
+    const joinsGivenFolder = ['core/claude-settings.ts', 'core/root-paths.ts'];
     const usesName = withText(/\bdirs\.claude\b/).filter((path) => path !== 'names.ts');
     expect(usesName).toEqual([...joinsGivenFolder, ...joinsUserHome].sort());
     expect(withText(/\benv\.userHome\b/).filter((path) => usesName.includes(path))).toEqual(joinsUserHome);
@@ -1450,24 +1447,16 @@ describe('the root checks', () => {
       .sort();
 
   it('has one check id for each root check, and no two ids are equal', () => {
-    expect([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths, checkIds.permissionMode]).toEqual([
+    expect([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths]).toEqual([
       'root-repo',
       'root-files',
       'project-paths',
-      'permission-mode',
     ]);
     expect(new Set(Object.values(checkIds)).size).toBe(Object.values(checkIds).length);
   });
 
-  it('holds the permission-skip list in names.ts: four items with their own labels, and the first is the bypass mode', () => {
-    expect(permissionSkipList).toHaveLength(4);
-    expect(new Set(permissionSkipList.map((item) => item.label)).size).toBe(permissionSkipList.length);
-    expect(permissionSkipList[0]).toMatchObject({ kind: 'setting', path: ['permissions', 'defaultMode'], value: 'bypassPermissions' });
-  });
-
-  it('keeps the words of the skip list in names.ts: no other source file holds one', () => {
-    const words = /bypassPermissions|dangerously-skip-permissions|skipDangerousModePermissionPrompt|dangerouslySkipPermissions/;
-    expect(withText(words).filter((path) => path !== 'names.ts')).toEqual([]);
+  it('holds no word that skips the permission questions of a session', () => {
+    expect(withText(/bypassPermissions|dangerously-skip-permissions|skipDangerousModePermissionPrompt|dangerouslySkipPermissions/)).toEqual([]);
   });
 
   it('keeps the names of the settings that approve project MCP servers in names.ts', () => {
@@ -1884,8 +1873,7 @@ describe('the names of the role text delivery', () => {
     });
   });
 
-  it('names the setting that turns off every hook and the check id, and keeps each retired block name out of the block names', () => {
-    expect(claudeSettingKeys.disableAllHooks).toBe('disableAllHooks');
+  it('names the check id, and keeps each retired block name out of the block names', () => {
     expect(checkIds.roleDelivery).toBe('role-delivery');
     expect(retiredBlockNames).toEqual(['safety', 'work-rules']);
     for (const name of retiredBlockNames) expect(Object.values(blockNames)).not.toContain(name);
@@ -1939,23 +1927,18 @@ describe('the names of the role text delivery', () => {
 });
 
 describe('the names of the guards', () => {
-  it('holds the 25 core guard ids as slugs, once each, and no id of an approval point', () => {
+  it('holds the 21 core guard ids as slugs, once each, and no id of an approval point', () => {
     const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(25);
-    expect(new Set(ids).size).toBe(25);
+    expect(ids).toHaveLength(21);
+    expect(new Set(ids).size).toBe(21);
     expect(ids.every(isSlug)).toBe(true);
     const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
     expect(ids.filter((id) => taken.has(id))).toEqual([]);
   });
 
-  it('names the values, the ignored config keys and the own file rules', () => {
+  it('names the values and the ignored config keys', () => {
     expect(guardValues).toEqual({ on: 'on', off: 'off' });
     expect(guardKeys).toEqual({ local: 'guards', shared: 'shared_guards' });
-    expect(guardDenyWords).toMatchObject({
-      edit: 'Edit',
-      missing: 'Own file Edit rules are incomplete.',
-      remedy: 'Run "factory upgrade" to add the own file Edit rules.',
-    });
   });
 
   it('keeps the guard store file name in names only', () => {

@@ -66,7 +66,7 @@ import {
   type PlannedAcceptance,
 } from './init.js';
 import { checkHomeOutsideRoots, initInTerminalWindow, leftoverTempFolders, tempFolderWarning } from './init-home.js';
-import { checkHookConsent, writeHookSettings } from './init-hook.js';
+import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import { planReceivedProjects, runClones, undoClones } from './init-clone.js';
 
 /**
@@ -504,10 +504,10 @@ export const runReceived = async (
   if (!owner.ok) return owner;
   const decision = await decideAcceptance(asking, { home, node: id, yes: options.yes, setup: setup.value });
   if (!decision.ok) return decision;
-  // Check the target and consent before the first write.
+  // The hook settings come after the last write. The check of their target comes before the first write.
   const idleCompaction = shared.core.session.idle_compaction;
-  const consent = await checkHookConsent(deps, home, options.yes, idleCompaction);
-  if (!consent.ok) return consent;
+  const target = await checkHookTarget(deps, home, idleCompaction);
+  if (!target.ok) return target;
 
   const planned = await planReceived(deps, {
     home,
@@ -529,11 +529,11 @@ export const runReceived = async (
   if (!cloned.ok) return cloned;
   const applied = await applyInit(deps, planned.value);
   if (!applied.ok) return undoClones(deps, cloned.value, [], applied.error);
-  const hook = await writeHookSettings(deps, home, options.yes, idleCompaction);
+  const hook = await writeHookSettings(deps, home, idleCompaction);
   if (!hook.ok) return hook;
 
-  const warnings = [...planned.value.warnings, ...applied.value.warnings, ...hook.value.warnings];
-  const written = [files.localConfig, join(dirs.coordinator, files.claudeMd), `${dirs.state}/`, ...hook.value.written];
+  const warnings = [...planned.value.warnings, ...applied.value.warnings];
+  const written = [files.localConfig, join(dirs.coordinator, files.claudeMd), `${dirs.state}/`, ...hook.value];
   const kept = decision.value.kind === 'declined' ? declinedLines() : [];
   return ok({
     lines: [

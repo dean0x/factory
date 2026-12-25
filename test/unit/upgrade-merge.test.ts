@@ -1040,7 +1040,7 @@ describe('upgrade merge', () => {
     const startDeps = { ...deps, env: { ...deps.env, PATH: '/bin' }, run: (...args: Parameters<Deps['run']>) =>
       args[0] === 'tmux' ? Promise.resolve(handler({ command: args[0], args: args[1], cwd: args[2]?.cwd })) : deps.run(...args) };
     for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
-    expect(valueOf(await runStart(startDeps, { home: HOME, dryRun: false, yes: true })).failed).toBe(false);
+    expect(valueOf(await runStart(startDeps, { home: HOME, dryRun: false })).failed).toBe(false);
     expect(deps.warned).toContain('The block coordinator was edited, so it stays. Run "factory upgrade" to check for updates.');
     expectRole(`${local}${first}`, first);
 

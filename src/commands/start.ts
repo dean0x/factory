@@ -4,7 +4,7 @@ import type { CommandOutput, OutLine } from '../cli/output.js';
 import { ignoredKeysLine } from '../config/ignored.js';
 import { loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { declinedHookText, ensureHookSettings, noConsentRemedy, ownDenyRulesOf, type HookSettingsOutcome, type HookSettingsRequest } from '../core/claude-settings.js';
+import type { HookSettingsOutcome } from '../core/claude-settings.js';
 import type { AttachedEnd, Deps } from '../core/deps.js';
 import { guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
@@ -23,13 +23,10 @@ import {
   capitalize,
   commands,
   commandText,
-  guardDenyWords,
   guardIds,
   env,
   flags,
   flagText,
-  hookSessions,
-  idleCompactionKeyPath,
   places,
   program,
   roles,
@@ -42,6 +39,7 @@ import {
 import { guardWarning } from '../state/guard.js';
 import { layoutOf } from '../state/layout.js';
 import { ensureReviewsFolder } from '../state/reviews-folder.js';
+import { coordinatorSettingsOf, settleSessionSettings } from '../state/session-settings.js';
 import { claimActiveMachine, markNamesThisMachine } from '../state/active-machine.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import type { SetupTexts } from '../templates/types.js';
@@ -55,7 +53,6 @@ import {
   type RecoveryReport,
   type RecoveryRun,
 } from '../workers/recovery.js';
-import { readHookSettings } from '../workers/session-checks.js';
 import { renderRoleBlocks, requireCoordinatorFolder, toolProblems } from './launch-checks.js';
 import { failsOnlyOnSetup, requireRootClean, rootNotices, scanRoot, withSetupAccepted } from './root-content.js';
 import { acceptReason, settleSetup } from './setup-check.js';
@@ -64,8 +61,6 @@ export interface StartOptions {
   readonly home: string | undefined;
   readonly dryRun: boolean;
   readonly json?: boolean;
-  /** True when the person gave the yes flag. It is the consent to the change of the hook settings. */
-  readonly yes: boolean;
 }
 
 /** How the command shows the session to the person: attach, switch the client of tmux, or print how to attach. */
@@ -431,49 +426,16 @@ const startSession = async (deps: Deps, id: string, steps: readonly TmuxArgs[]):
 
 const text = (line: string): OutLine => ({ level: 'text', text: line });
 
-/**
- * Makes sure that the hook settings of the coordinator are in place, with the consent rules of `start`. A no on a terminal
- * window goes on without the hook and prints the notice. `command` is the command that asks, and the remedy of a stop names it.
- * With no terminal window and no consent, a change of the idle compaction value alone does not stop the command.
- */
-const settleHook = async (
-  deps: Deps,
-  home: string,
-  request: {
-    readonly yes: boolean;
-    readonly dryRun: boolean;
-    readonly command: CommandName;
-    readonly idleCompaction: boolean;
-  },
-): Promise<CliResult<HookSettingsOutcome>> => {
-  const folder = layoutOf(home).coordinatorDir;
-  const deny = await ownDenyRulesOf(deps, home, folder);
-  if (!deny.ok) return deny;
-  const settings: HookSettingsRequest = {
-    folder,
-    home,
-    session: hookSessions.coordinator,
-    ...request,
-    deny: { rules: deny.value.rules, add: false },
-  };
-  const hook = await ensureHookSettings(deps, settings, 'return-outcome');
-  if (!hook.ok) return hook;
-  if (hook.value.kind === 'no-consent') {
-    const remedy = noConsentRemedy(deps, { ...settings, command: commands.upgrade }, true, await guardValuesFor(deps));
-    deps.warn(
-      `The value of ${idleCompactionKeyPath} is not written to ${hook.value.file}, because no terminal window can ask. ` +
-        `${remedy} The session starts as before.`,
-    );
-  }
-  if (hook.value.kind === 'declined') deps.warn(declinedHookText(hook.value, request.command));
-  return hook;
-};
+/** The hook settings of the coordinator folder, as the config wants them. `command` is the command that a person runs again after a stop. */
+const settleHook = (
+  deps: Deps, home: string, config: FactoryConfig, command: CommandName, dryRun: boolean,
+): Promise<CliResult<HookSettingsOutcome>> =>
+  settleSessionSettings(deps, coordinatorSettingsOf(home, command, config.core.session.idle_compaction), dryRun);
 
 /**
  * The steps of `start` that change a file before it launches the coordinator: the managed blocks rendered again when out of
  * date (design 4.8), and the hook settings of the coordinator. A command that starts the coordinator itself without `start`
- * (`reboot` outside the session) runs them before its first stop, so a stop in these steps leaves the session as it is. The
- * command has no yes flag, so the hook settings need an answer on a terminal window when they are not in place.
+ * (`reboot` outside the session) runs them before its first stop, so a stop in these steps leaves the session as it is.
  */
 export const renderStartFiles = async (
   deps: Deps,
@@ -485,26 +447,13 @@ export const renderStartFiles = async (
   if (!folder.ok) return folder;
   const blocks = await renderRoleBlocks(deps, home, config, false);
   if (!blocks.ok) return blocks;
-  const hook = await settleHook(deps, home, { yes: false, dryRun: false, command, idleCompaction: config.core.session.idle_compaction });
+  const hook = await settleHook(deps, home, config, command, false);
   return hook.ok ? ok(undefined) : hook;
 };
 
 /** The lines of a dry run about the hook settings: the change that a real run makes, or none when the entries are in place. */
-const hookLines = (hook: HookSettingsOutcome, yes: boolean): readonly OutLine[] =>
-  hook.kind === 'would-write'
-    ? [
-        ...hook.change.split('\n').map(text),
-        text(yes ? 'A real run writes this change.' : 'A real run asks before it writes this change.'),
-      ]
-    : [];
-
-/** The line about own file Edit rules that the settings of the coordinator folder do not hold. */
-const ownRulesLines = async (deps: Deps, home: string): Promise<readonly OutLine[]> => {
-  const settings = await readHookSettings(deps, home, layoutOf(home).coordinatorDir);
-  return settings.ok && settings.value.state === 'plain' && settings.value.missingDeny.length > 0
-    ? [text(`${guardDenyWords.missing} ${guardDenyWords.remedy}`)]
-    : [];
-};
+const hookLines = (hook: HookSettingsOutcome): readonly OutLine[] =>
+  hook.kind === 'would-write' ? [...hook.change.split('\n').map(text), text('A real run writes this change.')] : [];
 
 /** The warning for a session whose coordinator pane stays after its program ended, with the remedy. */
 const coordinatorEndedLines = (id: string, home: string): readonly OutLine[] => [
@@ -531,12 +480,10 @@ const dryRunOutput = (input: {
   readonly plan: StartPlan | null;
   /** What the check of the hook settings found. */
   readonly hook: HookSettingsOutcome;
-  /** True when the person gave the yes flag. */
-  readonly yes: boolean;
   /** Notes about the files of the config, for example a local file that others can read. */
   readonly notes: readonly string[];
 }): CommandOutput => {
-  const { home, id, exists, how, problems, plan, hook, yes, notes } = input;
+  const { home, id, exists, how, problems, plan, hook, notes } = input;
   const last = reachArgs(how, id);
   const shown = [...(plan?.shown ?? []), ...(last === null ? [] : [last])].map(commandLine);
   const proxy = plan?.proxy.label ?? null;
@@ -545,7 +492,7 @@ const dryRunOutput = (input: {
       text('Dry run: no session starts and no file changes.'),
       text(`${capitalize(places.folder)}: ${home}`),
       ...problems.map((problem): OutLine => ({ level: 'warn', text: `${problem}. A real run stops here.` })),
-      ...hookLines(hook, yes),
+      ...hookLines(hook),
       text(
         exists
           ? `The session ${id} runs already. A real run checks that it belongs to this ${places.folder}.`
@@ -635,13 +582,8 @@ export const runStart = async (
   const problems = listable.ok ? toolFaults : [...toolFaults, listable.error.message];
 
   // The hook settings of the coordinator come after the root checks and the tool check, and before the session lookup and any
-  // launch. A no on a terminal window goes on without the hook. Any error of the writer is a stop with its own exit code.
-  const hook = await settleHook(deps, home, {
-    yes: options.yes,
-    dryRun,
-    command: commands.start,
-    idleCompaction: loaded.value.core.session.idle_compaction,
-  });
+  // launch. Any error of the writer is a stop with its own exit code.
+  const hook = await settleHook(deps, home, loaded.value, commands.start, dryRun);
   if (!hook.ok) return hook;
 
   // The folder of the review results stays when a worker is freed. A real run makes it before the session lookup and any launch.
@@ -662,10 +604,8 @@ export const runStart = async (
   const planned = plan === null ? null : plan.value;
   const how = reachOf(deps);
 
-  const ownRules = await ownRulesLines(deps, home);
   if (dryRun) {
-    const output = dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, yes: options.yes, notes: [...notes.value, ...blocks.value] });
-    return ok({ ...output, lines: [...output.lines.slice(0, 1), ...ownRules, ...output.lines.slice(1)] });
+    return ok(dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, notes: [...notes.value, ...blocks.value] }));
   }
 
   if (planned !== null) {
@@ -699,7 +639,6 @@ export const runStart = async (
       ...resumedLines(runningRecovery),
       ...(ended ? coordinatorEndedLines(id, home) : []),
       text(arrivalText(how, attached.value, id)),
-      ...ownRules,
     ],
     json: {
       schema: schemaIds.start,

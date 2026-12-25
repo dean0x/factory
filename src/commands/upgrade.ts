@@ -54,6 +54,7 @@ import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, u
 import { readGitignore, shareDropWarning } from '../state/gitignore.js';
 import { guardAffectedPaths, guardBackupText, guardFolderLabel, guardPlanWarnings, guardRecoveryOf, installGuardWithUndo } from '../state/guard.js';
 import { pruneKeptTexts } from '../state/kept-texts.js';
+import type { KeptSettings } from '../state/session-settings.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { nodeStateSchema } from '../state/schema.js';
 import { withStateLock } from '../state/state-lock.js';
@@ -108,7 +109,7 @@ import {
   type FilesPlan,
   type StateGuardPlan,
 } from '../upgrade/plan.js';
-import { applyHookSettings, hookPlanLines, planHookSettings, type KeptSettings } from '../upgrade/hook-settings.js';
+import { applyHookSettings, hookPlanLines, keptSettingsLine, planHookSettings } from '../upgrade/hook-settings.js';
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
 import { checkTemplateFileBytes, planTemplateFiles, templateFileReadyHint, type TemplateFileChange } from '../upgrade/template-files.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
@@ -119,7 +120,7 @@ export interface UpgradeOptions {
   readonly home: string | undefined;
   readonly dryRun: boolean;
   readonly overwrite: readonly string[];
-  /** Consent to settings changes and, outside a tree run, registration of an old node. */
+  /** Outside a tree run: consent to the registration of an old node. A tree run accepts it with no effect. */
   readonly yes: boolean;
   readonly tree?: boolean;
 }
@@ -454,11 +455,8 @@ const upgradeAt = async (
   if (!boardKey.ok) return boardKey;
 
   // Check the current hook settings paths before the first write. The apply step checks them again.
-  const hooks = await planHookSettings(deps, home, options.yes, blockSet.value.idleCompaction);
+  const hooks = await planHookSettings(deps, home, blockSet.value.idleCompaction);
   if (!hooks.ok) return hooks;
-  if (tree && !options.dryRun && !options.yes && hooks.value.length > 0) {
-    return safetyRefusal(treeReasons.settingsConsent, treeReasons.settingsConsent);
-  }
   // The guard is read last among the plans: it runs git, and a plan that stops the command runs no git command.
   const guard = await planStateGuard(deps, layout);
   if (!guard.ok) return guard;
@@ -594,7 +592,7 @@ const upgradeAt = async (
   if (!changed) return done(tree ? [] : [{ level: 'text', text: 'Nothing to upgrade.' }], null, false);
   if (options.dryRun) {
     templateNotes = templateLines();
-    const dryLines = [...valueLines(), ...templateNotes, ...hookPlanLines(hooks.value, { yes: options.yes, tree }),
+    const dryLines = [...valueLines(), ...templateNotes, ...hookPlanLines(hooks.value),
       { level: 'text' as const, text: 'Dry run: no file was changed.' }];
     return done(dryLines, null, false, [], hooks.value.map((change) => change.file));
   }
@@ -614,9 +612,9 @@ const upgradeAt = async (
     const guarded = await writeGuard(deps, layout.stateDir, guard.value);
     if (!guarded.ok) return guardFailed(guarded.error, null);
     guardSaved = guarded.value.saved;
-    const applied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
+    const applied = await applyHookSettings(deps, hooks.value, noteSettingsWrite);
     if (!applied.ok) {
-      const facts = [...guardFailureLines(guarded.value), ...keptSettings.map(({ line }) => line)];
+      const facts = [...guardFailureLines(guarded.value), ...keptSettings.map(keptSettingsLine)];
       if (tree) return done(facts, null, false, [], writtenSettings, applied.error, guarded.value.plan);
       return err(withErrorFacts(applied.error, facts.map(({ text }) => text), pathDetailsOf(guarded.value)));
     }
@@ -913,19 +911,19 @@ const upgradeAt = async (
     ...templateNotes,
   ];
   // The hook settings come last: the state is upgraded and registered by now, and a stop here names what is left to do.
-  const hookApplied = await applyHookSettings(deps, hooks.value, options.yes, noteSettingsWrite);
+  const hookApplied = await applyHookSettings(deps, hooks.value, noteSettingsWrite);
   if (!hookApplied.ok) {
     const stateFact = `The state upgrade is done${stateChanged ? ' and committed' : ''}. The backup is in ${backupPath}.`;
     if (tree) {
       const facts: OutLine[] = [{ level: 'ok', text: stateFact }, ...guardFailureLines(guardWrite)];
-      facts.push(...valueLines(backupPath), ...keptLines, ...keptSettings.map(({ line }) => line), ...pruneLines, ...indexed);
+      facts.push(...valueLines(backupPath), ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines, ...indexed);
       return done(facts, backupPath, stateChanged, savedBlocks, writtenSettings, hookApplied.error, guardWrite.plan);
     }
     // Keep counts in the error. Only the local renderer shows the affected paths and lines.
     const drop = shareDropWarning(rootIgnore.dropped, false);
     const details = shareDropWarning(rootIgnore.dropped, true);
     const facts = [stateFact, ...(drop === null ? [] : [drop]),
-      ...[...valueLines(backupPath), ...guardFailureLines(guardWrite), ...keptLines, ...keptSettings.map(({ line }) => line), ...pruneLines].map(({ text }) => text)];
+      ...[...valueLines(backupPath), ...guardFailureLines(guardWrite), ...keptLines, ...keptSettings.map(keptSettingsLine), ...pruneLines].map(({ text }) => text)];
     return err(withErrorFacts(hookApplied.error, facts, [...pathDetailsOf(guardWrite), ...(details === null ? [] : [details])]));
   }
   const oldTexts = await pruneKeptTexts(deps, home, [
@@ -957,7 +955,6 @@ const upgradeFault = (error: CliError): TreeFault => {
   if (typeof line === 'number') return treeFaultOf(error, upgradeTreeFailureReason(line));
   const { message } = error;
   switch (message) {
-    case treeReasons.settingsConsent:
     case treeReasons.setupConsent:
     case treeReasons.setupFirstConsent:
       return treeFaultOf(error, message);

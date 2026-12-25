@@ -6,13 +6,7 @@ import { displayLine, type CommandOutput, type OutLine } from '../cli/output.js'
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import { durationMinutes, isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
-import {
-  declinedHookText,
-  ensureHookSettings,
-  ownDenyRulesOf,
-  requireHookConsent,
-  type HookConsentRequest,
-} from '../core/claude-settings.js';
+import { requireCheckoutSettings } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
@@ -32,7 +26,6 @@ import {
   flagText,
   guardIds,
   homeTrustWords,
-  hookSessions,
   lastSeen,
   maxEchoChars,
   program,
@@ -50,7 +43,7 @@ import { dismissLine } from '../workers/dismiss.js';
 import { readAssignment } from '../workers/assignment.js';
 import { ensureCloneExclude } from '../workers/exclude.js';
 import { holdOf, markWords, writeHold } from '../workers/hold.js';
-import { launchWorker, requireCleanTrackedSettings, resumeLine, resumeWorker } from '../workers/launch.js';
+import { launchWorker, resumeLine, resumeWorker } from '../workers/launch.js';
 import { gatherMachine, machineWarnings } from '../workers/machine.js';
 import { readOwnLastSeen } from '../workers/last-seen.js';
 import type { BoundPane } from '../workers/panes.js';
@@ -73,8 +66,6 @@ export interface WorkerOptions extends UsageTargetOptions {
   readonly home: string | undefined;
   /** The id of the project of a new worker. */
   readonly project: string | undefined;
-  /** True when the person gave the yes flag. It is the consent to the change of the hook settings. */
-  readonly yes: boolean;
   /** The text of the time flag of a summon, `<n>m` or `<n>h`. Undefined: the default time. */
   readonly duration: string | undefined;
   /** True when the person gave the clear flag. Only a reset reads it. Absent: false. */
@@ -109,14 +100,6 @@ const withHint = (error: CliError, hint: string): CliError => ({ ...error, hint 
 /** The command that a person types for the new worker of a project, with its two words that the person chooses. */
 const newLine = (id: string, project: string): string =>
   `${commandText(commandLines.workerNew)} ${id} ${flagText(flags.project)} ${project}`;
-
-/** The request for the consent to the hook settings of a work copy. */
-const hookRequestOf = async (deps: Deps, home: string, workCopy: string, yes: boolean, idleCompaction: boolean): Promise<CliResult<HookConsentRequest>> => {
-  const deny = await ownDenyRulesOf(deps, home, workCopy);
-  return deny.ok
-    ? ok({ folder: workCopy, home, session: hookSessions.workCopy, yes, command: commandLines.workerNew, idleCompaction, deny: { rules: deny.value.rules, add: true } })
-    : deny;
-};
 
 /** Where a new worker lives, and what it is called. */
 interface NewWorkerPlan {
@@ -249,7 +232,7 @@ const removeByHand = (plan: NewWorkerPlan, home: string): string =>
 /**
  * The error of a step after the work copy, the branch and the record exist. Nothing is undone, and the remedy names the steps that
  * remove the worker by hand. `skipsSetup` is true for a step that ends before the launch: `worker resume` starts the worker then,
- * but it does not make the exclude entry or the hook settings that the failed run did not reach.
+ * but it does not make the exclude entry that the failed run did not reach.
  */
 const keptCopy = (error: CliError, plan: NewWorkerPlan, home: string, skipsSetup: boolean): CliError =>
   withHintParts(error, [
@@ -257,7 +240,7 @@ const keptCopy = (error: CliError, plan: NewWorkerPlan, home: string, skipsSetup
     ...(skipsSetup
       ? [
           `To start the ${roles.worker}, run "${commandText(resumeLine(plan.id))}". ` +
-            'That command does not make the exclude entry or the hook settings again.',
+            'That command does not make the exclude entry again.',
         ]
       : []),
     removeByHand(plan, home),
@@ -307,16 +290,14 @@ const gitKeptHint = (error: CliError, plan: NewWorkerPlan): CliError =>
   ]);
 
 /**
- * The steps that write, in order, after every check and the consent of the hook settings:
+ * The steps that write, in order, after every check:
  * 1. the work copy, a new work tree of the clone on a new branch;
  * 2. the record of the worker, before the launch, so the hook of the session can write its last-seen line;
  * 3. the copy of the assignment text into the inbox folder of the worker, when the person gave a file (`assignment` is the text that the
  *    source check read);
  * 4. the exclude entry of the clone for the settings file of the work copy;
- * 5. the settings file of the work copy, with the question for the consent when a terminal window can ask;
- * 6. the warning about the machine, which never stops the command, while the guard of the machine limits is on;
- * 7. the launch, which checks the settings files of the work copy and the delivery of the role text before it starts the pane: a
- *    work copy with no own hook (a no to the question) is refused there, and the work copy, the branch and the record stay.
+ * 5. the warning about the machine, which never stops the command, while the guard of the machine limits is on;
+ * 6. the launch, which checks the role text and writes the settings file of the work copy before it starts the pane.
  * A failure after step 1 keeps what exists and names the steps that remove the worker by hand.
  */
 const makeWorker = async (
@@ -324,7 +305,6 @@ const makeWorker = async (
   home: string,
   config: FactoryConfig,
   plan: NewWorkerPlan,
-  hookRequest: HookConsentRequest,
   assignment: string | null,
   guards: GuardValues,
 ): Promise<CliResult<{ readonly paneId: string; readonly proxy: string | null; readonly warnings: readonly string[] }>> => {
@@ -342,11 +322,6 @@ const makeWorker = async (
   }
   const exclude = await ensureCloneExclude(deps, clone);
   if (!exclude.ok) return { ...exclude, error: keptCopy(exclude.error, plan, home, true) };
-  const hook = await ensureHookSettings(deps, { ...hookRequest, dryRun: false });
-  if (!hook.ok) return { ...hook, error: keptCopy(hook.error, plan, home, true) };
-  if (hook.value.kind === 'declined') {
-    deps.warn(declinedHookText(hook.value, commandLines.workerNew, hookSessions.workCopy));
-  }
   if (isGuardOn(guards, guardIds.machineLimits)) {
     for (const line of machineWarnings(await gatherMachine(deps, home, config.core.limits))) deps.warn(line);
   }
@@ -386,20 +361,17 @@ const runNew = async (
   const again = assignmentAgain(id, options.project);
   const assignment = options.assignment === undefined ? ok(null) : await readAssignment(deps, { home, path: options.assignment, again });
   if (!assignment.ok) return assignment;
-  // Every refusal about the settings comes before the first write. The new branch starts at the last commit of the clone, so the
-  // files that git puts into the work copy are known now: the settings checks and the consent run on them.
-  // The question itself comes after the work copy exists, when a terminal can ask.
-  const tracked = await requireCleanTrackedSettings(deps, home, plan.value.clone, plan.value.workCopy);
-  if (!tracked.ok) return tracked;
+  // Every refusal about the settings file comes before the first write. The new branch starts at the last commit of the clone, so
+  // the file that git puts into the work copy is known now.
+  const settings = await requireCheckoutSettings(deps, plan.value.clone, {
+    home, folder: plan.value.workCopy, command: commandLines.workerNew, idleCompaction: config.core.session.idle_compaction,
+  });
+  if (!settings.ok) return settings;
   // A role text that no session could get stops the command here, so that no work copy, no branch and no record are made for it.
   const role = await requireRoleText(deps, { home, config, guards, retry: newLine(id, options.project) });
   if (!role.ok) return role;
-  const request = await hookRequestOf(deps, home, plan.value.workCopy, options.yes, config.core.session.idle_compaction);
-  if (!request.ok) return request;
-  const consent = await requireHookConsent(deps, request.value, tracked.value.localText);
-  if (!consent.ok) return consent;
 
-  const made = await makeWorker(deps, home, config, plan.value, request.value, assignment.value, guards);
+  const made = await makeWorker(deps, home, config, plan.value, assignment.value, guards);
   if (!made.ok) return made;
   await syncUsageAfterChange(deps, home, config, target);
   const { workCopy, branch, project } = plan.value;
@@ -551,8 +523,8 @@ const requireNoLivePane = (panes: readonly BoundPane[], id: string): CliResult<v
  *    pane of the worker that runs. A pane of the worker that runs is a stop (exit 2);
  * 3. the session to resume. No valid line, or a line that does not belong to the worker, gives no `--resume` and one warning;
  * 4. `resumeWorker` closes the old panes of the worker whose programs ended, by their ids (a pane that a summon left in the slot
- *    goes back first, and the board comes back into the slot), then launches by the same path as `worker new` (it checks the
- *    settings files of the work copy).
+ *    goes back first, and the board comes back into the slot), then launches by the same path as `worker new` (it writes the hook
+ *    settings of the work copy).
  */
 const runResume = async (
   deps: Deps,

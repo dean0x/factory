@@ -2,7 +2,7 @@ import { join, relative } from 'node:path';
 import { safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { claudeSettings, commandText, hookSessions, keptTexts, localFileModes, program, roles, type CommandText } from '../names.js';
+import { claudeSettings, commandText, keptTexts, localFileModes, program, roles } from '../names.js';
 import { layoutOf } from './layout.js';
 
 /** Old text of the owner that a run replaces: a new entry in the backups folder, apart from the full backup of the run. */
@@ -13,7 +13,7 @@ export const STAMP_PATTERN = '\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z'
 
 /** The end of the name of an old Claude settings file: of the coordinator, or of the worker with the id. */
 export const settingsSuffix = (workerId: string | null): string => {
-  const session = workerId === null ? hookSessions.coordinator : `${roles.worker}-${workerId}`;
+  const session = workerId === null ? roles.coordinator : `${roles.worker}-${workerId}`;
   return `${keptTexts.settings}-${session}${claudeSettings.suffix}`;
 };
 
@@ -24,10 +24,12 @@ const KEPT_KINDS = [
   { name: new RegExp(`^${STAMP_PATTERN}-block-[a-z][a-z0-9-]{0,31}\\.md$`), kind: 'file' },
   { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.guard}$`), kind: 'dir' },
   { name: REPAIR_COPY, kind: 'file' },
-  { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-(?:${hookSessions.coordinator}|${roles.worker}-[a-z0-9-]+)\\${claudeSettings.suffix}$`), kind: 'file' },
+  // The files of the workers never push out a file of the coordinator.
+  { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.coordinator}\\${claudeSettings.suffix}$`), kind: 'file' },
+  { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-${roles.worker}-[a-z0-9-]+\\${claudeSettings.suffix}$`), kind: 'file' },
 ] as const;
 
-const takenPath = (home: string, path: string, command: CommandText): CliResult<never> =>
+const takenPath = (home: string, path: string, command: string): CliResult<never> =>
   safetyRefusal(
     `${relative(home, path)} exists already, or is a link, so ${program} does not write the backup there`,
     `Move it away, then run "${commandText(command)}" again.`,
@@ -38,7 +40,7 @@ const takenPath = (home: string, path: string, command: CommandText): CliResult<
  * follows a link, so a file or a link at the path is a stop (exit 4).
  */
 export const keepText = async (
-  deps: Deps, home: string, suffix: string, text: string, command: CommandText, sync?: true,
+  deps: Deps, home: string, suffix: string, text: string, command: string, sync?: true,
 ): Promise<CliResult<string>> => {
   const { backupsDir } = layoutOf(home);
   const path = join(backupsDir, `${timestampOf(deps)}-${suffix}`);
@@ -56,7 +58,7 @@ export interface BackupPlace {
 }
 
 /** The place for an old delete guard folder. An entry at the path is a stop (exit 4). */
-export const guardBackupPlace = async (deps: Deps, home: string, command: CommandText): Promise<CliResult<BackupPlace>> => {
+export const guardBackupPlace = async (deps: Deps, home: string, command: string): Promise<CliResult<BackupPlace>> => {
   const { backupsDir } = layoutOf(home);
   const path = join(backupsDir, `${timestampOf(deps)}-${keptTexts.guard}`);
   const before = await deps.fs.lstat(backupsDir);

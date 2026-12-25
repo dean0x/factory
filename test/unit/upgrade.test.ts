@@ -3061,7 +3061,7 @@ describe('upgrade: template files', () => {
       });
       target = deps;
       const settings = `${HOME}/coordinator/.claude/settings.local.json`;
-      if (fault === 'hook write') deps.seed(settings, jsonText(ownSettingsEntries));
+      if (fault === 'hook write') deps.seed(settings, jsonText({ hooks: ownSettingsEntries.hooks }));
       const broken = fault === 'hook write' ? { ...deps, fs: { ...deps.fs,
         rename: async (from: string, to: string) => to === settings ? failure('disk full') : deps.fs.rename(from, to),
       } } : withFailingWrites(deps, (path, attempt) => fault === 'part undo' && path === file && attempt === 2);
@@ -5761,7 +5761,8 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   const COPIES = `${HOME}/work-copies/web`;
   const copySettings = (id: string): string => `${COPIES}/${id}/.claude/settings.local.json`;
   const ALL_FILES = [COORDINATOR_SETTINGS, copySettings('alpha'), copySettings('beta')];
-  const denyRules = (file: string) => [
+  /** The Edit rules that an older version wrote for a session folder. */
+  const oldRules = (file: string) => [
     'Edit(//w/node/factory.yaml)',
     'Edit(//w/node/factory.local.yaml)',
     'Edit(//state/factory/owner-records.json)',
@@ -5771,8 +5772,6 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     'Edit(//state/factory/apply-records.json)',
     `Edit(/${file})`,
   ];
-  const ownSettingsAt = (file: string) => ({ ...ownSettingsEntries, permissions: { deny: denyRules(file) } });
-
   const settingsText = (settings: unknown): string => `${JSON.stringify(settings, null, 2)}\n`;
   const settingsAt = (deps: FakeDeps, path: string): unknown => JSON.parse(text(deps, path));
 
@@ -5799,60 +5798,22 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     return node;
   };
 
-  const onTerminal = (deps: FakeDeps, answers: readonly string[]): { readonly deps: FakeDeps; readonly asked: string[] } => {
-    const asked: string[] = [];
-    const replies = [...answers];
-    return {
-      asked,
-      deps: {
-        ...deps,
-        stdinIsTTY: true,
-        stdoutIsTTY: true,
-        prompt: async (question: string) => {
-          asked.push(question);
-          return ok(replies.shift() ?? 'n');
-        },
-      },
-    };
-  };
-
-  it('init gives the coordinator the own Edit rules after consent', async () => {
-    const { deps } = await makeNode();
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
+  it('removes the Edit rules of an older version for the coordinator and each work copy, and names each rule', async () => {
+    const { deps } = await olderFactory();
+    for (const file of ALL_FILES) {
+      deps.seed(file, settingsText({ ...ownSettingsEntries, permissions: { deny: ['Read(//u/private)', ...oldRules(file), `${oldRules(file)[0]} `] } }));
+    }
+    const output = success(await upgrade(deps, currentSpec, { yes: false }));
+    for (const file of ALL_FILES) {
+      expect(settingsAt(deps, file)).toEqual({ ...ownSettingsEntries, permissions: { deny: ['Read(//u/private)', `${oldRules(file)[0]} `] } });
+      for (const rule of oldRules(file)) expect(deps.warned.join('\n').split('\n')).toContain(`  permissions.deny: remove ${rule}`);
+    }
+    expect(deps.warned.join('\n')).not.toContain('u/private');
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+    expect(success(await upgrade(deps, currentSpec, { yes: false })).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 
-  it('asks for the absent Edit rules when the hook entries are current, then writes only after consent', async () => {
-    const { deps } = await makeNode();
-    deps.seed(COORDINATOR_SETTINGS, settingsText(ownSettingsEntries));
-    const terminal = onTerminal(deps, ['n']);
-    const before = snapshot(deps);
-    const declined = success(await upgrade(terminal.deps, currentSpec, { yes: false }));
-    expect(terminal.asked).toHaveLength(1);
-    for (const rule of denyRules(COORDINATOR_SETTINGS)) expect(terminal.asked[0]).toContain(rule);
-    expect(snapshot(deps)).toEqual(before);
-    expect(declined.json).toMatchObject({ hookSettings: [] });
-    const accepted = success(await upgrade(onTerminal(deps, ['y']).deps, currentSpec, { yes: false }));
-    expect(accepted.json).toMatchObject({ hookSettings: [COORDINATOR_SETTINGS] });
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
-  });
-
-  it.each(['setup-acceptances', 'apply-records'])('asks for the %s rule alone and keeps the file until consent', async (store) => {
-    const { deps } = await makeNode();
-    const rule = `Edit(//state/factory/${store}.json)`;
-    const settings = { ...ownSettingsEntries, permissions: { deny: denyRules(COORDINATOR_SETTINGS).filter((entry) => entry !== rule) } };
-    deps.seed(COORDINATOR_SETTINGS, settingsText(settings));
-    const before = snapshot(deps);
-    const terminal = onTerminal(deps, ['n']);
-    success(await upgrade(terminal.deps, currentSpec, { yes: false }));
-    expect(terminal.asked).toEqual([`This changes the settings of Claude Code in ${COORDINATOR_SETTINGS}:\n  permissions.deny: add ${rule}\nWrite this change? [y/N] `]);
-    expect(snapshot(deps)).toEqual(before);
-    success(await upgrade(onTerminal(deps, ['y']).deps, currentSpec, { yes: false }));
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual({
-      ...settings, permissions: { deny: [...settings.permissions.deny, rule] },
-    });
-  });
-
-  const beforeIdleCompaction = (file: string) => settingsText({ hooks: ownSettingsEntries.hooks, statusLine: ownSettingsEntries.statusLine, permissions: { deny: denyRules(file) } });
+  const BEFORE_IDLE_COMPACTION = settingsText({ hooks: ownSettingsEntries.hooks, statusLine: ownSettingsEntries.statusLine });
 
   const beforeConfigSplit = (deps: FakeDeps): void => {
     const shared = parseYamlText(text(deps, CONFIG));
@@ -5882,58 +5843,32 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     },
   });
 
-  it.each([false, true])('plans and applies the migrated idle compaction value %s with the same consent lines', async (idle) => {
+  it.each([false, true])('plans and applies the migrated idle compaction value %s with the same lines', async (idle) => {
     const { deps } = await makeNode();
     edit(deps, CONFIG, 'idle_compaction: false', `idle_compaction: ${!idle}`);
     beforeConfigSplit(deps);
-    deps.seed(COORDINATOR_SETTINGS, beforeIdleCompaction(COORDINATOR_SETTINGS));
-    await seedWorker(deps, 'alpha', beforeIdleCompaction(copySettings('alpha')));
-    await seedWorker(deps, 'beta', beforeIdleCompaction(copySettings('beta')));
+    deps.seed(COORDINATOR_SETTINGS, BEFORE_IDLE_COMPACTION);
+    await seedWorker(deps, 'alpha', BEFORE_IDLE_COMPACTION);
+    await seedWorker(deps, 'beta', BEFORE_IDLE_COMPACTION);
     const spec = migrateIdleCompactionTo(idle);
     const before = snapshot(deps);
 
     const dry = success(await upgrade(deps, spec, { dryRun: true, yes: false }));
-    const changes = ALL_FILES.map((file) => [
+    const changes = ALL_FILES.flatMap((file) => [
       `This changes the settings of Claude Code in ${file}:`,
       `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml)`,
     ]);
-    expect(lineTexts(dry).filter((line) => line.includes('settings of Claude Code') || line.includes('idleCompaction:'))).toEqual(
-      changes.flat(),
-    );
+    const settingsLines = (output: CommandOutput): readonly string[] =>
+      lineTexts(output).filter((line) => line.includes('settings of Claude Code') || line.includes('idleCompaction:'));
+    expect(settingsLines(dry)).toEqual(changes);
     expect(dry.json).toMatchObject({ config: { from: C - 1, to: C }, dryRun: true, hookSettings: ALL_FILES });
     expect(snapshot(deps)).toEqual(before);
 
-    const terminal = onTerminal(deps, ['y', 'y', 'y']);
-    const output = success(await upgrade(terminal.deps, spec, { yes: false }));
-    expect(terminal.asked).toEqual(changes.map((lines) => `${lines.join('\n')}\nWrite this change? [y/N] `));
-    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual({ ...ownSettingsAt(file), idleCompaction: idle });
+    const output = success(await upgrade(deps, spec, { yes: false }));
+    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual({ ...ownSettingsEntries, idleCompaction: idle });
     const config = parseConfigTexts(text(deps, CONFIG), text(deps, LOCAL));
     expect(config).toMatchObject({ ok: true, value: { core: { session: { idle_compaction: idle } } } });
     expect(output.json).toMatchObject({ config: { from: C - 1, to: C }, hookSettings: ALL_FILES });
-  });
-
-  it.each([false, true])('keeps the planned value when consent changes the config, with a migration: %s', async (migrate) => {
-    const { deps } = await olderFactory();
-    for (const file of ALL_FILES) deps.seed(file, beforeIdleCompaction(file));
-    if (migrate) beforeConfigSplit(deps);
-    const terminal = onTerminal(deps, ['y', 'y', 'y']);
-    const changingConfig: FakeDeps = {
-      ...terminal.deps,
-      prompt: async (question) => {
-        if (terminal.asked.length === 0) edit(deps, CONFIG, 'idle_compaction: false', 'idle_compaction: true');
-        return terminal.deps.prompt(question);
-      },
-    };
-
-    const output = success(await upgrade(changingConfig, migrate ? migrateIdleCompactionTo(false) : currentSpec, { yes: false }));
-
-    expect(terminal.asked).toHaveLength(3);
-    for (const question of terminal.asked) {
-      expect(question).toContain('  idleCompaction: set to false (session.idle_compaction in factory.yaml)');
-    }
-    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsAt(file));
-    expect(text(deps, CONFIG)).toContain('idle_compaction: true');
-    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
   });
 
   it.each([false, true])('writes no settings file for an invalid idle compaction config, with a dry run: %s', async (dryRun) => {
@@ -5965,7 +5900,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(text(deps, file)).toBe(otherSettings);
     expect(settingsAt(deps, file)).not.toHaveProperty('idleCompaction');
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES.filter((path) => path !== file) });
-    for (const changed of ALL_FILES.filter((path) => path !== file)) expect(settingsAt(deps, changed)).toEqual(ownSettingsAt(changed));
+    for (const changed of ALL_FILES.filter((path) => path !== file)) expect(settingsAt(deps, changed)).toEqual(ownSettingsEntries);
   });
 
   it('adds the two new events to the list of a factory that wrote four', () => {
@@ -5989,7 +5924,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
   it('with the yes flag it adds the events to the coordinator settings and each work copy, and a second run has nothing to do', async () => {
     const { deps } = await olderFactory();
     const output = success(await upgrade(deps, currentSpec, { yes: true }));
-    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsAt(file));
+    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
     expect(output.json).toMatchObject({ changed: true, hookSettings: ALL_FILES, backup: null, committed: false });
     expect(output.failed).toBe(false);
     const again = success(await upgrade(deps));
@@ -6002,66 +5937,39 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     const permissions = { allow: ['Bash(ls)'] };
     deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, permissions }));
     success(await upgrade(deps, currentSpec, { yes: true }));
-    expect(settingsAt(deps, copySettings('alpha'))).toEqual({ ...ownSettingsEntries, permissions: { ...permissions, deny: denyRules(copySettings('alpha')) } });
+    expect(settingsAt(deps, copySettings('alpha'))).toEqual({ ...ownSettingsEntries, permissions });
   });
 
   it('adds the hook settings in the same run as a change of the state, after the state is written', async () => {
     const { deps } = await olderFactory();
     const output = success(await upgrade(deps, blocksSpec(withBlock('coordinator', 'New coordinator text.')), { yes: true }));
     expect(text(deps, CLAUDE)).toContain('New coordinator text.');
-    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsAt(file));
+    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
     expect(output.json).toMatchObject({ committed: true, hookSettings: ALL_FILES });
     expect(output.json['backup']).not.toBeNull();
   });
 
-  it('with no terminal and no yes flag it writes no hook settings, and warns with the remedy', async () => {
+  it.each([
+    { name: 'with no terminal', extra: {} },
+    { name: 'inside a factory session', extra: { [env.session]: 'demo' } },
+  ])('writes the hook settings with no yes flag and no question $name', async ({ extra }) => {
     const { deps } = await olderFactory();
-    const before = snapshot(deps);
-    const output = success(await upgrade(deps, currentSpec, { yes: false }));
-    expect(snapshot(deps)).toEqual(before);
-    expect(output.json).toMatchObject({ changed: true, hookSettings: [] });
-    const warning = output.warnings.join('\n');
-    for (const file of ALL_FILES) expect(warning).toContain(file);
-    expect(warning).toContain('no consent');
-    expect(warning).toContain('--yes');
-    expect(success(await upgrade(deps, currentSpec, { yes: false })).lines.at(-1)?.text).not.toBe('Nothing to upgrade.');
-  });
-
-  it('inside a factory session the yes flag gives no consent: nothing is written, and the warning names the rule', async () => {
-    const { deps } = await olderFactory();
-    const before = snapshot(deps);
-    const inSession: FakeDeps = { ...deps, env: { ...deps.env, [env.session]: 'demo' } };
-    const output = success(await upgrade(inSession, currentSpec, { yes: true }));
-    expect(snapshot(deps)).toEqual(before);
-    expect(output.json).toMatchObject({ hookSettings: [] });
-    expect(output.warnings.join('\n')).toContain('gives no consent inside a');
+    const output = success(await upgrade({ ...deps, env: { ...deps.env, ...extra } }, currentSpec, { yes: false }));
+    for (const file of ALL_FILES) expect(settingsAt(deps, file)).toEqual(ownSettingsEntries);
+    expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
+    expect(deps.prompts).toEqual([]);
   });
 
   describe.each(FOLDER_ORIGINS)('in %s, through the command', (_folder, origin) => {
-    it('inside a factory session the yes flag writes no hook settings', async () => {
+    it.each([[[]], [['--yes']]])('writes the hook settings inside a factory session with the flags %j', async (flags) => {
       const { deps } = await olderFactory();
       registerRoot(deps, HOME, 'demo', [], origin);
       const sink = captureSink();
-      const code = await runCli(['upgrade', '--home', HOME, '--yes', '--json'], { ...deps, env: { ...deps.env, [env.session]: 'demo' } }, sink);
+      const code = await runCli(['upgrade', '--home', HOME, ...flags, '--json'], { ...deps, env: { ...deps.env, [env.session]: 'demo' } }, sink);
       expect(code, sink.errors.join('')).toBe(0);
-      expect(JSON.parse(sink.out.join(''))).toMatchObject({ hookSettings: [] });
-      expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(JSON.parse(OLD_TEXT));
+      expect(JSON.parse(sink.out.join(''))).toMatchObject({ hookSettings: ALL_FILES });
+      expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsEntries);
     });
-  });
-
-  it('on a terminal, a yes writes the file, and a no leaves the file and warns with the remedy', async () => {
-    const { deps } = await olderFactory();
-    const terminal = onTerminal(deps, ['y', 'n', 'y']);
-    const output = success(await upgrade(terminal.deps, currentSpec, { yes: false }));
-    expect(terminal.asked).toHaveLength(3);
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
-    expect(settingsAt(deps, copySettings('alpha'))).toEqual(FOUR_EVENTS);
-    expect(settingsAt(deps, copySettings('beta'))).toEqual(ownSettingsAt(copySettings('beta')));
-    expect(output.json).toMatchObject({ hookSettings: [COORDINATOR_SETTINGS, copySettings('beta')] });
-    const warning = output.warnings.join('\n');
-    expect(warning).toContain(copySettings('alpha'));
-    expect(warning).toContain('answered no');
-    expect(warning).toContain('Run "factory upgrade" again');
   });
 
   it('skips a settings file with no factory hook entry, a work copy with no settings file and a work copy that is gone', async () => {
@@ -6164,17 +6072,15 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(lineTexts(output)).toContain(`Replaced your value of statusLine in ${COORDINATOR_SETTINGS}. Kept the old file in ${paths[0]}.`);
     expect(lineTexts(output)).toContain(`Replaced your value of idleCompaction in ${copySettings('alpha')}. Kept the old file in ${paths[1]}.`);
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES, hookSettingsBackups: paths });
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
+    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsEntries);
   });
 
-  it('keeps no settings file when it only adds entries or sets another boolean, or when the answer is no', async () => {
+  it('keeps no settings file when it only adds entries or sets another boolean', async () => {
     const { deps } = await olderFactory();
     deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, idleCompaction: !ownSettingsEntries.idleCompaction }));
     const output = success(await upgrade(deps, currentSpec, { yes: true }));
     expect(output.json).toMatchObject({ hookSettings: ALL_FILES });
     expect(output.json).not.toHaveProperty('hookSettingsBackups');
-    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
-    success(await upgrade(onTerminal(deps, ['n']).deps, currentSpec, { yes: false }));
     expect([...deps.files.keys()].filter((path) => path.includes('claude-settings'))).toEqual([]);
   });
 
@@ -6202,14 +6108,16 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(text(deps, settingsBackup('coordinator'))).toBe(old);
   });
 
-  it('keeps the 10 newest settings backups and each one of this run', async () => {
+  it('keeps the 10 newest settings backups of the workers and each one of this run, and never drops one of the coordinator for them', async () => {
     const { deps } = await olderFactory();
-    deps.seed(COORDINATOR_SETTINGS, settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
+    deps.seed(copySettings('alpha'), settingsText({ ...FOUR_EVENTS, statusLine: OWNER_LINE }));
     const names = Array.from({ length: 10 }, (_unused, index) => `2031-01-${String(index + 1).padStart(2, '0')}T00-00-00-000Z-claude-settings-worker-a.json`);
-    for (const name of names) deps.seed(`${BACKUPS_DIR}/${name}`, 'old');
+    const coordinatorCopy = `${BACKUPS_DIR}/2029-01-01T00-00-00-000Z-claude-settings-coordinator.json`;
+    for (const path of [coordinatorCopy, ...names.map((name) => `${BACKUPS_DIR}/${name}`)]) deps.seed(path, 'old');
     success(await upgrade(deps, currentSpec, { yes: true }));
-    expect(deps.files.has(settingsBackup('coordinator'))).toBe(true);
+    expect(deps.files.has(settingsBackup('worker-alpha'))).toBe(true);
     expect(names.filter((name) => !deps.files.has(`${BACKUPS_DIR}/${name}`))).toEqual([names[0]]);
+    expect(deps.files.has(coordinatorCopy)).toBe(true);
   });
 
   const renameFailing = (deps: FakeDeps, target: string): FakeDeps => ({
@@ -6225,7 +6133,7 @@ describe('upgrade: the hook settings of the work copies and of the coordinator',
     expect(error.message).toContain(COORDINATOR_SETTINGS);
     expect(error.message).not.toContain(copySettings('beta'));
     expect(error.hint).toContain('factory upgrade');
-    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsAt(COORDINATOR_SETTINGS));
+    expect(settingsAt(deps, COORDINATOR_SETTINGS)).toEqual(ownSettingsEntries);
     expect(settingsAt(deps, copySettings('alpha'))).toEqual(FOUR_EVENTS);
     expect(settingsAt(deps, copySettings('beta'))).toEqual(FOUR_EVENTS);
   });

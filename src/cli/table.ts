@@ -194,10 +194,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.yes]: {
         type: 'boolean',
         description:
-          `Use the proposed ${places.folder}. Ask no question. ` +
-          `Agree to the change of the Claude Code settings of the ${roles.coordinator} (the hook and the status line). ` +
-          `With no terminal window and no ${flagText(flags.yes)}, the command stops before it writes a file. ` +
-          `Inside a ${places.session}, the flag gives no consent for these settings.`,
+          `Use the proposed ${places.folder}, and register a ${places.folder} that is there already. Ask no question. ` +
+          `With no terminal window, each of the two needs the flag.`,
       },
       [flags.name]: {
         type: 'string',
@@ -255,7 +253,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.start,
     summary: `Start the session of the ${roles.node} in tmux, or attach to it.`,
-    usage: `${commandText(commands.start)} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}] [${flagText(flags.yes)}]`,
+    usage: `${commandText(commands.start)} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}]`,
     options: {
       [flags.home]: foundHomeOption,
       [flags.dryRun]: {
@@ -264,14 +262,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Agree to the change of the Claude Code settings of the ${roles.coordinator} (the hook and the status line), with no question. ` +
-          `Not allowed inside a ${places.session}.`,
+        description: 'No effect. The command asks no question about the Claude Code settings.',
       },
     },
     run: (given, deps) =>
       runStart(deps, {
-        home: given.string(flags.home), dryRun: given.bool(flags.dryRun), yes: given.bool(flags.yes), json: given.bool(flags.json),
+        home: given.string(flags.home), dryRun: given.bool(flags.dryRun), json: given.bool(flags.json),
       }, registry),
   },
   {
@@ -454,7 +450,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.worker,
     summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Point them to a closed ${requestWords.request}.`,
     usage: [
-      `${commandText(commandLines.workerNew)} ID ${flagText(flags.project)} PROJECT [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR] [${flagText(flags.yes)}]`,
+      `${commandText(commandLines.workerNew)} ID ${flagText(flags.project)} PROJECT [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerStop)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.workerResume)} ID [${flagText(flags.home)} DIR]`,
@@ -506,9 +502,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       },
       [flags.yes]: {
         type: 'boolean',
-        description:
-          `Agree to the change of the Claude Code settings of the work copy (the hook and the status line), with no question. ` +
-          `Not allowed inside a ${places.session}, unless the work copy has no settings file.`,
+        description: 'No effect. The command asks no question about the Claude Code settings.',
       },
       [flags.clear]: {
         type: 'boolean',
@@ -536,7 +530,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           home: given.string(flags.home),
           words: given.positionals(),
           project: given.string(flags.project),
-          yes: given.bool(flags.yes),
           duration: given.string(flags.for),
           clear: given.bool(flags.clear),
           compact: given.bool(flags.compact),
@@ -619,10 +612,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.yes]: {
         type: 'boolean',
         description:
-          `Agree with no question to two changes: the registration of a ${places.folder} that the ${places.list} does not list ` +
-          `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1), and the new hook events in the Claude Code settings ` +
-          `of the work copies and of the ${roles.coordinator}. With ${flagText(flags.tree)}, agree only to the settings changes. ` +
-          `Not allowed inside a ${places.session}.`,
+          `Agree with no question to the registration of a ${places.folder} that the ${places.list} does not list ` +
+          `(needs ${flagText(flags.home)} DIR and a ${files.config} with schema 1). Not allowed inside a ${places.session}. ` +
+          `No effect with ${flagText(flags.tree)}.`,
       },
     },
     run: (given, deps) =>

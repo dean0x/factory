@@ -1,25 +1,13 @@
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { basename, join, relative, sep } from 'node:path';
 import { safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { ownDenyRulesOf, ownSettingsStateAt, type OwnSettingsState } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
-import {
-  blobTextOf,
-  headEntriesAt,
-  ignoredPathsOf,
-  isFileMode,
-  workTreeRootOf,
-  LINK_MODE,
-  trackedFilesOf,
-  type TrackedList,
-  type TreeEntry,
-} from '../core/git.js';
+import { ignoredPathsOf, workTreeRootOf, trackedFilesOf, type TrackedList } from '../core/git.js';
 import { originOfHome, type Origin } from '../core/home-index.js';
-import { comparable, isSameOrInside, isWrittenInside, userClaudeFolderOf } from '../core/paths.js';
+import { comparable, isSameOrInside } from '../core/paths.js';
 import { describeProjectPathIssue, projectFolderKey, projectPathIssue } from '../core/project-path.js';
 import { ok } from '../core/result.js';
-import { guardOn, guardValuesFor, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
+import { guardOn } from '../guards/effective.js';
 import {
   describeTrackedProblems,
   ignoreProbesOf,
@@ -36,36 +24,25 @@ import {
   trackedUnder,
 } from '../core/root-paths.js';
 import {
-  acceptEditsMode,
   address,
   checkIds,
-  claudeSettingKeys,
-  claudeSettings,
   commands,
   commandText,
   dirs,
-  env,
   files,
   guardIds,
   homeIndex,
-  localSettingsFile,
   places,
-  planMode,
   program,
   reservedRootNames,
-  roles,
-  settingsSeenNote,
-  statuslineKeyPath,
   trackedFiles,
 } from '../names.js';
 import { textHasToken } from '../safety/secrets.js';
-import { analyzeSettings } from '../safety/settings.js';
 import { leftoverTempFolders } from './init-home.js';
 import { checkRootSetup, checkSetupSet, notListedStop, type SetupCheck } from './setup-check.js';
 
 /**
- * The checks of the root repo and of the settings of every session folder (design 4.4): only a security boundary
- * fails, and every other check warns. `doctor` shows the findings as check results, and `start` stops (exit 4) on a
+ * The checks of the root repo (design 4.4): only a security boundary fails, and every other check warns. `doctor` shows the findings as check results, and `start` stops (exit 4) on a
  * failure and prints the warnings. A finding has the id of its check, its level, the text, and a remedy line.
  */
 
@@ -100,21 +77,16 @@ export interface TextCaps {
   readonly maxFileBytes: number;
 }
 
-
 /** The most failures that the stop of `start` names. The message counts the rest. */
 const MAX_NAMED_FAILURES = 3;
 
-/** The most settings files that the check reads in one session folder, and the most temp folders that it asks git about. */
-const MAX_SETTINGS_FILES = 64;
+/** The most temp folders that the check asks git about. */
 const MAX_TEMP_FOLDERS = 16;
 
 const NUL = '\u0000';
 const USER_FOLDER_PATH = /(?:^|[^A-Za-z0-9_.-])(?:\/Users\/[^\s/\\]+|\/home\/[^\s/\\]+|[A-Za-z]:\\Users\\[^\s\\]+)/;
 
 const doctorAgain = `run "${commandText(commands.doctor)}"`;
-
-/** The sentence that goes before the remedy for a status line that the program did not write. It tells the owner to check the command first, then names the way to keep it. */
-const KEEP_STATUS_LINE = `Check the status line command first. If you trust it, set ${statuslineKeyPath} in ${files.localConfig} to it; ${program} runs it and shows its output. `;
 
 const NOT_VALID = `${files.config} is not valid`;
 
@@ -138,19 +110,6 @@ const sentence = (entry: RootFinding): string => (entry.remedy === '' ? `${entry
 const quoted = (line: string): string => `"${line}"`;
 
 const plural = (count: number, one: string, many: string): string => (count === 1 ? one : many);
-
-const homeRelative = (home: string, path: string): string => relative(home, path).split(sep).join('/');
-
-/** The findings without a repeat: a failure to resolve links gives the same message for each folder. */
-const withoutRepeats = (findings: readonly RootFinding[]): readonly RootFinding[] => {
-  const seen = new Set<string>();
-  return findings.filter((entry) => {
-    const key = `${entry.level}\0${entry.text}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-};
 
 // ---- The root repo: what git tracks and what git ignores ----
 
@@ -474,395 +433,6 @@ const scanProjects = async (deps: Deps, home: string, config: FactoryConfig | nu
   return findings;
 };
 
-// ---- The settings of the session folders ----
-
-interface SettingsSource {
-  readonly absolute: string;
-  readonly display: string;
-  /** The place for the warning that a settings file is there, or null where a settings file is normal. */
-  readonly presence: string | null;
-  /** True for the work copy of a worker, whose session must keep its hooks. A file there that turns off every hook or sets the state folder is a failure. */
-  readonly requiresHooks: boolean;
-}
-
-const isSettingsName = (name: string): boolean => name.startsWith(claudeSettings.prefix) && name.endsWith(claudeSettings.suffix);
-
-/**
- * True when `path` is the user settings folder of Claude Code or is inside it. A check never reads in it: its settings are
- * the choice of the user. The two paths are compared as they are written, so that nothing asks about that folder.
- */
-const inUserFolder = (deps: Deps, userFolder: string | null, path: string): boolean =>
-  userFolder !== null && isWrittenInside(deps, userFolder, path);
-
-interface FolderSettings {
-  readonly sources: readonly SettingsSource[];
-  readonly findings: readonly RootFinding[];
-}
-
-const NO_SETTINGS: FolderSettings = { sources: [], findings: [] };
-
-/** The stop for a folder that the scan did not follow, because a link may lead out of the factory folder. */
-const linkStop = (id: string, shown: string): FolderSettings => ({
-  sources: [],
-  findings: [
-    finding(
-      id,
-      'fail',
-      `${shown} is a link, so ${program} does not use it`,
-      `Make ${shown} a plain folder, or remove it, then ${doctorAgain}.`,
-    ),
-  ],
-});
-
-/** The stop for a folder that the scan could not read to the end. */
-const unfinishedStop = (id: string, shown: string, reason: string): FolderSettings => ({
-  sources: [],
-  findings: [
-    finding(
-      id,
-      'fail',
-      `the scan of ${shown} did not finish: ${reason}`,
-      `Make ${shown} a folder that ${program} can read, or remove it, then ${doctorAgain}.`,
-    ),
-  ],
-});
-
-/** The stop for a settings folder that holds more settings files than the check reads. */
-const tooManySettings = (id: string, shown: string): RootFinding =>
-  finding(
-    id,
-    'fail',
-    `${shown} holds more than ${MAX_SETTINGS_FILES} settings files, and ${program} does not read all of them`,
-    `Move the settings files that the session does not need out of ${shown}, then ${doctorAgain}.`,
-  );
-
-/**
- * The settings files that a folder holds: the files of its settings folder. A folder with none gives nothing. A link
- * stops the scan, and so does a folder that can not be read to the end. A settings folder that is the user settings
- * folder, or is inside it, is skipped before any call of the file system.
- */
-const settingsOfFolder = async (
-  deps: Deps,
-  home: string,
-  userFolder: string | null,
-  folder: { readonly path: string; readonly presence: string | null; readonly requiresHooks: boolean },
-): Promise<FolderSettings> => {
-  const id = checkIds.permissionMode;
-  const settingsFolder = join(folder.path, dirs.claude);
-  if (inUserFolder(deps, userFolder, settingsFolder)) return NO_SETTINGS;
-  const shown = shownPath(homeRelative(home, settingsFolder));
-  if (folder.path !== home) {
-    const container = await deps.fs.lstat(folder.path);
-    const shownContainer = shownPath(homeRelative(home, folder.path));
-    if (!container.ok) return unfinishedStop(id, shownContainer, container.error.message);
-    if (container.value === 'link') return linkStop(id, shownContainer);
-    if (container.value === null) return NO_SETTINGS;
-  }
-  const kind = await deps.fs.lstat(settingsFolder);
-  if (!kind.ok) return unfinishedStop(id, shown, kind.error.message);
-  if (kind.value === 'link') return linkStop(id, shown);
-  if (kind.value !== 'dir') return NO_SETTINGS;
-  const names = await deps.fs.list(settingsFolder);
-  if (!names.ok) return unfinishedStop(id, shown, names.error.message);
-  const settings = names.value.filter(isSettingsName).sort();
-  return {
-    sources: settings.slice(0, MAX_SETTINGS_FILES).map((name) => ({
-      absolute: join(settingsFolder, name),
-      display: homeRelative(home, join(settingsFolder, name)),
-      presence: folder.presence,
-      requiresHooks: folder.requiresHooks,
-    })),
-    findings: settings.length > MAX_SETTINGS_FILES ? [tooManySettings(id, shown)] : [],
-  };
-};
-
-/** The warning that a settings file is there. The program needs a file with its own hooks, so no remedy says to remove that file. */
-const presenceFindings = (state: OwnSettingsState, shown: string, presence: string): readonly RootFinding[] => {
-  const id = checkIds.permissionMode;
-  const text = `${shown} is a settings file in ${presence}, and the sessions of Claude Code read it`;
-  switch (state) {
-    case 'current':
-      return [];
-    case 'behind':
-      return [finding(id, 'warn', `${shown} holds the entries of an earlier version of ${program}`, `Run "${commandText(commands.upgrade)}".`)];
-    case 'changed':
-      return [finding(id, 'warn', `${text}. It holds entries that ${program} did not write, or an own entry is absent`,
-        `Keep the file, because ${program} needs it. Run "${commandText(commands.upgrade)}", then check the other entries.`)];
-    case 'foreign':
-      return [finding(id, 'warn', text, 'Remove the file, or keep it on purpose.')];
-    default: {
-      const unreachable: never = state;
-      return unreachable;
-    }
-  }
-};
-
-/**
- * One settings file: its failures and warnings. A setting that skips the permission prompts, a variable with the prefix of
- * the program in the env values and a setting of the proxy or the credential of the session are failures. A setting that
- * runs a command is a failure where a settings file is not expected (`presence` is set), and a warning in the factory folder
- * itself. A setting that turns off every hook, and a variable of the state folder or the home folder in the env values, are
- * failures where the session must keep its hooks (`requiresHooks` is set). The
- * warning that a settings file is there is not given for a file that holds exactly the entries that the program writes
- * (`ownSettingsStateAt`); every other finding stays for such a file. With the settings check off, only the failure of a setting
- * that skips the permission prompts stays, because the guard of the permission mode owns it. With that guard off, a setting that
- * skips the permission prompts is no failure.
- */
-const judgeSettings = async (
-  deps: Deps,
-  source: SettingsSource,
-  text: string,
-  rules: readonly string[],
-  guards: GuardValues,
-): Promise<readonly RootFinding[]> => {
-  const id = checkIds.permissionMode;
-  const checked = isGuardOn(guards, guardIds.settingsCheck);
-  const facts = analyzeSettings(text);
-  const shown = shownPath(source.display);
-  const commandNames = facts.runsCommands.join(', ');
-  const skips = facts.skips.length === 0 || !isGuardOn(guards, guardIds.permissionMode)
-    ? []
-    : [`skips the permission checks (${facts.skips.join('; ')})`];
-  const reasons = !checked ? skips : [
-    ...skips,
-    ...(facts.changesFactoryEnv ? [`sets or clears a variable with the prefix ${env.factoryPrefix} in its env values`] : []),
-    ...(facts.movesTraffic.length === 0
-      ? []
-      : [`sets the proxy or the credential of the session in its env values (${facts.movesTraffic.join(', ')})`]),
-    ...(source.presence !== null && facts.runsCommands.length > 0 ? [`runs a command through ${commandNames}`] : []),
-    ...(source.requiresHooks && facts.disablesHooks
-      ? [`turns off every hook (${claudeSettingKeys.disableAllHooks}), so the ${roles.worker} gets no role text`]
-      : []),
-    ...(source.requiresHooks && facts.movesState.length > 0
-      ? [`sets a variable of the state folder of the user in its env values (${facts.movesState.join(', ')}), so the ${roles.worker} gets no role text`]
-      : []),
-  ];
-  const keepStatusLine =
-    checked && source.presence !== null && facts.runsCommands.includes(claudeSettingKeys.statusLine) ? KEEP_STATUS_LINE : '';
-  const wholeTool = facts.wholeToolRules.map(shownPath);
-  const narrow = facts.narrowRules.map(shownPath);
-  const stop = reasons.length === 0
-    ? []
-    : [finding(id, 'fail', `${shown} ${reasons.join(' and ')}`, `${keepStatusLine}Remove the setting from ${shown}, then ${doctorAgain}.`)];
-  if (!checked) return stop;
-  return [
-    ...stop,
-    ...(facts.valid ? [] : [finding(id, 'warn', `${shown} is not valid JSON, so Claude Code does not read it`, `Fix ${shown}, or move it away.`)]),
-    ...(source.presence === null || !facts.valid ? [] : presenceFindings(await ownSettingsStateAt(deps, text, rules), shown, source.presence)),
-    ...(source.presence !== null || facts.runsCommands.length === 0
-      ? []
-      : [
-          finding(
-            id,
-            'warn',
-            `${shown} runs a command through ${commandNames} with no prompt`,
-            `Check the ${plural(facts.runsCommands.length, 'setting', 'settings')} in ${shown}, or keep ${plural(facts.runsCommands.length, 'it', 'them')} on purpose.`,
-          ),
-        ]),
-    ...(wholeTool.length === 0
-      ? []
-      : [finding(id, 'warn', `${shown} allows every use of ${plural(wholeTool.length, 'a tool', 'tools')}: ${namedItems(wholeTool)}`, `Narrow the rule in ${shown}, or keep it on purpose.`)]),
-    ...(narrow.length === 0
-      ? []
-      : [finding(id, 'warn', `${shown} allows ${namedItems(narrow)} with no prompt`, `Check the ${plural(narrow.length, 'rule', 'rules')} in ${shown}, or keep ${plural(narrow.length, 'it', 'them')} on purpose.`)]),
-    ...(facts.acceptEdits
-      ? [finding(id, 'warn', `${shown} sets the default mode ${acceptEditsMode}, so file edits need no prompt`, `Remove the setting from ${shown}, or keep it on purpose.`)]
-      : []),
-    ...(facts.approvesMcp.length === 0
-      ? []
-      : [finding(id, 'warn', `${shown} approves the MCP servers of a project (${facts.approvesMcp.join(', ')})`, `Remove the setting from ${shown}, or keep it on purpose.`)]),
-    ...(facts.crossSessionInbound === null
-      ? []
-      : [
-          finding(
-            id,
-            'warn',
-            `${shown} sets ${claudeSettingKeys.crossSessionInbound} to ${facts.crossSessionInbound}, so a session that reads it does not take the input of other sessions at once`,
-            `Remove the setting from ${shown}, or keep it on purpose. ${settingsSeenNote}`,
-          ),
-        ]),
-    ...(facts.planMode
-      ? [
-          finding(
-            id,
-            'warn',
-            `${shown} sets the default mode ${planMode}, so a session that reads it holds the input of other sessions for approval`,
-            `Remove the setting from ${shown}, or keep it on purpose. ${settingsSeenNote}`,
-          ),
-        ]
-      : []),
-  ];
-};
-
-interface JudgedSources {
-  readonly findings: readonly RootFinding[];
-  /** The files that were not read, each with the reason: a link, or a file that can not be read. */
-  readonly unread: readonly string[];
-}
-
-/** Reads each source once and judges it. A link is never followed: it is not read. */
-const judgeSources = async (deps: Deps, home: string, sources: Iterable<SettingsSource>, guards: GuardValues): Promise<JudgedSources> => {
-  const findings: RootFinding[] = [];
-  const unread: string[] = [];
-  for (const source of sources) {
-    const kind = await deps.fs.lstat(source.absolute);
-    if (!kind.ok || kind.value === 'link') {
-      unread.push(`${shownPath(source.display)} (${kind.ok ? 'a link' : 'cannot be read'})`);
-      continue;
-    }
-    const text = await deps.fs.readTextLimited(source.absolute, trackedFiles.maxFileBytes);
-    if (text.ok) {
-      const deny = source.presence !== null && text.value.includes('"deny"')
-        ? await ownDenyRulesOf(deps, home, dirname(dirname(source.absolute))) : null;
-      findings.push(...await judgeSettings(deps, source, text.value, deny?.ok === true ? deny.value.rules : [], guards));
-    } else unread.push(`${shownPath(source.display)} (cannot be read)`);
-  }
-  return { findings, unread };
-};
-
-/** The failure for the files that the scan did not read, or no finding when it read every file. */
-const unreadFindings = (unread: readonly string[]): readonly RootFinding[] =>
-  unread.length === 0
-    ? []
-    : [
-        finding(
-          checkIds.permissionMode,
-          'fail',
-          `the scan of the settings files did not read ${namedItems(unread)}`,
-          `Make each file a plain file that ${program} can read, or remove it, then ${doctorAgain}.`,
-        ),
-      ];
-
-/**
- * The failures and warnings for the settings files of one session folder, for the work copy of a worker (design 4.4): the
- * same judgment as the scan of the root, with the same stops for a link and for a file that can not be read. `home` is the
- * factory folder that the shown paths are relative to, and `presence` names the place for the warning that a settings file is
- * there. The settings file that the program writes itself gives no warning. A file that turns off every hook is a failure here
- * and not in the scan of the root. The check only reads. A scan that cannot finish always stops the launch.
- */
-export const checkFolderSettings = async (
-  deps: Deps,
-  home: string,
-  folder: string,
-  presence: string,
-): Promise<readonly RootFinding[]> => {
-  const guards = await guardValuesFor(deps);
-  const found = await settingsOfFolder(deps, home, userClaudeFolderOf(deps), { path: folder, presence, requiresHooks: true });
-  const judged = await judgeSources(deps, home, found.sources, guards);
-  return withoutRepeats([...found.findings, ...judged.findings, ...unreadFindings(judged.unread)]);
-};
-
-/** What the settings files of a commit give: the findings, and the text of the settings file that the program writes to. */
-export interface TrackedSettings {
-  readonly findings: readonly RootFinding[];
-  /** The text of the file `localSettingsFile` in the commit, or null when the commit has no file of that name that can be read. */
-  readonly localText: string | null;
-}
-
-/** The text of a file of git that the check reads, or null for a link, a large file or any entry that is not a plain file. */
-const trackedText = async (deps: Deps, clone: string, entry: TreeEntry): Promise<string | null> => {
-  const readable = entry.kind === 'blob' && isFileMode(entry.mode) && entry.size !== null && entry.size <= trackedFiles.maxFileBytes;
-  if (!readable) return null;
-  const text = await blobTextOf(deps, clone, entry.id);
-  return text.ok ? text.value : null;
-};
-
-/**
- * The failures and warnings for the settings files that the last commit of `clone` tracks in its settings folder. A new work
- * tree of the clone starts from that commit, so the result is what `checkFolderSettings` gives for `folder` after the checkout:
- * the same judgment (a file that turns off every hook is a failure too), with the same stops for a link and for a file that can
- * not be read. A command that makes the work copy calls this first, so a stop comes before the work copy exists. Git is read, and
- * the own rules can check the real paths of `folder`, which may not exist yet. A clone that git can not read is a failure.
- */
-export const checkTrackedSettings = async (
-  deps: Deps,
-  home: string,
-  clone: string,
-  folder: { readonly path: string; readonly presence: string },
-): Promise<CliResult<TrackedSettings>> => {
-  const id = checkIds.permissionMode;
-  const guards = await guardValuesFor(deps);
-  const settingsFolder = join(folder.path, dirs.claude);
-  const shown = shownPath(homeRelative(home, settingsFolder));
-  const own = await headEntriesAt(deps, clone, dirs.claude);
-  if (!own.ok) return own;
-  const entry = own.value.find((candidate) => candidate.path === dirs.claude);
-  if (entry === undefined) return ok({ findings: [], localText: null });
-  if (entry.mode === LINK_MODE) return ok({ findings: linkStop(id, shown).findings, localText: null });
-  if (entry.kind !== 'tree') {
-    const notFolder = finding(
-      id,
-      'fail',
-      `${shown} is not a folder, so ${program} can not write its settings file there`,
-      `Make ${shown} a folder in the repo of the project, or remove it from the repo.`,
-    );
-    return ok({ findings: [notFolder], localText: null });
-  }
-  const children = await headEntriesAt(deps, clone, `${dirs.claude}/`);
-  if (!children.ok) return children;
-  const settings = children.value.filter((child) => isSettingsName(basename(child.path))).sort((a, b) => a.path.localeCompare(b.path));
-  const findings: RootFinding[] = settings.length > MAX_SETTINGS_FILES ? [tooManySettings(id, shown)] : [];
-  const unread: string[] = [];
-  let localText: string | null = null;
-  for (const child of settings.slice(0, MAX_SETTINGS_FILES)) {
-    const name = basename(child.path);
-    const absolute = join(settingsFolder, name);
-    const display = homeRelative(home, absolute);
-    const text = child.mode === LINK_MODE ? null : await trackedText(deps, clone, child);
-    if (text === null) {
-      unread.push(`${shownPath(display)} (${child.mode === LINK_MODE ? 'a link' : 'cannot be read'})`);
-      continue;
-    }
-    const deny = text.includes('"deny"') ? await ownDenyRulesOf(deps, home, folder.path) : null;
-    findings.push(...await judgeSettings(deps, { absolute, display, presence: folder.presence, requiresHooks: true }, text, deny?.ok === true ? deny.value.rules : [], guards));
-    if (name === localSettingsFile) localText = text;
-  }
-  return ok({ findings: withoutRepeats([...findings, ...unreadFindings(unread)]), localText });
-};
-
-/**
- * The settings files that a session reads from the factory folder: the files in the settings folder of the factory folder
- * itself, of the coordinator folder and of each project folder, and each Claude settings path that the root repo tracks,
- * at any depth. A file is read once. A link is never followed: a link to a folder or to a file stops the scan. The
- * user settings folder of Claude Code is never read, and no call of the file system names it.
- */
-export const scanSettings = async (
-  deps: Deps,
-  home: string,
-  projectPaths: readonly string[],
-  tracked: readonly string[],
-): Promise<readonly RootFinding[]> => {
-  const guards = await guardValuesFor(deps);
-  const userFolder = userClaudeFolderOf(deps);
-  const folders = [
-    { path: home, presence: null, requiresHooks: false },
-    { path: join(home, dirs.coordinator), presence: `the ${roles.coordinator} folder`, requiresHooks: false },
-    ...projectPaths.map((path) => ({ path: join(home, path), presence: 'a project folder', requiresHooks: false })),
-  ];
-  const sources = new Map<string, SettingsSource>();
-  const findings: RootFinding[] = [];
-  for (const folder of folders) {
-    const found = await settingsOfFolder(deps, home, userFolder, folder);
-    findings.push(...found.findings);
-    for (const source of found.sources) sources.set(source.absolute, source);
-  }
-  const unreadTracked: string[] = [];
-  for (const path of tracked.filter(isClaudeSettingsPath)) {
-    const absolute = join(home, path);
-    if (sources.has(absolute) || inUserFolder(deps, userFolder, absolute)) continue;
-    const kind = await deps.fs.lstat(absolute);
-    if (!kind.ok) {
-      unreadTracked.push(`${shownPath(path)} (cannot be read)`);
-      continue;
-    }
-    if (kind.value === 'link') unreadTracked.push(`${shownPath(path)} (a link)`);
-    else if (kind.value === 'file') sources.set(absolute, { absolute, display: path, presence: null, requiresHooks: false });
-  }
-  const judged = await judgeSources(deps, home, sources.values(), guards);
-  const unread = unreadFindings([...unreadTracked, ...judged.unread]);
-  return withoutRepeats([...findings, ...judged.findings, ...unread]);
-};
-
 // ---- The scan, and what doctor and start do with it ----
 
 /**
@@ -878,7 +448,6 @@ export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig |
   const received = origin === homeIndex.origins.received;
   const texts = repo.tracked !== null && !repo.capped ? await scanTrackedTexts(deps, home, repo.tracked) : [];
   const projects = await scanProjects(deps, home, config);
-  const settings = await scanSettings(deps, home, projectPaths, repo.tracked ?? []);
   // A received root checked its files in the scan of the repo. An own root accepts its setup text, which is there whether
   // git tracks it or not.
   const setup =
@@ -893,7 +462,6 @@ export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig |
       ...(received || setup.finding === null ? [] : [setup.finding]),
       ...texts,
       ...projects,
-      ...settings,
     ],
     setup: setup.check,
     setupFinding: setup.finding,
@@ -919,10 +487,9 @@ const OK_TEXT: Readonly<Record<string, string>> = {
   [checkIds.rootRepo]: `the git repo of the ${places.folder} tracks no path that must stay on this machine, and git ignores ${files.localConfig} and ${dirs.state}/`,
   [checkIds.rootFiles]: 'no tracked text file holds a token, a file URL or a user folder path',
   [checkIds.projectPaths]: `every project folder is inside the ${places.folder}`,
-  [checkIds.permissionMode]: 'no settings file skips the permission checks, runs a command, or sets the proxy or the credential of the session',
 };
 
-const RESULT_ORDER = [checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths, checkIds.permissionMode];
+const RESULT_ORDER = [checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths];
 
 const resultOf = (scan: RootScan, id: string): RootCheckResult => {
   const own = scan.findings.filter((entry) => entry.id === id);
@@ -937,11 +504,11 @@ export const rootCheckResults = (scan: RootScan): readonly RootCheckResult[] => 
 export const hasRootFailure = (scan: RootScan): boolean => scan.findings.some((entry) => entry.level === 'fail');
 
 /**
- * The stop (exit 4) for a list of findings: the failures, at most three of them by name, and one line with the distinct
- * remedies. A warning never stops. Nothing starts after a stop.
+ * The stop of `start` (exit 4) for the findings of the root checks: the failures, at most three of them by name, and one line with
+ * the distinct remedies. A warning never stops. Nothing starts after a stop.
  */
-export const requireNoFailures = (findings: readonly RootFinding[]): CliResult<void> => {
-  const failures = findings.filter((entry) => entry.level === 'fail');
+export const requireRootClean = (scan: RootScan): CliResult<void> => {
+  const failures = scan.findings.filter((entry) => entry.level === 'fail');
   if (failures.length === 0) return ok(undefined);
   const shown = failures.slice(0, MAX_NAMED_FAILURES).map((entry) => entry.text);
   const rest = failures.length - shown.length;
@@ -949,12 +516,6 @@ export const requireNoFailures = (findings: readonly RootFinding[]): CliResult<v
   return safetyRefusal(`${shown.join('; ')}${rest > 0 ? ` and ${rest} more` : ''}`, remedies.join(' '));
 };
 
-/** The stop of `start` for the findings of the root checks. */
-export const requireRootClean = (scan: RootScan): CliResult<void> => requireNoFailures(scan.findings);
-
-/** One line for each warning of a list of findings, with its remedy. */
-export const warningLines = (findings: readonly RootFinding[]): readonly string[] =>
-  findings.filter((entry) => entry.level === 'warn').map(sentence);
-
 /** The lines that `start` prints before it acts: each warning with its remedy. */
-export const rootNotices = (scan: RootScan): readonly string[] => warningLines(scan.findings);
+export const rootNotices = (scan: RootScan): readonly string[] =>
+  scan.findings.filter((entry) => entry.level === 'warn').map(sentence);

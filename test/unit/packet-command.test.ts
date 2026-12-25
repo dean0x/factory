@@ -4,7 +4,6 @@ import { parseBlocks, renderBlock, replaceBlock, sha256Hex } from '../../src/blo
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { prepareApplyRecord } from '../../src/core/apply-record.js';
-import { ownDenyRulesOf } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoCommit } from '../../src/core/git.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
@@ -588,11 +587,6 @@ describe('packet apply', () => {
       block: name, from: packet.binding.from, to: packet.binding.to, baseHash: packet.binding.baseHash,
       writtenHash: sha256Hex(draft),
     }]);
-  });
-
-  it('denies session edits of the apply record outside the node', async () => {
-    const { deps } = await packetNode();
-    expect(valueOf(await ownDenyRulesOf(deps, home, layout.coordinatorDir)).rules).toContain(`Edit(/${recordStore})`);
   });
 
   it('refuses an apply record store inside the node and writes nothing', async () => {

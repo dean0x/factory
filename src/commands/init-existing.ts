@@ -44,7 +44,7 @@ import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import { recordAcceptance, stateFilesOf, workerTextOf, type InitOptions, type PlannedAcceptance, type StateFile } from './init.js';
 import { checkHomeOutsideRoots, initInTerminalWindow, leftoverTempFolders, nodeExists, tempFolderWarning } from './init-home.js';
-import { checkHookConsent, writeHookSettings } from './init-hook.js';
+import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import {
   acceptanceLines,
   checkReceivedRoot,
@@ -547,17 +547,17 @@ export const runExisting = async (
   }
   const decision = await decideAcceptance(asking, { home, node: id, yes: options.yes, setup: setup.value });
   if (!decision.ok) return decision;
-  // The hook settings come after the last write. The check of their target and of the consent comes before the first write.
+  // The hook settings come after the last write. The check of their target comes before the first write.
   const idleCompaction = config.core.session.idle_compaction;
-  const consent = await checkHookConsent(deps, home, options.yes, idleCompaction);
-  if (!consent.ok) return consent;
+  const target = await checkHookTarget(deps, home, idleCompaction);
+  if (!target.ok) return target;
   const plan = planOf(checked.value, decision.value, setup.value);
   if (!plan.ok) return plan;
 
   const applied = await applyExisting(deps, checked.value, plan.value, indexPath);
   if (!applied.ok) return applied;
   // The root is registered. A failure of the hook settings leaves it, and a second run of init finishes the step.
-  const hook = await writeHookSettings(deps, home, options.yes, idleCompaction);
+  const hook = await writeHookSettings(deps, home, idleCompaction);
   if (!hook.ok) {
     const stays = applied.value.guarded ? [`Wrote the delete guard in ${guardFolderLabel}. It stays.`] : [];
     return err(withErrorFacts(hook.error, [...stays, ...applied.value.warnings], applied.value.guardDetails));
@@ -568,9 +568,9 @@ export const runExisting = async (
 
   const written = [
     ...writtenNames(checked.value.repair, applied.value.guarded),
-    ...hook.value.written,
+    ...hook.value,
   ];
-  const warnings = [...checked.value.warnings, ...applied.value.warnings, ...hook.value.warnings];
+  const warnings = [...checked.value.warnings, ...applied.value.warnings];
   const headline = received
     ? `Registered the ${roles.node} "${id}" in ${home}.`
     : `The ${roles.node} "${id}" in ${home} is registered.`;

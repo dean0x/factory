@@ -94,7 +94,7 @@ import {
   tempFolderWarning,
 } from './init-home.js';
 import { runExisting } from './init-existing.js';
-import { checkHookConsent, writeHookSettings } from './init-hook.js';
+import { checkHookTarget, writeHookSettings } from './init-hook.js';
 import { acceptanceLines, CHECK_FLAGS_REMEDY, OWNER_NAME_REMEDY, runReceived } from './init-received.js';
 import { backupRootGitignore, keepNewState, makeStateFolder, type ShareBackup } from './init-state.js';
 import { oldFolderWarning, originCredentialsWarning, unsharedWarning } from './project-url.js';
@@ -1049,11 +1049,11 @@ export const runInit = async (
   // A folder that was there before the run is never removed.
   const projects = await planProjects(deps, home, projectsOf(deps, options.projects, found), commands.init);
   if (!projects.ok) return projects;
-  // The hook settings come after the last write. A run that can not get the consent for them stops here, before any write.
+  // The hook settings come after the last write. The check of their target comes before the first write.
   // A new node has the default idle compaction value, the same value that its config file gets.
   const idleCompaction = values.defaultIdleCompaction;
-  const consent = await checkHookConsent(deps, home, options.yes, idleCompaction);
-  if (!consent.ok) return consent;
+  const target = await checkHookTarget(deps, home, idleCompaction);
+  if (!target.ok) return target;
   // Make the folders before git clones, so the undo can remove them.
   const parents = projects.value.some((project) => !project.present) ? await makeRootFolders(deps, home) : ok([]);
   if (!parents.ok) return parents;
@@ -1075,11 +1075,11 @@ export const runInit = async (
   const dropWarning = async (): Promise<string | null> => shareDropWarning(dropped, false, await backupPath());
   const { guardWarnings, guardDetails } = applied.value;
   const withGuardWarnings = (error: CliError) => withErrorFacts(error, guardWarnings, guardDetails);
-  const hook = await writeHookSettings(deps, plan.value.home, options.yes, idleCompaction);
+  const hook = await writeHookSettings(deps, plan.value.home, idleCompaction);
   if (!hook.ok) return err(withGuardWarnings(withShareDrop(hook.error, await dropWarning())));
   if (options.json !== true) await runHomeTrust(deps, home, plan.value.config.core.session.agent);
   const notes = truncated ? [`Only the first ${MAX_SCAN_ENTRIES} entries of ${deps.cwd} were read.`] : [];
-  const warnings = [...plan.value.warnings, ...applied.value.warnings, ...hook.value.warnings, ...notes];
+  const warnings = [...plan.value.warnings, ...applied.value.warnings, ...notes];
   const saved = await backupPath();
   const withShareWarning = (showLines: boolean): readonly string[] => {
     const drop = shareDropWarning(dropped, showLines, saved);
@@ -1094,7 +1094,7 @@ export const runInit = async (
     ...(plan.value.setupWorkerText === null ? [] : [join(dirs.setup, dirs.roles, files.worker)]),
     join(dirs.coordinator, files.claudeMd),
     `${dirs.state}/`,
-    ...hook.value.written,
+    ...hook.value,
   ];
   return ok({
     lines: [

@@ -1,6 +1,7 @@
 import { err, ok } from '../core/result.js';
 import { asSentence, failure, notReady, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
+import { requireHookTarget } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { guardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
@@ -9,10 +10,10 @@ import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, env, files, guardIds, lastSeen, roles, type CommandName } from '../names.js';
 import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
 import { readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
-import { chooseProxy, requireCleanSettings, requireWorkCopy, type ProxyAnswers, type ProxyWish } from './launch.js';
+import { chooseProxy, requireWorkCopy, type ProxyAnswers, type ProxyWish } from './launch.js';
 import { readCoordinatorPane, type BoundPane } from './panes.js';
 import type { WorkerRecord } from './registry.js';
-import { requireRoleDelivery } from './session-checks.js';
+import { requireRoleText } from './role-text.js';
 import { readWorkerPanes } from './slot.js';
 import { requireOneLivePane, requireStopCase, stopWorker, terminatePane } from './stop.js';
 
@@ -57,12 +58,9 @@ export const requireOtherPane = (deps: Deps, id: string, pane: { readonly paneId
       )
     : ok(undefined);
 
-/** The deps of a check that prints no warning: the launch that follows prints the warnings of the work copy. */
-const withoutWarnings = (deps: Deps): Deps => ({ ...deps, warn: () => undefined });
-
 /**
- * The work copy, its settings files and the delivery of its role text, checked before a stop so that the launch after the stop has
- * no reason to fail: a fault of any of them stops no worker. `again` is the command that a person runs after the fix.
+ * The work copy, the settings file that the launch writes and the role text, checked before a stop so that the launch after the stop
+ * has no reason to fail: a fault of any of them stops no worker. `again` is the command that a person runs after the fix.
  */
 const requireLaunchable = async (
   deps: Deps,
@@ -72,9 +70,10 @@ const requireLaunchable = async (
   const { home, config, again } = request;
   const folder = await requireWorkCopy(deps, home, record.id, record.workCopy);
   if (!folder.ok) return folder;
-  const settings = await requireCleanSettings(withoutWarnings(deps), home, record.workCopy);
+  const { idle_compaction: idleCompaction } = config.core.session;
+  const settings = await requireHookTarget(deps, { home, folder: record.workCopy, command: again, idleCompaction });
   if (!settings.ok) return settings;
-  return requireRoleDelivery(deps, { home, config, workerId: record.id, workCopy: record.workCopy, guards: request.guards, again });
+  return requireRoleText(deps, { home, config, guards: request.guards, retry: commandText(again) });
 };
 
 export interface TargetCheck {
@@ -106,9 +105,8 @@ const requireLivePane = async (deps: Deps, request: TargetCheck, id: string): Pr
 
 /**
  * The checks of one worker, in this order: the panes of the worker (exit 4 or exit 2), the session id that it resumes (exit 3),
- * while pane safety is on the pane that it must not stop (exit 2) and the case of its session (exit 3), then the work copy, its settings (exit 4 for a
- * settings file) and the delivery of its role text (exit 3, exit 4 or exit 1). The value is the id to resume, or null for a worker
- * that does not start again.
+ * while pane safety is on the pane that it must not stop (exit 2) and the case of its session (exit 3), then the work copy, its
+ * settings file and its role text (exit 4 or exit 1). The value is the id to resume, or null for a worker that does not start again.
  */
 const checkWorker = async (
   deps: Deps,
@@ -143,8 +141,8 @@ const checkWorker = async (
  * Checks every worker that will stop or start again, before the first stop, and changes nothing. Every pane that carries the mark
  * of a worker must be a pane that the launch made, and a worker has at most one live pane. A worker with a live pane needs a
  * known case of its session. A worker that starts again needs a session id that passed the owner check, a work copy that is its
- * folder, settings files that pass the check, and a role text that reaches its session. The first fault is the result, and no
- * worker has stopped then. The value is the id to resume for each worker that starts again.
+ * folder, a settings file that the launch can write, and a role text that every check accepts. The first fault is the result, and
+ * no worker has stopped then. The value is the id to resume for each worker that starts again.
  */
 export const checkTargets = async (deps: Deps, request: TargetCheck): Promise<CliResult<ReadonlyMap<string, string>>> => {
   const records = new Map(request.launches.map((record) => [record.id, record] as const));

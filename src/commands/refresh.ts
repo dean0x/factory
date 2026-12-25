@@ -1,7 +1,6 @@
 import { exitCodeFor, failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
-import { ensureHookSettings, ownDenyRulesOf } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
 import { ok } from '../core/result.js';
@@ -9,7 +8,7 @@ import { ADD_DIR_FLAG } from '../launch/argv.js';
 import { runnerWindowArgs, runnerWindowExitArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import {
-  commands, commandText, env, flags, flagText, hookSessions, program,
+  commands, commandText, env, flags, flagText, program,
   refreshText, refreshWait, refreshWords, roles, schemaIds, workerRecord,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
@@ -116,22 +115,6 @@ const checkWorker = async (
   });
 };
 
-/** Inspect the settings change without a question or a write. The renderer can otherwise skip an idle-only write. */
-const checkHookWrite = async (deps: Deps, { home, config }: RefreshTarget): Promise<CliResult<void>> => {
-  if (deps.stdinIsTTY && deps.stdoutIsTTY) return ok(undefined);
-  const folder = layoutOf(home).coordinatorDir;
-  const deny = await ownDenyRulesOf(deps, home, folder);
-  if (!deny.ok) return deny;
-  const planned = await ensureHookSettings(deps, {
-    folder, home, session: hookSessions.coordinator, command: commands.refresh, yes: false, dryRun: true,
-    idleCompaction: config.core.session.idle_compaction, deny: { rules: deny.value.rules, add: false },
-  });
-  if (!planned.ok) return planned;
-  return planned.value.kind === 'would-write'
-    ? usageError(`the ${roles.coordinator} hook settings need a write, but no terminal can ask`, `Run "${REFRESH}" in a terminal window and answer the question.`)
-    : ok(undefined);
-};
-
 /** Read the same facts in the same order for both forms. No change or question belongs here. */
 const checkSession = async (deps: Deps, target: RefreshTarget): Promise<CliResult<RefreshPlan | null>> => {
   const { home, config } = target;
@@ -156,7 +139,7 @@ const checkSession = async (deps: Deps, target: RefreshTarget): Promise<CliResul
   }
   const pane = await requireCoordinatorPane(deps, home, config, commands.refresh);
   if (!pane.ok) return safetyRefusal(pane.error.message, pane.error.hint ?? RETRY);
-  const hooks = await requireOwnHooks(deps, { home, folder: layoutOf(home).coordinatorDir, then: commands.refresh });
+  const hooks = await requireOwnHooks(deps, { folder: layoutOf(home).coordinatorDir, then: commands.refresh });
   if (!hooks.ok) return safetyRefusal(hooks.error.message, hooks.error.hint ?? UPGRADE);
   const record = await readRefreshRun(deps, home);
   if (!record.ok) return record;
@@ -165,8 +148,6 @@ const checkSession = async (deps: Deps, target: RefreshTarget): Promise<CliResul
     if (!live.ok) return live;
     if (live.value) return failure('a refresh run is already live', `Run "${refreshResultCommand}" to see it, or "${CANCEL}" to cancel it.`);
   }
-  const consent = await checkHookWrite(deps, target);
-  if (!consent.ok) return consent;
   const caller = runsInside(deps, panes) ? 'pane' : 'terminal';
   const coordinatorPane = caller === 'pane' && deps.env[env.tmuxPane] === pane.value.paneId;
   if (caller === 'pane' && deps.programArgv.length !== 2) {

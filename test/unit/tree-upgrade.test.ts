@@ -358,17 +358,15 @@ describe('upgrade --tree', () => {
     expect(snapshot(deps)).toEqual(before);
   });
 
-  it('names how to give settings consent without a question or file change', async () => {
+  it('writes the settings of a branch with no yes flag and no question', async () => {
     const deps = await setup();
     const file = `${BRANCH}/coordinator${SETTINGS}`;
     oldSettings(deps, file);
     const prompt = vi.fn(async () => ok('y'));
-    const before = snapshot(deps, BRANCH);
-    const terminal = { ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt };
-    const { doc } = await documentOf(terminal);
-    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'refused', reason: expect.stringContaining('--yes') });
+    const { doc } = await documentOf({ ...deps, stdinIsTTY: true, stdoutIsTTY: true, prompt });
+    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ result: { hookSettings: [file] } });
     expect(prompt).not.toHaveBeenCalled();
-    expect(snapshot(deps, BRANCH)).toEqual(before);
+    expect(JSON.parse(deps.files.get(file) ?? 'null')).toEqual(ownSettingsEntries);
   });
 
   it('names how to accept changed setup text even when yes is set', async () => {
@@ -522,8 +520,7 @@ describe('upgrade --tree', () => {
     expect(branch).toContain(`This changes the settings of Claude Code in ${file}:`);
     expect(branch).toContain(`${claudeSettingKeys.idleCompaction}: set to `);
     expect(branch).not.toContain('asks before it writes');
-    if (args.includes('--dry-run')) expect(branch).toContain(treeReasons.settingsConsent);
-    else expect(branch).toContain(`Changed the hook settings in ${file}.`);
+    if (!args.includes('--dry-run')) expect(branch).toContain(`Changed the hook settings in ${file}.`);
   });
 
   it('names all changed settings files and previews the same files in a dry run', async () => {

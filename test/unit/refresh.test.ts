@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { runCli } from '../../src/cli/run.js';
 import type { CliResult } from '../../src/cli/errors.js';
 import { hookNames, refreshRunPath, refreshWait, type HookEvent } from '../../src/names.js';
@@ -11,7 +12,7 @@ import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.
 import { FOLDER_ORIGINS, createFakeDeps, exited, FAKE_PROGRAM_ARGV, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { seedListedNode } from '../helpers/listed-node.js';
-import { ownSettingsWithRules, seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
+import { seedOwnHooks, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler, type TmuxFixture } from '../helpers/tmux-fake.js';
@@ -87,9 +88,9 @@ const make = async (origin: 'own' | 'received', setup: Setup = {}) => {
   deps.seedDir(join(HOME, 'web'));
   deps.seed(FILES.claudeMd, claudeFileText(config));
   deps.seed(FILES.workerMd, workerFileText(config, noSetupTexts));
-  seedOwnHooks(deps, FILES.coordinatorDir, HOME);
+  seedOwnHooks(deps, FILES.coordinatorDir);
   const workCopy = join(HOME, 'work-copies/web/alpha');
-  seedOwnHooks(deps, workCopy, HOME);
+  seedOwnHooks(deps, workCopy);
   value(await writeWorkerRecord(deps, HOME, { id: 'alpha', project: 'web', workCopy, branch: 'worker/alpha' }));
   value(await writeWorkerSession(deps, HOME, 'alpha', ALPHA));
   value(await writeLastSeen(deps, HOME, ALPHA, { kind: 'event', event: setup.workerEvent ?? 'Stop' }, 'alpha'));
@@ -133,7 +134,7 @@ it('warns in the dry run that drafts and menus can go unseen', async () => {
 
 it('shows pane, state, resume id state, order, caps and the folder count without a change', async () => {
   const lab = await make('own', { inside: true, terminal: true, workerEvent: 'PreToolUse' });
-  const { statusLine: _, ...settings } = ownSettingsWithRules(HOME, FILES.coordinatorDir);
+  const { statusLine: _, ...settings } = ownSettingsEntries;
   lab.deps.seed(SETTINGS, JSON.stringify(settings));
   const before = [...lab.deps.files];
   const result = await lab.run('--dry-run');
@@ -187,7 +188,7 @@ it('says that nothing runs when the node has no session', async () => {
 
 it('renders start files before it starts one detached runner with argument words', async () => {
   const lab = await make('own', { inside: true, claim: true, terminal: true });
-  const { statusLine: _, ...settings } = ownSettingsWithRules(HOME, FILES.coordinatorDir);
+  const { statusLine: _, ...settings } = ownSettingsEntries;
   lab.deps.seed(SETTINGS, JSON.stringify(settings));
   const result = await lab.run();
   const record = value(await readRefreshRun(lab.deps, HOME));
@@ -360,7 +361,7 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
 
   it('checks the coordinator hooks', async () => {
     const lab = await make(origin);
-    const { hooks, ...settings } = ownSettingsWithRules(HOME, FILES.coordinatorDir);
+    const { hooks, ...settings } = ownSettingsEntries;
     const { [hookNames.events[0]]: _, ...remaining } = hooks;
     lab.deps.seed(SETTINGS, JSON.stringify({ ...settings, hooks: remaining }));
     await refuse(lab, 4, `lack the events: ${hookNames.events[0]}`, 'upgrade');
@@ -394,11 +395,12 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
     expectNoAct(lab);
   });
 
-  it('refuses a needed settings write without a terminal', async () => {
+  it('starts the runner without a terminal when the settings need a write', async () => {
     const lab = await make(origin, { inside: true });
-    const { statusLine: _, ...settings } = ownSettingsWithRules(HOME, FILES.coordinatorDir);
+    const { statusLine: _, ...settings } = ownSettingsEntries;
     lab.deps.seed(SETTINGS, JSON.stringify(settings));
-    await refuse(lab, 2, 'hook settings need a write', 'refresh');
+    const result = await lab.run('--dry-run');
+    expect(result.code, result.err).toBe(0);
   });
 
   it('refuses another run while the record is live and names both remedies', async () => {

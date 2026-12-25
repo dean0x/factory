@@ -150,8 +150,8 @@ export const actWorker = async (
   const guards = await guardValuesFor(quiet);
   const checked = await checkTargets(quiet, { home, config, session, guards, again: AGAIN, panes: workerPanes, launches: [record.value] });
   if (!checked.ok) return fault(checked.error);
-  // Refresh needs every state event, even if another launch can omit some hooks.
-  const hooks = await requireOwnHooks(quiet, { home, folder: record.value.workCopy, then: AGAIN });
+  // The idle gate of refresh reads the state events, so the session needs every hook before the stop.
+  const hooks = await requireOwnHooks(quiet, { folder: record.value.workCopy, then: AGAIN });
   if (!hooks.ok) return fault(hooks.error);
   const proxyAnswers = newProxyAnswers();
   const proxy = await chooseProxy(quiet, config, workerProxyWish(config, id, AGAIN), proxyAnswers, guards);
@@ -309,7 +309,7 @@ export const actCoordinator = async (deps: Deps, request: RefreshRequest): Promi
   const older = await requireOlderProcess(quiet, pane.value.pid, own.value.startedAtMs);
   if (!older.ok) return fault(older.error);
   const { coordinatorDir } = layoutOf(home);
-  const hooks = await requireOwnHooks(quiet, { home, folder: coordinatorDir, then: AGAIN });
+  const hooks = await requireOwnHooks(quiet, { folder: coordinatorDir, then: AGAIN });
   if (!hooks.ok) return fault(hooks.error);
   const guards = await guardValuesFor(quiet);
   const proxy = await chooseProxy(quiet, config, sessionProxyWish(config, AGAIN), undefined, guards);

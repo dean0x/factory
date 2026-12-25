@@ -33,9 +33,8 @@ import { requireRecord, type WorkerRecord } from './registry.js';
 import {
   paneProcessStart,
   requireLineAfterStart,
-  requireWorkerHooks,
+  requireOwnHooks,
   requireResumeFile,
-  requireSettingsOlderThan,
 } from './session-checks.js';
 import { readWorkerPanes } from './slot.js';
 import { requireRoleText } from './role-text.js';
@@ -49,8 +48,8 @@ import { requireOneLivePane } from './stop.js';
  *  2. the tmux session of the node runs and belongs to this factory folder (exit 3, exit 4);
  *  3. the record of the worker (exit 2, exit 4);
  *  4. the one live pane of the worker, which a summon does not show in the view window (exit 2, exit 3);
- *  5. the start of the pane process, then the hook events of the settings of the work copy, then the age of that settings file
- *     (exit 3), then the role text that the session gets at its next start (exit 4 for a link, a wrong owner or mode, or a setup text
+ *  5. the start of the pane process, then the hook events of the settings of the work copy (exit 3, exit 4 for a link), then the
+ *     role text that the session gets at its next start (exit 4 for a link, a wrong owner or mode, or a setup text
  *     that the owner did not accept, exit 1 for any other fault);
  *  6. the work is pushed after one fetch (exit 1);
  *  7. the resume notes of the worker (exit 3, exit 4);
@@ -152,18 +151,14 @@ export const requireOutOfView = (pane: BoundPane, { workerId }: WorkerTarget, ag
 /** The checks of the process of the pane and of the settings of the work copy. The value is the start of the pane process. */
 export const requireFreshSession = async (
   deps: Deps,
-  { home }: WorkerTarget,
   record: WorkerRecord,
   pane: BoundPane,
   again: string,
 ): Promise<CliResult<number>> => {
   const start = await paneProcessStart(deps, pane.pid, again);
   if (!start.ok) return start;
-  const then = lineFor(commands.restart, record.id);
-  const hooks = await requireWorkerHooks(deps, { home, folder: record.workCopy, then });
-  if (!hooks.ok) return hooks;
-  const older = await requireSettingsOlderThan(deps, { home, folder: record.workCopy, then, start: start.value });
-  return older.ok ? start : older;
+  const hooks = await requireOwnHooks(deps, { folder: record.workCopy, then: lineFor(commands.restart, record.id) });
+  return hooks.ok ? start : hooks;
 };
 
 /** The work of the worker is pushed after one fetch: the plan of the path checks of `dismiss` gives the clone and the work copy. */
@@ -302,7 +297,7 @@ const checkWorker = async (deps: Deps, request: ResetRequest, again: string, gua
   if (!live.ok) return live;
   const placed = requireOutOfView(live.value, request, again);
   if (!placed.ok) return placed;
-  const start = await requireFreshSession(deps, request, record.value, live.value, again);
+  const start = await requireFreshSession(deps, record.value, live.value, again);
   if (!start.ok) return start;
   const roleTextChecked = await requireRoleText(deps, { home, config, guards, retry: commandText(again) });
   if (!roleTextChecked.ok) return roleTextChecked;

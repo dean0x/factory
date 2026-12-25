@@ -1,28 +1,16 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
-import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { dirs, hookNames, localSettingsFile, maxFileBytes, roleText } from '../../src/names.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
+import { dirs, hookNames, localSettingsFile, maxFileBytes } from '../../src/names.js';
 import {
   paneProcessStart,
   readHookSettings,
   requireLineAfterStart,
   requireOwnHooks,
   requireResumeFile,
-  requireRoleDelivery,
-  requireSettingsOlderThan,
 } from '../../src/workers/session-checks.js';
 import { createFakeDeps, exited, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
-import {
-  OWN_SETTINGS_TEXT,
-  seedAcceptedSetup,
-  seedOwnHooks,
-  seedUnacceptedSetup,
-  settingsFileOf,
-  SETUP_WORKER,
-  STATE_ENV,
-} from '../helpers/role-delivery.js';
-import { sampleConfig } from '../helpers/sample-config.js';
 
 const NOW = new Date('2030-01-02T03:04:05.678Z');
 const SECOND = 1000;
@@ -251,7 +239,7 @@ describe('the resume file', () => {
 describe('the hook settings of a session folder', () => {
   const FOLDER = '/h/node/work-copies/web/alpha';
   const FILE = join(FOLDER, dirs.claude, localSettingsFile);
-  const request = { home: '/h/node', folder: FOLDER, then: 'restart alpha' };
+  const request = { folder: FOLDER, then: 'restart alpha' };
   const make = (more: Parameters<typeof createFakeDeps>[0] = {}): FakeDeps => createFakeDeps({ now: NOW, ...more });
 
   const withoutEvent = (event: string): string =>
@@ -261,24 +249,6 @@ describe('the hook settings of a session folder', () => {
     const deps = make();
     deps.seed(FILE, JSON.stringify(ownSettingsEntries));
     expect((await requireOwnHooks(deps, request)).ok).toBe(true);
-  });
-
-  it('warns once for absent own rules without a stop or a write', async () => {
-    const deps = make();
-    deps.seed(FILE, JSON.stringify(ownSettingsEntries));
-    const before = [...deps.files];
-    expect((await requireOwnHooks(deps, request)).ok).toBe(true);
-    expect(deps.warned).toEqual(['Own file Edit rules are incomplete. Run "factory upgrade" to add the own file Edit rules.']);
-    expect([...deps.files]).toEqual(before);
-  });
-
-  it('gives no rule warning when every own rule is present', async () => {
-    const deps = make();
-    const deny = await ownDenyRulesOf(deps, '/h/node', FOLDER);
-    if (!deny.ok) throw new Error(deny.error.message);
-    deps.seed(FILE, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: deny.value.rules } }));
-    expect((await requireOwnHooks(deps, request)).ok).toBe(true);
-    expect(deps.warned).toEqual([]);
   });
 
   it.each(hookNames.events)('settings without the event %s are exit 3, and the refusal names the event', async (event) => {
@@ -337,14 +307,14 @@ describe('the hook settings of a session folder', () => {
     const deps = make();
     deps.seed(FILE, JSON.stringify({ ...ownSettingsEntries, idleCompaction }));
     const before = new Map(deps.files);
-    expect(valueOf(await readHookSettings(deps, request.home, FOLDER))).toMatchObject({ state: 'plain', idleCompaction, hasOwnHook: true, missing: [] });
+    expect(valueOf(await readHookSettings(deps, FOLDER))).toMatchObject({ state: 'plain', idleCompaction, hasOwnHook: true, missing: [] });
     expect(deps.files).toEqual(before);
   });
 
   it.each([undefined, 'false', 0, null, {}, []])('reads an absent or non-boolean idle value as null: %s', async (idleCompaction) => {
     const deps = make();
     deps.seed(FILE, JSON.stringify({ ...ownSettingsEntries, idleCompaction }));
-    expect(valueOf(await readHookSettings(deps, request.home, FOLDER))).toMatchObject({ state: 'plain', idleCompaction: null, hasOwnHook: true });
+    expect(valueOf(await readHookSettings(deps, FOLDER))).toMatchObject({ state: 'plain', idleCompaction: null, hasOwnHook: true });
   });
 
   it.each([
@@ -357,7 +327,7 @@ describe('the hook settings of a session folder', () => {
   ])('keeps an unreadable shape separate from parsed settings (case %#)', async (text) => {
     const deps = make();
     deps.seed(FILE, text);
-    expect(valueOf(await readHookSettings(deps, request.home, FOLDER))).toEqual({ state: 'not-parsed', file: FILE });
+    expect(valueOf(await readHookSettings(deps, FOLDER))).toEqual({ state: 'not-parsed', file: FILE });
     const refusal = errorOf(await requireOwnHooks(deps, request));
     expect(exitCodeOf[refusal.kind]).toBe(3);
     expect(refusal.message).toContain(`lack the events: ${hookNames.events.join(', ')}`);
@@ -366,11 +336,11 @@ describe('the hook settings of a session folder', () => {
   it.each(['{}', '{"hooks": {}}'])('reads settings with no own hook as plain: %s', async (text) => {
     const deps = make();
     deps.seed(FILE, text);
-    expect(valueOf(await readHookSettings(deps, request.home, FOLDER))).toMatchObject({ state: 'plain', idleCompaction: null, hasOwnHook: false });
+    expect(valueOf(await readHookSettings(deps, FOLDER))).toMatchObject({ state: 'plain', idleCompaction: null, hasOwnHook: false });
   });
 
   it('reads an absent file as plain with no own hook', async () => {
-    expect(valueOf(await readHookSettings(make(), request.home, FOLDER))).toMatchObject({ state: 'plain', idleCompaction: null, hasOwnHook: false });
+    expect(valueOf(await readHookSettings(make(), FOLDER))).toMatchObject({ state: 'plain', idleCompaction: null, hasOwnHook: false });
   });
 
   it.each([
@@ -381,194 +351,9 @@ describe('the hook settings of a session folder', () => {
     const deps = make({ links: { [path]: '/elsewhere/settings' } });
     deps.seed(FILE, JSON.stringify(ownSettingsEntries));
     const readHookDeps = { ...deps, fs: { ...deps.fs, readTextLimited: async () => failure('unexpected read') } };
-    expect(valueOf(await readHookSettings(readHookDeps, request.home, FOLDER))).toMatchObject({ state: 'link', part: kind });
+    expect(valueOf(await readHookSettings(readHookDeps, FOLDER))).toMatchObject({ state: 'link', part: kind });
     const refusal = errorOf(await requireOwnHooks(readHookDeps, request));
     expect(exitCodeOf[refusal.kind]).toBe(4);
     expect(refusal.hint).toBe(`Replace the link with a plain ${kind}. Run "factory upgrade", then "factory restart alpha".`);
-  });
-
-  describe('older than the start of the process', () => {
-    const START = NOW.getTime() - MINUTE;
-    const olderRequest = { ...request, start: START };
-    const settingsWritten = (ms: number): FakeDeps => {
-      const deps = make();
-      deps.seed(FILE, JSON.stringify(ownSettingsEntries));
-      deps.mtimes.set(FILE, ms);
-      return deps;
-    };
-
-    it('passes settings that changed before the start', async () => {
-      expect((await requireSettingsOlderThan(settingsWritten(START - SECOND), olderRequest)).ok).toBe(true);
-    });
-
-    it('refuses settings that changed at the start: they must be strictly earlier', async () => {
-      expect(codeOf(await requireSettingsOlderThan(settingsWritten(START), olderRequest))).toBe(3);
-    });
-
-    it('refuses settings that changed after the start, and the remedy starts the session again', async () => {
-      const error = errorOf(await requireSettingsOlderThan(settingsWritten(START + SECOND), olderRequest));
-      expect(error.kind).toBe('not-ready');
-      expect(error.hint).toContain('factory restart alpha');
-    });
-
-    it('the refusal says that a permission rule that Claude Code saved also changes the file', async () => {
-      const error = errorOf(await requireSettingsOlderThan(settingsWritten(START + SECOND), olderRequest));
-      expect(error.hint).toContain('permission rule');
-    });
-
-    it('a settings file that is not there is exit 3', async () => {
-      expect(codeOf(await requireSettingsOlderThan(make(), olderRequest))).toBe(3);
-    });
-  });
-});
-
-describe('the delivery of the role text to a work copy', () => {
-  const HOME = '/h/node';
-  const FOLDER = `${HOME}/work-copies/web/alpha`;
-  const AGAIN_LINE = 'worker resume alpha';
-  const request = { home: HOME, config: sampleConfig(), workerId: 'alpha', workCopy: FOLDER, again: AGAIN_LINE };
-  const make = (): FakeDeps => {
-    const deps = createFakeDeps({ now: NOW, env: STATE_ENV });
-    deps.seedDir(FOLDER);
-    seedOwnHooks(deps, FOLDER);
-    return deps;
-  };
-
-  it('passes for a work copy with every own hook and a node that has no setup text for the worker', async () => {
-    expect((await requireRoleDelivery(make(), request)).ok).toBe(true);
-  });
-
-  it('passes for the setup text that the owner accepted', async () => {
-    const deps = make();
-    seedAcceptedSetup(deps, HOME, 'Write tests first.\n');
-    expect((await requireRoleDelivery(deps, request)).ok).toBe(true);
-  });
-
-  describe('a work copy with no own hook entry', () => {
-    it('is exit 3 for a work copy with no settings file, and names the events that lack', async () => {
-      const deps = make();
-      deps.files.delete(settingsFileOf(FOLDER));
-      const error = errorOf(await requireRoleDelivery(deps, request));
-      expect(exitCodeOf[error.kind]).toBe(3);
-      expect(error.message).toContain('SessionStart');
-    });
-
-    it('puts each command of the remedy on its own line, for the fix and for a work copy that never had the hook', async () => {
-      const deps = make();
-      deps.files.delete(settingsFileOf(FOLDER));
-      const lines = (errorOf(await requireRoleDelivery(deps, request)).hint ?? '').split('\n');
-      expect(lines).toEqual(
-        expect.arrayContaining([
-          'factory upgrade',
-          'factory worker resume alpha',
-          'factory dismiss alpha',
-          'factory worker new alpha --project web',
-        ]),
-      );
-      expect(lines.at(-1)).toBe('Answer yes to the question about the hook settings.');
-    });
-
-    it('names the command of the caller as the command that starts the worker again', async () => {
-      const deps = make();
-      deps.files.delete(settingsFileOf(FOLDER));
-      const lines = (errorOf(await requireRoleDelivery(deps, { ...request, again: 'restart alpha' })).hint ?? '').split('\n');
-      expect(lines).toContain('factory restart alpha');
-      expect(lines).not.toContain('factory worker resume alpha');
-    });
-
-    it('is exit 3 when only the SessionStart entry lacks', async () => {
-      const deps = make();
-      const { SessionStart: _start, ...others } = ownSettingsEntries.hooks;
-      deps.seed(settingsFileOf(FOLDER), JSON.stringify({ hooks: others }));
-      const error = errorOf(await requireRoleDelivery(deps, request));
-      expect(exitCodeOf[error.kind]).toBe(3);
-      expect(error.message).toContain('SessionStart');
-    });
-
-    it('is exit 4 when the settings file is a link', async () => {
-      const deps = createFakeDeps({ now: NOW, env: STATE_ENV, links: { [settingsFileOf(FOLDER)]: '/elsewhere/settings.json' } });
-      deps.seedDir(`${FOLDER}/.claude`);
-      deps.seed('/elsewhere/settings.json', OWN_SETTINGS_TEXT);
-      expect(codeOf(await requireRoleDelivery(deps, request))).toBe(4);
-    });
-
-    it('is refused before the role text is read: a fault of both gives the hook refusal', async () => {
-      const deps = make();
-      deps.files.delete(settingsFileOf(FOLDER));
-      seedUnacceptedSetup(deps, HOME, 'Write tests first.\n');
-      expect(errorOf(await requireRoleDelivery(deps, request)).message).toContain('lack the events');
-    });
-  });
-
-  describe('a role text that a check refuses', () => {
-    it('is exit 4 for a setup text that the owner did not accept, and names the command to run again', async () => {
-      const deps = make();
-      seedUnacceptedSetup(deps, HOME, 'Write tests first.\n');
-      const error = errorOf(await requireRoleDelivery(deps, request));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.hint).toContain('"factory worker resume alpha"');
-    });
-
-    it('is exit 4 for a setup text that changed after the owner accepted it', async () => {
-      const deps = make();
-      seedAcceptedSetup(deps, HOME, 'Write tests first.\n');
-      deps.seed(`${HOME}/${SETUP_WORKER}`, 'Write no tests.\n');
-      expect(codeOf(await requireRoleDelivery(deps, request))).toBe(4);
-    });
-
-    it('is exit 1 for a text above the cap, and names its size and the cap', async () => {
-      const deps = make();
-      seedAcceptedSetup(deps, HOME, `${'x'.repeat(roleText.maxChars - 500)}\n`);
-      const error = errorOf(await requireRoleDelivery(deps, request));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toMatch(/^the role text has \d+ characters, and the cap is 9000 characters$/);
-      expect(error.hint).toContain('or fewer');
-    });
-
-    it('is exit 1 for a setup text that holds a block marker', async () => {
-      const deps = make();
-      seedAcceptedSetup(deps, HOME, '<!-- factory:begin worker v1 sha256=00 -->\n');
-      const error = errorOf(await requireRoleDelivery(deps, request));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toBe(roleText.reasons.blockMarker);
-    });
-
-    it('is exit 4 for a setup file that is a link', async () => {
-      const deps = createFakeDeps({ now: NOW, env: STATE_ENV, links: { [`${HOME}/${SETUP_WORKER}`]: '/elsewhere/worker.md' } });
-      deps.seedDir(FOLDER);
-      seedOwnHooks(deps, FOLDER);
-      deps.seed('/elsewhere/worker.md', 'Write tests first.\n');
-      expect(codeOf(await requireRoleDelivery(deps, request))).toBe(4);
-    });
-
-    it('passes the error of an acceptance store that cannot be used, and never reads it as accepted', async () => {
-      const deps = createFakeDeps({ now: NOW });
-      deps.seedDir(FOLDER);
-      seedOwnHooks(deps, FOLDER);
-      expect(errorOf(await requireRoleDelivery(deps, request)).message).toContain('no variable names a state folder');
-    });
-
-    it('never prints the text of the setup file or its path', async () => {
-      const deps = make();
-      seedUnacceptedSetup(deps, HOME, 'SECRET-LINE\n');
-      const error = errorOf(await requireRoleDelivery(deps, request));
-      expect(JSON.stringify(error)).not.toContain('SECRET-LINE');
-      expect(JSON.stringify(error)).not.toContain(`${HOME}/${SETUP_WORKER}`);
-    });
-  });
-});
-
-describe('the remedy option of the own hook check', () => {
-  const FOLDER = '/h/node/work-copies/web/alpha';
-  it('replaces the default remedy for a missing event, and leaves the refusal of a link as it is', async () => {
-    const deps = createFakeDeps({ now: NOW });
-    const missing = errorOf(await requireOwnHooks(deps, { home: '/h/node', folder: FOLDER, then: 'restart alpha', remedy: 'Do this.' }));
-    expect(missing.hint).toBe('Do this.');
-    const linked = createFakeDeps({ now: NOW, links: { [`${FOLDER}/.claude/settings.local.json`]: '/elsewhere/settings.json' } });
-    linked.seedDir(`${FOLDER}/.claude`);
-    linked.seed('/elsewhere/settings.json', OWN_SETTINGS_TEXT);
-    const link = errorOf(await requireOwnHooks(linked, { home: '/h/node', folder: FOLDER, then: 'restart alpha', remedy: 'Do this.' }));
-    expect(link.hint).toContain('factory restart alpha');
-    expect(link.hint).not.toBe('Do this.');
   });
 });

@@ -1,6 +1,5 @@
 import { basename, dirname, isAbsolute } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
-import { checkFolderSettings, checkTrackedSettings, requireNoFailures, warningLines } from '../commands/root-content.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig, ProxyConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -16,10 +15,11 @@ import { tmuxStep } from '../launch/tmux-run.js';
 import { commandLines, commands, commandText, dirs, env, guardIds, keys, places, roles, tmuxNames, values } from '../names.js';
 import { checkProxyHealth, parseProxyUrl, proxyLabel, type ProxyHealth } from '../safety/proxy.js';
 import { layoutOf } from '../state/layout.js';
+import { settleSessionSettings } from '../state/session-settings.js';
 import { confirmLaunch, paneFailure, type PaneFailureRequest } from './confirm.js';
 import { closePane, type BoundPane } from './panes.js';
 import { workCopyOf } from './registry.js';
-import { requireRoleDelivery } from './session-checks.js';
+import { requireRoleText } from './role-text.js';
 import { closeWorkerPane } from './slot.js';
 
 /**
@@ -152,9 +152,6 @@ export interface WorkerLaunch {
   readonly lineConfirmed?: boolean;
 }
 
-/** The place that the warning for a settings file names. */
-const WORK_COPY_PLACE = 'a work copy';
-
 /** The command that starts a stopped worker again, without the program name: for the retry of a launch. */
 export const resumeLine = (workerId: string): string => `${commandLines.workerResume} ${workerId}`;
 
@@ -170,7 +167,7 @@ const tryAgain = (workerId: string): string => `"${resumeCommand(workerId)}" to 
  * (exit 4), because the folder of the launch is the main permission scope of the session. No part of the path from the work copies
  * folder down may be a link (exit 4). tmux starts a pane in another folder when the folder of `-c` is missing, and the program would
  * then run outside the work copy, so a folder that is not there is a failure. A command that stops a worker before it launches
- * the worker again runs this check, and `requireCleanSettings`, before the stop.
+ * the worker again runs this check, and `requireHookTarget`, before the stop.
  */
 export const requireWorkCopy = async (deps: Deps, home: string, workerId: string, workCopy: string): Promise<CliResult<void>> => {
   if (!isAbsolute(workCopy)) return failure(`the work copy of the ${roles.worker} ${workerId} is not an absolute path`);
@@ -193,37 +190,6 @@ export const requireWorkCopy = async (deps: Deps, home: string, workerId: string
     `the work copy ${workCopy} of the ${roles.worker} ${workerId} is not a folder`,
     `Restore the folder. Then run ${tryAgain(workerId)}.`,
   );
-};
-
-/**
- * The settings files of the work copy: a failure stops the launch (exit 4), and a warning is printed at once. `launchWorker`
- * runs it. A command that must check the work copy before it changes anything, for example before it stops a worker, can run
- * it alone.
- */
-export const requireCleanSettings = async (deps: Deps, home: string, workCopy: string): Promise<CliResult<void>> => {
-  const findings = await checkFolderSettings(deps, home, workCopy, WORK_COPY_PLACE);
-  const clean = requireNoFailures(findings);
-  if (!clean.ok) return clean;
-  for (const line of warningLines(findings)) deps.warn(line);
-  return ok(undefined);
-};
-
-/**
- * The settings files that a checkout puts into a new work copy, read from the last commit of the clone before the work copy exists:
- * the same stops as `requireCleanSettings` (exit 4), so that a refusal leaves no work copy, no branch and no record. Warnings are
- * not printed here: the launch prints them from the files of the work copy. The value is the text of the file that the program
- * writes to, when the commit tracks one.
- */
-export const requireCleanTrackedSettings = async (
-  deps: Deps,
-  home: string,
-  clone: string,
-  workCopy: string,
-): Promise<CliResult<{ readonly localText: string | null }>> => {
-  const tracked = await checkTrackedSettings(deps, home, clone, { path: workCopy, presence: WORK_COPY_PLACE });
-  if (!tracked.ok) return tracked;
-  const clean = requireNoFailures(tracked.value.findings);
-  return clean.ok ? ok({ localText: tracked.value.localText }) : clean;
 };
 
 /**
@@ -318,17 +284,17 @@ const markPane = async (deps: Deps, request: PaneFailureRequest): Promise<CliRes
 
 /**
  * Starts the program of a worker in a new pane of the workers window, in its work copy. In order:
- * 1. the work copy, which must be exactly the folder of this worker below the work copies folder with no link in its path, and its
- *    settings files (a failure is exit 4, and nothing starts);
- * 2. the delivery of the role text (`requireRoleDelivery`): the own hook of every event in the settings of the work copy (exit 3
- *    for a missing entry), and a role text that passes every check (exit 4 or exit 1). The launch does not wait for the first
- *    session start, so this check is where a launch with no role text fails, before any pane;
+ * 1. the work copy, which must be exactly the folder of this worker below the work copies folder with no link in its path (a failure
+ *    is exit 4, and nothing starts);
+ * 2. the role text, which must pass every check (exit 4 or exit 1). The launch does not wait for the first session start, so this
+ *    check is where a launch with no role text fails, before any pane;
  * 3. the instruction files above the work copy (a warning);
  * 4. the proxy of the worker, with its health check while the guard of the proxy is on;
  * 5. the argument list, with auto mode, the resume id when there is one, the session name and the prompt when there is one;
- * 6. the pane, and the worker mark on the pane id;
- * 7. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
- * 8. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
+ * 6. the hook settings of the work copy, which bring the role text to the session: an entry that is not there is written;
+ * 7. the pane, and the worker mark on the pane id;
+ * 8. the tile of the workers window, so that the next launch finds room (a failed tile is a warning);
+ * 9. the wait for the pane to prove itself (`confirmLaunch`): the pane must still run the launch after the first wait. A resume
  *    needs an own SessionStart, or a later launch event if it has a prompt. A pane that ends is exit 1. A resume that the line
  *    does not confirm is exit 3 with "resume not confirmed", and a pane that shows a folder trust question then gets a remedy that
  *    names the pane and `worker watch --ready`. Nothing is typed or undone: the pane stays for a person to read.
@@ -340,10 +306,8 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   if (!isSlug(workerId)) return failure(`the launch refuses a ${roles.worker} id that is not a slug`);
   const folder = await requireWorkCopy(deps, home, workerId, workCopy);
   if (!folder.ok) return folder;
-  const settings = await requireCleanSettings(deps, home, workCopy);
-  if (!settings.ok) return settings;
-  const delivery = await requireRoleDelivery(deps, { home, config, workerId, workCopy, guards: request.guards, again: resumeLine(workerId) });
-  if (!delivery.ok) return delivery;
+  const role = await requireRoleText(deps, { home, config, guards: request.guards, retry: resumeCommand(workerId) });
+  if (!role.ok) return role;
   for (const line of await instructionWarnings(deps, home, workerId, workCopy)) deps.warn(line);
 
   const proxy = await chooseProxy(deps, config, workerProxyWish(config, workerId, request.retry), request.proxyAnswers, request.guards);
@@ -363,6 +327,9 @@ export const launchWorker = async (deps: Deps, request: WorkerLaunchRequest): Pr
   });
   if (!argv.ok) return failure(argv.error);
 
+  const { idle_compaction: idleCompaction } = config.core.session;
+  const settings = await settleSessionSettings(deps, { home, folder: workCopy, workerId, command: resumeLine(workerId), idleCompaction });
+  if (!settings.ok) return settings;
   const session = config.core.node.id;
   if (request.beforeStart !== undefined) {
     const ready = await request.beforeStart();

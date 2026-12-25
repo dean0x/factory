@@ -59,7 +59,6 @@ import {
   dirs,
   env,
   files,
-  guardDenyWords,
   flags,
   flagText,
   hookNames,
@@ -97,7 +96,7 @@ import { planBlock } from '../upgrade/plan.js';
 import { resumeLine } from '../workers/launch.js';
 import { listWorkerRecords, workCopyOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultRefusal, type RoleRead } from '../workers/role-text.js';
-import { readHookSettings, startOverCommands, type HookSettingsRead } from '../workers/session-checks.js';
+import { readHookSettings, type HookSettingsRead } from '../workers/session-checks.js';
 import { leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { unsharedReasonOf, unsharedWarning } from './project-url.js';
 import { hasRootFailure, rootCheckResults, scanRoot } from './root-content.js';
@@ -363,7 +362,7 @@ export const checkIdleCompaction = async (deps: Deps, home: string, state: DocSt
   ];
   const gaps: string[] = [];
   for (const session of sessions) {
-    const read = await readHookSettings(deps, home, session.folder);
+    const read = await readHookSettings(deps, session.folder);
     const found = read.ok && read.value.state === 'plain' ? read.value : null;
     if (found !== null && (!found.hasOwnHook || found.idleCompaction === wanted)) continue;
     const reason = found === null ? 'not read' : `idle value does not match ${idleCompactionKeyPath}`;
@@ -685,20 +684,15 @@ export const checkSetupText = async (deps: Deps, home: string): Promise<CheckRes
 };
 
 /**
- * The finding for a work copy that a launch refuses, with its one remedy. It names each hook event that lacks the own hook, from
- * the same list that the launch check reads (`requireOwnHooks`), so the check and the launch agree. Null when its hook settings
- * hold the hook of every event.
+ * The finding for a work copy whose hook settings lack an own hook, with its one remedy. It names each such event, from the same
+ * list that a reset reads (`requireOwnHooks`). Null when its hook settings hold the hook of every event.
  */
 const hookGapOf = (record: WorkerRecord, settings: HookSettingsRead): string | null => {
   const words = roleText.doctor;
   const resume = commandText(resumeLine(record.id));
   if (settings.state === 'link') return `${words.linkGap(record.id, settings.part)} ${words.remedies.link(record.id, resume, settings.part)}`;
-  const missing = settings.state === 'not-parsed' ? hookNames.events : settings.missing;
-  if (missing.length === 0) return null;
-  // No own hook at all: `upgrade` leaves such a work copy as it is, because its owner said no to the hook.
-  const none = missing.length === hookNames.events.length;
-  const { dismiss, create } = startOverCommands(record.id, record.project);
-  return `${words.gap(record.id, missing)} ${none ? words.remedies.recreate(dismiss, create) : words.remedies.upgrade(resume)}`;
+  if (settings.state === 'not-parsed') return `${words.gap(record.id, hookNames.events)} ${words.remedies.broken(record.id, resume)}`;
+  return settings.missing.length === 0 ? null : `${words.gap(record.id, settings.missing)} ${words.remedies.resume(resume)}`;
 };
 
 /** The finding for a work copy whose hook settings the check cannot read, with its one remedy. */
@@ -722,9 +716,9 @@ const rolePartOf = (read: CliResult<RoleRead>): RolePart => {
 
 /**
  * The path from the setup text of the workers to their sessions, in one line: the work copies whose hook settings hold the own hook
- * of every event that a launch needs, the size of the role text against its cap, and in words where the acceptance of the setup text
+ * of every event, the size of the role text against its cap, and in words where the acceptance of the setup text
  * is kept. A zero count of workers is ok, and so is a layer with no worker file. A fault of the role text fails the check. A work copy
- * that lacks the own hook of any event warns, and names the events, with the same rule as the launch. A work copy whose hook settings
+ * that lacks the own hook of any event warns, and names the events. A work copy whose hook settings
  * the check cannot read warns too: that fault never hides a fault of the role text. Each finding gives one remedy. The list of the
  * workers holds at most `workerRecord.maxEntries` records, so the loop is bounded. The check reads and writes nothing else, and it
  * reads no hook settings file that is a link.
@@ -740,7 +734,7 @@ export const checkRoleDelivery = async (
   if (!listed.ok) return failedFrom(id, listed.error);
   const gaps: string[] = [];
   for (const record of listed.value.workers) {
-    const settings = await readHookSettings(deps, home, workCopyOf(home, record.project, record.id));
+    const settings = await readHookSettings(deps, workCopyOf(home, record.project, record.id));
     const gap = settings.ok ? hookGapOf(record, settings.value) : unreadGapOf(record, settings.error.message);
     if (gap !== null) gaps.push(gap);
   }
@@ -1067,25 +1061,6 @@ export const checkProjectUrls = (state: DocState<FactoryConfig>): readonly Check
   return [check(checkIds.projectUrls, 'ok', text)];
 };
 
-/** The Edit rules for the own files, in the settings of the coordinator folder and of each work copy. A gap is a warning. */
-const checkOwnRules = async (deps: Deps, home: string): Promise<CheckResult> => {
-  const listed = await listWorkerRecords(deps, home);
-  const copies = listed.ok ? listed.value.workers.map((record) => workCopyOf(home, record.project, record.id)) : [];
-  const skipped = new Set<string>();
-  let missing = false;
-  for (const folder of [layoutOf(home).coordinatorDir, ...copies]) {
-    const settings = await readHookSettings(deps, home, folder);
-    if (!settings.ok || settings.value.state !== 'plain') {
-      missing = true;
-      continue;
-    }
-    missing ||= settings.value.missingDeny.length > 0;
-    for (const path of settings.value.skipped) skipped.add(path);
-  }
-  const gaps = [...(missing ? [`${guardDenyWords.missing} ${guardDenyWords.remedy}`] : []), ...[...skipped].map(guardDenyWords.noRule)];
-  return gaps.length === 0 ? check(checkIds.ownRules, 'ok', guardDenyWords.complete) : check(checkIds.ownRules, 'warn', gaps.join(' '));
-};
-
 /** The line about the config keys that have no effect, when a file holds one. It is no failure. */
 const checkIgnoredKeys = (state: DocState<FactoryConfig>): readonly CheckResult[] => {
   const line = state.kind === 'valid' ? ignoredKeysLine(state.value.ignored) : null;
@@ -1191,7 +1166,6 @@ const runChecks = async (
     blocks,
     setupText,
     roleDelivery,
-    ownRules,
     idleCompaction,
     children,
     instructionFileCheck,
@@ -1214,7 +1188,6 @@ const runChecks = async (
     checkNodeBlocks(deps, home, config, openPacketsOf(packets)),
     checkSetupText(deps, home),
     checkRoleDelivery(deps, home, config, guards),
-    checkOwnRules(deps, home),
     checkIdleCompaction(deps, home, config),
     checkChildLinks(deps, home, config, tree?.ping ?? fileTransport(deps, registry).ping),
     checkInstructionFiles(deps, home),
@@ -1244,7 +1217,6 @@ const runChecks = async (
     packets,
     setupText,
     roleDelivery,
-    ownRules,
     checkRoles(config),
     checkTracker(config),
     idleCompaction,

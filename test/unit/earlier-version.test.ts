@@ -50,7 +50,7 @@ describe('a folder of an earlier version', () => {
     const deps = await node();
     const runs = async () => {
       deps.warned.length = 0;
-      const start = valueOf(await runStart(deps, { home: HOME, dryRun: true, yes: false }));
+      const start = valueOf(await runStart(deps, { home: HOME, dryRun: true }));
       const startWarnings = [...deps.warned];
       const doctor = valueOf(await runDoctor(deps, { home: HOME }));
       const upgrade = valueOf(await runUpgrade(deps, { home: HOME, dryRun: false, overwrite: [], yes: false }));
@@ -89,7 +89,7 @@ describe('a folder of an earlier version', () => {
     const line = 'The keys approval in factory.local.yaml and owner.prefix in factory.local.yaml have no effect now. You can delete them.';
 
     deps.warned.length = 0;
-    valueOf(await runStart(deps, { home: HOME, dryRun: true, yes: false }));
+    valueOf(await runStart(deps, { home: HOME, dryRun: true }));
     expect(deps.warned.filter((text) => text.includes('no effect'))).toEqual([line]);
     const doctor = valueOf(await runDoctor(deps, { home: HOME }));
     expect(doctor.lines.filter(({ text }) => text.includes('no effect')).map(({ text }) => text)).toEqual([expect.stringContaining(line)]);

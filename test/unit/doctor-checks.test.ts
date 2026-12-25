@@ -17,8 +17,6 @@ interface CheckLine {
 
 const HOME = LISTED_HOME;
 const LAYOUT = layoutOf(HOME);
-const SETTINGS_FOLDER = `${HOME}/${dirs.claude}`;
-const SETTINGS_FILE = `${SETTINGS_FOLDER}/settings.json`;
 const NOTES = 'notes.md';
 const TOKEN_TEXT = 'looks like a password or a token';
 
@@ -90,23 +88,6 @@ describe.each(FOLDER_ORIGINS)('the checks of doctor in %s', (_title, origin) => 
     const check = await checkOf(checkIds.instructionFiles, deps);
     expect(check?.level).toBe('warn');
     expect(check?.text).toContain(`${HOME}/${files.claudeMd}`);
-  });
-
-  it.each([
-    ['skips the permission checks', JSON.stringify({ permissions: { defaultMode: 'bypassPermissions' } }), 'skips the permission checks'],
-    ['sets a program variable', JSON.stringify({ env: { FACTORY_ANYTHING: '1' } }), 'sets or clears a variable'],
-  ])('fails a settings file that %s', async (_name, text, piece) => {
-    const deps = listedNode({}, { origin });
-    deps.seed(SETTINGS_FILE, text);
-    const check = await checkOf(checkIds.permissionMode, deps);
-    expect(check?.level).toBe('fail');
-    expect(check?.text).toContain(piece);
-  });
-
-  it('fails a settings folder that it can not read', async () => {
-    const check = await checkOf(checkIds.permissionMode, listedNode({ links: { [SETTINGS_FOLDER]: '/elsewhere/claude' } }, { origin }));
-    expect(check?.level).toBe('fail');
-    expect(check?.text).toContain('is a link');
   });
 
   it.each(REPO_FAULTS)('names %s in the root check', async (_fault, fixture, piece) => {

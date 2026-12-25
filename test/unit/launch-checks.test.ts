@@ -30,12 +30,12 @@ const origins = ['own', 'received'] as const;
 const launches = ['start', 'reboot', 'restart', 'worker new', 'worker resume'] as const;
 type Launch = (typeof launches)[number];
 const launch = (deps: FakeDeps, command: Launch, dryRun = false): Promise<CliResult<CommandOutput>> => {
-  if (command === 'start') return runStart(deps, { home: HOME, dryRun, yes: true });
+  if (command === 'start') return runStart(deps, { home: HOME, dryRun });
   if (command === 'reboot') return runReboot(deps, { home: HOME });
   if (command === 'restart') return runRestart(deps, { home: HOME, words: ['alpha'] });
   return runWorker(deps, {
     home: HOME, words: command === 'worker new' ? ['new', 'beta'] : ['resume', 'alpha'],
-    project: 'web', yes: true, duration: undefined,
+    project: 'web', duration: undefined,
   });
 };
 const must = <T>(result: CliResult<T>): T => {
@@ -500,20 +500,15 @@ for (const origin of origins) {
       expectRefusal(await launch(deps, 'worker resume'), 'is not the record that factory wrote');
       expect(paneStarts(tmux)).toEqual([]);
     });
-    it(`worker resume refuses a work copy with no hook settings file in the ${origin} folder`, async () => {
+    it.each([undefined, JSON.stringify({ hooks: {} })])(`worker resume writes the hooks into a work copy in the ${origin} folder that has the settings %s`, async (text) => {
       const { deps, tmux } = await make(origin);
-      deps.files.delete(`${COPY}/.claude/settings.local.json`);
+      const file = `${COPY}/.claude/settings.local.json`;
+      if (text === undefined) deps.files.delete(file);
+      else deps.seed(file, text);
       const result = await launch(deps, 'worker resume');
-      expect(result.ok ? 0 : exitCodeFor(result.error), result.ok ? '' : result.error.message).toBe(3);
-      expect(paneStarts(tmux)).toEqual([]);
-    });
-    it(`worker resume refuses a work copy whose settings lack the role hooks in the ${origin} folder`, async () => {
-      const { deps, tmux } = await make(origin);
-      const hooks = Object.fromEntries(Object.entries(ownSettingsEntries.hooks).filter(([event]) => event !== 'SessionStart'));
-      deps.seed(`${COPY}/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, hooks }));
-      const result = await launch(deps, 'worker resume');
-      expect(result.ok ? 0 : exitCodeFor(result.error), result.ok ? '' : result.error.message).toBe(3);
-      expect(paneStarts(tmux)).toEqual([]);
+      expect(result.ok, result.ok ? '' : result.error.message).toBe(true);
+      expect(JSON.parse(deps.files.get(file) ?? 'null')).toEqual(ownSettingsEntries);
+      expect(paneStarts(tmux)).toHaveLength(1);
     });
   });
 }

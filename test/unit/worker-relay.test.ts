@@ -201,9 +201,6 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
     refusal('a pane in view', 3, 'a summon shows it there', 'factory layout', {
       change: async ({ deps }) => { valueOf(await summonWorker(deps, { home: HOME, session: NODE, workerId: WORKER, minutes: 15 })); },
     }),
-    refusal('settings that changed after the session started', 3, 'changed after the session started', 'factory restart alpha', {
-      change: ({ deps }) => { deps.mtimes.set(SETTINGS, NOW); },
-    }),
     refusal('a missing last-seen line', 3, 'cannot use the last-seen line', 'Wait until the session reports', {
       change: ({ deps }) => { deps.files.delete(LAST_SEEN); },
     }),
@@ -346,10 +343,10 @@ it.each([false, true])('refuses a missing last-seen line before the final bind, 
   expect(world.order.filter((event) => event === 'bind')).toHaveLength(1);
 });
 
-it('refuses settings that changed after the session started', async () => {
+it('relays also when the settings file is newer than the session: the last-seen line proves the hooks', async () => {
   const world = await validRelay();
   world.deps.mtimes.set(SETTINGS, NOW);
-  await refuses(world, 3, 'changed after the session started', 'factory restart alpha');
+  expect((await confirms(world, world.deps)).ok).toBe(true);
 });
 
 it.each([

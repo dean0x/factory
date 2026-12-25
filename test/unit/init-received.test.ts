@@ -20,8 +20,7 @@ import {
   type FakeOptions,
 } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
-import { loadConfig, runDoctor, runInit, runStart } from '../helpers/package-registry.js';
-import { ownSettingsWithRules } from '../helpers/role-delivery.js';
+import { loadConfig, runInit, runStart } from '../helpers/package-registry.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { acceptSetupText } from '../helpers/setup-acceptance.js';
 import { captureSink } from '../helpers/sink.js';
@@ -29,7 +28,6 @@ import { tmuxHandler } from '../helpers/tmux-fake.js';
 
 const ROOT = '/w/recv';
 const ENV = { XDG_STATE_HOME: '/state', HOME: '/users/me' };
-const OWN_SETTINGS_WITH_DENY = ownSettingsWithRules(ROOT, `${ROOT}/coordinator`);
 const INDEX = '/state/factory/homes.json';
 const ACCEPTANCES = '/state/factory/setup-acceptances.json';
 const RECORDS = '/state/factory/owner-records.json';
@@ -56,16 +54,15 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
 
 type Prompt = NonNullable<FakeOptions['prompt']>;
 
-/** The question about the hook settings starts with the line that shows the change. */
-const HOOK_QUESTION = 'This changes the settings of Claude Code';
+/** The start of the text that shows a change of the hook settings. */
+const HOOK_CHANGE = 'This changes the settings of Claude Code';
 const HOOK_FILE = `${ROOT}/coordinator/.claude/settings.local.json`;
 
-/** A person at the terminal: the accept prompt gets `accept`, the hook question gets `hook`, and every other question gets its default. */
+/** A person at the terminal: the accept prompt gets `accept`, and every other question gets its default. */
 const person =
-  (accept: string, asked: string[] = [], hook = ''): Prompt =>
+  (accept: string, asked: string[] = []): Prompt =>
   (question) => {
     asked.push(question);
-    if (question.startsWith(HOOK_QUESTION)) return ok(hook);
     return ok(question.includes('Accept these files?') ? accept : '');
   };
 
@@ -227,11 +224,10 @@ describe('init: a received factory', () => {
     const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] }, { ...terminal, prompt: person('n', asked) });
     const result = await runInit(deps, options({ ownerName: undefined }));
     expect(result.ok).toBe(true);
-    expect(asked).toHaveLength(3);
+    expect(asked).toHaveLength(2);
     expect(asked[0]).toContain('Your name');
     expect(asked[0]).toContain('https://github.com/acme/web.git');
     expect(asked[1]).toContain('Your GitHub login');
-    expect(asked[2]).toContain('This changes the settings of Claude Code in /w/recv/coordinator/.claude/settings.local.json');
   });
 
   it('takes the answers for the owner fields into the local file', async () => {
@@ -705,7 +701,7 @@ describe('init: the setup acceptance of a received root', () => {
       const asked: string[] = [];
       const { deps } = received(
         { tracked: LISTED, unaccepted: true },
-        { ...terminal, prompt: person('n', asked, 'y'), env: { ...ENV, PATH: '/bin' } },
+        { ...terminal, prompt: person('n', asked), env: { ...ENV, PATH: '/bin' } },
       );
       deps.seed('/bin/tmux', '');
       deps.seed('/bin/claude', '');
@@ -799,7 +795,7 @@ describe('init: the setup acceptance of a received root', () => {
         run: async (command: string, args: readonly string[], runOptions?: { readonly cwd?: string }) =>
           command === 'tmux' ? handler({ command, args, cwd: runOptions?.cwd }) : deps.run(command, args, runOptions),
       };
-      const dry = await runStart(withTmux, { home: ROOT, dryRun: true, yes: false });
+      const dry = await runStart(withTmux, { home: ROOT, dryRun: true });
       expect(dry.ok).toBe(true);
       const calls = dry.ok ? (dry.value.json['calls'] as string[]) : [];
       const launch = calls.find((line) => line.includes('new-session')) ?? '';
@@ -835,19 +831,17 @@ describe('init: the setup acceptance of a received root', () => {
 describe('init: the hook settings of a received factory', () => {
   const settingsOf = (deps: FakeDeps): unknown => JSON.parse(deps.files.get(HOOK_FILE) ?? 'null');
 
-  it.each([false, true])('uses the shared config value %s in the consent and the write', async (idle) => {
+  it.each([false, true])('writes the shared config value %s over the other boolean, and shows the old value', async (idle) => {
     const base = sampleConfig();
     const config = { ...base, core: { ...base.core, session: { ...base.core.session, idle_compaction: idle } } };
-    const { deps } = received({ config }, { ...terminal, prompt: person('y', [], 'y') });
+    const { deps } = received({ config });
     deps.seed(HOOK_FILE, JSON.stringify({ ...ownSettingsEntries, idleCompaction: !idle }));
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(deps.prompts.filter((question) => question.startsWith(HOOK_QUESTION))).toEqual([
+    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    expect(deps.warned.filter((text) => text.startsWith(HOOK_CHANGE))).toEqual([
       `This changes the settings of Claude Code in ${HOOK_FILE}:\n` +
-      `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml), and replace the value ${!idle}\n` +
-      OWN_SETTINGS_WITH_DENY.permissions.deny.map((rule) => `  permissions.deny: add ${rule}\n`).join('') +
-      'Write this change? [y/N] ',
+      `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml), and replace the value ${!idle}`,
     ]);
-    expect(settingsOf(deps)).toEqual({ ...OWN_SETTINGS_WITH_DENY, idleCompaction: idle });
+    expect(settingsOf(deps)).toEqual({ ...ownSettingsEntries, idleCompaction: idle });
   });
 
   it('rejects an idle value that is not a boolean before any write', async () => {
@@ -862,19 +856,15 @@ describe('init: the hook settings of a received factory', () => {
     expect(deps.files.has(HOOK_FILE)).toBe(false);
   });
 
-  it('shows the hook change after the question about the files, and the person accepts it; then start --dry-run asks and shows nothing', async () => {
+  it('writes the hooks after the question about the files, and start --dry-run then shows no change', async () => {
     const asked: string[] = [];
-    const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y', asked, 'y'), env: { ...ENV, PATH: '/bin' } });
+    const { deps } = received({ unaccepted: true }, { ...terminal, prompt: person('y', asked), env: { ...ENV, PATH: '/bin' } });
     deps.seed('/bin/tmux', '');
     deps.seed('/bin/claude', '');
-    const result = await runInit(deps, options());
-    expect(result.ok).toBe(true);
-    const kinds = asked.map((question) => (question.includes('Accept these files?') ? 'files' : question.startsWith(HOOK_QUESTION) ? 'hook' : 'other'));
-    expect(kinds.filter((kind) => kind !== 'other')).toEqual(['files', 'hook']);
-    const hook = asked.find((question) => question.startsWith(HOOK_QUESTION)) ?? '';
-    expect(hook).toContain(HOOK_FILE);
-    expect(hook).toContain('factory hook Stop');
-    expect(settingsOf(deps)).toEqual(OWN_SETTINGS_WITH_DENY);
+    expect((await runInit(deps, options())).ok).toBe(true);
+    expect(asked.filter((question) => question.includes('Accept these files?'))).toHaveLength(1);
+    expect(asked.filter((question) => question.startsWith(HOOK_CHANGE))).toEqual([]);
+    expect(settingsOf(deps)).toEqual(ownSettingsEntries);
 
     const { handler } = tmuxHandler();
     const withTmux = {
@@ -882,19 +872,10 @@ describe('init: the hook settings of a received factory', () => {
       run: async (command: string, args: readonly string[], runOptions?: { readonly cwd?: string }) =>
         command === 'tmux' ? handler({ command, args, cwd: runOptions?.cwd }) : deps.run(command, args, runOptions),
     };
-    const promptsBefore = deps.prompts.length;
-    const dry = await runStart(withTmux, { home: ROOT, dryRun: true, yes: false });
+    const dry = await runStart(withTmux, { home: ROOT, dryRun: true });
     expect(dry.ok).toBe(true);
-    expect(deps.prompts).toHaveLength(promptsBefore);
     const lines = dry.ok ? dry.value.lines.map((line) => line.text).join('\n') : '';
-    expect(lines).not.toContain(HOOK_QUESTION);
-
-    // The fake root has no state repo, so doctor can not exit 0 here (the integration test covers that). The check of the
-    // settings files passes with the file that init wrote, and gives no warning for it.
-    const doctor = await runDoctor(withTmux, { home: ROOT });
-    const checked = doctor.ok ? doctor.value.lines.map((line) => `${line.level}: ${line.text}`) : [];
-    expect(checked.filter((line) => line.startsWith('ok: permission-mode'))).toHaveLength(1);
-    expect(checked.filter((line) => /settings/i.test(line) && line.startsWith('warn'))).toEqual([]);
+    expect(lines).not.toContain(HOOK_CHANGE);
   });
 
   it('stops with exit 4 on a received factory that tracks other files, with no terminal window and the yes flag, and writes nothing', async () => {
@@ -915,30 +896,22 @@ describe('init: the hook settings of a received factory', () => {
     expect(snapshot(deps)).toBe(before);
   });
 
-  it('with no terminal window and no yes flag, writes nothing and exits 2', async () => {
-    const { deps } = received();
-    const before = snapshot(deps);
-    expect(await runInit(deps, options())).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('writes the own entries with the yes flag when the files need no acceptance, and prints the change first', async () => {
+  it('writes the own entries with no question when the files need no acceptance', async () => {
     const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] });
     const result = await runInit(deps, options({ yes: true }));
     expect(result.ok).toBe(true);
-    expect(settingsOf(deps)).toEqual(OWN_SETTINGS_WITH_DENY);
-    expect(deps.warned.filter((text) => text.startsWith(HOOK_QUESTION))).toEqual([expect.stringContaining(HOOK_FILE)]);
+    expect(settingsOf(deps)).toEqual(ownSettingsEntries);
+    expect(deps.warned.filter((text) => text.startsWith(HOOK_CHANGE))).toEqual([expect.stringContaining(HOOK_FILE)]);
     expect(deps.prompts).toEqual([]);
     expect(result.ok && result.value.json['files']).toContain('coordinator/.claude/settings.local.json');
   });
 
-  it('goes on after a no: the root stays registered, no settings file is written, and the notice names the command', async () => {
-    const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] }, { ...terminal, prompt: person('y', [], 'n') });
-    const result = await runInit(deps, options());
-    expect(result.ok).toBe(true);
-    expect(deps.files.has(HOOK_FILE)).toBe(false);
-    expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, origin: 'received' })]);
-    expect(result.ok && result.value.warnings.join(' ')).toContain('run "factory init" again and answer yes');
+  it('writes the own entries for a person at the terminal, and no question is about the settings', async () => {
+    const asked: string[] = [];
+    const { deps } = received({}, { stdinIsTTY: true, stdoutIsTTY: true, prompt: person('y', asked) });
+    expect((await runInit(deps, options())).ok).toBe(true);
+    expect(settingsOf(deps)).toEqual(ownSettingsEntries);
+    expect(asked.filter((question) => question.includes('settings of Claude Code'))).toEqual([]);
   });
 
   it('stops with exit 1 before any write for a settings file that is not a JSON object', async () => {
@@ -952,7 +925,7 @@ describe('init: the hook settings of a received factory', () => {
   describe('a failure of the hook step after the last write: the root stays registered', () => {
     const tracked = ['.gitignore', 'factory.yaml'];
 
-    /** The command line of a person on a terminal window. The hook question is the last question. */
+    /** The command line of a person on a terminal window.  */
     const runOnTerminal = async (deps: FakeDeps) => {
       const sink = captureSink();
       const code = await runCli(['init', '--home', ROOT, '--owner-name', 'Test Owner'], deps, sink);
@@ -965,27 +938,8 @@ describe('init: the hook settings of a received factory', () => {
       expect(indexOf(deps).homes).toEqual([expect.objectContaining({ home: ROOT, origin: 'received' })]);
     };
 
-    it('exits 1 and names the cause when the question gets no answer, and writes no settings file', async () => {
-      const { deps } = received({ tracked }, { ...terminal, prompt: person('y', [], 'y') });
-      const asked: string[] = [];
-      const silent: FakeDeps = {
-        ...deps,
-        prompt: async (question) => {
-          if (!question.startsWith(HOOK_QUESTION)) return deps.prompt(question);
-          asked.push(question);
-          return failure('no answer was given');
-        },
-      };
-      const { code, shown } = await runOnTerminal(silent);
-      expect(code).toBe(1);
-      expect(shown).toContain('error: no answer was given');
-      expect(asked).toHaveLength(1);
-      expectRootKept(deps);
-      expect(deps.files.has(HOOK_FILE)).toBe(false);
-    });
-
     it('exits 1 and names the file and the cause when the write of the settings file fails, and writes no settings file', async () => {
-      const { deps } = received({ tracked }, { ...terminal, prompt: person('y', [], 'y') });
+      const { deps } = received({ tracked }, { ...terminal, prompt: person('y') });
       const full: FakeDeps = {
         ...deps,
         fs: {
@@ -1001,26 +955,6 @@ describe('init: the hook settings of a received factory', () => {
       expect(shown).toContain('disk full');
       expectRootKept(deps);
       expect([...deps.files.keys()].filter((path) => path.includes('settings.local.json'))).toEqual([]);
-    });
-
-    it('keeps the hook remedy when the file changes while the question waits', async () => {
-      const { deps } = received({ tracked }, { ...terminal, prompt: person('y', [], 'y') });
-      const saved = JSON.stringify({ model: 'opus', ...ownSettingsEntries });
-      const changing: FakeDeps = {
-        ...deps,
-        prompt: async (question) => {
-          if (question.startsWith(HOOK_QUESTION)) deps.seed(HOOK_FILE, saved);
-          return deps.prompt(question);
-        },
-      };
-      const { code, shown } = await runOnTerminal(changing);
-      expect(code).toBe(1);
-      expect(shown).toContain(`error: cannot write ${HOOK_FILE}: it changed while the question waited`);
-      expect(shown.split('\n')).toContain(
-        'Check the file. Then run "factory init" again.',
-      );
-      expectRootKept(deps);
-      expect(deps.files.get(HOOK_FILE)).toBe(saved);
     });
   });
 });

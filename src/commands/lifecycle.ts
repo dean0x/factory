@@ -194,8 +194,8 @@ const restartOutput = (input: {
  * `restart ID`: stops one worker and starts it again with its session id. The other workers keep their panes. In order: the checks
  * of `start` for the root and the tools (exit 4) and the session (exit 3, which names `start`, or exit 4 for a session of another
  * folder); the record of the worker (exit 2); one list of the panes; then the checks of this worker before the stop: a session id
- * that passed the owner check, a known case, a work copy with clean settings files (exit 3 or exit 4), a role text that reaches the
- * session (exit 3, exit 4 or exit 1), and the proxy of the worker (exit 1). After these checks the worker stops (`stopWorker`) and
+ * that passed the owner check, a known case, a work copy whose settings file the launch can write (exit 4 or exit 1), a role text that
+ * every check accepts (exit 4 or exit 1), and the proxy of the worker (exit 1). After these checks the worker stops (`stopWorker`) and
  * starts again (`resumeWorker`), with the answer of the proxy check. A fault of a check stops no worker.
  */
 export const runRestart = async (
@@ -349,7 +349,7 @@ const rebootOutside = async (
  * `reboot`: every recorded worker stops and starts again with its session id. In order: the checks of `start` for the root and the
  * tools (exit 4); the session of the node, which must be the session of this folder when it runs (exit 4); one list of the panes;
  * then the checks of every worker before the first stop (`checkTargets`), which need a session id that passed the owner check
- * for each recorded worker (exit 3), a role text that reaches each session (exit 3, exit 4 or exit 1), and the proxy of each launch
+ * for each recorded worker (exit 3), a role text that every check accepts (exit 4 or exit 1), and the proxy of each launch
  * after the stop (exit 1). Outside the session, the git checks of
  * `start` come next (exit 1): a git older than 2.26 stops the reboot before the first stop. With no session, nothing stops and the
  * start path recovers the workers as `start` does.

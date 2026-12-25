@@ -36,7 +36,7 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
   ...extra,
 });
 
-/** A person at a terminal window who takes the default for each question, and so says no to the hook settings. */
+/** A person at a terminal window who takes the default for each question. */
 const make = (fixture: GitFixture = {}): FakeDeps => {
   const git = gitHandler({ gh: 'some-login', saves: { [`${HOME}/.factory`]: { files: {} } },
     hooksPath: { [`${HOME}/.factory`]: `${HOME}/.factory/.git/factory-guard` }, ...fixture });
@@ -86,10 +86,9 @@ const wordsOfAllFiles = (deps: FakeDeps): string[] =>
   );
 
 describe('the fixture recipe: init', () => {
-  it('holds no software word in the questions and in the output', async () => {
+  it('asks nothing for a named folder and owner, and holds no software word in the output', async () => {
     const { deps, output } = await initialized();
-    expect(deps.prompts).not.toEqual([]);
-    expect(deps.prompts.flatMap(softwareWordsIn)).toEqual([]);
+    expect(deps.prompts).toEqual([]);
     expect(softwareWordsIn(textOf(output))).toEqual([]);
   });
 
@@ -172,7 +171,7 @@ describe('the fixture recipe: doctor, upgrade and start', () => {
 
   it('start --dry-run shows the calls and prints no software word', async () => {
     const { deps } = await initialized();
-    const output = succeeded(await runStart(deps, { home: HOME, dryRun: true, yes: false }, publishRegistry));
+    const output = succeeded(await runStart(deps, { home: HOME, dryRun: true }, publishRegistry));
     expect(textOf(output)).toContain('Dry run');
     expect(softwareWordsIn(textOf(output))).toEqual([]);
   });

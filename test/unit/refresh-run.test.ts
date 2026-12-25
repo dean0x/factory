@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { RunOutput } from '../../src/core/deps.js';
 import { failure, type CliResult } from '../../src/cli/errors.js';
 import { paneListArgs } from '../../src/launch/tmux.js';
@@ -14,7 +15,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { withChecksOff } from '../helpers/checks-off.js';
 import { createFakeDeps, exited, missingProgram, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
 import { lstartText } from '../helpers/ps-fake.js';
-import { ownSettingsWithRules, seedOwnHooks, seedUnacceptedSetup, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
+import { seedOwnHooks, seedUnacceptedSetup, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { startCommandText, tmuxHandler, type PaneFixture, type TmuxFixture } from '../helpers/tmux-fake.js';
 import { coordinatorWordsOf, launchWordsOf } from '../helpers/worker-launch-words.js';
@@ -140,14 +141,14 @@ const make = async (setup: Setup = {}) => {
   };
   deps.seedDir(FILES.stateDir);
   deps.seedDir(`${HOME}/web`);
-  seedOwnHooks(deps, FILES.coordinatorDir, HOME);
+  seedOwnHooks(deps, FILES.coordinatorDir);
   value(await writeCoordinatorSession(deps, HOME, COORDINATOR));
   await hook(deps, COORDINATOR, NODE, 'Stop');
   for (const [id, event] of Object.entries(events)) {
     const session = workerSession.get(id);
     if (session === undefined) throw new Error('fixture has no worker session');
     const workCopy = `${HOME}/work-copies/web/${id}`;
-    seedOwnHooks(deps, workCopy, HOME);
+    seedOwnHooks(deps, workCopy);
     value(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy, branch: `worker/${id}` }));
     value(await writeWorkerSession(deps, HOME, id, session));
     await hook(deps, session, id, event);
@@ -484,7 +485,7 @@ describe('refresh runner', () => {
 
   it('requires the busy hook also without the setup text check', async () => {
     const lab = await make();
-    const settings = ownSettingsWithRules(HOME, COPY);
+    const settings = ownSettingsEntries;
     const { UserPromptSubmit: _, ...hooks } = settings.hooks;
     lab.deps.seed(settingsFileOf(COPY), JSON.stringify({ ...settings, hooks }));
     const record = value(await runRefresh(withChecksOff(lab.deps, [guardIds.setupText]), lab.request));

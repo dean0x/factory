@@ -92,7 +92,6 @@ const options = (change: Partial<WorkerOptions> = {}): WorkerOptions => ({
   home: HOME,
   words: ['list'],
   project: undefined,
-  yes: false,
   duration: undefined,
   ...change,
 });

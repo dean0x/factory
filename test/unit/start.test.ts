@@ -7,7 +7,7 @@ import { collectSetup } from '../../src/commands/init-received.js';
 import { renderStartFiles, type StartOptions } from '../../src/commands/start.js';
 import { runStart } from '../helpers/package-registry.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
-import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { shellWord } from '../../src/core/shell-word.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
@@ -37,7 +37,6 @@ import {
 } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, NO_REPO_AT_MOUNT_POINT, withoutStateWords } from '../helpers/git-fake.js';
-import { ownSettingsWithRules } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { ACCEPTANCES, acceptFiles, acceptTracked } from '../helpers/setup-acceptance.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
@@ -53,7 +52,7 @@ const BOARD_WORDS = [...FAKE_PROGRAM_ARGV, 'item', 'list', '--follow', '--home',
 const CLAUDE_FILE = '/w/node/coordinator/CLAUDE.md';
 const SETTINGS_FILE = '/w/node/coordinator/.claude/settings.local.json';
 /** The settings file as the writer of the hook settings leaves it. */
-const OWN_SETTINGS = `${JSON.stringify(ownSettingsWithRules(HOME, COORDINATOR), null, 2)}\n`;
+const OWN_SETTINGS = `${JSON.stringify(ownSettingsEntries, null, 2)}\n`;
 const STATE_DIR = '/w/node/.factory';
 const GIT_DIR = '/w/node/.factory/.git';
 const GUARD_DIR = `${GIT_DIR}/${stateGuard.folder}`;
@@ -110,7 +109,7 @@ interface Setup {
   readonly coordinatorFolder?: boolean;
   /** The text of coordinator/CLAUDE.md. Default: the blocks as the package renders them for the config. False: no file. */
   readonly claudeFile?: string | false;
-  /** The text of coordinator/.claude/settings.local.json. Default: the own entries, so `start` asks nothing. False: no file. */
+  /** The text of coordinator/.claude/settings.local.json. Default: the own entries, so `start` writes nothing. False: no file. */
   readonly hookSettings?: string | false;
   /** The paths of the project folders that exist in the home. Default: the folder of each project of the config. */
   readonly projectFolders?: readonly string[];
@@ -243,7 +242,7 @@ const make = (setup: Setup = {}): { deps: FakeDeps; tmux: TmuxLog } => {
 const homeTrustRecord = `${RUNTIME_DIR}/home-trust-done`;
 const homeTrustRemedy = `Run "claude" once in ${HOME} and choose "Yes, I trust this folder".`;
 const startFactory = async (deps: FakeDeps, options: Partial<StartOptions> = {}) =>
-  runStart(deps, { home: HOME, dryRun: false, yes: false, ...options });
+  runStart(deps, { home: HOME, dryRun: false, ...options });
 
 const succeeded = async (deps: FakeDeps, options: Partial<StartOptions> = {}) => {
   const result = await startFactory(deps, options);
@@ -674,7 +673,7 @@ describe('start:attach', () => {
   ] as const)('fails when the attach %s', async (_name, end, text) => {
     const { deps } = make({ tty: true });
     const broken = { ...deps, runAttached: async () => end };
-    const result = await runStart(broken, { home: HOME, dryRun: false, yes: false });
+    const result = await runStart(broken, { home: HOME, dryRun: false });
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) expect(result.error.message).toContain(text);
   });
@@ -923,7 +922,7 @@ describe('start:a step that fails', () => {
         return deps.run(command, args, runOptions);
       },
     };
-    const result = await runStart(ended, { home: HOME, dryRun: false, yes: false });
+    const result = await runStart(ended, { home: HOME, dryRun: false });
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     if (!result.ok) {
       expect(result.error.message).toBe(
@@ -949,7 +948,7 @@ describe('start:a step that fails', () => {
       run: async (command: string, args: readonly string[], runOptions?: Parameters<typeof deps.run>[2]) =>
         args[0] === 'kill-session' ? failure('cannot run tmux: EPERM') : deps.run(command, args, runOptions),
     };
-    const result = await runStart(broken, { home: HOME, dryRun: false, yes: false });
+    const result = await runStart(broken, { home: HOME, dryRun: false });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.message).toContain('remove it with "tmux kill-session -t =demo"');
   });
@@ -1040,14 +1039,15 @@ describe.each(FOLDER_ORIGINS)('start in %s: the line about the hook of the delet
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the check of the Claude Code settings', (_folder, origin) => {
-  it('stops for a settings file that sets a program variable', async () => {
-    const config = sampleConfig();
-    const { deps } = make({ origin, config });
-    deps.seed(`${HOME}/coordinator/.claude/settings.json`, JSON.stringify({ env: { FACTORY_ANYTHING: '1' } }));
+describe.each(FOLDER_ORIGINS)('start in %s: another Claude Code settings file', (_folder, origin) => {
+  it('goes on for another settings file of the session folder, and leaves it as it is', async () => {
+    const { deps } = make({ origin });
+    const file = `${HOME}/coordinator/.claude/settings.json`;
+    const text = JSON.stringify({ env: { FACTORY_ANYTHING: '1' } });
+    deps.seed(file, text);
     const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
-    expect(sink.errors.join('').includes('coordinator/.claude/settings.json')).toBe(true);
+    expect(await runCli([commands.start, '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
+    expect(deps.files.get(file)).toBe(text);
   });
 });
 
@@ -1093,16 +1093,6 @@ describe.each(FOLDER_ORIGINS)('start in %s: a token in a tracked file', (_folder
   });
 });
 
-describe.each(FOLDER_ORIGINS)('start in %s: the permission mode in a settings file', (_folder, origin) => {
-  it('stops for a settings file that skips the permissions', async () => {
-    const config = sampleConfig();
-    const { deps } = make({ origin, config });
-    deps.seed(`${COORDINATOR}/.claude/settings.json`, JSON.stringify({ permissions: { defaultMode: 'bypassPermissions' } }));
-    const sink = captureSink();
-    expect(await runCli([commands.start, '--dry-run', '--home', HOME], deps, sink), sink.errors.join('')).toBe(4);
-  });
-});
-
 describe.each(FOLDER_ORIGINS)('start in %s: a proxy that does not answer', (_folder, origin) => {
   it('stops for a named proxy that does not answer', async () => {
     const config = withProxy('stop');
@@ -1137,8 +1127,6 @@ describe('start: the file rules of the setup set', () => {
 });
 
 describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the write of the Claude Code settings', (_folder, origin) => {
-  const CHANGED = JSON.stringify({ model: 'opus', statusLine: { type: 'command', command: 'my-line' } });
-
   const startOf = async (deps: Parameters<typeof runCli>[1]) => {
     const sink = captureSink();
     const code = await runCli([commands.start, '--yes', '--home', HOME], deps, sink);
@@ -1152,29 +1140,14 @@ describe.each(FOLDER_ORIGINS)('start in %s: the path checks of the write of the 
     expect(result.err).toContain('settings folder of Claude Code');
     expect(deps.files.has(SETTINGS_FILE)).toBe(false);
   });
-
-  it('stops when the settings file changed after the change was shown', async () => {
-    const { deps } = make({ origin, hookSettings: '{"model":"opus"}' });
-    const changing: Parameters<typeof runCli>[1] = {
-      ...deps,
-      warn: (text) => {
-        if (text.includes(SETTINGS_FILE)) deps.seed(SETTINGS_FILE, CHANGED);
-        deps.warn(text);
-      },
-    };
-    const result = await startOf(changing);
-    expect(result.code, result.err).toBe(1);
-    expect(result.err.includes('changed while the question waited')).toBe(true);
-    expect(deps.files.get(SETTINGS_FILE) === CHANGED).toBe(true);
-  });
 });
 
 describe('start:the hook settings of the coordinator', () => {
   const noFile = { hookSettings: false } as const;
   const WRITE_CALLS = ['writeText', 'writeTextExclusive', 'writeTextAtomic', 'rename', 'remove', 'mkdir', 'chmod', 'copyTree', 'removeEmptyDir'];
-  const ownWithDeny = ownSettingsWithRules(HOME, `${HOME}/coordinator`);
   const settingsOf = (deps: FakeDeps): unknown => JSON.parse(deps.files.get(SETTINGS_FILE) ?? 'null');
   const launched = (tmux: TmuxLog): boolean => tmux.commands().some((command) => command.startsWith('new-session'));
+  const backupsOf = (deps: FakeDeps): readonly string[] => [...deps.files.keys()].filter((path) => path.startsWith(`${layoutOf(HOME).backupsDir}/`));
   /**
    * The files that the start writes after it made the session are the id of the machine and its mark: the hook writer writes neither.
    * The locks folder is left out too: the write of the mark makes it.
@@ -1189,217 +1162,107 @@ describe('start:the hook settings of the coordinator', () => {
     return result.error;
   };
 
-  describe('on a terminal window', () => {
-    it('prints the exact change and the target before the write, and writes after a yes', async () => {
-      const seen: { fileAtQuestion: boolean | null } = { fileAtQuestion: null };
-      const held: { deps?: FakeDeps } = {};
-      const made = make({
-        ...noFile,
-        tty: true,
-        prompt: () => {
-          seen.fileAtQuestion = held.deps?.files.has(SETTINGS_FILE) ?? null;
-          return ok('y');
+  describe('the write', () => {
+    it.each([
+      { setup: {}, name: 'with no terminal window' },
+      { setup: { tty: true }, name: 'on a terminal window' },
+      { setup: { env: { [env.session]: 'demo' } }, name: 'inside a factory session' },
+      { setup: { origin: 'received' as const }, name: 'in a received folder' },
+    ])('shows the change with the file, writes it before the launch and asks nothing $name', async ({ setup }) => {
+      const { deps, tmux } = make({ ...noFile, ...setup });
+      const seen: boolean[] = [];
+      const watched: FakeDeps = {
+        ...deps,
+        run: async (command, args, options) => {
+          if (args.includes('new-session')) seen.push(deps.files.has(SETTINGS_FILE));
+          return deps.run(command, args, options);
         },
-      });
-      held.deps = made.deps;
-      await succeeded(made.deps);
-      expect(seen.fileAtQuestion).toBe(false);
-      expect(made.deps.prompts).toHaveLength(1);
-      const question = made.deps.prompts[0] ?? '';
-      expect(question).toContain(SETTINGS_FILE);
-      for (const event of hookNames.events) expect(question).toContain(`"factory hook ${event}"`);
-      expect(question).toContain('"factory hook statusline"');
-      expect(question).toContain('[y/N]');
-      expect(settingsOf(made.deps)).toEqual(ownWithDeny);
-      expect(launched(made.tmux)).toBe(true);
-    });
-  });
-
-  describe('with no terminal window and no yes flag', () => {
-    it.each(['own', 'received'] as const)('starts in a %s folder with absent Edit rules and asks no new question', async (origin) => {
-      const { deps } = make({ origin });
-      const before = deps.files.get(SETTINGS_FILE);
-      await succeeded(deps);
+      };
+      await succeeded(watched);
+      expect(seen).toEqual([true]);
+      const shown = deps.warned.find((line) => line.includes(SETTINGS_FILE)) ?? '';
+      for (const event of hookNames.events) expect(shown).toContain(`"factory hook ${event}"`);
+      expect(shown).toContain('"factory hook statusline"');
+      expect(settingsOf(deps)).toEqual(ownSettingsEntries);
       expect(deps.prompts).toEqual([]);
-      expect(deps.files.get(SETTINGS_FILE)).toBe(before);
-    });
-
-    it('writes nothing, starts nothing and exits 2 with the change, the target and the remedy', async () => {
-      const { deps, tmux } = make(noFile);
-      const before = JSON.stringify([...deps.files.entries()].sort()) + [...deps.dirs].sort().join(',');
-      const error = await failed(deps);
-      expect(error.kind).toBe('usage');
-      expect(error.message).toContain(SETTINGS_FILE);
-      expect(error.message).toContain('"factory hook Stop"');
-      expect(error.hint).toContain('factory start');
-      expect(error.hint).toContain('--yes');
-      expect(JSON.stringify([...deps.files.entries()].sort()) + [...deps.dirs].sort().join(',')).toBe(before);
-      expect(launched(tmux)).toBe(false);
-    });
-  });
-
-  describe('with the yes flag', () => {
-    it('writes only the settings file of the coordinator, keeps its other keys and prints the change first', async () => {
-      const { deps, tmux } = make({ hookSettings: '{"model":"opus"}\n' });
-      const before = otherFiles(deps);
-      await succeeded(deps, { yes: true });
-      expect(settingsOf(deps)).toEqual({ model: 'opus', ...ownWithDeny });
-      expect(otherFiles(deps)).toBe(before);
-      expect(deps.prompts).toEqual([]);
-      expect(deps.warned.some((line) => line.includes(SETTINGS_FILE) && line.includes('"factory hook Stop"'))).toBe(true);
       expect(launched(tmux)).toBe(true);
     });
 
-    it('creates the .claude folder and the file when both are missing', async () => {
+    it('writes only the settings file of the coordinator, and keeps its other keys', async () => {
+      const { deps } = make({ hookSettings: '{"model":"opus"}\n' });
+      const before = otherFiles(deps);
+      await succeeded(deps);
+      expect(settingsOf(deps)).toEqual({ model: 'opus', ...ownSettingsEntries });
+      expect(otherFiles(deps)).toBe(before);
+    });
+
+    it('keeps the bytes of a file with another status line in the backups folder, and one line names the backup', async () => {
+      const old = '{ "statusLine": { "type": "command", "command": "my-line" },\n  "model": "opus" }\n';
+      const { deps } = make({ hookSettings: old });
+      await succeeded(deps);
+      const [backup = '', ...others] = backupsOf(deps);
+      expect(others).toEqual([]);
+      expect(deps.files.get(backup)).toBe(old);
+      expect(settingsOf(deps)).toEqual({ model: 'opus', ...ownSettingsEntries });
+      expect(deps.warned.filter((line) => line.includes(backup.slice(HOME.length + 1)))).toHaveLength(1);
+      expect(deps.warned.join('\n')).toContain('session.statusline in factory.local.yaml');
+    });
+
+    it('stops and leaves the file as it was when the backup fails, and starts nothing', async () => {
+      const old = '{"statusLine":{"type":"command","command":"my-line"}}\n';
+      const { deps, tmux } = make({ hookSettings: old });
+      const broken: FakeDeps = {
+        ...deps,
+        fs: {
+          ...deps.fs,
+          writeTextExclusive: async (path, text, mode, sync) =>
+            path.startsWith(`${layoutOf(HOME).backupsDir}/`) ? failure('no space left') : deps.fs.writeTextExclusive(path, text, mode, sync),
+        },
+      };
+      expect((await failed(broken)).message).toContain('no space left');
+      expect(deps.files.get(SETTINGS_FILE)).toBe(old);
+      expect(launched(tmux)).toBe(false);
+    });
+
+    it('takes the --yes flag of an older script with no effect', async () => {
       const { deps } = make(noFile);
-      await succeeded(deps, { yes: true });
-      expect(deps.dirs.has(`${COORDINATOR}/.claude`)).toBe(true);
-      expect(settingsOf(deps)).toEqual(ownWithDeny);
+      const sink = captureSink();
+      expect(await runCli([commands.start, '--yes', '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
+      expect(settingsOf(deps)).toEqual(ownSettingsEntries);
     });
   });
 
   describe('the idle compaction value', () => {
-    const oldSettings = { hooks: ownSettingsEntries.hooks, statusLine: ownSettingsEntries.statusLine, permissions: ownWithDeny.permissions };
-    const oldText = `${JSON.stringify(oldSettings)}\n`;
-    const valueLine = '  idleCompaction: set to false (session.idle_compaction in factory.yaml)';
-    const skipNotice =
-      `The value of session.idle_compaction is not written to ${SETTINGS_FILE}, because no terminal window can ask. ` +
-      'Run "factory upgrade" in a terminal window, or add --yes. The session starts as before.';
+    const oldSettings = { hooks: ownSettingsEntries.hooks, statusLine: ownSettingsEntries.statusLine };
     const configFor = (idle: boolean): FactoryConfig => {
       const base = sampleConfig();
       return { ...base, core: { ...base.core, session: { ...base.core.session, idle_compaction: idle } } };
     };
 
-    it('shows only the value change before consent and keeps all other keys after a yes', async () => {
-      const original = { model: 'opus', ...oldSettings };
-      const held: { deps?: FakeDeps } = {};
-      const made = make({
-        hookSettings: JSON.stringify(original),
-        tty: true,
-        prompt: () => {
-          expect(held.deps?.files.get(SETTINGS_FILE)).toBe(JSON.stringify(original));
-          return ok('y');
-        },
-      });
-      held.deps = made.deps;
-      await succeeded(made.deps);
-      expect(made.deps.prompts).toEqual([
-        `This changes the settings of Claude Code in ${SETTINGS_FILE}:\n${valueLine}\nWrite this change? [y/N] `,
+    it.each([false, true])('writes the config value %s over the other boolean, shows the old value and makes no backup', async (idle) => {
+      const { deps } = make({ config: configFor(idle), hookSettings: JSON.stringify({ ...oldSettings, idleCompaction: !idle }) });
+      await succeeded(deps);
+      expect(settingsOf(deps)).toEqual({ ...oldSettings, idleCompaction: idle });
+      expect(deps.warned).toEqual([
+        `This changes the settings of Claude Code in ${SETTINGS_FILE}:\n` +
+          `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml), and replace the value ${!idle}`,
       ]);
-      expect(settingsOf(made.deps)).toEqual({ ...original, idleCompaction: false });
-      expect(launched(made.tmux)).toBe(true);
+      expect(backupsOf(deps)).toEqual([]);
     });
 
-    it.each([false, true])('writes the config value %s at start', async (idle) => {
-      const { deps, tmux } = make({ ...noFile, config: configFor(idle) });
-      await succeeded(deps, { yes: true });
-      expect(settingsOf(deps)).toEqual({ ...ownWithDeny, idleCompaction: idle });
-      expect(launched(tmux)).toBe(true);
-    });
-
-    it('asks nothing and writes nothing when true matches the config', async () => {
-      const text = JSON.stringify({ ...ownWithDeny, idleCompaction: true });
+    it('writes nothing when true matches the config', async () => {
+      const text = JSON.stringify({ ...ownSettingsEntries, idleCompaction: true });
       const { deps } = make({ config: configFor(true), hookSettings: text });
       await succeeded(deps);
-      expect(deps.prompts).toEqual([]);
       expect(deps.warned).toEqual([]);
       expect(deps.files.get(SETTINGS_FILE)).toBe(text);
     });
 
-    it.each([false, true])('uses the config value %s for reboot consent and the write', async (idle) => {
+    it.each([false, true])('uses the config value %s for the write of a reboot', async (idle) => {
       const config = configFor(idle);
-      const { deps } = make({ config, hookSettings: oldText, tty: true, prompt: () => ok('y') });
+      const { deps } = make({ config, hookSettings: JSON.stringify(oldSettings) });
       expect(await renderStartFiles(deps, HOME, config, commands.reboot)).toEqual(ok(undefined));
-      expect(deps.prompts).toEqual([
-        `This changes the settings of Claude Code in ${SETTINGS_FILE}:\n` +
-        `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml)\nWrite this change? [y/N] `,
-      ]);
       expect(settingsOf(deps)).toEqual({ ...oldSettings, idleCompaction: idle });
-    });
-
-    it.each([
-      { tty: false, stdoutTty: false },
-      { tty: true, stdoutTty: false },
-      { tty: false, stdoutTty: true },
-    ])('starts with no settings write and one remedy line without a full terminal: %j', async (terminal) => {
-      const { deps, tmux } = make({ ...terminal, hookSettings: oldText });
-      const writes: string[] = [];
-      const watched = withFsWatch(deps, (method, path) => {
-        if (WRITE_CALLS.includes(method) && path.startsWith(`${COORDINATOR}/.claude`)) writes.push(method);
-      });
-      await succeeded(watched);
-      expect(deps.files.get(SETTINGS_FILE)).toBe(oldText);
-      expect(writes).toEqual([]);
-      expect(deps.prompts).toEqual([]);
-      expect(deps.warned).toEqual([skipNotice]);
-      expect(launched(tmux)).toBe(true);
-    });
-
-    it.each(['own', 'received'] as const)('starts in an %s root inside a session with no terminal and names a usable remedy', async (origin) => {
-      const { deps, tmux } = make({ origin, hookSettings: oldText, env: { [env.session]: 'demo' } });
-      const writes: string[] = [];
-      const watched = withFsWatch(deps, (method, path) => {
-        if (WRITE_CALLS.includes(method) && path.startsWith(`${COORDINATOR}/.claude`)) writes.push(method);
-      });
-      await succeeded(watched);
-      expect(deps.files.get(SETTINGS_FILE)).toBe(oldText);
-      expect(writes).toEqual([]);
-      expect(deps.prompts).toEqual([]);
-      expect(deps.warned).toEqual([
-        `The value of session.idle_compaction is not written to ${SETTINGS_FILE}, because no terminal window can ask. ` +
-          'Run "factory upgrade" outside the factory session, or in a terminal window and answer the question. The session starts as before.',
-      ]);
-      expect(deps.warned.join('\n')).not.toContain('--yes');
-      expect(launched(tmux)).toBe(true);
-    });
-
-    it('lets reboot continue without a settings write and prints one remedy line with no terminal', async () => {
-      const { deps } = make({ hookSettings: oldText });
-      const before = new Map(deps.files);
-      expect(await renderStartFiles(deps, HOME, sampleConfig(), commands.reboot)).toEqual(ok(undefined));
-      expect(new Map(deps.files)).toEqual(before);
-      expect(deps.prompts).toEqual([]);
-      expect(deps.warned).toEqual([skipNotice]);
-    });
-
-    it('stops reboot with exit 2 for hook lines without a terminal and writes nothing', async () => {
-      const { deps } = make(noFile);
-      const before = new Map(deps.files);
-      const result = await renderStartFiles(deps, HOME, sampleConfig(), commands.reboot);
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      if (!result.ok) expect(result.error.message).toContain('factory hook Stop');
-      expect(new Map(deps.files)).toEqual(before);
-      expect(deps.warned).toEqual([]);
-    });
-
-    it.each([
-      { origin: 'own' as const, tty: false },
-      { origin: 'received' as const, tty: false },
-      { origin: 'own' as const, tty: true },
-      { origin: 'received' as const, tty: true },
-    ])('refuses the yes flag in a factory session for a value-only change: %j', async (setup) => {
-      const { deps, tmux } = make({ ...setup, hookSettings: oldText, env: { [env.session]: 'demo' } });
-      const before = new Map(deps.files);
-      const result = await startFactory(deps, { yes: true });
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      if (!result.ok) expect(result.error.hint).toContain('--yes gives no consent inside a factory session');
-      expect(new Map(deps.files)).toEqual(before);
-      expect(deps.prompts).toEqual([]);
-      expect(deps.warned).toEqual([]);
-      expect(launched(tmux)).toBe(false);
-    });
-
-    it('keeps the value after a no and names the idle effect and the start remedy', async () => {
-      const { deps, tmux } = make({ hookSettings: oldText, tty: true, prompt: () => ok('n') });
-      await succeeded(deps);
-      expect(deps.files.get(SETTINGS_FILE)).toBe(oldText);
-      expect(deps.warned).toHaveLength(1);
-      expect(deps.warned[0]).toContain('the hooks are in place');
-      expect(deps.warned[0]).toContain('idleCompaction value');
-      expect(deps.warned[0]).toContain('session.idle_compaction in factory.yaml');
-      expect(deps.warned[0]).toContain('run "factory start" again and answer yes');
-      expect(deps.warned[0]).not.toContain('does not call the hook');
-      expect(launched(tmux)).toBe(true);
     });
 
     it('shows an invalid config error before any settings write or launch', async () => {
@@ -1407,75 +1270,33 @@ describe('start:the hook settings of the coordinator', () => {
       const config = deps.files.get(`${HOME}/factory.yaml`) ?? '';
       deps.seed(`${HOME}/factory.yaml`, config.replace('idle_compaction: false', 'idle_compaction: "false"'));
       const before = new Map(deps.files);
-      const error = await failed(deps, { yes: true });
+      const error = await failed(deps);
       expect(error.kind).toBe('failure');
       expect(error.message).toContain('session.idle_compaction');
       expect(new Map(deps.files)).toEqual(before);
-      expect(deps.files.has(SETTINGS_FILE)).toBe(false);
-      expect(deps.prompts).toEqual([]);
       expect(launched(tmux)).toBe(false);
     });
   });
 
-  describe('a second start', () => {
-    it('asks nothing and writes nothing for the file that the first start wrote', async () => {
-      const { deps } = make(noFile);
-      await succeeded(deps, { yes: true });
-      const writes: string[] = [];
-      const watched = withFsWatch(deps, (method, path) => {
-        if (WRITE_CALLS.includes(method) && path.startsWith(`${COORDINATOR}/.claude`)) writes.push(`${method} ${path}`);
-      });
-      const warnedBefore = deps.warned.length;
-      const output = await succeeded(watched);
-      expect(output.failed).toBe(false);
-      expect(deps.prompts).toEqual([]);
-      expect(writes).toEqual([]);
-      const warned = [...deps.warned.slice(warnedBefore), ...output.warnings, ...output.lines.filter((line) => line.level === 'warn').map((line) => line.text)];
-      expect(warned.filter((line) => line.includes('This changes the settings of Claude Code'))).toEqual([]);
-      expect(warned.filter((line) => line.includes('is a settings file in the coordinator folder'))).toEqual([]);
+  it('writes nothing and shows nothing at a second start', async () => {
+    const { deps } = make(noFile);
+    await succeeded(deps);
+    const writes: string[] = [];
+    const watched = withFsWatch(deps, (method, path) => {
+      if (WRITE_CALLS.includes(method) && path.startsWith(`${COORDINATOR}/.claude`)) writes.push(`${method} ${path}`);
     });
-
-    it('asks nothing and writes nothing when the entries are in place with another layout', async () => {
-      const { deps } = make({ hookSettings: JSON.stringify(ownSettingsEntries) });
-      const before = deps.files.get(SETTINGS_FILE);
-      await succeeded(deps);
-      expect(deps.prompts).toEqual([]);
-      expect(deps.files.get(SETTINGS_FILE)).toBe(before);
-    });
-  });
-
-  describe('inside a factory session', () => {
-    it('exits 2 with the yes flag, writes nothing and starts nothing', async () => {
-      const { deps, tmux } = make({ ...noFile, env: { [env.session]: 'demo' } });
-      const before = JSON.stringify([...deps.files.entries()].sort());
-      const error = await failed(deps, { yes: true });
-      expect(error.kind).toBe('usage');
-      expect(error.message).toContain(SETTINGS_FILE);
-      expect(JSON.stringify([...deps.files.entries()].sort())).toBe(before);
-      expect(deps.files.has(SETTINGS_FILE)).toBe(false);
-      expect(launched(tmux)).toBe(false);
-    });
-  });
-
-  describe('an answer of no on a terminal window', () => {
-    it('goes on without the hook, writes nothing and prints one notice that names the effect and the way to add it', async () => {
-      const { deps, tmux } = make({ ...noFile, tty: true, prompt: () => ok('n') });
-      await succeeded(deps);
-      expect(deps.files.has(SETTINGS_FILE)).toBe(false);
-      expect(launched(tmux)).toBe(true);
-      const notices = deps.warned.filter((line) => line.includes('resume the session by its id'));
-      expect(notices).toHaveLength(1);
-      expect(notices[0]).toContain('last-seen');
-      expect(notices[0]).toContain('"factory start"');
-      expect(notices[0]).toContain('answer yes');
-      expect(notices[0]).not.toContain('\n');
-    });
+    const warnedBefore = deps.warned.length;
+    const output = await succeeded(watched);
+    expect(output.failed).toBe(false);
+    expect(writes).toEqual([]);
+    const warned = [...deps.warned.slice(warnedBefore), ...output.warnings, ...output.lines.filter((line) => line.level === 'warn').map((line) => line.text)];
+    expect(warned.filter((line) => line.includes('This changes the settings of Claude Code'))).toEqual([]);
   });
 
   describe('an error of the writer', () => {
     it('stops start with the exit code of the writer and starts nothing, for a file that is not a JSON object', async () => {
       const { deps, tmux } = make({ hookSettings: '[]\n' });
-      const error = await failed(deps, { yes: true });
+      const error = await failed(deps);
       expect(error.kind).toBe('failure');
       expect(error.message).toContain('is not a JSON object');
       expect(deps.files.get(SETTINGS_FILE)).toBe('[]\n');
@@ -1485,7 +1306,7 @@ describe('start:the hook settings of the coordinator', () => {
     it('stops with exit 4 for a .claude folder that is a link, and starts nothing', async () => {
       const { deps, tmux } = make({ ...noFile, links: { [`${COORDINATOR}/.claude`]: '/outside' } });
       deps.seedDir('/outside');
-      const error = await failed(deps, { yes: true });
+      const error = await failed(deps);
       expect(error.kind).toBe('safety');
       expect(launched(tmux)).toBe(false);
       expect(deps.files.has('/outside/settings.local.json')).toBe(false);
@@ -1493,24 +1314,17 @@ describe('start:the hook settings of the coordinator', () => {
   });
 
   describe('--dry-run', () => {
-    it('shows the change and the target, and asks and writes nothing, also with no terminal window', async () => {
+    it('shows the change and the file, and writes nothing', async () => {
       const { deps, tmux } = make(noFile);
       const before = JSON.stringify([...deps.files.entries()].sort()) + [...deps.dirs].sort().join(',');
       const output = await succeeded(deps, { dryRun: true });
       const text = output.lines.map((line) => line.text).join('\n');
       expect(text).toContain(SETTINGS_FILE);
       expect(text).toContain('"factory hook Stop"');
-      expect(text).toContain('A real run asks before it writes this change.');
+      expect(text).toContain('A real run writes this change.');
       expect(output.failed).toBe(false);
-      expect(deps.prompts).toEqual([]);
       expect(JSON.stringify([...deps.files.entries()].sort()) + [...deps.dirs].sort().join(',')).toBe(before);
       expect(launched(tmux)).toBe(false);
-    });
-
-    it('says that a real run writes the change with the yes flag', async () => {
-      const { deps } = make(noFile);
-      const output = await succeeded(deps, { dryRun: true, yes: true });
-      expect(output.lines.map((line) => line.text).join('\n')).toContain('A real run writes this change.');
     });
 
     it('shows no change when the entries are in place', async () => {
@@ -1620,9 +1434,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     for (const id of seed.workers ?? IDS) {
       must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
       deps.seedDir(`${COPIES}/${id}`);
-      const deny = await ownDenyRulesOf(deps, HOME, `${COPIES}/${id}`);
-      if (!deny.ok) throw new Error(deny.error.message);
-      deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: deny.value.rules } }));
+      deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, OWN_SETTINGS);
       const own = IDS.find((known) => known === id);
       const pointer = seed.pointers !== undefined && id in seed.pointers ? seed.pointers[id] : own === undefined ? null : SESSION[own];
       if (pointer === null || pointer === undefined) continue;
@@ -1930,7 +1742,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     });
 
     it('starts no pane for a work copy with a wrong settings file, warns with the file, and exits 0', async () => {
-      const bad = JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://other.example' } });
+      const bad = '[]';
       const made = await seeded({ settings: { beta: bad } });
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: true, value: { failed: false } });
@@ -2107,7 +1919,7 @@ describe('start:the home and the config', () => {
 
   it('finds the home from FACTORY_HOME', async () => {
     const { deps } = make({ env: { FACTORY_HOME: HOME } });
-    const result = await runStart(deps, { home: undefined, dryRun: true, yes: false });
+    const result = await runStart(deps, { home: undefined, dryRun: true });
     expect(result.ok).toBe(true);
   });
 
@@ -2137,7 +1949,7 @@ describe('start:the registration check', () => {
   ])('applies to a home from %s', async (_name, setup, home) => {
     const { deps, tmux } = make({ ...setup, registered: false });
     deps.seedDir(deps.cwd);
-    const result = await runStart(deps, { home, dryRun: true, yes: false });
+    const result = await runStart(deps, { home, dryRun: true });
     expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
     expect(tmux.calls).toEqual([]);
   });
@@ -2163,7 +1975,7 @@ describe('start:the registration check', () => {
       registerRoot(deps, HOME, 'demo', [`${HOME}/web`]);
       seedConfig(deps, `${HOME}/web`, withProxy('stop'));
       deps.seedDir(`${HOME}/web/src`);
-      const result = await runStart(deps, { home: undefined, dryRun, yes: false });
+      const result = await runStart(deps, { home: undefined, dryRun });
       expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
       if (!result.ok) {
         expect(result.error.message).toContain(`${HOME}/web/factory.yaml`);
@@ -2183,9 +1995,9 @@ describe('start:the registration check', () => {
     deps.seed(layoutOf('/w/other').workerMd, workerFileText(other, noSetupTexts));
     deps.seedDir(`${HOME}/deep`);
     deps.seedDir('/w/other/deep');
-    const first = await runStart(deps, { home: undefined, dryRun: true, yes: false });
+    const first = await runStart(deps, { home: undefined, dryRun: true });
     expect(first.ok && first.value.json['session']).toBe('demo');
-    const second = await runStart({ ...deps, cwd: '/w/other/deep' }, { home: undefined, dryRun: true, yes: false });
+    const second = await runStart({ ...deps, cwd: '/w/other/deep' }, { home: undefined, dryRun: true });
     expect(second.ok && second.value.json['session']).toBe('other');
   });
 });
@@ -2362,24 +2174,7 @@ describe('start:instruction files at the root and above it', () => {
   });
 });
 
-describe('start:the own file Edit rules', () => {
-  const LINE = 'Own file Edit rules are incomplete. Run "factory upgrade" to add the own file Edit rules.';
-
-  it.each([true, false])('names the gap in one line, and still starts (dry run: %s)', async (dryRun) => {
-    const { deps } = make({ hookSettings: JSON.stringify(ownSettingsEntries) });
-    const output = await succeeded(deps, { dryRun });
-    expect(output.lines.filter((line) => line.text === LINE)).toEqual([{ level: 'text', text: LINE }]);
-  });
-
-  it.each([true, false])('says nothing when the settings hold every rule (dry run: %s)', async (dryRun) => {
-    const { deps } = make();
-    const output = await succeeded(deps, { dryRun });
-    expect(output.lines.map((line) => line.text)).not.toContain(LINE);
-  });
-});
-
 describe('start:the root checks', () => {
-  const BYPASS = JSON.stringify({ permissions: { defaultMode: 'bypassPermissions' } });
   const ALL_PROBES = ['factory.local.yaml', '.factory/node.json', 'coordinator/CLAUDE.md', 'work-copies/probe', 'web/CLAUDE.md'];
 
   /** The result of a run that the root checks stop: exit 4, the reason and one remedy line. */
@@ -2498,115 +2293,6 @@ describe('start:the root checks', () => {
     const output = await succeeded(deps);
     expect(output.json).toMatchObject({ started: true });
     expect(deps.warned.join(' ')).toContain('docs/setup.md');
-  });
-
-  it.each([
-    ['the coordinator folder', 'coordinator'],
-    ['a project folder', 'web'],
-  ])('stops for a setting that skips permission prompts in %s', async (_name, folder) => {
-    const { deps, tmux } = make();
-    deps.seed(`${HOME}/${folder}/.claude/settings.local.json`, BYPASS);
-    const error = await stopOf(deps);
-    expect(error.message).toContain(`${folder}/.claude/settings.local.json`);
-    expect(error.message).toContain('skips the permission checks');
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it('stops for such a setting in a tracked settings path at any depth, also after the owner accepted the files', async () => {
-    const path = 'tools/deep/.claude/settings.json';
-    const { deps, tmux } = make({ origin: 'received', tracked: [path] });
-    deps.seed(`${HOME}/${path}`, BYPASS);
-    await acceptTracked(deps, HOME, 'demo', [path]);
-    const error = await stopOf(deps);
-    expect(error.message).toContain(path);
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it('stops for a settings file that sets or clears the session marker', async () => {
-    const { deps } = make();
-    deps.seed(`${HOME}/coordinator/.claude/settings.json`, JSON.stringify({ env: { [env.session]: '' } }));
-    const error = await stopOf(deps);
-    expect(error.message).toContain('coordinator/.claude/settings.json');
-    expect(error.message).toContain(env.factoryPrefix);
-  });
-
-  it.each([env.home, 'FACTORY_ANYTHING'])(
-    'stops for a coordinator settings file whose env sets %s, with exit 4 and one remedy line, before any tmux call',
-    async (name) => {
-      const { deps, tmux } = make();
-      deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify({ env: { [name]: 'x' } }));
-      const error = await stopOf(deps);
-      expect(error.message).toContain('coordinator/.claude/settings.local.json');
-      expect(error.message).toContain(env.factoryPrefix);
-      expect(error.hint).toContain('Remove the setting from coordinator/.claude/settings.local.json');
-      expect(tmux.calls).toEqual([]);
-    },
-  );
-
-  it('stops for a coordinator settings file that can not be read, with exit 4, and starts nothing', async () => {
-    const { deps, tmux } = make();
-    const file = `${COORDINATOR}/.claude/settings.local.json`;
-    deps.seed(file, '{}');
-    const readTextLimited: FakeDeps['fs']['readTextLimited'] = async (path, max) =>
-      path === file ? failure(`cannot read ${path}: EACCES`) : deps.fs.readTextLimited(path, max);
-    const error = await stopOf({ ...deps, fs: { ...deps.fs, readTextLimited } });
-    expect(error.message).toContain('coordinator/.claude/settings.local.json');
-    expect(error.message).toContain('did not read');
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it.each([
-    ['a settings file', 'settings.local.json'],
-    ['a settings folder', ''],
-  ])('stops for a coordinator %s that is a link, with exit 4, and starts nothing', async (_name, file) => {
-    const target = file === '' ? `${COORDINATOR}/.claude` : `${COORDINATOR}/.claude/${file}`;
-    const { deps, tmux } = make({ links: { [target]: '/elsewhere/claude' } });
-    deps.seed('/elsewhere/claude/settings.local.json', '{}');
-    if (file !== '') deps.seed(target, '{}');
-    const error = await stopOf(deps);
-    expect(error.message).toContain('coordinator/.claude');
-    expect(error.message).toContain('link');
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it('stops for a settings file that sets the proxy of the session', async () => {
-    const { deps, tmux } = make();
-    deps.seed(`${HOME}/web/.claude/settings.json`, JSON.stringify({ env: { [env.proxyBaseUrl]: 'http://127.0.0.1:1' } }));
-    const error = await stopOf(deps);
-    expect(error.message).toContain('web/.claude/settings.json');
-    expect(error.message).toContain(env.proxyBaseUrl);
-    expect(tmux.calls).toEqual([]);
-  });
-
-  it('stops for a hook in the coordinator folder, and goes on, with a warning, for a hook in the factory folder', async () => {
-    const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'echo hi' }] }] };
-    const stopped = make();
-    stopped.deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify({ hooks }));
-    const error = await stopOf(stopped.deps);
-    expect(error.message).toContain('coordinator/.claude/settings.local.json');
-    expect(error.message).toContain('hooks');
-
-    const warned = make();
-    warned.deps.seed(`${HOME}/.claude/settings.local.json`, JSON.stringify({ hooks }));
-    expect((await succeeded(warned.deps)).json).toMatchObject({ started: true });
-    expect(warned.deps.warned.join(' ')).toContain('hooks');
-  });
-
-  it('goes on, with a warning, for a settings file in the coordinator folder and for a whole-tool allow rule', async () => {
-    const { deps } = make({ hookSettings: JSON.stringify({ ...ownSettingsEntries, permissions: { allow: ['Bash'] } }) });
-    const output = await succeeded(deps);
-    expect(output.json).toMatchObject({ started: true });
-    expect(deps.warned.join(' ')).toContain('coordinator/.claude/settings.local.json');
-    expect(deps.warned.join(' ')).toContain('Bash');
-  });
-
-  it('goes on, with a warning that names the setting, for a setting that approves project MCP servers', async () => {
-    const { deps } = make();
-    deps.seed(`${HOME}/web/.claude/settings.json`, JSON.stringify({ enableAllProjectMcpServers: true }));
-    const output = await succeeded(deps);
-    expect(output.json).toMatchObject({ started: true });
-    expect(deps.warned.join(' ')).toContain('enableAllProjectMcpServers');
-    expect(deps.warned.join(' ')).toContain('web/.claude/settings.json');
   });
 
   it('prints no notice for a root with no finding', async () => {

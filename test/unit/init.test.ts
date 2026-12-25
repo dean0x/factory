@@ -8,7 +8,7 @@ import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { applyInit, stateFilesOf, type InitOptions } from '../../src/commands/init.js';
 import { collectSetup, decideAcceptance } from '../../src/commands/init-received.js';
-import { declinedHookText, ownSettingsEntries } from '../../src/core/claude-settings.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
 import { ok } from '../../src/core/result.js';
@@ -18,6 +18,7 @@ import { blockNames, commands, env, files as fileNames, guardKeys, homeTrustWord
 import { SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { loadState } from '../../src/state/load.js';
+import { layoutOf } from '../../src/state/layout.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { FACTORY_VERSION } from '../../src/version.js';
 import { layer2Blocks } from '../helpers/blocks.js';
@@ -43,16 +44,6 @@ const HOME = '/w/node';
 const KEPT = `${HOME}/.factory.kept-1/state`;
 /** init writes the root into the factory list as its last step, so every run needs a place for the list. */
 const ENV = { XDG_STATE_HOME: '/state', HOME: '/users/me' };
-const OWN_SETTINGS_WITH_DENY = { ...ownSettingsEntries, permissions: { deny: [
-  'Edit(//w/node/factory.yaml)',
-  'Edit(//w/node/factory.local.yaml)',
-  'Edit(//state/factory/owner-records.json)',
-  'Edit(//state/factory/owner-decisions.json)',
-  'Edit(//state/factory/guard-records.json)',
-  'Edit(//state/factory/setup-acceptances.json)',
-  'Edit(//state/factory/apply-records.json)',
-  'Edit(//w/node/coordinator/.claude/settings.local.json)',
-] } };
 const INDEX = '/state/factory/homes.json';
 /** The guard folder of the state repo after the staging folder is renamed onto the state path. */
 const GUARD_FOLDER = `${HOME}/.factory/.git/${stateGuard.folder}`;
@@ -89,22 +80,14 @@ const failingWrite = (deps: Deps, suffix: string): Deps => withFailingWrites(dep
 const messageOf = (result: { ok: boolean; error?: { message: string; hint?: string } }): string =>
   `${result.error?.message ?? ''} ${result.error?.hint ?? ''}`;
 
-/** The question about the hook settings starts with the line that shows the change. */
-const HOOK_QUESTION = 'This changes the settings of Claude Code';
-const isOtherQuestion = (question: string): boolean => !question.startsWith(HOOK_QUESTION);
-
-/** A person who answers the question about the home with `answer`, and says no to the hook. */
-const answerHome = (answer: string) => (question: string) =>
-  ok(question.startsWith(HOOK_QUESTION) ? '' : answer);
-
-/** The questions that deps asked about the home, without the question about the hook settings. */
-const homeQuestions = (deps: FakeDeps): string[] => deps.prompts.filter(isOtherQuestion);
+/** The start of the text that shows a change of the hook settings. */
+const HOOK_CHANGE = 'This changes the settings of Claude Code';
 
 describe('init in an own folder: the keys and the store of an earlier version', () => {
   const store = `/state/factory/${fileNames.guardRecords}`;
 
   it('writes neither the keys nor the store, and names no command for them', async () => {
-    const { deps } = setup({}, { stdinIsTTY: true, stdoutIsTTY: true, prompt: (text) => ok(text.startsWith(HOOK_QUESTION) ? 'y' : '') });
+    const { deps } = setup({}, { stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('') });
     const sink = captureSink();
     expect(await runCli(['init', '--home', HOME, '--owner-name', 'Test Owner', '--yes'], deps, sink)).toBe(0);
     const shared = parse(deps.files.get(`${HOME}/factory.yaml`) ?? '') as Record<string, unknown>;
@@ -641,7 +624,7 @@ describe('init: the proposed home in a git work tree', () => {
 
   const withHome = (extra: Partial<InitOptions> = {}): InitOptions => options({ home: undefined, yes: false, ...extra });
   const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
-  const answers = (answer: string): FakeOptions => ({ ...terminal, prompt: answerHome(answer) });
+  const answers = (answer: string): FakeOptions => ({ ...terminal, prompt: () => ok(answer) });
   const projectsOf = async (deps: FakeDeps) => {
     const config = await loadConfig(deps, PROPOSAL);
     return config.ok ? config.value.recipe.projects.map((project) => [project.id, project.path]) : null;
@@ -711,7 +694,7 @@ describe('init: the proposed home in a git work tree', () => {
       const deps = inRepo(answers(answer));
       const result = await runInit(deps, withHome());
       expect({ answer, ok: result.ok }).toEqual({ answer, ok: true });
-      expect(homeQuestions(deps)).toHaveLength(1);
+      expect(deps.prompts).toHaveLength(1);
       expect(deps.prompts[0]).toContain(`The proposed factory folder is ${PROPOSAL}`);
       expect(deps.prompts[0]).toContain('Create the factory folder here? [y/N]');
       expect(await projectsOf(deps)).toEqual([['web', 'web']]);
@@ -760,7 +743,7 @@ describe('init: the proposed home in a git work tree', () => {
     const deps = inRepo(answers('y'));
     const result = await runInit(deps, withHome({ home: HOME }));
     expect(result.ok).toBe(true);
-    expect(homeQuestions(deps)).toEqual([]);
+    expect(deps.prompts).toEqual([]);
     const config = await loadConfig(deps, HOME);
     expect(config.ok && config.value.recipe.projects).toEqual([]);
   });
@@ -1885,19 +1868,19 @@ describe('init: a workspace folder that holds several repos', () => {
   });
 
   it('asks on a terminal, shows the repos and the skipped folder, and goes on for y', async () => {
-    const deps = inWorkspace({ ...terminal, prompt: answerHome('y') });
+    const deps = inWorkspace({ ...terminal, prompt: () => ok('y') });
     const result = await runInit(deps, withHome());
     expect(result.ok).toBe(true);
-    expect(homeQuestions(deps)).toHaveLength(1);
+    expect(deps.prompts).toHaveLength(1);
     expect(deps.prompts[0]).toContain('this folder holds the git repos api, web');
     expect(deps.prompts[0]).toContain('/ws/web-search');
     expect(deps.prompts[0]).toContain('Create the factory folder here? [y/N]');
   });
 
   it('replaces the control characters of a folder name in the question', async () => {
-    const deps = inWorkspace({ ...terminal, prompt: answerHome('y') }, { repos: { '/ws/we\u001b[2Jb': {} } });
+    const deps = inWorkspace({ ...terminal, prompt: () => ok('y') }, { repos: { '/ws/we\u001b[2Jb': {} } });
     await runInit(deps, withHome());
-    expect(homeQuestions(deps)).toHaveLength(1);
+    expect(deps.prompts).toHaveLength(1);
     expect(deps.prompts[0]).toContain('this folder holds the git repos we?[2Jb');
     expect(deps.prompts[0]).not.toContain('\u001b');
   });
@@ -3593,7 +3576,7 @@ describe('init: instruction files at the root and above it', () => {
 
   /** Keep all warnings except the hook notice and the folder remedy. */
   const fileWarnings = (deps: FakeDeps): string[] =>
-    deps.warned.filter((text) => !text.startsWith(HOOK_QUESTION) && text !== homeTrustWords.remedy(HOME));
+    deps.warned.filter((text) => !text.startsWith(HOOK_CHANGE) && text !== homeTrustWords.remedy(HOME));
 
   /** The deps that note how many warnings were printed when the command first changed a file or ran a git action. */
   const noteWarningsAtFirstAction = (deps: FakeDeps): { readonly watched: FakeDeps; readonly seen: number[] } => {
@@ -3626,22 +3609,6 @@ describe('init: instruction files at the root and above it', () => {
     expect(fileWarnings(deps)).toEqual(instructionFileWarnings(await scanInstructionFiles(deps, HOME)));
     expect(deps.warned[0]).toContain(ABOVE);
     if (result.ok) expect(result.value.warnings.join(' ')).not.toContain(ABOVE);
-  });
-
-  it('prints it before the first question', async () => {
-    const { deps } = setup({}, { stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('') });
-    deps.seed(ABOVE, '');
-    const asked: number[] = [];
-    const asking: FakeDeps = {
-      ...deps,
-      prompt: async (question) => {
-        asked.push(deps.warned.length);
-        return deps.prompt(question);
-      },
-    };
-    await runInit(asking, options({ yes: false }));
-    expect(asked.length).toBeGreaterThan(0);
-    expect(asked.every((count) => count === 1)).toBe(true);
   });
 
   it('prints nothing when no listed file is at the root or above it', async () => {
@@ -3682,9 +3649,6 @@ describe('init: the hook settings of the coordinator on a new root', () => {
   const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
   const events = hookNames.events;
 
-  /** A person who gives `hook` as the answer to the question about the hook settings, and takes the default for every other question. */
-  const answering = (hook: string) => (question: string) => ok(question.startsWith(HOOK_QUESTION) ? hook : '');
-
   const settingsOf = (deps: FakeDeps): Record<string, unknown> => JSON.parse(deps.files.get(FILE) ?? 'null') as Record<string, unknown>;
 
   it('writes false in the settings and the parsed config of a fresh init', async () => {
@@ -3695,92 +3659,49 @@ describe('init: the hook settings of the coordinator on a new root', () => {
     expect(settingsOf(deps)['idleCompaction']).toBe(false);
   });
 
-  it('writes the own entries with the yes flag, prints the change and the target first, and asks nothing', async () => {
-    const { deps } = setup();
-    const result = await runInit(deps, options({ yes: true }));
+  it.each([
+    { name: 'with no terminal window and no yes flag', yes: false, extra: {} },
+    { name: 'with the yes flag', yes: true, extra: {} },
+    { name: 'on a terminal window', yes: false, extra: terminal },
+    { name: 'inside a factory session', yes: true, extra: { env: { ...ENV, [env.session]: 'demo' } } },
+  ])('writes the own entries, shows the change with the file and asks no question about them $name', async ({ yes, extra }) => {
+    const { deps } = setup({}, extra);
+    const result = await runInit(deps, options({ yes }));
     expect(result.ok).toBe(true);
-    expect(settingsOf(deps)).toEqual(OWN_SETTINGS_WITH_DENY);
-    expect(deps.prompts).toEqual([]);
-    const shown = deps.warned.filter((text) => text.startsWith(HOOK_QUESTION));
+    expect(settingsOf(deps)).toEqual(ownSettingsEntries);
+    expect(deps.prompts.filter((question) => question.startsWith(HOOK_CHANGE))).toEqual([]);
+    const shown = deps.warned.filter((text) => text.startsWith(HOOK_CHANGE));
     expect(shown).toHaveLength(1);
     expect(shown[0]).toContain(FILE);
     for (const event of events) expect(shown[0]).toContain(`factory hook ${event}`);
     expect(result.ok && result.value.json['files']).toContain('coordinator/.claude/settings.local.json');
   });
 
-  it('asks on a terminal window after the setup acceptance and the entry in the factory list, and writes after a yes', async () => {
-    const seen: { question: string; accepted: boolean; listed: boolean; written: boolean }[] = [];
-    const { deps } = setup({}, terminal);
-    const asking: FakeDeps = {
+  it('shows the change after the setup acceptance and the entry in the factory list, and before the write', async () => {
+    const { deps } = setup();
+    const seen: { accepted: boolean; listed: boolean; written: boolean }[] = [];
+    const watched: FakeDeps = {
       ...deps,
-      prompt: async (question) => {
-        seen.push({ question, accepted: deps.files.has(ACCEPTANCES), listed: deps.files.has(INDEX), written: deps.files.has(FILE) });
-        return answering('y')(question);
+      warn: (text) => {
+        if (text.startsWith(HOOK_CHANGE)) seen.push({ accepted: deps.files.has(ACCEPTANCES), listed: deps.files.has(INDEX), written: deps.files.has(FILE) });
+        deps.warn(text);
       },
     };
-    const result = await runInit(asking, options({ yes: false }));
-    expect(result.ok).toBe(true);
-    const hook = seen.filter((entry) => entry.question.startsWith(HOOK_QUESTION));
-    expect(hook).toHaveLength(1);
-    expect(hook[0]).toMatchObject({ accepted: true, listed: true, written: false });
-    expect(hook[0]?.question).toContain(FILE);
-    expect(hook[0]?.question).toContain('[y/N]');
-    expect(seen.at(-1)?.question).toBe(hook[0]?.question);
-    expect(settingsOf(deps)).toEqual(OWN_SETTINGS_WITH_DENY);
-    expect(result.ok && result.value.json['files']).toContain('coordinator/.claude/settings.local.json');
+    expect((await runInit(watched, options({ yes: true }))).ok).toBe(true);
+    expect(seen).toEqual([{ accepted: true, listed: true, written: false }]);
   });
 
-  it('goes on after a no: the node stays, the file is not written, and the notice names the effect and the command', async () => {
-    const { deps } = setup({}, { ...terminal, prompt: answering('n') });
-    const result = await runInit(deps, options({ yes: false }));
-    expect(result.ok).toBe(true);
-    expect(deps.files.has(FILE)).toBe(false);
-    expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(true);
-    expect(deps.files.has(INDEX)).toBe(true);
-    const warnings = result.ok ? result.value.warnings : [];
-    const declined = { kind: 'declined', file: FILE, onlyIdleCompaction: false } as const;
-    expect(warnings).toContain(declinedHookText(declined, commands.init));
-    expect(declinedHookText(declined, commands.init)).toContain('run "factory init" again and answer yes');
-    expect(result.ok && result.value.json['files']).not.toContain('coordinator/.claude/settings.local.json');
-  });
-
-  it('stops with exit 2 before any write with no terminal window and no yes flag, and shows the change, the target and the remedy', async () => {
-    const { deps, log } = setup();
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: false, projects: ['https://host/acme/api.git'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain(FILE);
-    for (const event of events) expect(messageOf(result)).toContain(`factory hook ${event}`);
-    expect(messageOf(result)).toContain('Run "factory init" in a terminal window, or add --yes.');
-    expect(log.clones()).toEqual([]);
-    expect(deps.prompts).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with exit 2 before any write with a terminal for the output only', async () => {
-    const { deps } = setup({}, { stdoutIsTTY: true });
-    const before = snapshot(deps);
-    expect(await runInit(deps, options({ yes: false }))).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with exit 2 before any write inside a factory session although the yes flag is there, because the flag gives no consent there', async () => {
-    const { deps } = setup({}, { env: { ...ENV, [env.session]: 'demo' } });
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain('--yes gives no consent inside a factory session');
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('stops with exit 2 before any write on a terminal window inside a factory session with the yes flag, and asks nothing', async () => {
-    const { deps } = setup({}, { ...terminal, env: { ...ENV, [env.session]: 'demo' }, prompt: answering('y') });
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(messageOf(result)).toContain('--yes gives no consent inside a factory session');
-    expect(deps.prompts.filter((question) => question.startsWith(HOOK_QUESTION))).toEqual([]);
-    expect(snapshot(deps)).toBe(before);
+  it('keeps the bytes of a file with another status line in the backups folder, and one line names the backup', async () => {
+    const { deps } = setup();
+    const old = '{ "statusLine": { "type": "command", "command": "my-line" } }\n';
+    deps.seed(FILE, old);
+    expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
+    const { backupsDir } = layoutOf(HOME);
+    const backups = [...deps.files.keys()].filter((path) => path.startsWith(`${backupsDir}/`));
+    expect(backups).toHaveLength(1);
+    expect(deps.files.get(backups[0] ?? '')).toBe(old);
+    expect(deps.warned.filter((line) => line.includes((backups[0] ?? '').slice(HOME.length + 1)))).toHaveLength(1);
+    expect(settingsOf(deps)).toEqual(ownSettingsEntries);
   });
 
   it('keeps the other keys of a settings file that is there already', async () => {
@@ -3811,7 +3732,7 @@ describe('init: the hook settings of the coordinator on a new root', () => {
   });
 
   describe('a failure of the hook step after the last write: the node stays made and listed', () => {
-    /** The command line of a person on a terminal window: the questions get their defaults, and the hook question gets a yes. */
+    /** The command line of a person on a terminal window: the questions get their defaults. */
     const runOnTerminal = async (deps: FakeDeps) => {
       const sink = captureSink();
       const code = await runCli(['init', '--home', HOME, '--owner-name', 'Test Owner'], deps, sink);
@@ -3824,27 +3745,8 @@ describe('init: the hook settings of the coordinator on a new root', () => {
       expect((JSON.parse(deps.files.get(INDEX) ?? '{}') as { homes: unknown[] }).homes).toEqual([expect.objectContaining({ home: HOME })]);
     };
 
-    it('exits 1 and names the cause when the question gets no answer, and writes no settings file', async () => {
-      const { deps } = setup({}, { ...terminal, prompt: answering('y') });
-      const asked: string[] = [];
-      const silent: FakeDeps = {
-        ...deps,
-        prompt: async (question) => {
-          if (!question.startsWith(HOOK_QUESTION)) return deps.prompt(question);
-          asked.push(question);
-          return failure('no answer was given');
-        },
-      };
-      const { code, shown } = await runOnTerminal(silent);
-      expect(code).toBe(1);
-      expect(shown).toContain('error: no answer was given');
-      expect(asked).toHaveLength(1);
-      expectNodeKept(deps);
-      expect(deps.files.has(FILE)).toBe(false);
-    });
-
     it('exits 1 and names the file and the cause when the write of the settings file fails, and writes no settings file', async () => {
-      const { deps } = setup({}, { ...terminal, prompt: answering('y') });
+      const { deps } = setup({}, terminal);
       const full: FakeDeps = {
         ...deps,
         fs: {
@@ -3861,26 +3763,6 @@ describe('init: the hook settings of the coordinator on a new root', () => {
       expectNodeKept(deps);
       expect(deps.files.has(FILE)).toBe(false);
       expect([...deps.files.keys()].filter((path) => path.includes('settings.local.json'))).toEqual([]);
-    });
-
-    it('keeps the hook remedy when the file changes while the question waits', async () => {
-      const { deps } = setup({}, { ...terminal, prompt: answering('y') });
-      const saved = JSON.stringify({ model: 'opus', ...ownSettingsEntries });
-      const changing: FakeDeps = {
-        ...deps,
-        prompt: async (question) => {
-          if (question.startsWith(HOOK_QUESTION)) deps.seed(FILE, saved);
-          return deps.prompt(question);
-        },
-      };
-      const { code, shown } = await runOnTerminal(changing);
-      expect(code).toBe(1);
-      expect(shown).toContain(`error: cannot write ${FILE}: it changed while the question waited`);
-      expect(shown.split('\n')).toContain(
-        'Check the file. Then run "factory init" again.',
-      );
-      expectNodeKept(deps);
-      expect(deps.files.get(FILE)).toBe(saved);
     });
   });
 });

@@ -38,7 +38,6 @@ const summonOptions = (change: Partial<WorkerOptions> = {}): WorkerOptions => ({
   home: HOME,
   words: ['summon', 'alpha'],
   project: undefined,
-  yes: false,
   duration: undefined,
   ...change,
 });

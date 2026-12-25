@@ -23,7 +23,7 @@ import {
 import { DEFAULT_GIT_VERSION, gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { runReboot, runRestart, runShutdown } from '../helpers/package-registry.js';
-import { ownSettingsWithRules, seedAcceptedSetup, seedUnacceptedSetup } from '../helpers/role-delivery.js';
+import { seedAcceptedSetup, seedUnacceptedSetup } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
@@ -36,6 +36,8 @@ const RUNTIME_DIR = `${STATE_DIR}/state`;
 const MACHINE_ID_FILE = `${RUNTIME_DIR}/machine-id`;
 const MARK_FILE = `${STATE_DIR}/active-machine.json`;
 const COORDINATOR = `${HOME}/coordinator`;
+/** An instruction file in the folder above the factory folder: `start` and the commands with its checks warn about it. */
+const RULES_ABOVE = '/w/CLAUDE.md';
 const SETTINGS_FILE = `${COORDINATOR}/.claude/settings.local.json`;
 const COPIES = `${HOME}/work-copies/web`;
 const OWN_SETTINGS = `${JSON.stringify(ownSettingsEntries, null, 2)}\n`;
@@ -66,9 +68,8 @@ const START_AFTER_END = 'The session is ended. Fix the fault, then run "factory 
 /** A coordinator file with a marker line that can not be read. */
 const BROKEN_MARKER = '<!-- factory:begin coordinator broken -->\n';
 
-const BAD_SETTINGS = JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://other.example' } });
-const WARNING_SETTINGS = JSON.stringify({ ...ownSettingsEntries, permissions: { allow: ['Bash'] } });
-const HOOKS_OFF = JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true });
+/** A settings file that can not get the hooks. */
+const BAD_SETTINGS = '[]';
 
 interface WorkerSpec {
   /**
@@ -101,8 +102,6 @@ interface Setup {
   /** How the factory folder came to this machine. Default: no origin, which counts as received. */
   readonly origin?: 'own' | 'received';
   readonly links?: Readonly<Record<string, string>>;
-  /** A terminal window with this answer to the question about the hook settings. Default: no terminal window. */
-  readonly answer?: string;
   /** The mark of the active machine: of this machine, or of another one. Default: no mark. */
   readonly mark?: 'own' | 'other';
   readonly fetch?: FetchHandler;
@@ -197,7 +196,7 @@ const markText = (machine: string): string =>
 const seedWorker = async (deps: FakeDeps, id: Id, spec: WorkerSpec): Promise<void> => {
   must(await writeWorkerRecord(deps, HOME, { id, project: 'web', workCopy: `${COPIES}/${id}`, branch: `worker/${id}` }));
   deps.seedDir(`${COPIES}/${id}`);
-  deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, spec.settings ?? `${JSON.stringify(ownSettingsWithRules(HOME, `${COPIES}/${id}`), null, 2)}\n`);
+  deps.seed(`${COPIES}/${id}/.claude/settings.local.json`, spec.settings ?? `${JSON.stringify(ownSettingsEntries, null, 2)}\n`);
   if (spec.event === null) return;
   deps.seed(workerPathsOf(HOME, id).lastSessionFile, `${SESSION[id]}\n`);
   const marker = spec.marker === undefined ? id : spec.marker;
@@ -242,7 +241,6 @@ const make = async (setup: Setup = {}): Promise<Made> => {
     },
     fetch: setup.fetch ?? answers,
     ...(setup.links === undefined ? {} : { links: setup.links }),
-    ...(setup.answer === undefined ? {} : { stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok(setup.answer ?? '') }),
   });
   const stuckProcess = (): number | undefined => {
     if (setup.stuck === undefined) return undefined;
@@ -414,8 +412,8 @@ describe.each(['restart', 'reboot'] as const)('%s: linked folders', (command) =>
       made.deps.seedDir('/elsewhere/folder');
       const error = await failed(command === 'restart' ? restart(made, 'alpha') : reboot(made));
       expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.message).toBe('work-copies/web/alpha/.claude is a link, so factory does not use it');
-      expect(error.hint).toBe('Make work-copies/web/alpha/.claude a plain folder, or remove it, then run "factory doctor".');
+      expect(error.message).toContain(`the .claude folder ${COPIES}/alpha/.claude is a link`);
+      expect(error.hint).toContain('Replace the link with a real folder.');
       expectNothingStopped(made);
       expect(countOf(made, 'split-window')).toBe(0);
       expect(countOf(made, 'new-window')).toBe(0);
@@ -435,7 +433,7 @@ describe('shutdown', () => {
   });
 
   it('still ends the workers and the session when the role text of a worker is refused: no worker starts again', async () => {
-    const made = await make({ workers: { alpha: {}, beta: { settings: HOOKS_OFF } } });
+    const made = await make({ workers: { alpha: {}, beta: { settings: BAD_SETTINGS } } });
     seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
     const output = await succeeded(shutdown(made));
     expect(made.deps.terminated).toEqual(expect.arrayContaining([PID.alpha, PID.beta]));
@@ -911,28 +909,35 @@ describe('restart', () => {
     });
 
     it('prints a root warning once and goes on', async () => {
-      const made = await make({ hookSettings: WARNING_SETTINGS });
+      const made = await make();
+      made.deps.seed(RULES_ABOVE, 'rules\n');
       await succeeded(restart(made, 'alpha'));
-      expect(made.deps.warned.filter((warning) => warning.includes('Bash'))).toHaveLength(1);
+      expect(made.deps.warned.filter((warning) => warning.includes(RULES_ABOVE))).toHaveLength(1);
       expect(made.deps.terminated).toEqual([PID.alpha]);
     });
   });
 
   describe('the settings of the work copy', () => {
-    it('exits 4 with one remedy and stops nothing for a wrong settings file', async () => {
+    it('exits 1 and stops nothing for a settings file that can not get the hooks', async () => {
       const made = await make({ workers: { alpha: { settings: BAD_SETTINGS }, beta: {} } });
       const error = await failed(restart(made, 'alpha'));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.hint).toContain('Remove the setting');
-      expect(error.hint).not.toContain('\n');
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toContain(`${COPIES}/alpha/.claude/settings.local.json`);
+      expect(error.hint).toContain('Fix the file, or move it away.');
       expectNothingStopped(made);
       expect(countOf(made, 'split-window')).toBe(0);
     });
 
-    it('prints the warning of a work copy once: the check before the stop prints none', async () => {
-      const made = await make({ workers: { alpha: { settings: WARNING_SETTINGS } } });
+    it('writes the hooks that lack after the stop and before the pane, and shows the change once', async () => {
+      const made = await make({ workers: { alpha: {}, beta: {} } });
+      const file = `${COPIES}/alpha/.claude/settings.local.json`;
+      made.deps.files.delete(file);
       await succeeded(restart(made, 'alpha'));
-      expect(made.deps.warned.filter((warning) => warning.includes('Bash'))).toHaveLength(1);
+      expect(made.deps.files.get(file)).toBe(OWN_SETTINGS);
+      expect(made.deps.warned.filter((warning) => warning.includes(file))).toHaveLength(1);
+      const writeAt = made.events.indexOf(`write ${file}`);
+      expect(writeAt).toBeGreaterThan(made.events.indexOf(`terminate ${PID.alpha}`));
+      expect(writeAt).toBeLessThan(made.events.indexOf('tmux split-window'));
     });
 
     it('exits 1 and stops nothing for a work copy that is not a folder', async () => {
@@ -946,25 +951,6 @@ describe('restart', () => {
   });
 
   describe('the role text of the worker', () => {
-    it('exits 4 and stops nothing for a work copy whose settings turn off every hook', async () => {
-      const made = await make({ workers: { alpha: { settings: HOOKS_OFF }, beta: {} } });
-      const error = await failed(restart(made, 'alpha'));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.message).toContain('turns off every hook');
-      expectNothingStopped(made);
-      expect(countOf(made, 'split-window')).toBe(0);
-    });
-
-    it('exits 3 and stops nothing for a work copy with no own hook entry, and names each command on its own line', async () => {
-      const made = await make({ workers: { alpha: {}, beta: {} } });
-      made.deps.files.delete(`${COPIES}/alpha/.claude/settings.local.json`);
-      const error = await failed(restart(made, 'alpha'));
-      expect(exitCodeOf[error.kind]).toBe(3);
-      expect(error.hint?.split('\n')).toEqual(expect.arrayContaining(['factory upgrade', 'factory restart alpha', 'factory dismiss alpha']));
-      expectNothingStopped(made);
-      expect(countOf(made, 'split-window')).toBe(0);
-    });
-
     it('exits 4 and stops nothing for a setup text that the owner did not accept, and names the restart as the command to run again', async () => {
       const made = await make();
       seedUnacceptedSetup(made.deps, HOME, 'Write tests first.\n');
@@ -1114,37 +1100,28 @@ describe('reboot', () => {
     });
 
     it('prints a root warning once and goes on', async () => {
-      const made = await make({ hookSettings: WARNING_SETTINGS });
+      const made = await make();
+      made.deps.seed(RULES_ABOVE, 'rules\n');
       await succeeded(reboot(made));
-      expect(made.deps.warned.filter((warning) => warning.includes('Bash'))).toHaveLength(1);
+      expect(made.deps.warned.filter((warning) => warning.includes(RULES_ABOVE))).toHaveLength(1);
       expect(made.deps.terminated).toHaveLength(IDS.length + 1);
     });
 
-    it('exits 4 and stops nothing when the settings file of one work copy is wrong', async () => {
+    it('exits 1 and stops nothing when the settings file of one work copy can not get the hooks', async () => {
       const made = await make({ workers: { alpha: {}, beta: { settings: BAD_SETTINGS }, gamma: {} } });
       const error = await failed(reboot(made));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.hint).toContain('Remove the setting');
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.hint).toContain('Fix the file, or move it away.');
       expectNothingStopped(made);
     });
 
-    it('exits 4 and stops nothing when the settings of one work copy turn off every hook', async () => {
-      const made = await make({ workers: { alpha: {}, beta: { settings: HOOKS_OFF }, gamma: {} } });
-      const error = await failed(reboot(made));
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.message).toContain('turns off every hook');
-      expectNothingStopped(made);
-      expect(countOf(made, 'new-session')).toBe(0);
-    });
-
-    it('exits 3 and stops nothing when one work copy has no own hook entry', async () => {
+    it('writes the hooks of a work copy that has none, and starts every worker', async () => {
       const made = await make();
-      made.deps.files.delete(`${COPIES}/gamma/.claude/settings.local.json`);
-      const error = await failed(reboot(made));
-      expect(exitCodeOf[error.kind]).toBe(3);
-      expect(error.hint?.split('\n')).toEqual(expect.arrayContaining(['factory upgrade', 'factory reboot', 'factory dismiss gamma']));
-      expectNothingStopped(made);
-      expect(countOf(made, 'new-session')).toBe(0);
+      const file = `${COPIES}/gamma/.claude/settings.local.json`;
+      made.deps.files.delete(file);
+      await succeeded(reboot(made));
+      expect(made.deps.files.get(file)).toBe(OWN_SETTINGS);
+      expect(resumesOf(made)).toEqual(SESSION);
     });
 
     it('exits 4 and stops nothing when the setup text of the worker is not accepted, and names the reboot as the command to run again', async () => {
@@ -1266,110 +1243,45 @@ describe('reboot', () => {
       expect(made.deps.files.get(CLAUDE_FILE)).toBe(setup.claudeFile);
     });
 
-    it('writes the hook settings after a yes on a terminal window, before the first stop', async () => {
-      const made = await make({ hookSettings: '{}\n', answer: 'y' });
+    it('writes the hook settings with no question, before the first stop', async () => {
+      const made = await make({ hookSettings: '{}\n' });
       await succeeded(reboot(made));
-      expect(made.deps.prompts).toHaveLength(1);
-      expect(made.deps.files.get(SETTINGS_FILE)).toContain('factory hook');
+      expect(made.deps.prompts).toEqual([]);
+      expect(made.deps.files.get(SETTINGS_FILE)).toBe(OWN_SETTINGS);
       const writeAt = made.events.indexOf(`write ${SETTINGS_FILE}`);
       expect(writeAt).toBeGreaterThanOrEqual(0);
       expect(writeAt).toBeLessThan(made.events.indexOf(`terminate ${PID.alpha}`));
       expect(made.deps.terminated).toHaveLength(IDS.length + 1);
-    });
-
-    it('goes on without the hook settings after a no, and says so', async () => {
-      const made = await make({ hookSettings: '{}\n', answer: 'n' });
-      await succeeded(reboot(made));
-      expect(made.deps.files.get(SETTINGS_FILE)).toBe('{}\n');
-      expect(made.deps.warned.join(' ')).toContain('"factory reboot" again and answer yes');
-    });
-
-    it('exits 2 and stops nothing when the hook settings are not in place and no terminal window can ask', async () => {
-      const made = await make({ hookSettings: '{}\n' });
-      expect(exitCodeOf[(await failed(reboot(made))).kind]).toBe(2);
-      expect(made.deps.files.get(SETTINGS_FILE)).toBe('{}\n');
-      expectNothingStopped(made);
-      expect(countOf(made, 'new-session')).toBe(0);
     });
   });
 
   describe.each(['own', 'received'] as const)('idle compaction in an %s root', (origin) => {
     const oldSettings = `${JSON.stringify({ hooks: ownSettingsEntries.hooks, statusLine: ownSettingsEntries.statusLine })}\n`;
 
-    it('starts all sessions with no settings write and one remedy line when no terminal can ask', async () => {
-      const settingsWithoutIdle = (folder: string): string => `${JSON.stringify({
-        hooks: ownSettingsEntries.hooks,
-        statusLine: ownSettingsEntries.statusLine,
-        permissions: ownSettingsWithRules(HOME, folder).permissions,
-      })}\n`;
+    it.each([{}, { [env.session]: NODE }])('writes the value for every session folder with no question (environment: %j)', async (extra) => {
       const made = await make({
         origin,
-        hookSettings: settingsWithoutIdle(COORDINATOR),
-        workers: {
-          alpha: { settings: settingsWithoutIdle(`${COPIES}/alpha`) },
-          beta: { settings: settingsWithoutIdle(`${COPIES}/beta`) },
-          gamma: { settings: settingsWithoutIdle(`${COPIES}/gamma`) },
-        },
+        hookSettings: oldSettings,
+        workers: { alpha: { settings: oldSettings }, beta: { settings: oldSettings }, gamma: { settings: oldSettings } },
       });
-      const output = await succeeded(reboot(made));
+      const output = await succeeded(reboot({ ...made, deps: { ...made.deps, env: { ...made.deps.env, ...extra } } }));
       expect(output.json).toMatchObject({ started: true, workers: { resumed: [...IDS], skipped: [], failed: [] } });
-      expect(countOf(made, 'new-session')).toBe(1);
       expect(resumesOf(made)).toEqual(SESSION);
       for (const folder of [COORDINATOR, ...IDS.map((id) => `${COPIES}/${id}`)]) {
-        const file = `${folder}/.claude/settings.local.json`;
-        expect(made.deps.files.get(file)).toBe(settingsWithoutIdle(folder));
-        expect(made.events).not.toContain(`write ${file}`);
+        expect(made.deps.files.get(`${folder}/.claude/settings.local.json`)).toBe(OWN_SETTINGS);
       }
       expect(made.deps.prompts).toEqual([]);
-      expect(made.deps.warned).toEqual([
-        `The value of session.idle_compaction is not written to ${SETTINGS_FILE}, because no terminal window can ask. ` +
-          'Run "factory upgrade" in a terminal window, or add --yes. The session starts as before.',
-      ]);
     });
 
-    it('reboots with a session marker and no terminal, keeps settings and names a usable remedy', async () => {
-      const made = await make({ origin, hookSettings: oldSettings });
-      const marked = { ...made, deps: { ...made.deps, env: { ...made.deps.env, [env.session]: NODE } } };
-      const output = await succeeded(reboot(marked));
-      expect(output.json).toMatchObject({ started: true, workers: { resumed: [...IDS], skipped: [], failed: [] } });
-      expect(countOf(made, 'new-session')).toBe(1);
-      expect(made.deps.files.get(SETTINGS_FILE)).toBe(oldSettings);
-      expect(made.events).not.toContain(`write ${SETTINGS_FILE}`);
-      expect(made.deps.prompts).toEqual([]);
-      expect(made.deps.warned).toEqual([
-        `The value of session.idle_compaction is not written to ${SETTINGS_FILE}, because no terminal window can ask. ` +
-          'Run "factory upgrade" outside the factory session, or in a terminal window and answer the question. The session starts as before.',
-      ]);
-      expect(made.deps.warned.join('\n')).not.toContain('--yes');
-    });
-
-    it.each([false, true])('writes the config value %s after consent and before any session stops', async (idle) => {
+    it.each([false, true])('writes the config value %s before any session stops', async (idle) => {
       const base = sampleConfig();
       const config = { ...base, core: { ...base.core, session: { ...base.core.session, idle_compaction: idle } } };
-      const made = await make({ origin, config, hookSettings: oldSettings, answer: 'y' });
-      const output = await succeeded(reboot(made));
+      const made = await make({ origin, config, hookSettings: oldSettings });
+      await succeeded(reboot(made));
       expect(JSON.parse(made.deps.files.get(SETTINGS_FILE) ?? 'null')).toEqual({ ...ownSettingsEntries, idleCompaction: idle });
-      expect(made.deps.prompts).toEqual([
-        `This changes the settings of Claude Code in ${SETTINGS_FILE}:\n` +
-          `  idleCompaction: set to ${idle} (session.idle_compaction in factory.yaml)\nWrite this change? [y/N] `,
-      ]);
       const writeAt = made.events.indexOf(`write ${SETTINGS_FILE}`);
       expect(writeAt).toBeGreaterThanOrEqual(0);
       expect(writeAt).toBeLessThan(made.events.indexOf(`terminate ${PID.alpha}`));
-      expect(output.json).toMatchObject({ started: true, workers: { resumed: [...IDS], skipped: [], failed: [] } });
-    });
-
-    it.each([
-      ['hook', '{}\n'],
-      ['status line', JSON.stringify({ hooks: ownSettingsEntries.hooks })],
-    ])('refuses a %s change without a terminal before any write or stop', async (_name, hookSettings) => {
-      const made = await make({ origin, hookSettings });
-      const before = new Map(made.deps.files);
-      expect(exitCodeOf[(await failed(reboot(made))).kind]).toBe(2);
-      expect(made.deps.files).toEqual(before);
-      expectNothingStopped(made);
-      expect(countOf(made, 'new-session')).toBe(0);
-      expect(made.deps.warned.join('\n')).not.toContain('factory upgrade --yes');
     });
 
     it('refuses a non-boolean config value before any write or stop', async () => {

@@ -3,16 +3,16 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import { ensureHookSettings, ownSettingsEntries } from '../../src/core/claude-settings.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { workerLaunchMarks } from '../../src/launch/argv.js';
-import { commandLines, hookSessions, roleText } from '../../src/names.js';
+import { commandLines, roleText } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { launchWorker } from '../../src/workers/launch.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
-import { OWN_SETTINGS_TEXT, seedAcceptedSetup, seedUnacceptedSetup, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
+import { seedAcceptedSetup, seedUnacceptedSetup, settingsFileOf, STATE_ENV } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -20,7 +20,7 @@ import { startsSession, withProgram } from '../helpers/worker-program.js';
 
 /**
  * The whole path from a launch to the role text, with the builders of the program and no stand-in for any of them: the settings file
- * that `worker new` writes, the launch of the worker, and the hook command that the settings file names, run through the router with
+ * that the launch writes, the launch of the worker, and the hook command that the settings file names, run through the router with
  * the variables of the launch. A launch that has no path to the role text must fail here, and a launch that is refused must make no pane.
  */
 
@@ -44,7 +44,7 @@ interface World {
   readonly setup?: Setup;
   /** The text of the setup file. Default: one known line. */
   readonly text?: string;
-  /** The settings file of the work copy. Default: the settings that `worker new` writes. */
+  /** The settings file of the work copy. Default: no file, so the launch writes it. */
   readonly settings?: string;
   readonly links?: Readonly<Record<string, string>>;
 }
@@ -71,20 +71,7 @@ const make = async (world: World = {}): Promise<Made> => {
   if (setup === 'accepted' || setup === 'accepted-then-removed') seedAcceptedSetup(deps, HOME, text);
   if (setup === 'accepted-then-removed') deps.files.delete(SETUP_FILE);
   if (setup === 'unaccepted') seedUnacceptedSetup(deps, HOME, text);
-  if (world.settings === undefined) {
-    const hooks = await ensureHookSettings(deps, {
-      folder: COPY,
-      home: HOME,
-      session: hookSessions.workCopy,
-      yes: true,
-      dryRun: false,
-      command: commandLines.workerNew,
-      idleCompaction: sampleConfig().core.session.idle_compaction,
-    });
-    expect(hooks.ok && hooks.value.kind).toBe('written');
-  } else {
-    deps.seed(SETTINGS_FILE, world.settings);
-  }
+  if (world.settings !== undefined) deps.seed(SETTINGS_FILE, world.settings);
   return { deps: withProgram(deps, log, startsSession(HOME, WORKER)), tmux: log };
 };
 
@@ -124,13 +111,15 @@ const startupOnly = JSON.stringify({
 });
 
 describe('a worker that launches gets its role text', () => {
-  it('has the settings of worker new in its work copy', async () => {
-    const made = await make();
-    expect(made.deps.files.get(SETTINGS_FILE)).toBe(OWN_SETTINGS_TEXT);
-  });
-
-  it.each(['startup', 'resume', 'clear', 'compact'])('prints the known setup line at the session start with the source %s', async (source) => {
-    const made = await make();
+  it.each([
+    ['startup', undefined],
+    ['resume', undefined],
+    ['clear', undefined],
+    ['compact', undefined],
+    ['startup', withoutHook('SessionStart')],
+    ['startup', startupOnly],
+  ])('prints the known setup line at the session start with the source %s, for the work copy settings %s', async (source, settings) => {
+    const made = await make(settings === undefined ? {} : { settings });
     expect((await launch(made)).ok).toBe(true);
     expect(panesMade(made)).toHaveLength(1);
     const ran = await runStartHook(made, source);
@@ -145,8 +134,6 @@ describe('a worker that launches gets its role text', () => {
 
 describe('a worker that would get no role text is refused before any pane starts', () => {
   const refusals: ReadonlyArray<readonly [string, World, number]> = [
-    ['no SessionStart entry in the settings of the work copy', { settings: withoutHook('SessionStart') }, 3],
-    ['a SessionStart entry under the startup matcher only', { settings: startupOnly }, 3],
     ['an accepted setup file that is absent', { setup: 'accepted-then-removed' }, 4],
     ['a link as the setup file', { links: { [SETUP_FILE]: '/elsewhere/worker.md' } }, 4],
     ['a text above the cap', { text: `${'x'.repeat(roleText.maxChars - 500)}\n` }, 1],

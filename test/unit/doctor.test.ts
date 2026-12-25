@@ -34,7 +34,7 @@ import {
   type CheckResult,
 } from '../../src/commands/doctor.js';
 import { renderConfig } from '../../src/config/render.js';
-import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
+import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
@@ -134,35 +134,19 @@ const doctor = async (deps: FakeDeps) => {
   return result.value;
 };
 
-describe('doctor: the own file Edit rules', () => {
-  const rulesCheck = async (deps: FakeDeps): Promise<CheckResult | undefined> =>
-    ((await doctor(deps)).json['checks'] as CheckResult[]).find((entry) => entry.id === checkIds.ownRules);
-
-  it('passes on a fresh node whose settings file holds every rule', async () => {
+describe('doctor: the settings of a session folder', () => {
+  it('gives no check for a permission rule or for a setting of the user', async () => {
     const deps = await initialized();
-    const deny = await ownDenyRulesOf(deps, HOME, `${HOME}/coordinator`);
-    if (!deny.ok) throw new Error(deny.error.message);
-    deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: deny.value.rules } }));
-    expect(await rulesCheck(deps)).toEqual({ id: 'own-rules', level: 'ok', text: 'Each session folder has the own file Edit rules.' });
-  });
-
-  it('warns when only the setup acceptance rule is absent', async () => {
-    const deps = await initialized();
-    const deny = await ownDenyRulesOf(deps, HOME, `${HOME}/coordinator`);
-    if (!deny.ok) throw new Error(deny.error.message);
-    const rules = deny.value.rules.filter((rule) => rule !== 'Edit(//state/factory/setup-acceptances.json)');
-    deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, permissions: { deny: rules } }));
-    expect(await rulesCheck(deps)).toMatchObject({ level: 'warn', text: 'Own file Edit rules are incomplete. Run "factory upgrade" to add the own file Edit rules.' });
-  });
-
-  it('names every path with no exact rule', async () => {
-    const deps = await initialized({ env: { XDG_STATE_HOME: '/state/[local]' } });
-    const deny = await ownDenyRulesOf(deps, HOME, `${HOME}/coordinator`);
-    if (!deny.ok) throw new Error(deny.error.message);
-    const found = await rulesCheck(deps);
-    expect(found?.level).toBe('warn');
-    expect(deny.value.skipped.length).toBeGreaterThan(0);
-    for (const path of deny.value.skipped) expect(found?.text).toContain(path);
+    deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, JSON.stringify({
+      ...ownSettingsEntries,
+      permissions: { defaultMode: 'plan', allow: ['Bash'] },
+      env: { FACTORY_ANYTHING: '1' },
+    }));
+    const output = await doctor(deps);
+    const ids = (output.json['checks'] as CheckResult[]).map((entry) => entry.id);
+    expect(ids).not.toContain('own-rules');
+    expect(ids).not.toContain('permission-mode');
+    expect(output.failed).toBe(false);
   });
 });
 
@@ -574,9 +558,8 @@ describe('doctor: secrets', () => {
   });
 });
 
-describe('doctor: root checks and the settings of the session folders', () => {
-  const BYPASS = '{"permissions":{"defaultMode":"bypassPermissions"}}';
-  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths', 'permission-mode'];
+describe('doctor: root checks', () => {
+  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths'];
 
   const checksOf = async (deps: FakeDeps): Promise<readonly CheckResult[]> => (await doctor(deps)).json['checks'] as CheckResult[];
 
@@ -595,64 +578,10 @@ describe('doctor: root checks and the settings of the session folders', () => {
     });
   };
 
-  it('has the five root checks, all ok, on a fresh node with no settings folder', async () => {
+  it('has the root checks, all ok, on a fresh node with no settings folder', async () => {
     const deps = await initialized();
     const results = await checksOf(deps);
     for (const id of ROOT_CHECKS) expect(levelOf(results, id)).toBe('ok');
-  });
-
-  it.each([
-    ['bypassPermissions as the default mode', BYPASS],
-    ['the skip flag in a command', '{"env":{"X":"--dangerously-skip-permissions"}}'],
-    ['the skip prompt setting', '{"skipDangerousModePermissionPrompt": true}'],
-  ])('fails for %s in settings.local.json', async (_name, json) => {
-    const deps = await initialized();
-    deps.seed(`${HOME}/.claude/settings.local.json`, json);
-    const output = await doctor(deps);
-    const results = output.json['checks'] as CheckResult[];
-    expect(levelOf(results, 'permission-mode')).toBe('fail');
-    expect(textOfCheck(results, 'permission-mode')).toContain('.claude/settings.local.json');
-    expect(output.failed).toBe(true);
-  });
-
-  it('checks settings.json too, and ignores other files and safe settings', async () => {
-    const deps = await initialized();
-    deps.seed(`${HOME}/.claude/settings.json`, '{"permissions":{"disableBypassPermissionsMode":"disable"}}');
-    deps.seed(`${HOME}/.claude/notes.txt`, 'bypassPermissions');
-    expect(levelOf(await checksOf(deps), 'permission-mode')).toBe('ok');
-    deps.seed(`${HOME}/.claude/settings.json`, BYPASS);
-    expect(textOfCheck(await checksOf(deps), 'permission-mode')).toContain('.claude/settings.json');
-  });
-
-  it('checks the coordinator folder and names the file', async () => {
-    const deps = await initialized();
-    deps.seed(`${HOME}/coordinator/.claude/settings.local.json`, BYPASS);
-    const results = await checksOf(deps);
-    expect(levelOf(results, 'permission-mode')).toBe('fail');
-    expect(textOfCheck(results, 'permission-mode')).toContain('coordinator/.claude/settings.local.json');
-  });
-
-  it('checks a Claude settings path that the root repo tracks, at any depth', async () => {
-    const tracked = 'tools/deep/.claude/settings.json';
-    const deps = await initialized({ git: { tracked: { [HOME]: [tracked] } } });
-    deps.seed(`${HOME}/${tracked}`, BYPASS);
-    const results = await checksOf(deps);
-    expect(levelOf(results, 'permission-mode')).toBe('fail');
-    expect(textOfCheck(results, 'permission-mode')).toContain(tracked);
-  });
-
-  it('fails for the proxy variable and for a hook in the settings of a session folder', async () => {
-    const proxy = await initialized();
-    proxy.seed(`${HOME}/coordinator/.claude/settings.local.json`, '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:1"}}');
-    const proxyResults = await checksOf(proxy);
-    expect(levelOf(proxyResults, 'permission-mode')).toBe('fail');
-    expect(textOfCheck(proxyResults, 'permission-mode')).toContain('ANTHROPIC_BASE_URL');
-
-    const hook = await initialized();
-    hook.seed(`${HOME}/coordinator/.claude/settings.local.json`, '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}');
-    const hookResults = await checksOf(hook);
-    expect(levelOf(hookResults, 'permission-mode')).toBe('fail');
-    expect(textOfCheck(hookResults, 'permission-mode')).toContain('hooks');
   });
 
   it('fails, and names the command that fixes it, when git can not answer the ignore question', async () => {
@@ -741,10 +670,11 @@ describe('doctor: root checks and the settings of the session folders', () => {
   });
 
   it('sends no proxy health request when a root check fails, and the proxy line gives the reason', async () => {
-    const deps = await initialized();
+    const deps = await initialized({ git: { tracked: { [HOME]: ['docs/notes.md'] } } });
     useProxy(deps);
-    deps.seed(`${HOME}/.claude/settings.local.json`, BYPASS);
+    deps.seed(`${HOME}/docs/notes.md`, `key ${FAKE_GITHUB_TOKEN}\n`);
     const results = await checksOf(deps);
+    expect(levelOf(results, 'root-files')).toBe('fail');
     expect(deps.fetched).toEqual([]);
     expect(levelOf(results, 'proxy')).toBe('warn');
     expect(textOfCheck(results, 'proxy')).toContain('a check of the factory folder failed');
@@ -2448,7 +2378,6 @@ describe('doctor: the command', () => {
       'packets',
       'setup-text',
       'role-delivery',
-      'own-rules',
       'roles',
       'tracker',
       'idle-compaction',
@@ -2457,7 +2386,6 @@ describe('doctor: the command', () => {
       'root-repo',
       'root-files',
       'project-paths',
-      'permission-mode',
       'instruction-files',
       'proxy-env',
       'proxy',
@@ -2470,7 +2398,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('33 ok, 0 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('31 ok, 0 warnings, 0 failures');
   });
 
   it.each([
@@ -2525,7 +2453,7 @@ describe('doctor: the command', () => {
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
-    expect(checks).toHaveLength(34);
+    expect(checks).toHaveLength(32);
     const row = checks.find(({ id }) => id === 'doc-folders');
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
@@ -2560,7 +2488,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(33);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(31);
   });
 
   it('finds the node by walking up from the current folder', async () => {
@@ -2918,6 +2846,9 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
   };
 
   /** The hook settings file of a work copy, with these hooks. */
+  const startAgain = (id: string): string =>
+    `The next start of the worker adds them. Stop the worker if it runs, then run "factory worker resume ${id}".`;
+
   const seedHooks = (deps: FakeDeps, workCopy: string, hooks: Record<string, unknown>): void =>
     deps.seed(settingsFileOf(workCopy), JSON.stringify({ hooks }));
 
@@ -2961,7 +2892,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
     expect(sizeOf((await check(deps)).text)).toBe(short + 200);
   });
 
-  it('warns for a work copy with no hook settings, counts it out, and gives one remedy: start over with a new worker', async () => {
+  it('warns for a work copy with no hook settings, counts it out, and gives one remedy: start the worker again', async () => {
     const deps = await initialized();
     seedOwnHooks(deps, await withWorker(deps, 'alpha'));
     await withWorker(deps, 'beta');
@@ -2969,18 +2900,17 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
     expect(result.level).toBe('warn');
     expect(result.text).toContain('every hook event in 1 of 2 work copies');
     expect(result.text).toContain('beta');
-    expect(result.text).toContain('Run "factory dismiss beta", then "factory worker new beta --project web"');
-    expect(result.text).not.toContain('factory worker resume');
+    expect(result.text).toContain(startAgain('beta'));
+    expect(result.text).not.toContain('factory dismiss');
   });
 
-  it('warns for a work copy that lacks only the SessionStart hook, and the remedy is upgrade, then resume', async () => {
+  it('warns for a work copy that lacks only the SessionStart hook, and the remedy is resume', async () => {
     const deps = await initialized();
     seedHooks(deps, await withWorker(deps, 'alpha'), without('SessionStart'));
     const result = await check(deps);
     expect(result.level).toBe('warn');
     expect(result.text).toContain('every hook event in 0 of 1 work copies');
-    expect(result.text).toContain('Run "factory upgrade", then "factory worker resume alpha".');
-    expect(result.text).not.toContain('factory dismiss');
+    expect(result.text).toContain(startAgain('alpha'));
   });
 
   it('counts a SessionStart hook under the startup matcher only as missing', async () => {
@@ -2993,7 +2923,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
   });
 
   it.each(['PreCompact', 'Notification'])(
-    'warns for a work copy that lacks only the %s hook, names that event, and the remedy is upgrade, then resume',
+    'warns for a work copy that lacks only the %s hook, names that event, and the remedy is resume',
     async (event) => {
       const deps = await initialized();
       seedHooks(deps, await withWorker(deps, 'alpha'), without(event));
@@ -3002,8 +2932,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
       expect(result.text).toContain('every hook event in 0 of 1 work copies');
       expect(result.text).toContain(`alpha: the hook settings of the work copy lack the hook of these events: ${event}.`);
       expect(result.text).not.toContain('SessionStart');
-      expect(result.text).toContain('Run "factory upgrade", then "factory worker resume alpha".');
-      expect(result.text).not.toContain('factory dismiss');
+      expect(result.text).toContain(startAgain('alpha'));
     },
   );
 
@@ -3014,7 +2943,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
     expect((await check(deps)).text).toContain('lack the hook of these events: Stop, PreToolUse.');
   });
 
-  it('warns exactly when a launch refuses the hook settings of the work copy', async () => {
+  it('warns exactly when a reset refuses the hook settings of the work copy', async () => {
     const cases: readonly (readonly [string, (deps: FakeDeps, workCopy: string) => void])[] = [
       ['a work copy with every hook', (deps, workCopy) => seedOwnHooks(deps, workCopy)],
       ['a work copy that lacks only PreToolUse', (deps, workCopy) => seedHooks(deps, workCopy, without('PreToolUse'))],
@@ -3031,7 +2960,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
       const deps = await initialized();
       const workCopy = await withWorker(deps, 'alpha');
       seed(deps, workCopy);
-      const launch = await requireOwnHooks(deps, { home: HOME, folder: workCopy, then: 'worker resume alpha' });
+      const launch = await requireOwnHooks(deps, { folder: workCopy, then: 'worker resume alpha' });
       outcomes.push({ name, warns: (await check(deps)).level === 'warn', refuses: !launch.ok });
     }
     expect(outcomes.filter((outcome) => outcome.warns !== outcome.refuses)).toEqual([]);
@@ -3039,7 +2968,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
   });
 
   it.each(['not json', '[]', '{"hooks": {"Stop": "x"}}', ' '.repeat(maxFileBytes + 1)])(
-    'keeps the all-events warning and the new-worker remedy for a file that does not parse (case %#)',
+    'keeps the all-events warning for a file that can not get the hooks, and the remedy is to fix the file first (case %#)',
     async (text) => {
       const deps = await initialized();
       const workCopy = await withWorker(deps, 'alpha');
@@ -3047,8 +2976,8 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
       const result = await check(deps);
       expect(result.level).toBe('warn');
       expect(result.text).toContain(`lack the hook of these events: ${Object.keys(ownSettingsEntries.hooks).join(', ')}.`);
-      expect(result.text).toContain('Run "factory dismiss alpha", then "factory worker new alpha --project web"');
-      expect(result.text).not.toContain('factory upgrade');
+      expect(result.text).toContain('Fix the hook settings file of alpha, or move it away. Then run "factory worker resume alpha".');
+      expect(result.text).not.toContain('The next start');
     },
   );
 
@@ -3077,7 +3006,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
       expect(result.text).toContain('every hook event in 0 of 1 work copies');
       expect(result.text).toContain('the hook settings folder of the work copy is a link');
       expect(result.text).toContain('Replace the hook settings folder of alpha with a plain folder.');
-      expect(result.text).toContain('Run "factory upgrade", then "factory worker resume alpha".');
+      expect(result.text).toContain('Then run "factory worker resume alpha".');
       expect(reads).not.toContain(settingsFileOf(copyOf('alpha')));
     },
   );
@@ -3114,7 +3043,7 @@ describe('doctor: the path from the setup text to the sessions of the workers', 
     expect(result.level).toBe('fail');
     expect(result.text).toContain('every hook event in 0 of 1 work copies');
     expect(result.text).toContain('role text refused: the setup file is not accepted');
-    expect(result.text).toContain('Run "factory dismiss alpha"');
+    expect(result.text).toContain(startAgain('alpha'));
   });
 
   describe('a work copy whose hook settings cannot be read', () => {

@@ -162,7 +162,7 @@ const recoverWorker = async (deps: Deps, request: RecoveryRequest, record: Worke
  *   of another session, a line with no session marker (an old hook) and a pointer that another worker shares are not owned.
  *   The worker is skipped with one warning that names the worker, its pointer file and the command that starts it. A new
  *   conversation is never started for a worker here;
- * - the launch checks the settings files of the work copy before the pane (`resumeWorker`), asks the proxy of the worker at most
+ * - the launch writes the hook settings of the work copy before the pane (`resumeWorker`), asks the proxy of the worker at most
  *   once for the run (`proxyAnswers`) and waits for the session to write its line. A launch that fails, or that is not confirmed,
  *   is one warning that names the worker. It is not tried again, and the run goes on. A pane that the launch made stays. A worker
  *   whose pane waits on a folder trust question is one of the failed workers, and `waitsOnTrust` names it too.
