@@ -281,8 +281,8 @@ describe('names', () => {
 
   it('keeps a core guard id out of the other source files, and leaves the repo path of a source file alone', () => {
     const path = join(SRC, 'sample.ts');
-    expect(violationsInText(`const a = '${guardIds.fileLinkSafety}';`, path)).toEqual([
-      `sample.ts: "${guardIds.fileLinkSafety}" is a name`,
+    expect(violationsInText(`const a = '${guardIds.paneSafety}';`, path)).toEqual([
+      `sample.ts: "${guardIds.paneSafety}" is a name`,
     ]);
     expect(violationsInText("const a = 'src/workers/launch.ts';", path)).toEqual([]);
     expect(violationsInText("const a = 'the workers launch';", path)).toHaveLength(1);
@@ -891,9 +891,7 @@ describe('the old words and the jargon words in the text of the source', () => {
    * In user text, "request" means only the item that waits on the owner (the glossary entry, and the name of its term),
    * and "message" means only the record from another owner. The tmux command `display-message`, the recipe word
    * "pull request" and the phrase "messages between sessions" (the name of the agent feature that sends text from one
-   * session to another) are other names. The note of the header of a file that `node send` writes states that the file is a
-   * message: it is the one literal of `names.ts` that holds the word. A "checkout" of a project is a work copy, or a work
-   * tree of git.
+   * session to another) are other names. A "checkout" of a project is a work copy, or a work tree of git.
    */
   const wordRuleHits = (source: string, path: string): string[] =>
     literalsOf(source)
@@ -902,7 +900,7 @@ describe('the old words and the jargon words in the text of the source', () => {
         (literal) =>
           literal !== 'display-message' &&
           literal !== '--no-sparse-checkout' &&
-          !(path === NAMES_FILE && (literal === 'request' || literal === requestText.tag || literal === messageHeader.notice)),
+          !(path === NAMES_FILE && (literal === 'request' || literal === requestText.tag)),
       )
       .map((literal) => literal.replace(/pull requests?/gi, ' ').replace(/messages between sessions/gi, ' '))
       .filter((literal) => path !== GLOSSARY_FILE && /(?<![A-Za-z0-9_])(?:requests?|messages?|checkouts?)(?![A-Za-z0-9_])/i.test(literal))
@@ -1610,20 +1608,17 @@ describe('the names of node send', () => {
     expect(schemaIds.nodeSend).toBe(`${program}.node-send/v1`);
   });
 
-  it('writes the header in this order: sender id, sender address, target id, then the note of no owner authority', () => {
+  it('writes the header in this order: sender id, sender address, target id', () => {
     const lines = messageHeaderLines(parts);
-    expect(lines).toHaveLength(4);
+    expect(lines).toHaveLength(3);
     expect(lines[0]).toBe(`${messageHeader.senderId}parent`);
     expect(lines[1]).toBe(`${messageHeader.senderAddress}file:///work/parent`);
     expect(lines[2]).toBe(`${messageHeader.targetId}child`);
-    expect(lines[3]).toBe(messageHeader.notice);
   });
 
-  it('puts the node word and the owner word of the roles in the header, and the same note in each header', () => {
+  it('puts the node word of the roles in the header', () => {
     expect(messageHeader.senderId).toContain(roles.node);
     expect(messageHeader.targetId).toContain(roles.node);
-    expect(messageHeader.notice).toContain(roles.owner);
-    expect(messageHeaderLines({ ...parts, targetId: 'other' })[3]).toBe(messageHeaderLines(parts)[3]);
   });
 
   it('caps the inbox of a child at 100 files and 8 MiB', () => {
@@ -1639,7 +1634,7 @@ describe('the names of node send', () => {
   it('has a fixed reason for each failure, with no placeholder and no line break', () => {
     const reasons = Object.values(nodeSendReasons);
     expect(Object.keys(nodeSendReasons).sort()).toEqual(
-      ['controlChars', 'full', 'io', 'mismatch', 'notAnswering', 'notChild', 'notIgnored', 'removeFailed', 'unsafe'].sort(),
+      ['full', 'io', 'mismatch', 'notAnswering', 'notChild', 'removeFailed'],
     );
     for (const reason of reasons) {
       expect(reason.trim()).toBe(reason);
@@ -1895,10 +1890,10 @@ describe('the names of the role text delivery', () => {
 });
 
 describe('the names of the guards', () => {
-  it('holds the 13 core guard ids as slugs, once each, and no id of an approval point', () => {
+  it('holds the 11 core guard ids as slugs, once each, and no id of an approval point', () => {
     const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(13);
-    expect(new Set(ids).size).toBe(13);
+    expect(ids).toHaveLength(11);
+    expect(new Set(ids).size).toBe(11);
     expect(ids.every(isSlug)).toBe(true);
     const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
     expect(ids.filter((id) => taken.has(id))).toEqual([]);

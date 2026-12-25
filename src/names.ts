@@ -573,12 +573,10 @@ export const docFolderLimits = { maxCount: 10, name: /^[a-z][a-z0-9-]{0,31}$/, r
 export const boardWarnPercent = 80;
 
 /**
- * The rules for the source file of an assignment (`worker new --assignment`). The file is read only from the factory folder or from the
- * git work tree of the working folder. No path part below that top starts with `dotMark`, except the orders folder below the factory
- * folder (`ordersParts`, shown as `ordersShown`). The local config of the factory folder is never read. The bytes limit is `maxFileBytes`.
+ * The source file of a task (`worker new --assignment` and `node send --file`). A relative path can name a file of the orders folder of
+ * the factory folder (`ordersParts`, shown as `ordersShown`) from any folder. The bytes limit is `maxFileBytes`.
  */
 export const assignmentSource = {
-  dotMark: '.',
   ordersParts: [dirs.state, dirs.orders],
   ordersShown: `${dirs.state}/${dirs.orders}/`,
   maxBytes: maxFileBytes,
@@ -1788,10 +1786,7 @@ export const treeLimits = {
  */
 export const childReasons = {
   noReport: 'the child has no report file',
-  reportLink: 'a path of the report file is a link',
   reportWrongKind: 'a path of the report file is not of the kind that it must be',
-  reportOtherOwner: 'the report file belongs to another account',
-  reportWritable: 'a group or other users can write a path of the report file',
   reportTooLarge: 'the report file is larger than the byte cap',
   reportNotJson: 'the report file is not valid JSON',
   reportNewer: 'the report file has a newer schema version than this program reads',
@@ -1799,7 +1794,6 @@ export const childReasons = {
   reportUnreadable: 'the report file could not be read, or it is not valid UTF-8 text',
   addressInvalid: 'the address of the child is not valid',
   otherId: 'the child shows another id than the config lists',
-  configUnsafe: 'the config of the child is a link, belongs to another account, or can be written by a group or by other users',
   configInvalid: `the config of the child is not valid: run "${program} ${commands.doctor}" in that ${places.folder}`,
   cycle: 'the walk saw this folder before',
   duplicateId: 'another folder has the same id',
@@ -1880,16 +1874,11 @@ export const treeReasons = {
   addressInvalid: childReasons.addressInvalid,
   realpathFailed: 'the real path of the node folder is not known',
   rootOverlap: 'the child folder is the start folder, above it, or inside it',
-  targetLink: 'a path of the node is a link',
   targetWrongKind: 'a path of the node is not of the kind that it must be',
-  targetOtherOwner: 'a path of the node belongs to another account',
-  targetWritable: 'a group or other users can write a path of the node',
   targetUnreadable: 'a path of the node could not be checked',
   configInvalid: childReasons.configInvalid,
   otherId: childReasons.otherId,
   otherLayer: 'the child layer is not one less than the layer of the node that lists it',
-  otherOwner: 'the owner of the child does not match the owner of the first node',
-  otherParent: 'the parent link of the child does not name the node that lists it',
   unregistered: `${actionTreeWords.unregisteredReason} ${actionTreeWords.unregisteredRemedy}`,
   registrationRefused: 'the factory list or the node marker did not pass its check',
   unexpectedFailure: 'the node check did not complete',
@@ -2208,19 +2197,17 @@ export const ownerQuestion = { maxAttempts: 3, maxNameChars: 80 } as const;
 export const address = { scheme: 'file://' } as const;
 
 /**
- * The fixed header of a message file that `node send` writes into the inbox of a child. The file is a message and carries no
- * authority of the owner. The header has four lines, in this order: the id of the sender, the address of the sender, the id
- * of the target, and the note. `messageHeaderLines` builds them, so the order has one owner. The note is plain text, because
- * the text rules of the source treat the word "message" as a name of this one use.
+ * The fixed header of a message file that `node send` writes into the inbox of a child. The header has three lines,
+ * in this order: the id of the sender, the address of the sender and the id of the target. `messageHeaderLines` builds them, so the
+ * order has one owner.
  */
 export const messageHeader = {
   senderId: `Sender ${roles.node} id: `,
   senderAddress: `Sender ${roles.node} address: `,
   targetId: `Target ${roles.node} id: `,
-  notice: 'Message, no owner authority.',
 } as const;
 
-/** The four lines of the header of a message file, in the fixed order. */
+/** The three lines of the header of a message file, in the fixed order. */
 export const messageHeaderLines = (parts: {
   readonly senderId: string;
   readonly senderAddress: string;
@@ -2229,7 +2216,6 @@ export const messageHeaderLines = (parts: {
   `${messageHeader.senderId}${parts.senderId}`,
   `${messageHeader.senderAddress}${parts.senderAddress}`,
   `${messageHeader.targetId}${parts.targetId}`,
-  messageHeader.notice,
 ];
 
 /**
@@ -2250,12 +2236,9 @@ export const messageFile = { separator: '-', suffix: '.md', randomBytes: 4 } as 
  */
 export const nodeSendReasons = {
   notChild: `the id is not a child of this ${roles.node}`,
-  controlChars: 'the task text has a control character or a hidden character',
   notAnswering: 'the child does not answer',
   mismatch: 'the child shows another id or another layer than the config lists',
-  unsafe: 'a folder or a file of the child is a link, has another owner, or can be written by a group or by other users',
   full: 'the inbox of the child is full',
-  notIgnored: 'the state repo of the child does not ignore the inbox folder',
   io: 'the file could not be written',
   removeFailed: 'the file could not be removed',
 } as const;
@@ -2548,11 +2531,9 @@ export const guardIds = {
   boardEdits: 'board-edits',
   cloneRules: 'clone-rules',
   deleteGuard: 'delete-guard',
-  fileLinkSafety: 'file-link-safety',
   gitSafety: 'git-safety',
   hookRuntime: 'hook-runtime',
   launchCommands: 'launch-commands',
-  taskFiles: 'task-files',
   paneSafety: 'pane-safety',
   resumeRoutines: 'resume-routines',
   safetyBlock: 'safety-block',

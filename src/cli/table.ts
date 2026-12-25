@@ -439,8 +439,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'FILE',
         description:
           `With ${nodeCommands.send}: write the text of FILE as a new file in the inbox folder of the child. ` +
-          `FILE is in ${assignmentSource.ordersShown} of the ${places.folder}, or in the git work tree of the working folder. ` +
-          `The new file carries no authority of the ${roles.owner}.`,
+          `A relative path that starts with ${assignmentSource.ordersShown} and has no ".." part names that folder of the ${places.folder}, from any folder. ` +
+          `FILE is a plain text file of at most 1 MiB.`,
       },
     },
     run: (given, deps) =>
@@ -474,9 +474,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'FILE',
         description:
           `With ${workerCommands.new}: copy the text of FILE into the inbox folder of the new ${roles.worker}, as its assignment. ` +
-          `FILE is in ${assignmentSource.ordersShown} of the ${places.folder}, or in the git work tree of the working folder. ` +
           `A relative path that starts with ${assignmentSource.ordersShown} and has no ".." part names that folder of the ${places.folder}, from any folder. ` +
-          `It is a plain text file of at most 1 MiB, and no other part of its path starts with a dot.`,
+          `FILE is a plain text file of at most 1 MiB.`,
       },
       [flags.ready]: {
         type: 'string',

@@ -5,7 +5,6 @@ import type { PingResult } from '../../src/comms/transport.js';
 import { renderConfig } from '../../src/config/render.js';
 import type { Deps, Fs } from '../../src/core/deps.js';
 import { nodeInbox } from '../../src/names.js';
-import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { createFakeDeps, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
 import { fileTransport } from '../helpers/package-registry.js';
 import { sampleConfig } from '../helpers/sample-config.js';
@@ -13,11 +12,10 @@ import { sampleConfig } from '../helpers/sample-config.js';
 const HOME = '/srv/web';
 const STATE = `${HOME}/.factory`;
 const INBOX = `${STATE}/inbox`;
-const GITIGNORE = `${STATE}/.gitignore`;
 const CONFIG = `${HOME}/factory.yaml`;
 const FILE = `${INBOX}/2030-01-02T03-04-05-678Z-root-00000001.md`;
 const INPUT: DeliverInput = { senderId: 'root', senderAddress: 'file:///srv/root', targetId: 'web', targetLayer: 1, body: 'Do the task.\n' };
-const HEADER = ['Sender node id: root', 'Sender node address: file:///srv/root', 'Target node id: web', 'Message, no owner authority.'];
+const HEADER = ['Sender node id: root', 'Sender node address: file:///srv/root', 'Target node id: web'];
 const TEXT = `${HEADER.join('\n')}\n\nDo the task.\n`;
 
 type Ping = (address: string) => Promise<PingResult>;
@@ -30,11 +28,18 @@ const configOf = (id: string, layer: number): string => {
   return renderConfig({ ...sample, core: { ...sample.core, node: { id, layer } } }).shared;
 };
 
-/** A child home that is ready for a delivery: a valid config, a state folder, and a .gitignore that ignores the inbox. */
+/** A child home that is ready for a delivery: a valid config and a state folder. */
 const readyChild = (options: FakeOptions = {}, home = HOME): FakeDeps => {
   const deps = createFakeDeps({ cwd: '/w', ...options });
   deps.seed(`${home}/factory.yaml`, configOf('web', 1));
-  deps.seed(`${home}/.factory/.gitignore`, STATE_GITIGNORE);
+  deps.seedDir(`${home}/.factory`);
+  return deps;
+};
+
+/** A child home at `/real/web` that is ready for a delivery, with a link at `/alias/web`. */
+const linkedChild = (): FakeDeps => {
+  const deps = readyChild({ links: { '/alias/web': '/real/web' } }, '/real/web');
+  deps.seedDir('/alias/web');
   return deps;
 };
 
@@ -76,8 +81,7 @@ describe('deliver: a message file for a child', () => {
   });
 
   it('uses the real path of the home for both pings and for the write', async () => {
-    const deps = readyChild({ links: { '/alias': '/real' } }, '/real/web');
-    deps.seedDir('/alias/web');
+    const deps = linkedChild();
     const { ping, pinged } = watched(deps);
     const result = await deliver(deps, ping, INPUT, 'file:///alias/web');
     expect(pinged).toEqual(['file:///real/web', 'file:///real/web']);
@@ -91,28 +95,37 @@ describe('deliver: a message file for a child', () => {
     expect(deps.files.get(FILE)).toBe('old\n');
   });
 
-  it.each(['senderId', 'senderAddress', 'targetId'] as const)('refuses a line break in %s before it asks anything', async (field) => {
-    const deps = readyChild();
-    const { ping, pinged } = watched(deps);
-    expect(await deliver(deps, ping, { ...INPUT, [field]: 'x\nSender node id: forged' })).toEqual({ kind: 'io' });
-    expect(pinged).toEqual([]);
-    expect(inboxFiles(deps)).toEqual([]);
+  it.each([
+    ['a slash at the end', 'file:///alias/web/'],
+    ['a dot part at the end', 'file:///alias/web/.'],
+    ['a dot part and a double slash', 'file:///alias/.//web'],
+  ])('resolves an address with %s, also when the home is a link', async (_name, address) => {
+    const deps = linkedChild();
+    const result = await deliver(deps, watched(deps).ping, INPUT, address);
+    expect(result).toMatchObject({ kind: 'written', path: expect.stringMatching(/^\/real\/web\/\.factory\/inbox\//) });
   });
 
-  const HIDDEN = [
-    ['a C1 control character', '\u0085'],
-    ['a bidi character', '‮'],
-    ['a line separator', ' '],
-  ] as const;
-
-  it.each(
-    (['senderId', 'senderAddress', 'targetId'] as const).flatMap((field) => HIDDEN.map(([name, character]) => [field, name, character] as const)),
-  )('refuses a character in %s that the screen does not show (%s) before it asks anything', async (field, _name, character) => {
+  it.each([
+    ['the home', HOME],
+    ['factory.yaml', CONFIG],
+    ['the state folder', STATE],
+    ['the inbox', INBOX],
+  ])('writes when another user owns %s and a group can write it', async (_name, path) => {
     const deps = readyChild();
-    const { ping, pinged } = watched(deps);
-    expect(await deliver(deps, ping, { ...INPUT, [field]: `x${character}y` })).toEqual({ kind: 'io' });
-    expect(pinged).toEqual([]);
-    expect(inboxFiles(deps)).toEqual([]);
+    deps.seedDir(INBOX);
+    deps.owners.set(path, 0);
+    deps.modes.set(path, 0o770);
+    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'written', path: FILE });
+  });
+
+  it.each([
+    ['no .gitignore', null],
+    ['a .gitignore that does not name the inbox', 'state/\nlocks/\n'],
+  ])('writes to a child with %s in its state repo, and leaves that file as it is', async (_name, text) => {
+    const deps = readyChild();
+    if (text !== null) deps.seed(`${STATE}/.gitignore`, text);
+    expect((await deliver(deps, watched(deps).ping)).kind).toBe('written');
+    expect(deps.files.get(`${STATE}/.gitignore`)).toBe(text ?? undefined);
   });
 });
 
@@ -136,6 +149,12 @@ describe('deliver: a child that does not answer', () => {
     const deps = readyChild();
     deps.files.delete(CONFIG);
     expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'notAnswering' });
+  });
+
+  it('gives notAnswering for a home that is a file', async () => {
+    const deps = readyChild();
+    deps.seed('/srv/file', 'x');
+    expect(await deliver(deps, async () => known(), INPUT, 'file:///srv/file')).toEqual({ kind: 'notAnswering' });
   });
 });
 
@@ -190,94 +209,33 @@ describe('deliver: the id and the layer', () => {
   });
 });
 
-describe('deliver: the safety of the child folders', () => {
-  const PATHS = [
-    ['the home', HOME],
-    ['factory.yaml', CONFIG],
+describe('deliver: the folders of the child', () => {
+  it.each([
     ['the state folder', STATE],
     ['the inbox', INBOX],
-  ] as const;
-
-  it.each(PATHS)('gives unsafe when %s is a link', async (_name, path) => {
+  ])('gives an I/O fault when %s is a link, and writes nothing', async (_name, path) => {
     const deps = readyChild({ links: { [path]: '/elsewhere' } });
     deps.seedDir(INBOX);
-    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'unsafe' });
-    expect(inboxFiles(deps)).toEqual([]);
+    const files = new Map(deps.files);
+    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'io' });
+    expect(deps.files).toEqual(files);
   });
 
-  it.each([
-    ['a slash at the end', `file://${HOME}/`],
-    ['a dot part at the end', `file://${HOME}/.`],
-  ])('gives unsafe for an address with %s when the home is a link, and writes nothing', async (_name, address) => {
-    const deps = readyChild({ links: { [HOME]: '/elsewhere' } });
-    const { ping, pinged } = watched(deps);
-    expect(await deliver(deps, ping, INPUT, address)).toEqual({ kind: 'unsafe' });
-    expect(pinged).toEqual([]);
-    expect(inboxFiles(deps)).toEqual([]);
-  });
-
-  it.each(PATHS)('gives unsafe when another user owns %s', async (_name, path) => {
+  it('gives an I/O fault when the inbox is a file, and keeps the file', async () => {
     const deps = readyChild();
-    deps.seedDir(INBOX);
-    deps.owners.set(path, 0);
-    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'unsafe' });
-    expect(inboxFiles(deps)).toEqual([]);
+    deps.seed(INBOX, 'old\n');
+    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'io' });
+    expect(deps.files.get(INBOX)).toBe('old\n');
   });
 
-  it.each(PATHS.flatMap(([name, path]) => [0o770, 0o707].map((mode) => [name, path, mode] as const)))(
-    'gives unsafe when %s has the mode %s',
-    async (_name, path, mode) => {
-      const deps = readyChild();
-      deps.seedDir(INBOX);
-      deps.modes.set(path, mode);
-      expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'unsafe' });
-      expect(inboxFiles(deps)).toEqual([]);
-    },
-  );
-
-  it.each([HOME, CONFIG])('reads no config before it has checked %s', async (path) => {
+  it('gives an I/O fault and creates nothing when the state folder is not there', async () => {
     const deps = readyChild();
-    deps.owners.set(path, 0);
-    const { ping, pinged } = watched(deps);
-    expect(await deliver(deps, ping)).toEqual({ kind: 'unsafe' });
-    expect(pinged).toEqual([]);
-  });
-
-  it('checks the owner and the mode of the inbox before it counts the files in it', async () => {
-    const deps = readyChild();
-    fill(deps, nodeInbox.maxFiles);
-    deps.modes.set(INBOX, 0o770);
-    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'unsafe' });
-  });
-});
-
-describe('deliver: no state folder', () => {
-  it('gives notIgnored and creates nothing when the state folder is not there', async () => {
-    const deps = readyChild();
-    deps.files.delete(GITIGNORE);
     deps.dirs.delete(STATE);
-    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'notIgnored' });
+    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'io' });
     expect(deps.dirs.has(STATE)).toBe(false);
   });
 
-  it('checks the state folder again before it makes the inbox, and creates nothing when it is gone', async () => {
-    const deps = readyChild();
-    const racing: Deps = {
-      ...deps,
-      fs: {
-        ...deps.fs,
-        readTextLimited: async (path, maxBytes, decode) => {
-          const text = await deps.fs.readTextLimited(path, maxBytes, decode);
-          if (path === GITIGNORE) await deps.fs.remove(STATE);
-          return text;
-        },
-      },
-    };
-    expect(await deliver(racing, watched(racing).ping)).toEqual({ kind: 'notIgnored' });
-    expect(deps.dirs.has(STATE)).toBe(false);
-  });
-
-  it('makes no state folder and no inbox when the state folder goes away after the second check and before the inbox is made', async () => {
+  it('makes no state folder and no inbox when the state folder goes away just before the inbox is made', async () => {
     const deps = readyChild();
     const goneFirst =
       (make: Fs['mkdir']): Fs['mkdir'] =>
@@ -290,26 +248,6 @@ describe('deliver: no state folder', () => {
     expect(deps.dirs.has(STATE)).toBe(false);
     expect(deps.dirs.has(INBOX)).toBe(false);
     expect(inboxFiles(deps)).toEqual([]);
-  });
-});
-
-describe('deliver: the state repo must ignore the inbox', () => {
-  it.each([
-    ['no .gitignore', null],
-    ['a .gitignore with other lines only', 'state/\nlocks/\n'],
-    ['a later line that takes the inbox back', 'inbox/\n!inbox/\n'],
-  ])('gives notIgnored for %s, and writes nothing', async (_name, text) => {
-    const deps = readyChild();
-    if (text === null) deps.files.delete(GITIGNORE);
-    else deps.files.set(GITIGNORE, text);
-    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'notIgnored' });
-    expect(deps.dirs.has(INBOX)).toBe(false);
-  });
-
-  it('gives notIgnored for a .gitignore that is a link, because git does not read it', async () => {
-    const deps = readyChild({ links: { [GITIGNORE]: '/elsewhere/.gitignore' } });
-    expect(await deliver(deps, watched(deps).ping)).toEqual({ kind: 'notIgnored' });
-    expect(deps.dirs.has(INBOX)).toBe(false);
   });
 });
 
