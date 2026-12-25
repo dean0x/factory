@@ -13,6 +13,7 @@ import { BOARD_PATH, LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
+import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 const BASE: ItemOptions = {
   home: HOME,
@@ -73,7 +74,7 @@ describe('item list and new item data', () => {
     expect(json).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [{
       id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'core', fields: {},
       docs: ['docs/plan.md'], issues: ['#12'], result, unreadable: [],
-    }] });
+    }], epic: null, parent: null });
     const rows = json['items'];
     if (!Array.isArray(rows)) throw new Error('expected items');
     expect(Object.keys(rows[0])).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields', 'docs', 'issues', 'result', 'unreadable']);
@@ -84,6 +85,57 @@ describe('item list and new item data', () => {
     expect(next.out).toEqual(old.out);
     expect(repo.textOf('board.json')).toBe(board);
     expect(repo.commits).toEqual([]);
+  });
+});
+
+describe('item list filters', () => {
+  const setup = sampleBoard();
+  const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', kind: 'item', target: 'item', required: false }] });
+  const board = JSON.stringify({
+    merge: [], tracks: CORE, epics: [{ id: 'E-1', title: 'Delivery' }, { id: 'E-2', title: 'Docs' }],
+    items: [
+      itemRecord('B-1'), itemRecord('B-2'),
+      itemRecord('B-3', { track: 'core', epic: 'E-1', 'part-of': 'B-1' }),
+      itemRecord('B-4', { track: 'docs', epic: 'E-1', 'part-of': 'B-1' }),
+      itemRecord('B-5', { track: 'core', epic: 'E-2', 'part-of': 'B-1' }),
+      itemRecord('B-6', { track: 'core', epic: 'E-1', 'part-of': 'B-2' }),
+    ],
+  });
+
+  it('requires all three matches and appends the filter keys to JSON', async () => {
+    const repo = await boardNode({ board, config });
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--json', '--track', 'core', '--epic', 'E-1', '--parent', 'B-1', '--home', HOME], repo.deps, sink)).toBe(0);
+    const json: unknown = JSON.parse(sink.out.join(''));
+    expect(json).toMatchObject({ schema: 'factory.item-list/v1', all: false, track: 'core', items: [{ id: 'B-3' }], epic: 'E-1', parent: 'B-1' });
+    if (json === null || typeof json !== 'object') throw new Error('expected a list document');
+    expect(Object.keys(json)).toEqual(['schema', 'all', 'track', 'items', 'epic', 'parent']);
+  });
+
+  it.each([
+    [{ epic: 'E-9', parent: 'B-1', track: 'core' }, 'unknown epic id; the epics are: E-1, E-2'],
+    [{ epic: 'E-1', parent: 'B-9', track: 'core' }, 'has no item "B-9"'],
+  ] as const)('refuses an unknown filter', async (query, reason) => {
+    const repo = await boardNode({ board, config });
+    const error = errorOf(await list(repo, query));
+    expect(exitCodeOf[error.kind]).toBe(2);
+    expect(error.message).toContain(reason);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('uses an exact legacy label and caps the neutral view at 20 lines', async () => {
+    const matching = Array.from({ length: 21 }, (_, index) => itemRecord(`B-${index + 1}`, { track: 'core', epic: 'Delivery' }));
+    const repo = await boardNode({ board: boardText([itemRecord('B-22', { track: 'core', epic: 'delivery' }), ...matching], CORE) });
+    const lines = await linesOf(repo, { epic: 'Delivery', track: 'core' });
+    expect(lines[0]).toBe('21 items. Closed items are hidden. Use --all to show them.');
+    expect(lines).toHaveLength(20);
+    expect(lines.join('\n')).toContain('B-17');
+    expect(lines.join('\n')).not.toContain('B-18');
+    expect(lines.join('\n')).not.toContain('B-22');
+    expect(lines.at(-1)).toBe('4 more items.');
+    const allTracks = valueOf(await list(repo, { epic: 'Delivery', json: true })).json;
+    expect(allTracks['items']).toHaveLength(21);
   });
 });
 

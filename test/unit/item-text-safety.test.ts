@@ -81,6 +81,30 @@ describe('parent IDs', () => {
   });
 });
 
+describe('item list filter text', () => {
+  it.each(['epic', 'parent'])('refuses unsafe text in the %s filter', async (flag) => {
+    for (const [text, code, reason] of [
+      ['B-1\u200b', 2, 'screen does not show'],
+      [`ghp_${'a'.repeat(36)}`, 4, 'looks like a token'],
+      ['B-1', 2, 'must not include the owner prefix'],
+    ] as const) {
+      const board = boardText([itemRecord('B-1', { epic: 'B-1' })]);
+      const repo = await boardNode({ board });
+      if (text === 'B-1') {
+        const config = sampleConfigWithBoard();
+        const owner = { ...config.core.owner, display: 'B-1', prefix: '{owner}' };
+        seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...config, core: { ...config.core, owner } } });
+      }
+      const sink = captureSink();
+      expect(await runCli(['item', 'list', `--${flag}`, text, '--home', HOME], repo.deps, sink)).toBe(code);
+      expect(sink.errors.join('')).toContain(reason);
+      expect(sink.errors.join('')).not.toContain(text);
+      expect(repo.textOf('board.json')).toBe(board);
+      expect(repo.commits).toEqual([]);
+    }
+  });
+});
+
 describe('new issue text', () => {
   const ordinary = 'Repo#12';
   const token = 'a1b2c3d4e5'.repeat(4);

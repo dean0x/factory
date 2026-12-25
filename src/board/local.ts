@@ -36,7 +36,7 @@ import {
 import type { RecipeBoard } from '../recipes/entry.js';
 import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { checkFileTokens } from '../safety/secrets.js';
-import { addEpicIn, checkEpicInput, listEpicsIn, removeEpicIn, updateEpicIn } from './epics.js';
+import { addEpicIn, checkEpicInput, epicOf, findEpic, listEpicsIn, removeEpicIn, updateEpicIn } from './epics.js';
 import { visibleLineIssue } from './text.js';
 import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts } from '../state/board-commit.js';
 import { requireGuardOn } from '../state/guard.js';
@@ -93,6 +93,7 @@ import {
   closeItemIn,
   closeRequestIn,
   hasMovePin,
+  itemAt,
   linkDocIn,
   linkRequestDocIn,
   logDecisionIn,
@@ -878,12 +879,27 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         const track = requireTrack(doc.value, query.track);
         if (!track.ok) return track;
       }
+      if (query.epic !== undefined) {
+        const safe = checkBoardText('epic filter', query.epic, await nodeGuards());
+        if (!safe.ok) return safe;
+        if (doc.value.epics.length > 0) {
+          const epic = findEpic(doc.value, query.epic);
+          if (!epic.ok) return epic;
+        }
+      }
+      if (query.parent !== undefined) {
+        const safe = await checkParentText(query);
+        if (!safe.ok) return safe;
+        const parent = itemAt(doc.value, query.parent);
+        if (!parent.ok) return parent;
+      }
       const closed = options.config?.closed;
-      return ok(
-        doc.value.items.filter(
-          (item) => (query.all || item.status !== closed) && (query.track === undefined || item.track === query.track),
-        ),
-      );
+      return ok(doc.value.items.filter((item) =>
+        (query.all || item.status !== closed) &&
+        (query.track === undefined || item.track === query.track) &&
+        (query.epic === undefined || epicOf(item) === query.epic) &&
+        (query.parent === undefined || parentIdOf(setup.config, item.record) === query.parent),
+      ));
     },
 
     async addTrack(input) {

@@ -507,7 +507,6 @@ describe('item: the words and the flags are checked before the node is read (exi
     ['unassign with a flag of another subcommand', { words: ['unassign', 'B-1'], ref: '12' }, '--ref is not for'],
     ['move with the epic flag', { words: ['move', 'B-1'], stage: 'building', epic: 'Launch' }, '--epic is not for'],
     ['close with the epic flag', { words: ['close', 'B-1'], epic: 'Launch' }, '--epic is not for'],
-    ['list with the epic flag', { words: ['list'], epic: 'Launch' }, '--epic is not for'],
     ['record with the epic flag', { words: ['record', 'B-1'], ref: '12', epic: 'Launch' }, '--epic is not for'],
     ['unassign with the epic flag', { words: ['unassign', 'B-1'], epic: 'Launch' }, '--epic is not for'],
     ['doc with the epic flag', { words: ['doc', 'B-1', 'docs/design.md'], epic: 'Launch' }, '--epic is not for'],
@@ -1126,7 +1125,7 @@ describe('item list: the JSON', () => {
     valueOf(await run(repo, { words: ['list'], json: true, ...query })).json;
 
   it('gives an empty list document for an empty board', async () => {
-    expect(await listJson(await boardNode())).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [] });
+    expect(await listJson(await boardNode())).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [], epic: null, parent: null });
   });
 
   it('gives only the list keys and the declared item fields, in order', async () => {
@@ -1141,14 +1140,14 @@ describe('item list: the JSON', () => {
     ], TRACKS);
     const repo = await boardNode({ board });
     const json = await listJson(repo);
-    expect(Object.keys(json)).toEqual(['schema', 'all', 'track', 'items']);
+    expect(Object.keys(json)).toEqual(['schema', 'all', 'track', 'items', 'epic', 'parent']);
     expect(json).toEqual({
       schema: 'factory.item-list/v1', all: false, track: null,
       items: [
         { id: 'B-1', title: 'Item B-1', stage: 'ticket', stageAt, status: 'open', epic: 'Launch', track: 'core', fields: { priority: 'P1', lane: false }, docs: [], issues: [], result: null, unreadable: [] },
         { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: { type: 'bug' }, docs: [], issues: [], result: null, unreadable: [] },
         { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {}, docs: ['docs/plan.md'], issues: [], result: null, unreadable: [] },
-      ],
+      ], epic: null, parent: null,
     });
     const rows = json['items'];
     if (!Array.isArray(rows)) throw new Error('expected an array of items');

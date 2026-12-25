@@ -720,7 +720,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       ]),
       `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.result)} KIND] [${flagText(flags.ref)} REF] [${flagText(flags.resultVersion)} V] [${flagText(flags.at)} TIME] [${flagText(flags.text)} TEXT] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRecord)} ID ${flagText(flags.ref)} REF [${flagText(flags.project)} PROJECT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUnassign)} ID [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemDoc)} ID PATH|NAME:PATH|https://... [${flagText(flags.home)} DIR]`,
@@ -759,12 +759,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'TEXT',
         description:
           `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. Use an id from ${commandText(commandLines.epicList)} when the board has epic records. ` +
-          `With no epic records, use one line of at most ${boardTextLimits.maxEpicChars} characters.`,
+          `With no epic records, use one line of at most ${boardTextLimits.maxEpicChars} characters. With ${itemCommands.list}: show items with this exact epic value.`,
       },
       [flags.parent]: {
         type: 'string',
         placeholder: 'ID',
-        description: `With ${itemCommands.add} and ${itemCommands.update}: set the declared parent field to another item id.`,
+        description: `With ${itemCommands.add} and ${itemCommands.update}: set the declared parent field to another item id. With ${itemCommands.list}: show direct sub-items of this item.`,
       },
       [flags.issue]: {
         type: 'string',

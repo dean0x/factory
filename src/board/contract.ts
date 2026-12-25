@@ -132,6 +132,8 @@ export interface ItemRanked {
 export interface ItemQuery {
   /** Only the items of this track. */
   readonly track?: string;
+  readonly epic?: string | undefined;
+  readonly parent?: string | undefined;
   /** True: the list holds the closed items too. */
   readonly all: boolean;
 }

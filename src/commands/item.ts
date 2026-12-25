@@ -120,7 +120,7 @@ const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.parent, flags.field, flags.issue, flags.removeIssue, ...syncFlags],
   [itemCommands.move]: [flags.state, flags.stage, flags.since, ...syncFlags],
   [itemCommands.close]: [flags.reason, flags.result, flags.ref, flags.resultVersion, flags.at, flags.text, ...syncFlags],
-  [itemCommands.list]: [flags.all, flags.track, flags.follow],
+  [itemCommands.list]: [flags.all, flags.track, flags.epic, flags.parent, flags.follow],
   [itemCommands.record]: [flags.ref, flags.project, ...syncFlags],
   [itemCommands.unassign]: syncFlags,
   [itemCommands.doc]: [flags.remove],
@@ -283,7 +283,10 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
           `Run "${commandText(commandLines.itemList)} ${flagText(flags.json)}" for one document, or use ${flagText(flags.follow)} alone for the text view.`,
         );
       }
-      return ok({ kind: subcommand, query: { all: options.all, ...withTrack(options) }, follow: options.follow, json: options.json });
+      return ok({
+        kind: subcommand, query: { all: options.all, ...withTrack(options), epic: options.epic, parent: options.parent },
+        follow: options.follow, json: options.json,
+      });
     }
     case itemCommands.record: {
       const id = idArgument(subcommand, args);
@@ -410,7 +413,8 @@ const listAnswer = async (
   const json = jsonGuards !== undefined;
   const items = await connector.listItems(query);
   if (!items.ok) return items;
-  const tracks = json && query.track === undefined ? ok([]) : await connector.listTracks();
+  const filtered = query.epic !== undefined || query.parent !== undefined;
+  const tracks = query.track === undefined && (json || filtered) ? ok([]) : await connector.listTracks();
   if (!tracks.ok) return tracks;
   const track = query.track === undefined ? undefined : tracks.value.find((candidate) => candidate.id === query.track);
   // The track can disappear between the two reads.
@@ -420,11 +424,14 @@ const listAnswer = async (
     // Include all matching items of the 1 MiB board file. Read at most 20 fields per row.
     const rows = items.value.map((item) => listRowOf(item, declared, jsonGuards));
     return ok({
-      lines: [], json: { schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows }, warnings: [], failed: false,
+      lines: [], json: {
+        schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows,
+        epic: query.epic ?? null, parent: query.parent ?? null,
+      }, warnings: [], failed: false,
     });
   }
   const view = { items: items.value, tracks: tracks.value, board: config.entry.board, fields: declared, all: query.all };
-  const lines = track === undefined ? boardView(view) : trackView({ ...view, track });
+  const lines = filtered || track !== undefined ? trackView({ ...view, track: filtered ? undefined : track }) : boardView(view);
   return ok({ lines, json: { schema: schemaIds.itemList }, warnings: [], failed: false });
 };
 

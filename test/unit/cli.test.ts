@@ -1011,7 +1011,7 @@ describe('the item and track commands in the command line', () => {
     expect(result.out).toContain('factory item move ID --stage plan-approved --since STAMP [--home DIR]');
     expect(result.out).toMatch(/--since STAMP\s+With move: the exact stored stage time for the owner gate move\./);
     expect(result.out).toContain('Run outside a factory session. This relays an owner move and does not prove it.');
-    expect(result.out).toContain('factory item list [--all] [--track ID] [--follow] [--home DIR]');
+    expect(result.out).toContain('factory item list [--all] [--track ID] [--epic TEXT] [--parent ID] [--follow] [--home DIR]');
     expect(result.out).toMatch(/--follow\s+With list: draw the list again at each change of the board, until the terminal goes/);
     expect(result.out).toMatch(/--field NAME=VALUE\s+With add and update: set a field of the owner on the item/);
   });

@@ -102,10 +102,11 @@ const fieldText = (record: Readonly<Record<string, unknown>>, field: BoardField)
  * The view of one track: a summary line, then a table with one row for each item, with its stage, its status and its owner fields,
  * then one more line when the items do not fit.
  */
-export const trackView = (input: ListInput & { readonly track: BoardTrack }): readonly OutLine[] => {
+export const trackView = (input: ListInput & { readonly track: BoardTrack | undefined }): readonly OutLine[] => {
   const { items, track, board, fields } = input;
-  const roadmap = track.roadmap ? ' (roadmap)' : '';
-  const summary = lineOf(`Track ${track.id}: ${clean(track.name, itemWords.maxCellChars)}${roadmap}. ${itemsText(items.length)}.${hiddenHint(input.all)}`);
+  const heading = track === undefined ? ''
+    : `Track ${track.id}: ${clean(track.name, itemWords.maxCellChars)}${track.roadmap ? ' (roadmap)' : ''}. `;
+  const summary = lineOf(`${heading}${itemsText(items.length)}.${hiddenHint(input.all)}`);
   if (items.length === 0) return framed([summary]);
   const title = [
     itemWords.columns.id,
