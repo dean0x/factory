@@ -482,8 +482,9 @@ export const readSaveText = async (deps: Deps, home: string, path: string): Prom
   return deps.fs.readTextLimited(path, maxFileBytes, 'fatal');
 };
 
+/** Remove a file that still has the expected text. With null, the file must be gone already. */
 export const removeComparedFile = async (
-  deps: Deps, home: string, path: string, expected: string, written: Written[], command: CommandText, checkLock: CheckLock,
+  deps: Deps, home: string, path: string, expected: string | null, written: Written[], command: CommandText, checkLock: CheckLock,
 ): Promise<CliResult<void>> => {
   const held = await checkLock();
   if (!held.ok) return held;
@@ -491,7 +492,9 @@ export const removeComparedFile = async (
   if (!info.ok) return info;
   const current = await readSaveText(deps, home, path);
   if (!current.ok) return current;
-  if (current.value !== expected || info.value?.kind !== 'file') return changedDuringRun(relative(home, path), command);
+  if (current.value !== expected) return changedDuringRun(relative(home, path), command);
+  if (expected === null) return ok(undefined);
+  if (info.value?.kind !== 'file') return changedDuringRun(relative(home, path), command);
   const removed = await deps.fs.removeFile(path);
   if (removed.ok) written.push({ path, text: null, previous: expected, mode: info.value.mode });
   return removed;

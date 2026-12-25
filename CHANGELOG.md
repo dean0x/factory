@@ -75,6 +75,8 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 **Saves and updates**
 
 - Your own changes in `.factory` do not stop a command. If a board command also commits an earlier change of yours, it prints one warning.
+- A board command that finds its change on disk already, but in no commit, commits it.
+- If `decide` or `request close` stops between two files, the request stays in a file. The next command for it names `state repair --undo`.
 - `packet apply` works in a session. With no terminal window, give `--yes`. An open update packet of an earlier version is stale. Run `factory upgrade` to make it again.
 
 **Board data**

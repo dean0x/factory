@@ -422,7 +422,7 @@ export interface LocalBoard extends BoardConnector {
   /** The requests of the waiting file, in file order. */
   listRequests(): Promise<CliResult<readonly BoardRequest[]>>;
   /**
-   * Add or remove a doc of an open request. True means a change; false means no change and no commit. A new link has the checks
+   * Add or remove a doc of an open request. True means a change; false means no change. A new link has the checks
    * of an item doc. A remove needs no file and no folder, and it checks no limit.
    */
   linkRequestDoc(input: DocEditInput): Promise<CliResult<boolean>>;

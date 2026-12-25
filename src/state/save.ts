@@ -29,7 +29,7 @@ const requireWithinCap = (updates: ReadonlyMap<string, string | null>): CliResul
 
 export type SaveFile = { readonly path: string; readonly expected: string | null } & (
   | Pick<NewFile, 'text' | 'mode' | 'modeOnEqualText'>
-  | { readonly remove: true; readonly expected: string }
+  | { readonly remove: true }
 );
 
 export interface SaveInput {

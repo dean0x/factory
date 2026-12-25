@@ -533,6 +533,37 @@ it('puts the board back with an undo when the git config of the folder has a fil
   expect(await git('status', '--porcelain')).toBe('');
 });
 
+it('commits a move that a stopped save left on disk when the same move runs again', async () => {
+  expect((await call(['item', 'add', '--title', 'A task', '--home', box.node])).code).toBe(0);
+  const head = await git('rev-parse', 'HEAD');
+  const words = ['item', 'move', 'B-1', '--state', 'doing', '--home', box.node];
+  const target = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args: Parameters<Deps['fs']['writeTextAtomic']>) => {
+    const done = await deps.fs.writeTextAtomic(...args);
+    if (done.ok && args[0] === path(BOARD)) throw new Stop();
+    return done;
+  } } };
+  await expect(call(words, target)).rejects.toBeInstanceOf(Stop);
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  const warned: string[] = [];
+  const warning = { ...deps, warn: (message: string) => { warned.push(message); } };
+
+  const again = await call(words, warning);
+
+  expect(again.code, again.err).toBe(0);
+  expect(again.out).toContain('B-1 state: doing (no change)');
+  expect(JSON.parse(await git('show', `HEAD:${BOARD}`))).toMatchObject({ items: [{ id: 'B-1', status: 'doing' }] });
+  expect(await git('rev-parse', 'HEAD^')).toBe(head);
+  expect(await git('status', '--porcelain')).toBe('');
+  expect(warned).toEqual([
+    `This command changed no text. The commit holds earlier changes of these files: ${BOARD}. Use "git -C .factory show" to see them.`,
+  ]);
+
+  const saved = await git('rev-parse', 'HEAD');
+  expect((await call(words, warning)).code).toBe(0);
+  expect(await git('rev-parse', 'HEAD')).toBe(saved);
+  expect(warned).toHaveLength(1);
+});
+
 const ask = async () => {
   const result = await call(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes', '--option', 'b=No', '--home', box.node]);
   expect(result.code, result.err).toBe(0);
@@ -601,6 +632,23 @@ it.each(['log', 'waiting', 'record', 'profile log', 'index'] as const)('puts the
   expect(JSON.parse(await text(LOG))).toMatchObject({ rows: [{ item: 'D-1: Pick', decision: 'a' }] });
 });
 
+it.each([['decide', decide], ['request close', close]] as const)(
+  'keeps the request in a file when %s stops after its first write, and names the undo that lets it run again', async (_name, command) => {
+    await ask();
+    await cutDecision('log', command);
+    expect(JSON.parse(await text(WAITING))).toMatchObject({ items: [{ id: 'D-1' }] });
+    const again = await command();
+    expect(again.code).toBe(1);
+    expect(again.err).toContain('request D-1 is in waiting.json and in decision-log.json');
+    expect(again.err).toContain('Run "factory state repair --undo". It puts back all board files that are not committed');
+    const undone = await call(['state', 'repair', '--undo', '--home', box.node]);
+    expect(undone.code, undone.err).toBe(0);
+    const done = await command();
+    expect(done.code, done.err).toBe(0);
+    expect(await git('status', '--porcelain')).toBe('');
+  },
+);
+
 it('names an answer whose row differs from the last commit, and restores the committed row', async () => {
   await answerFirst();
   const original = await text(LOG);
@@ -631,23 +679,6 @@ it('restores the board of a node with a hosted tracker', async () => {
   expect(await repair(true)).toMatchObject({ code: 0, out: expect.stringContaining(BOARD) });
   expect(await text(BOARD)).toBe(before);
 });
-
-it.each([['decide', decide], ['request close', close]] as const)(
-  'keeps the request in a file when %s stops after its first write, and names the undo that lets it run again', async (_name, command) => {
-    await ask();
-    await cutDecision('log', command);
-    expect(JSON.parse(await text(WAITING))).toMatchObject({ items: [{ id: 'D-1' }] });
-    const again = await command();
-    expect(again.code).toBe(1);
-    expect(again.err).toContain('request D-1 is in waiting.json and in decision-log.json');
-    expect(again.err).toContain('Run "factory state repair --undo". It puts back all board files that are not committed');
-    const undone = await call(['state', 'repair', '--undo', '--home', box.node]);
-    expect(undone.code, undone.err).toBe(0);
-    const done = await command();
-    expect(done.code, done.err).toBe(0);
-    expect(await git('status', '--porcelain')).toBe('');
-  },
-);
 
 it('refuses more than 16 MiB of repair text without changing the files or the index', async () => {
   await mkdir(path(`${PROFILE}/decisions`), { recursive: true });

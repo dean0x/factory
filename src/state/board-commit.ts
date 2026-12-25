@@ -31,21 +31,24 @@ export interface BoardChange {
   /**
    * The change of the caller. It runs inside the state lock, on the text of each touched file as the file is now, so a check of
    * the caller and a side write of the caller see the same text that the commit holds. It gives the new text of each file that
-   * changes (null removes the file); a file that it leaves out stays as it is. It writes no touched file itself. A failure stops the
-   * helper before any write.
+   * changes (null removes the file); a file that it leaves out stays as it is. A file that it gives back with the text that it got
+   * is in the commit when the last commit holds another text. It writes no touched file itself. A failure stops the helper before
+   * any write.
    */
   readonly change: (texts: BoardTexts) => Promise<CliResult<BoardTexts>>;
   /**
    * A step that runs inside the state lock, after every check of the helper and before the first file write. It gets the files
    * that really change. A failure stops the helper before any file write, and the error reaches the caller as it is.
-   * The step does not run when no file changes. It calls no step that takes the state lock.
+   * The step does not run when no file changes on disk. It calls no step that takes the state lock.
    */
   readonly beforeWrite?: (updates: BoardTexts) => Promise<CliResult<void>>;
 }
 
 export interface BoardCommit {
-  /** True when the helper made a commit. False when the change left every file as it was. */
+  /** True when the helper made a commit. False when the last commit holds the text of every file that the change gave. */
   readonly committed: boolean;
+  /** The files of the commit that had a change on disk before this command, which no commit held. */
+  readonly earlier: readonly string[];
 }
 
 const requirePlainPaths = (paths: readonly string[]): CliResult<readonly string[]> => {
@@ -113,13 +116,13 @@ const updatesOf = (now: BoardTexts, changed: BoardTexts): CliResult<BoardTexts> 
   return ok(updates);
 };
 
-/** The files of the new commit whose text on disk was not in the last commit before this command. */
+/** The files of the change whose text on disk was not in the last commit before this command. The new commit holds each of them. */
 const editedBefore = async (
-  deps: Deps, stateDir: string, ready: StateRepoReady, now: BoardTexts, updates: BoardTexts,
+  deps: Deps, stateDir: string, ready: StateRepoReady, now: BoardTexts, changed: BoardTexts,
 ): Promise<CliResult<readonly string[]>> => {
   const idOf = async (text: string | null) => text === null ? ok(null) : stateBlobId(deps, stateDir, text, false);
   const edited: string[] = [];
-  for (const [path, text] of updates) {
+  for (const [path, text] of changed) {
     const committed = ready.oldEntries.get(path)?.id ?? null;
     const before = await idOf(now.get(path) ?? null);
     if (!before.ok) return before;
@@ -132,9 +135,10 @@ const editedBefore = async (
   return ok(edited);
 };
 
-const earlierChangesWarning = (paths: readonly string[]): string =>
-  `The commit also holds earlier changes of these files: ${paths.map(shownPath).join(', ')}. ` +
-  `Use "git -C ${dirs.state} show" to see them.`;
+/** The warning about the earlier changes in a commit. `alone` is true when the command itself changed no text. */
+const earlierChangesWarning = (paths: readonly string[], alone: boolean): string =>
+  `${alone ? 'This command changed no text. The commit holds' : 'The commit also holds'} earlier changes of these files: ` +
+  `${paths.map(shownPath).join(', ')}. Use "git -C ${dirs.state} show" to see them.`;
 
 const commitLocked = async (
   deps: Deps,
@@ -153,21 +157,24 @@ const commitLocked = async (
   if (!changed.ok) return changed;
   const updates = updatesOf(now.value, changed.value);
   if (!updates.ok) return updates;
-  if (updates.value.size === 0) return ok({ committed: false });
-  const files: SaveFile[] = [];
-  for (const [path, text] of updates.value) {
-    const expected = now.value.get(path) ?? null;
-    if (text !== null) files.push({ path, expected, text });
-    else if (expected !== null) files.push({ path, expected, remove: true });
-  }
-  const edited = await editedBefore(deps, layout.stateDir, ready.value, now.value, updates.value);
+  // A command can stop between its write and its commit. The text is on disk then, so the last commit tells what is left to commit.
+  const edited = await editedBefore(deps, layout.stateDir, ready.value, now.value, changed.value);
   if (!edited.ok) return edited;
-  const { beforeWrite } = request;
+  const unchanged = updates.value.size === 0;
+  if (unchanged && edited.value.length === 0) return ok({ committed: false, earlier: [] });
+  const files: SaveFile[] = [];
+  for (const [path, text] of changed.value) {
+    if (!updates.value.has(path) && !edited.value.includes(path)) continue;
+    const expected = now.value.get(path) ?? null;
+    files.push(text === null ? { path, expected, remove: true } : { path, expected, text });
+  }
+  const beforeWrite = unchanged ? undefined : request.beforeWrite;
   const saved = await saveState(deps, { stateDir: layout.stateDir, ready: ready.value, files, command, message }, checkLock,
     beforeWrite === undefined ? {} : { beforeWrite: () => beforeWrite(updates.value), restoredText: 'The board files are as they were.' });
   if (saved.kind === 'saved') {
-    if (saved.committed && edited.value.length > 0) deps.warn(earlierChangesWarning(edited.value));
-    return ok({ committed: saved.committed });
+    const earlier = saved.committed ? edited.value : [];
+    if (earlier.length > 0) deps.warn(earlierChangesWarning(earlier, unchanged));
+    return ok({ committed: saved.committed, earlier });
   }
   return err(saved.error);
 };
