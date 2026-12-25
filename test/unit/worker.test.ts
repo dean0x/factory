@@ -13,7 +13,7 @@ import { withUsageMeter, meterTag } from '../helpers/usage-meter.js';
 import { tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
 import { writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
-import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
+import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import {
   FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withGuardsOff, withStoreReadFault,
@@ -297,17 +297,9 @@ const make = (setup: Setup = {}): Made => {
   };
 };
 
-/** The coordinator file of an earlier package: the safety block is intact, but its text differs from the one that the package renders. */
-const olderClaudeFile = (): string => {
-  const config = sampleConfig();
-  const older = claudeFileText({ ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: '[From {owner} at {node} on {date}]' } } });
-  expect(older).not.toBe(claudeFileText(config));
-  return older;
-};
-
-/** The warning for a safety block that is out of date: this command renders nothing, and start or reboot outside the session does. */
+/** The warning for a block that is out of date: this command renders nothing, and start or reboot outside the session does. */
 const OUT_OF_DATE_NOTE =
-  'The block safety in coordinator/CLAUDE.md is out of date. A command that starts a worker does not render it again. ' +
+  'The managed block coordinator is out of date. A command that starts a worker does not render it again. ' +
   '"factory start" does, and so does "factory reboot" outside the session.';
 
 const options = (change: Partial<WorkerOptions> = {}): WorkerOptions => ({
@@ -625,30 +617,20 @@ describe('worker new: the root checks come first', () => {
     expect(made.deps.files.has(RECORD)).toBe(true);
   });
 
-  it('stops with exit 4 for an edited safety block, before any change', async () => {
-    const edited = claudeFileText(sampleConfig()).replace('Never skip permissions', 'Skip permissions');
-    expect(edited).not.toBe(claudeFileText(sampleConfig()));
-    const made = make({ claudeFile: edited });
+  it('stops with exit 4 for a coordinator file with a broken marker line, before any change', async () => {
+    const made = make({ claudeFile: '<!-- factory:begin coordinator broken -->\n' });
     const error = await failed(made);
     expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe('the block safety in coordinator/CLAUDE.md was edited');
-    expect(error.hint).toBe('Run "factory upgrade --overwrite safety" to replace the text. It keeps the old text in a backup file.');
+    expect(error.message).toContain('the block coordinator in coordinator/CLAUDE.md can not be read');
+    expect(error.hint).toBe('Fix the marker lines in coordinator/CLAUDE.md, then run "factory doctor".');
     expectNothingChanged(made);
   });
 
-  it('stops with exit 4 for a missing safety block', async () => {
-    const made = make({ claudeFile: false });
-    const error = await failed(made);
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe('the block safety is missing in coordinator/CLAUDE.md');
-    expectNothingChanged(made);
-  });
-
-  it('does not render a safety block that is out of date, and warns that the next start renders it', async () => {
-    const made = make({ claudeFile: olderClaudeFile() });
+  it('does not render a block that is out of date, and warns that the next start renders it', async () => {
+    const made = make({ claudeFile: olderClaudeFileText(sampleConfig()) });
     await succeeded(made);
-    expect(made.deps.files.get('/w/node/coordinator/CLAUDE.md')).toBe(olderClaudeFile());
-    expect(made.deps.warned.join(' ')).not.toContain('Rendered the block');
+    expect(made.deps.files.get('/w/node/coordinator/CLAUDE.md')).toBe(olderClaudeFileText(sampleConfig()));
+    expect(made.deps.warned.join(' ')).not.toContain('rendered again, because');
     expect(made.deps.warned).toContain(OUT_OF_DATE_NOTE);
   });
 
@@ -2082,11 +2064,11 @@ describe('worker resume: the session of the worker', () => {
     expect(indexOf(made, 'tmux swap-pane')).toBeLessThan(indexOf(made, 'tmux kill-pane'));
   });
 
-  it('warns that a safety block that is out of date is not rendered by this command, and goes on', async () => {
-    const made = await withWorkers({ claudeFile: olderClaudeFile() });
+  it('warns that a block that is out of date is not rendered by this command, and goes on', async () => {
+    const made = await withWorkers({ claudeFile: olderClaudeFileText(sampleConfig()) });
     const output = await resumed(made);
     expect(made.deps.warned).toContain(OUT_OF_DATE_NOTE);
-    expect(made.deps.files.get('/w/node/coordinator/CLAUDE.md')).toBe(olderClaudeFile());
+    expect(made.deps.files.get('/w/node/coordinator/CLAUDE.md')).toBe(olderClaudeFileText(sampleConfig()));
     expect(output.failed).toBe(false);
     expect(made.events).toContain('tmux split-window');
   });

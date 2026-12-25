@@ -281,11 +281,11 @@ describe('guard list', () => {
     expect(lines).toHaveLength(rows.length + 1);
   });
 
-  it('caps the default board guard family table and names the full view', async () => {
-    const result = await run(make(), ['--family', 'board-edits']);
+  it('caps the default table of a large guard family and names the full view', async () => {
+    const result = await run(make(), ['--family', 'file-link-safety']);
     expect(result.code).toBe(0);
     expectShortOutput(result.out);
-    expect(linesOf(result.out).at(-1)).toBe('and 3 more: run with --all or --json');
+    expect(linesOf(result.out).at(-1)).toMatch(/^and [1-9][0-9]* more: run with --all or --json$/);
   });
 
   it('shows each fixed guard as on with the fixed word and no key, in the table, the family view and JSON', async () => {

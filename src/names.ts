@@ -2480,8 +2480,7 @@ export const address = { scheme: 'file://' } as const;
  * The fixed header of a message file that `node send` writes into the inbox of a child. The file is a message and carries no
  * authority of the owner. The header has four lines, in this order: the id of the sender, the address of the sender, the id
  * of the target, and the note. `messageHeaderLines` builds them, so the order has one owner. The note is plain text, because
- * the text rules of the source treat the word "message" as a name of this one use. The texts of the safety block reach the
- * note through the template value `inboxNotice`, so that no other text of the source holds the word.
+ * the text rules of the source treat the word "message" as a name of this one use.
  */
 export const messageHeader = {
   senderId: `Sender ${roles.node} id: `,
@@ -2597,7 +2596,6 @@ export const doctorMachineCheckIds: ReadonlySet<string> = new Set([
 export const blockNames = {
   coordinator: 'coordinator',
   manager: 'manager',
-  safety: 'safety',
   context: 'context',
   worker: 'worker',
   workerContext: 'worker-context',
@@ -2605,9 +2603,10 @@ export const blockNames = {
   setup: 'setup',
   /** The text of `setup/roles/worker.md`, in the worker file. */
   setupWorker: 'setup-worker',
-  /** The working rules of the coordinator, as a block of its own in the coordinator `CLAUDE.md`. */
-  workRules: 'work-rules',
 } as const;
+
+/** The names of the blocks that an older package made in the coordinator `CLAUDE.md`. `upgrade` removes them. */
+export const retiredBlockNames: readonly string[] = ['safety', 'work-rules'];
 
 /** Record and overwrite names for the plain files that `upgrade` can update. */
 export const templateFileNames = {
@@ -2631,7 +2630,6 @@ export const maxSetupTextBytes = 65_536;
 export const mergeBlockNames: readonly string[] = [
   blockNames.coordinator,
   blockNames.manager,
-  blockNames.workRules,
   blockNames.context,
 ];
 
@@ -2968,7 +2966,6 @@ export const guardConfirmWords = {
   argumentsError: `${commandText(commandLines.guardConfirm)} takes no arguments or ${flagText(flags.all)} flag.`,
   prefixLabel: 'Owner prefix:',
   differs: 'The owner prefix differs from its saved record.',
-  checkIncomplete: 'The owner prefix check did not complete. Nothing changed.',
   question: 'Confirm this owner prefix? [y/N] ',
   confirmed: 'Recorded the owner prefix for this folder.',
 } as const;
@@ -3027,12 +3024,6 @@ export const guardStartWords = {
     `(see "${commandText(commandLines.guardList)}"). Run "${commandText(commandLines.guardSet)} <id> ${guardValues.on}" to turn one on.`,
   noPrefixRecord: 'owner prefix has no record',
   prefixMismatch: 'owner prefix differs from its record',
-} as const;
-
-/** Role block refusals for a folder with no guard record. */
-export const guardRoleWords = {
-  offText: (block: string, guard: string): string => `the block ${block} holds the text of the off guard ${guard} without a guard record`,
-  replace: (block: string): string => `Run "${overwriteCommand(block)}" to replace it. It keeps the old text in a backup file.`,
 } as const;
 
 /** The doctor notice for a node whose local file has no guard values. */
@@ -3210,7 +3201,6 @@ export const templateValues: Readonly<Record<string, string>> = {
   worker: roles.worker,
   owner: roles.owner,
   recipe: roles.recipe,
-  variant: roles.variant,
   childrenKey: keys.root.children,
   ...pathValues,
   profileIndex: files.profileIndex,
@@ -3219,75 +3209,43 @@ export const templateValues: Readonly<Record<string, string>> = {
   openQuestions: files.openQuestions,
   principlesDir: dirs.principles,
   decisionsDir: dirs.decisions,
-  ownerPrefixKey: keyPath(keys.root.owner, keys.owner.prefix),
-  diskLimitKey: keyPath(keys.root.limits, keys.limits.diskFreeMinGb),
-  preparePctKey: keyPath(keys.root.limits, keys.limits.contextPreparePct),
-  maxPctKey: keyPath(keys.root.limits, keys.limits.contextMaxPct),
   inboxEnv: env.inbox,
   resumeFile: files.resume,
-  maxLessons: String(lessonLimits.maxEntries),
-  maxLessonBytes: String(lessonLimits.maxBytes),
   workerNewCommand: `${workerCommandText(workerCommands.new)} <id> ${flagText(flags.project)} P ${flagText(flags.assignment)} FILE`,
   workerWatchCommand: workerCommandText(workerCommands.watch),
   workerListCommand: commandText(commandLines.workerList),
   dismissCommand: commandText(commands.dismiss),
   lastCheckWord: watchWords.lastCheck,
   replacedWord: watchWords.replaced,
-  markerLostWord: watchWords.markerLost,
   paneGoneWord: watchWords.kinds.gone,
-  lineNotValidWord: watchWords.kinds.lineNotValid,
   workerResetCommand: workerCommandText(workerCommands.reset),
   nodeSendCommand: `${commandText(commandLines.nodeSend)} <id> ${flagText(flags.file)} FILE`,
-  inboxNotice: messageHeader.notice,
   selfResetCommand: commandText(`${commands.self} ${selfCommands.reset}`),
-  itemCommand: commandText(commands.item),
-  trackCommand: commandText(commands.track),
-  requestCommand: commandText(commands.request),
-  approvalGoOption: approvalOptions.go,
-  approvalStopOption: approvalOptions.stop,
   decideCommand: commandText(commands.decide),
-  requestApprovalCommand:
-    `${commandText(commandLines.requestAdd)} ${flagText(flags.item)} ID ${flagText(flags.ref)} N ${flagText(flags.head)} HEAD ` +
-    `${flagText(flags.title)} TITLE ${flagText(flags.question)} QUESTION ` +
-    `${flagText(flags.option)} ${approvalOptions.go}${requestWords.optionSeparator}Go ` +
-    `${flagText(flags.option)} ${approvalOptions.stop}${requestWords.optionSeparator}Stop`,
-  requestApprovalRelayCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.relayed)} ${flagText(flags.decision)} ${approvalOptions.go}`,
-  requestCloseCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.madeBy)} ${Object.values(requestDeciders).join('|')} ${flagText(flags.decision)} TEXT`,
-  queueCommand: commandText(commands.queue),
-  lockRunCommand: commandText(commandLines.lockRun),
-  lockPriorityFlag: flagText(flags.priority),
+  requestCloseCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.madeBy)} NAME ${flagText(flags.decision)} TEXT`,
   itemMoveCommand: `${commandText(commandLines.itemMove)} <id> ${flagText(flags.stage)} <stage>`,
   itemRecordCommand: `${commandText(commandLines.itemRecord)} <id> ${flagText(flags.ref)} N`,
-  itemUpdateCommand: commandText(commandLines.itemUpdate),
   itemUnassignCommand: `${commandText(commandLines.itemUnassign)} <id>`,
   itemNoteCommand: `${commandText(commandLines.itemNote)} ID TEXT`,
   itemCloseWithReasonCommand: `${commandText(commandLines.itemClose)} ID ${flagText(flags.reason)} TEXT`,
-  requestRelayCommand: `${commandText(commandLines.requestClose)} <id> ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT`,
-  requestLogCommand: `${commandText(commandLines.requestLog)} ${flagText(flags.madeBy)} ${Object.values(requestDeciders).join('|')} ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT`,
+  requestLogCommand: `${commandText(commandLines.requestLog)} ${flagText(flags.madeBy)} NAME ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT`,
   upgradeCommand: commandText(commands.upgrade),
   mergedPrHeadKey: boardKeys.mergedPrHead,
   unassignedFromKey: boardKeys.unassignedFrom,
   madeByFlag: flagText(flags.madeBy),
-  relayedFlag: flagText(flags.relayed),
   clearFlag: flagText(flags.clear),
   compactFlag: flagText(flags.compact),
   yesFlag: flagText(flags.yes),
   jsonFlag: flagText(flags.json),
-  helpFlag: flagText(flags.help),
   requestWord: requestWords.request,
-  requestsWord: requestWords.requests,
   readyFlag: flagText(flags.ready),
   sinceFlag: flagText(flags.since),
-  closedFlag: flagText(flags.closed),
-  askOwnerFlag: flagText(flags.askOwner),
-  requestAddCommand: commandText(commandLines.requestAdd),
   variantKey: keyPath(keys.root.recipe, keys.recipe.variant),
-  onFailDirect: `${keys.proxy.onFail}: ${values.onFail[1]}`,
   proxyEnv: env.proxyBaseUrl,
 };
 
 /**
- * The values for the texts in the coordinator `CLAUDE.md`: the role block, the safety block and the setup block. The
+ * The values for the texts in the coordinator `CLAUDE.md`: the role block, the context block and the setup block. The
  * coordinator session runs in the coordinator folder, which is one level below the factory folder, so each path is
  * written from that folder: `../factory.yaml`, `../factory.local.yaml` and `../.factory/...`. The texts in the state
  * folder keep the values of `templateValues`.

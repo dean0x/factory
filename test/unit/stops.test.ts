@@ -6,11 +6,9 @@ import { renderError } from '../../src/cli/output.js';
 import { MAX_PROJECTS, nameOfOrigin, parseProjectUrl } from '../../src/commands/init-clone.js';
 import { MAX_CLONE_URL_CHARS } from '../../src/core/clone-url.js';
 import { commands, env, program } from '../../src/names.js';
-import { claudeFileText } from '../helpers/blocks.js';
 import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { runDoctor, runInit, runNode, runStart, runUpgrade } from '../helpers/package-registry.js';
-import { sampleConfig } from '../helpers/sample-config.js';
 import { allSourceFiles, callsOf, codeOfExpression, constantsOf, literalsOf, type Constant } from '../helpers/source-scan.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
@@ -421,24 +419,10 @@ describe('doctor and a local file with a wrong mode', () => {
 
 describe('stops of start (exit 4)', () => {
   const start = (deps: FakeDeps, git: GitFixture = {}) => runStart(runWith(deps, git), { home: HOME, dryRun: true, yes: false });
-  const rendered = claudeFileText(sampleConfig());
-
-  it('prints one remedy line that names a command for an edited safety block', async () => {
-    const deps = await makeNode();
-    deps.seed(CLAUDE, (deps.files.get(CLAUDE) ?? '').replace('Do not write keys', 'Write keys'));
-    expect(deps.files.get(CLAUDE)).not.toBe(rendered);
-    expectRemedy(errorOf(await start(deps)), 4);
-  });
-
-  it('prints one remedy line that names a command for a safety block that is not in the file', async () => {
-    const deps = await makeNode();
-    deps.seed(CLAUDE, 'Notes of mine.\n');
-    expectRemedy(errorOf(await start(deps)), 4);
-  });
 
   it('prints one remedy line that names a command for markers that do not parse', async () => {
     const deps = await makeNode();
-    deps.seed(CLAUDE, '<!-- factory:begin safety v2 sha256=zz -->\n');
+    deps.seed(CLAUDE, '<!-- factory:begin coordinator v2 sha256=zz -->\n');
     expectRemedy(errorOf(await start(deps)), 4);
   });
 
@@ -455,15 +439,6 @@ describe('stops of start (exit 4)', () => {
   it('prints one remedy line that names a command for a tracked path under the coordinator folder', async () => {
     const deps = await makeNode();
     expectRemedy(errorOf(await start(deps, { tracked: { [HOME]: ['coordinator/CLAUDE.md'] } })), 4);
-  });
-});
-
-describe('stops of upgrade (exit 4)', () => {
-  it('prints one remedy line that names a command for a replaced safety block inside a factory session', async () => {
-    const deps = await makeNode();
-    const inSession = { ...runWith(deps), env: { ...deps.env, [env.session]: 'demo' } };
-    const result = await runUpgrade(inSession, { home: HOME, dryRun: false, overwrite: ['safety'], yes: true });
-    expectRemedy(errorOf(result), 4);
   });
 });
 

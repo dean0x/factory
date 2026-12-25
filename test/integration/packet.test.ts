@@ -18,7 +18,7 @@ const gate = scriptGate();
 if (gate === 'skip') console.warn('packet.test.ts is skipped: the program script is not installed.');
 
 const CASE_MS = scaled(120_000);
-const PACKAGE_TEXT = 'Coordinate. Do not produce.';
+const PACKAGE_TEXT = 'A stage shows where the work is.';
 const NEXT_PACKAGE_TEXT = 'Coordinate the work. Do not produce.';
 const OWNER_LINE = '- Write short notes for this team.';
 const QUESTION = /Apply this draft to block coordinator\? \[y\/N\] $/;
@@ -150,7 +150,7 @@ describe('factory packet apply (built binary)', () => {
 
   it.skipIf(gate !== 'run')('writes the draft after a yes, and keeps the owner prefix out of the state repo, the packet files and the apply record', async () => {
     const state = join(box.node, '.factory');
-    expect(await box.read(join(box.node, 'coordinator', files.claudeMd))).toContain(defaultOwnerPrefix);
+    expect(await box.read(join(box.node, files.localConfig))).toContain(defaultOwnerPrefix);
     expect(await box.read(packetPath())).not.toContain(defaultOwnerPrefix);
     expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
     const draft = await box.read(draftPath);

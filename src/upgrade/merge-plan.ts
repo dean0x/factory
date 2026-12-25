@@ -7,14 +7,12 @@ import { renamedFromOf } from '../blocks/status.js';
 import { printable, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { shellWord } from '../core/shell-word.js';
-import { blockMergeActions, blockNames, commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program, roles } from '../names.js';
+import { blockMergeActions, commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program, roles } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate } from '../templates/types.js';
 import { mergedPathOf, packetBindingOf, packetStateOf, readBase, readPacket, type MergePacket, type PacketClose, type StoredPacket } from './merge-store.js';
 import { mergePacketOf } from './packet-data.js';
 import { isChange, type BlockPlan } from './plan.js';
-
-export type CheckMergedRole = (name: string, body: string) => string | null;
 
 /** The inputs that `packet apply` reads after this run. */
 export interface PacketInputs {
@@ -33,17 +31,16 @@ const capText = {
 
 /** Plan one edited role block. The same check serves the preview and the read under the state lock. */
 export const planMerge = async (
-  deps: Deps, layout: Layout, plan: BlockPlan, checkRole: CheckMergedRole | null, inputs: PacketInputs | null = null, tree = false,
+  deps: Deps, layout: Layout, plan: BlockPlan, inputs: PacketInputs | null = null, tree = false,
 ): Promise<BlockPlan> => {
   const { status, template } = plan;
   if (plan.action !== 'skip-edited' || status.kind !== 'edited' || template.target !== 'claudeFile' ||
-      !mergeBlockNames.includes(template.name) || status.block.name === blockNames.safety) return plan;
+      !mergeBlockNames.includes(template.name)) return plan;
   if (tree) {
     const name = renamedFromOf(status) ?? template.name;
     const local = `${commandText(commands.upgrade)} ${flagText(flags.home)} ${printable(shellWord(layout.home))}`;
     return { ...plan, action: blockMergeActions.skipMerge, reason: `block ${name} was edited, so ${program} keeps it. Run "${local}" to check for a merge.` };
   }
-  if (checkRole === null) return { ...plan, reason: 'The merge could not check the role guards.' };
   const base = await readBase(deps, layout, status.block.sha);
   const overCap = (cap: Cap): BlockPlan => ({ ...plan, reason: `The merge text exceeds ${capText[cap]}.` });
   const conflict = (reason?: string, fullDiff?: readonly DiffLine[]): BlockPlan => {
@@ -69,16 +66,14 @@ export const planMerge = async (
   }
   if (merged.value.kind !== 'clean') return conflict();
   if (holdsBlockMarker(merged.value.text)) return conflict('The merge contains a managed-block marker.');
-  const guard = checkRole(template.name, merged.value.text);
-  if (guard !== null) return conflict(`The merge conflicts with the text of the on guard ${guard}.`);
   return { ...plan, action: blockMergeActions.merge, merged: merged.value.text };
 };
 
 export const planMerges = async (
-  deps: Deps, layout: Layout, plans: readonly BlockPlan[], checkRole: CheckMergedRole | null, inputs: PacketInputs | null, tree: boolean,
+  deps: Deps, layout: Layout, plans: readonly BlockPlan[], inputs: PacketInputs | null, tree: boolean,
 ): Promise<readonly BlockPlan[]> => {
   const result: BlockPlan[] = [];
-  for (const plan of plans) result.push(await planMerge(deps, layout, plan, checkRole, inputs, tree));
+  for (const plan of plans) result.push(await planMerge(deps, layout, plan, inputs, tree));
   return result;
 };
 

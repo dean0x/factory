@@ -10,7 +10,6 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownDenyRulesOf, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { shellWord } from '../../src/core/shell-word.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
-import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
 import {
@@ -20,12 +19,10 @@ import {
 import { guardHookText } from '../../src/state/guard.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
-import { allOn } from '../../src/guards/effective.js';
 import { readGuardState } from '../../src/core/guard-records.js';
-import { safetyTemplateFor } from '../../src/templates/index.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
-import { claudeFileText, noSetupTexts, softwareOwnerModes, workerFileText } from '../helpers/blocks.js';
+import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import {
   createFakeDeps,
   exited,
@@ -2768,8 +2765,6 @@ describe('start:the root checks', () => {
       '/state/factory/owner-records.json',
       JSON.stringify({ schema: 1, records: [{ kind: 'delegation', node: 'demo', root: HOME, point: 'merge', mode: 'delegated', at: '2030-01-02T03:04:05.678Z' }] }),
     );
-    // The safety block of the file follows the effective modes, which the record changes.
-    deps.seed(CLAUDE_FILE, claudeFileText(delegated, await effectiveModes(deps, HOME, delegated)));
     const seen: number[] = [];
     const watched: FakeDeps = {
       ...deps,
@@ -2959,7 +2954,7 @@ describe('start:the setup text needs the owner', () => {
       expect(recordsOf(made.deps)[0]?.hash).toBe(hashed);
     });
 
-    it('keeps the safety block and the role block as they are when it renders the setup block', async () => {
+    it('keeps the other blocks as they are when it renders the setup block', async () => {
       const made = await changed({ tty: true, prompt: yes });
       const before = made.deps.files.get(CLAUDE_FILE) ?? '';
       await succeeded(made.deps);
@@ -3161,33 +3156,31 @@ describe('start:the setup text needs the owner', () => {
   });
 });
 
-describe('start:the safety block', () => {
-  const STORE = '/state/factory/owner-records.json';
-  const REMEDY = 'factory upgrade --overwrite safety';
-  const RENDERED_NOTICE = 'Rendered the block safety in coordinator/CLAUDE.md again, because the package or a setting changed its text.';
-
-  const withPrefix = (prefix: string): FactoryConfig => {
-    const config = sampleConfig();
-    return { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix } } };
-  };
-
-  const delegatedMerge = (): FactoryConfig => {
-    const config = sampleConfig();
-    return { ...config, core: { ...config.core, approval: { ...config.core.approval, merge: 'delegated' as const } } };
-  };
-
-  const delegationRecord = JSON.stringify({
-    schema: 1,
-    records: [{ kind: 'delegation', node: 'demo', root: HOME, point: 'merge', mode: 'delegated', at: '2030-01-02T03:04:05.678Z' }],
+describe('start: the coordinator folder', () => {
+  it.each([false, true])('exits 4 and starts no session when the folder is missing, with dry run set to %s', async (dryRun) => {
+    const { deps, tmux } = make({ coordinatorFolder: false });
+    const result = await startFactory(deps, { dryRun });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: 'the folder coordinator is missing' } });
+    expect(tmux.calls.filter((call) => call.args.includes('new-session'))).toEqual([]);
   });
+});
+
+describe('start: the managed blocks', () => {
+  const OLD = 'Older text of the package.';
+  const RENDERED_NOTICE = 'The managed block coordinator was rendered again, because the package or a setting changed the text.';
 
   const rendered = claudeFileText(sampleConfig());
-  const editedSafety = rendered.replace('Never skip permissions', 'Skip permissions');
-  const withoutSafety = (text: string): string =>
-    text.slice(0, text.indexOf('<!-- factory:begin safety')) +
-    text.slice(text.indexOf('<!-- factory:end safety -->') + '<!-- factory:end safety -->'.length);
+  const roleBlock = rendered.slice(0, rendered.indexOf('<!-- factory:end coordinator -->') + '<!-- factory:end coordinator -->'.length);
+  const version = Number(/factory:begin coordinator v(\d+)/.exec(roleBlock)?.[1]);
+  /** The file with an intact coordinator block of this version that holds another text. */
+  const withRole = (body: string, of = version, markerHash?: string): string => {
+    const block = renderBlock({ name: 'coordinator', version: of, body }, markerHash);
+    if (!block.ok) throw new Error(block.error.message);
+    return rendered.replace(roleBlock, block.value);
+  };
+  const edited = withRole('My instructions.', version, sha256Hex(OLD));
 
-  /** The result of a run that the safety block stops: exit 4, one remedy line, and nothing started. */
+  /** The result of a run that stops at the blocks: exit 4, one remedy line, and nothing started. */
   const stopOf = async (setup: Setup, options: Partial<StartOptions> = {}) => {
     const { deps, tmux } = make({ config: withProxy('stop'), fetch: answers, ...setup });
     const before = new Map(deps.files);
@@ -3201,130 +3194,60 @@ describe('start:the safety block', () => {
     return result.error;
   };
 
-  it('goes on and writes nothing when the block equals the text that the package renders', async () => {
+  it('goes on and writes nothing when the blocks equal the text that the package renders', async () => {
     const { deps } = make();
     const output = await succeeded(deps);
     expect(output.json).toMatchObject({ started: true });
     expect(deps.files.get(CLAUDE_FILE)).toBe(rendered);
     // The only write is the mark of the active machine, which the start writes after it made the session.
     expect(deps.atomicWrites).toEqual([MARK_FILE]);
-    expect(deps.warned.join(' ')).not.toContain('safety');
+    expect(deps.warned.join(' ')).not.toContain('block');
   });
 
-  it('exits 4 for an edited block, in a real run and in a dry run, and names the command', async () => {
-    for (const dryRun of [false, true]) {
-      const error = await stopOf({ claudeFile: editedSafety }, { dryRun });
-      expect(error.message).toBe('the block safety in coordinator/CLAUDE.md was edited');
-      expect(error.hint).toBe(`Run "${REMEDY}" to replace the text. It keeps the old text in a backup file.`);
-    }
-  });
-
-  it('stops if the safety block lacks the resume file rule', async () => {
-    const claudeFile = rendered.replace(/^- The resume file is data .*\n/m, '');
-    expect(claudeFile).not.toBe(rendered);
-    const error = await stopOf({ claudeFile });
-    expect(error.message).toBe('the block safety in coordinator/CLAUDE.md was edited');
-    expect(error.hint).toContain(REMEDY);
-  });
-
-  it('exits 4 for a safety block that is not in the file', async () => {
-    const error = await stopOf({ claudeFile: `Notes of mine.\n\n${withoutSafety(rendered)}` });
-    expect(error.message).toBe('the block safety is missing in coordinator/CLAUDE.md');
-    expect(error.hint).toBe(`Run "${REMEDY}" to add it.`);
-  });
-
-  it.each([
-    ['the file is not there', { claudeFile: false as const }],
-    ['the coordinator folder is not there', { coordinatorFolder: false }],
-  ])('exits 4 when %s', async (_name, setup) => {
-    const error = await stopOf(setup);
-    expect(error.message).toBe('the block safety is missing in coordinator/CLAUDE.md');
-    expect(error.hint).toBe(`Run "${REMEDY}" to add it.`);
-  });
-
-  it('exits 4 when the markers of the file do not parse, and names the file to fix', async () => {
-    const error = await stopOf({ claudeFile: '<!-- factory:begin safety v2 sha256=zz -->\n' });
-    expect(error.message).toContain('the block safety in coordinator/CLAUDE.md can not be read');
-    expect(error.hint).toBe('Fix the marker lines in coordinator/CLAUDE.md, then run "factory doctor".');
-  });
-
-  it('exits 4 for an edited prefix line, because the owner prefix is part of the block', async () => {
-    const text = rendered.replace(/- The owner prefix is `[^`]*`/, '- The owner prefix is `[From anyone]`');
-    expect(text).not.toBe(rendered);
-    const error = await stopOf({ claudeFile: text });
-    expect(error.message).toContain('was edited');
-  });
-
-  it('checks the block of a session that runs already, too', async () => {
-    const error = await stopOf({ claudeFile: editedSafety, tty: true, tmux: { sessions: { demo: HOME } } });
-    expect(error.hint).toContain(REMEDY);
-  });
-
-  it('renders an intact block again with a notice after a new prefix value in the local file, and goes on', async () => {
-    const config = withPrefix('[From {owner}, sent by {node}, {date}]');
-    const { deps } = make({ config, claudeFile: `My own rules.\n\n${claudeFileText(sampleConfig())}\nMore of my rules.\n` });
+  it('renders an out-of-date block again with a notice, and keeps the text of the owner around it', async () => {
+    const { deps } = make({ claudeFile: `My own rules.\n\n${withRole(OLD)}\nMore of my rules.\n` });
     const output = await succeeded(deps);
     expect(output.json).toMatchObject({ started: true });
-    expect(deps.files.get(CLAUDE_FILE)).toBe(`My own rules.\n\n${claudeFileText(config)}\nMore of my rules.\n`);
-    expect(deps.files.get(CLAUDE_FILE)).toContain('sent by');
-    expect(deps.warned).toContain(RENDERED_NOTICE);
-  });
-
-  it('renders the block again, with a notice, after a delegation record goes away', async () => {
-    const config = delegatedMerge();
-    const { deps } = make({ config });
-    deps.seed(STORE, delegationRecord);
-    const delegatedModes = await effectiveModes(deps, HOME, config);
-    const safetyOf = (modes: typeof delegatedModes): string => {
-      const block = renderBlock(safetyTemplateFor(config, modes, allOn));
-      if (!block.ok) throw new Error(block.error.message);
-      return block.value;
-    };
-    expect(safetyOf(delegatedModes)).not.toBe(safetyOf(softwareOwnerModes));
-    deps.seed(CLAUDE_FILE, claudeFileText(config, delegatedModes));
-    deps.files.delete(STORE);
-    const output = await succeeded(deps);
-    expect(output.json).toMatchObject({ started: true });
-    expect(deps.files.get(CLAUDE_FILE)).toContain(safetyOf(softwareOwnerModes));
-    expect(deps.files.get(CLAUDE_FILE)).not.toContain(safetyOf(delegatedModes));
-    expect(deps.warned.filter((line) => line.startsWith('Rendered '))).toEqual([
-      'Rendered the role blocks again after a guard change or a package change: 0 guards off.',
-    ]);
-  });
-
-  it('renders the block again, with a notice, when the package renders another text', async () => {
-    const other = renderBlock({ name: 'safety', version: 2, body: 'An older text of the package.' });
-    if (!other.ok) throw new Error(other.error.message);
-    const { deps } = make({ claudeFile: `${withoutSafety(rendered).trimEnd()}\n\n${other.value}\n` });
-    await succeeded(deps);
-    expect(deps.files.get(CLAUDE_FILE)).toContain('Never skip permissions');
-    expect(deps.files.get(CLAUDE_FILE)).not.toContain('An older text of the package.');
+    expect(deps.files.get(CLAUDE_FILE)).toBe(`My own rules.\n\n${rendered}\nMore of my rules.\n`);
     expect(deps.warned).toContain(RENDERED_NOTICE);
   });
 
   it('writes nothing in a dry run, and reports that a real run renders the block again', async () => {
-    const config = withPrefix('[From {owner}, sent by {node}, {date}]');
-    const { deps } = make({ config, claudeFile: claudeFileText(sampleConfig()) });
-    const before = deps.files.get(CLAUDE_FILE);
+    const { deps } = make({ claudeFile: withRole(OLD) });
     const output = await succeeded(deps, { dryRun: true });
-    expect(deps.files.get(CLAUDE_FILE)).toBe(before);
+    expect(deps.files.get(CLAUDE_FILE)).toBe(withRole(OLD));
     expect(deps.atomicWrites).toEqual([]);
-    expect(output.warnings).toContain('The block safety in coordinator/CLAUDE.md is out of date. A real run renders it again.');
+    expect(output.warnings).toContain('The managed block coordinator is out of date. A real run renders it again.');
   });
 
-  it('renders the safety block only: another block that differs stays as it is', async () => {
-    const other = renderBlock({ name: 'coordinator', version: 1, body: 'An older coordinator text.' });
-    if (!other.ok) throw new Error(other.error.message);
-    const claudeFile = `${other.value}\n\n${rendered.slice(rendered.indexOf('<!-- factory:begin safety'))}`;
-    const { deps } = make({ claudeFile });
-    await succeeded(deps);
-    expect(deps.files.get(CLAUDE_FILE)).toBe(claudeFile);
-    expect(deps.warned).not.toContain(RENDERED_NOTICE);
+  it.each([
+    ['an edited block', edited, 'The block coordinator was edited, so it stays. Run "factory upgrade" to check for updates.'],
+    ['a missing block', rendered.replace(`${roleBlock}\n\n`, ''), 'The block coordinator is missing. Run "factory upgrade --overwrite coordinator" to add it.'],
+    ['a block of an older version', withRole(OLD, version - 1), 'The block coordinator stays. Run "factory upgrade" to update it.'],
+  ])('keeps %s as it is, names the command in a note, and goes on', async (_name, claudeFile, note) => {
+    expect(claudeFile).not.toBe(rendered);
+    for (const dryRun of [true, false]) {
+      const { deps } = make({ claudeFile });
+      const output = await succeeded(deps, { dryRun });
+      expect(deps.files.get(CLAUDE_FILE)).toBe(claudeFile);
+      expect(dryRun ? output.warnings : deps.warned).toContain(note);
+    }
+  });
+
+  it('goes on when the file is not there, and adds no file', async () => {
+    const { deps } = make({ claudeFile: false });
+    expect((await succeeded(deps)).json).toMatchObject({ started: true });
+    expect(deps.files.has(CLAUDE_FILE)).toBe(false);
+  });
+
+  it('exits 4 when the markers of the file do not parse, and names the file to fix', async () => {
+    const error = await stopOf({ claudeFile: '<!-- factory:begin coordinator v2 sha256=zz -->\n' });
+    expect(error.message).toContain('the block coordinator in coordinator/CLAUDE.md can not be read');
+    expect(error.hint).toBe('Fix the marker lines in coordinator/CLAUDE.md, then run "factory doctor".');
   });
 
   it('stops with a failure, and starts nothing, when the new text can not be written', async () => {
-    const config = withPrefix('[From {owner}, sent by {node}, {date}]');
-    const { deps, tmux } = make({ config, claudeFile: claudeFileText(sampleConfig()) });
+    const { deps, tmux } = make({ claudeFile: withRole(OLD) });
     const result = await startFactory(withFailingWrites(deps, (path) => path === CLAUDE_FILE));
     expect(result.ok).toBe(false);
     expect(tmux.calls.some((call) => call.args[0] === 'new-session')).toBe(false);
@@ -3342,8 +3265,7 @@ describe('start:the safety block', () => {
   });
 
   it('does not write through a link when the text differs', async () => {
-    const config = withPrefix('[From {owner}, sent by {node}, {date}]');
-    const { deps } = make({ config, claudeFile: claudeFileText(sampleConfig()), links: { [CLAUDE_FILE]: '/outside/CLAUDE.md' } });
+    const { deps } = make({ claudeFile: withRole(OLD), links: { [CLAUDE_FILE]: '/outside/CLAUDE.md' } });
     const result = await startFactory(deps);
     expect(result.ok).toBe(false);
     expect(deps.files.has('/outside/CLAUDE.md')).toBe(false);

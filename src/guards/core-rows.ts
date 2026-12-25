@@ -1,6 +1,5 @@
 import { commandLines, commands, flags, flagText, guardIds, places, requestWords, roles, treeGuardLabels } from '../names.js';
-import { alwaysOnRow, at, codeRow, textRow } from './build.js';
-import { contentGuardRows } from './content-rows.js';
+import { alwaysOnRow, at, codeRow } from './build.js';
 import { sessionGuardRows } from './session-rows.js';
 import type { GuardRow } from './types.js';
 
@@ -194,14 +193,6 @@ const boardEditRows: readonly GuardRow[] = [
     applies: 'Start and board writes',
     harm: false,
     sites: at('src/state/active-machine.ts', 'otherMachineWarning', 'claimLocked'),
-  }),
-  textRow({
-    id: 'board-single-store-text',
-    guard: guardIds.boardEdits,
-    name: `The board, the ${requestWords.requests}, the queue and the decision log live in one folder, with no other copy`,
-    applies: `Role text of the ${coordinator}`,
-    harm: false,
-    sites: at('src/templates/work-rules.ts', 'WORK_RULES_LINES'),
   }),
 ];
 
@@ -710,10 +701,10 @@ const fileLinkSafetyRows: readonly GuardRow[] = [
   alwaysOnRow({
     id: 'init-existing-writes',
     guard: guardIds.fileLinkSafety,
-    name: 'The writes of init for an existing folder have undo steps, take the state lock and set tight modes first',
+    name: 'The writes of init for an existing folder have undo steps and take the state lock',
     applies: 'Init of an existing folder',
     harm: true,
-    sites: at('src/commands/init-existing.ts', 'tightModes', 'applyWrites', 'applyExisting'),
+    sites: at('src/commands/init-existing.ts', 'applyWrites', 'applyExisting'),
   }),
   alwaysOnRow({
     id: 'init-temp-leftovers',
@@ -1118,5 +1109,4 @@ export const coreGuardRows: readonly GuardRow[] = [
     sites: at('src/comms/tree-target.ts', 'requireTreeOutsideSession'),
   }),
   ...sessionGuardRows,
-  ...contentGuardRows,
 ];

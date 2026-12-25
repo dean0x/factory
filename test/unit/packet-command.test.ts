@@ -8,14 +8,11 @@ import { ownDenyRulesOf } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoCommit } from '../../src/core/git.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
-import { effectiveModes } from '../../src/core/owner-record.js';
-import { allOn } from '../../src/guards/effective.js';
 import { ok } from '../../src/core/result.js';
 import { blockNames, commands, env, guardIds, guardRecords, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { saveState } from '../../src/state/save.js';
-import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
 import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { applyPacketSchema, maxPacketBytes, mergePacketOf, mergePacketSchema, type PacketBinding } from '../../src/upgrade/packet-data.js';
 import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
@@ -79,24 +76,11 @@ interface PacketFixture {
   readonly controlInOwner?: boolean;
   readonly ownerExtra?: string;
   readonly beforeBlock?: string;
-  readonly guardConflict?: boolean;
   readonly noStateChange?: boolean;
   readonly links?: Readonly<Record<string, string>>;
 }
 
-const beforeGuardChange = async (deps: FakeDeps) => {
-  const config = valueOf(await loadConfig(deps, home));
-  const modes = await effectiveModes(deps, home, config);
-  const render = (values: typeof allOn) => blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, modes, values))
-    .find((template) => template.name === name)?.body ?? '';
-  const off = new Set(render({ ...allOn, [guardIds.taskFiles]: 'off' }).split('\n'));
-  const lines = render(allOn).split('\n');
-  const line = lines.find((text) => text.trim() !== '' && !off.has(text));
-  expect(line).toBeDefined();
-  return { line, base: [...lines, oldBase].join('\n'), owner: [...lines.filter((text) => text !== line), oldBase].join('\n') };
-};
-
-const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', guardConflict, noStateChange, links }: PacketFixture = {}) => {
+const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra = '', beforeBlock = '', noStateChange, links }: PacketFixture = {}) => {
   const git = gitFixture();
   const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler, links: links ?? {},
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
@@ -111,16 +95,12 @@ const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra
   }
   const text = read(deps, layout.claudeMd);
   const before = findBlock(text);
-  const packageBefore = guardConflict ? await beforeGuardChange(deps) : null;
   const edit = controlInOwner ? `${ownerLine}\u001b` : ownerLine;
-  const initial = packageBefore?.base ?? oldBase;
-  const owner = packageBefore?.owner ?? `${before.body}\n${edit}${ownerExtra}`;
-  if (packageBefore !== null) deps.seed(join(layout.mergeBasesDir, sha256Hex(initial)), initial);
-  deps.seed(layout.claudeMd, replaceBlock(text, before, beforeBlock + valueOf(renderBlock({ ...before, body: owner }, sha256Hex(initial)))));
+  const owner = `${before.body}\n${edit}${ownerExtra}`;
+  deps.seed(layout.claudeMd, replaceBlock(text, before, beforeBlock + valueOf(renderBlock({ ...before, body: owner }, sha256Hex(oldBase)))));
   const target = rename ? blockNames.manager : name;
   const packetPath = join(layout.mergePacketsDir, `${target}.json`);
-  const upgraded = valueOf(await upgrade(deps));
-  if (guardConflict) expect(upgraded.warnings).toContainEqual(expect.stringContaining(`on guard ${guardIds.taskFiles}`));
+  valueOf(await upgrade(deps));
   const packet = mergePacketSchema.parse(JSON.parse(read(deps, packetPath)));
   const draftPath = mergedPathOf(layout, packet);
   const draft = `${packet.incoming}\n${ownerLine}`;
@@ -137,7 +117,7 @@ const packetNode = async ({ record, off = [], rename, controlInOwner, ownerExtra
   deps.calls.length = 0;
   deps.atomicWrites.length = 0;
   deps.prompts.length = 0;
-  return { deps, git, packet, packetPath, draftPath, draft, target, guardLine: packageBefore?.line };
+  return { deps, git, packet, packetPath, draftPath, draft, target };
 };
 
 type Fixture = Awaited<ReturnType<typeof packetNode>>;
@@ -594,34 +574,7 @@ describe('packet apply', () => {
     });
   });
 
-  it.each([true, false])('requires the on guard line (guard record: %s)', async (record) => {
-    const { deps, draftPath, draft, guardLine } = await packetNode({ record, guardConflict: true });
-    expect(deps.files.has(GUARD_STORE)).toBe(record);
-    const guard = guardIds.taskFiles;
-    deps.seed(draftPath, draft.split('\n').filter((line) => line !== guardLine).join('\n'));
-    const result = await stopped(deps);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`lacks the text of the on guard ${guard}`) });
-    expect(result.err).toContain('Put the guard text back');
-    expect(result.err).toContain(`turn off ${guard} and run "factory upgrade" again`);
-    expect(deps.prompts).toEqual([]);
-    deps.seed(draftPath, draft);
-    expect(await apply(deps)).toMatchObject({ exit: 0, out: expect.stringContaining('Applied') });
-    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
-  });
-
-  it.each([false, true])('refuses a safety target (safety guard off: %s)', async (off) => {
-    const { deps, packet, packetPath, draft } = await packetNode({ off: off ? [guardIds.safetyBlock] : [] });
-    const result = await stopped(deps, deps, ['packet', 'apply', blockNames.safety]);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('safety block') });
-
-    const changed = mergePacketOf({ ...packet.binding, block: blockNames.safety }, packet.base, packet.owner, packet.incoming, packet.diff);
-    deps.seed(packetPath, JSON.stringify(changed));
-    deps.seed(mergedPathOf(layout, changed), draft);
-    expect(await stopped(deps)).toMatchObject({ exit: 4, err: expect.stringContaining('the merge packet is not valid\n') });
-    expect(deps.prompts).toEqual([]);
-  });
-
-  it.each([blockNames.setup, blockNames.worker, 'unknown'])('refuses the target %s with a usage error', async (block) => {
+  it.each([blockNames.setup, blockNames.worker, 'safety', 'unknown'])('refuses the target %s with a usage error', async (block) => {
     const { deps } = await packetNode();
     expect(await stopped(deps, deps, ['packet', 'apply', block])).toMatchObject({ exit: 2, err: expect.stringContaining('packet target') });
   });
@@ -660,7 +613,7 @@ describe('packet apply', () => {
   });
 
   it('saves only apply metadata after the packet closes and before the state commit', async () => {
-    const { deps, packet, packetPath, draftPath, draft } = await packetNode({ guardConflict: true, record: true });
+    const { deps, packet, packetPath, draftPath, draft } = await packetNode({ record: true });
     const source = { ...deps, run: (...args: Parameters<Deps['run']>) => {
       if (withoutStateWords(args[1]).includes('update-ref')) {
         expect(deps.files.has(packetPath) || deps.files.has(draftPath)).toBe(false);
@@ -1057,7 +1010,7 @@ describe('packet apply', () => {
     deps.seed(GUARD_STORE, guardStoreText('demo', home, [guardIds.taskFiles], deps.now()));
     valueOf(await upgrade(deps));
     const packet = mergePacketSchema.parse(JSON.parse(read(deps, packetPath)));
-    expect(packet.binding.newHash).not.toBe(original.binding.newHash);
+    expect(packet.id).not.toBe(original.id);
     expect(mergedPathOf(layout, packet)).not.toBe(draftPath);
     deps.seed(draftPath, draft);
     const result = await stopped(deps);
@@ -1083,15 +1036,13 @@ describe('packet apply', () => {
   });
 
   it.each<readonly [string, string, (f: Fixture) => Deps | void]>([
-    ['a missing guard line', 'lacks the text of the on guard',
-      ({ deps, draftPath, draft, guardLine }) => { deps.seed(draftPath, `${draft.split('\n').filter((line) => line !== guardLine).join('\n')}\n${newLine}`); }],
     ['a new import line', 'is new and has an @ import', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n@${newLine}`); }],
     ['a marker line', 'is not plain body text', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n<!-- factory:begin ${newLine} -->`); }],
     ['a long review', 'display limit', ({ deps, draftPath, draft }) => { deps.seed(draftPath, `${draft}\n${`${newLine}\n`.repeat(1_300)}`); }],
-    ['a stale packet', 'stale', ({ deps }) => { deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(oldBase, newLine)); }],
+    ['a stale packet', 'stale', ({ deps }) => { deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine)); }],
     ['a failed write', 'disk full', ({ deps }) => withFailingWrites(deps, (path) => path === layout.claudeMd)],
   ])('keeps the text and the names of the owner out of the JSON after %s', async (_name, reason, act) => {
-    const f = await packetNode({ guardConflict: true, record: true });
+    const f = await packetNode({ record: true });
     const source = act(f) ?? f.deps;
     const ownerFile = read(f.deps, layout.claudeMd);
     const result = await apply(source, [...command, '--json']);
@@ -1108,21 +1059,20 @@ describe('packet apply', () => {
 
   it.each([
     { state: 'with each guard on', fixture: { record: true }, prefix: true,
-      ran: ['owner-prefix', 'guard-text', 'state-repo', 'state-changes'],
-      texts: ['the owner prefix', 'the required guard text', repoText, changesText], off: [] },
+      ran: ['owner-prefix', 'state-repo', 'state-changes'],
+      texts: ['the owner prefix', repoText, changesText], off: [] },
     { state: 'with no prefix record', fixture: { record: true }, prefix: false,
-      ran: ['guard-text', 'state-repo', 'state-changes'], texts: ['the required guard text', repoText, changesText], off: [] },
+      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText], off: [] },
     { state: 'with the safety guard off', fixture: { off: [guardIds.safetyBlock] }, prefix: true,
       ran: ['state-repo', 'state-changes'], texts: [repoText, changesText],
-      off: [{ guard: 'safety-block', checks: ['owner-prefix', 'guard-text'], text: 'the owner prefix, the required guard text' }] },
+      off: [{ guard: 'safety-block', checks: ['owner-prefix'], text: 'the owner prefix' }] },
     { state: 'with the safety guard off and no prefix record', fixture: { off: [guardIds.safetyBlock] }, prefix: false,
-      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText],
-      off: [{ guard: 'safety-block', checks: ['guard-text'], text: 'the required guard text' }] },
+      ran: ['state-repo', 'state-changes'], texts: [repoText, changesText], off: [] },
     { state: 'with the Git guard off', fixture: { off: [guardIds.gitSafety] }, prefix: true,
-      ran: ['owner-prefix', 'guard-text', 'state-repo'], texts: ['the owner prefix', 'the required guard text', repoText],
+      ran: ['owner-prefix', 'state-repo'], texts: ['the owner prefix', repoText],
       off: [{ guard: 'git-safety', checks: ['state-changes'], text: changesText }] },
     { state: 'with the Git guard off and no commit', fixture: { off: [guardIds.gitSafety], noStateChange: true }, prefix: true,
-      ran: ['owner-prefix', 'guard-text'], texts: ['the owner prefix', 'the required guard text'], off: [] },
+      ran: ['owner-prefix'], texts: ['the owner prefix'], off: [] },
   ])('names the checks that ran and the checks that a guard turned off $state', async ({ fixture, prefix, ran, texts, off }) => {
     const applied = async (words: readonly string[]) => {
       const { deps } = await packetNode(fixture);
@@ -1405,17 +1355,17 @@ describe('packet apply', () => {
     expect(findBlock(read(blank.deps, layout.claudeMd)).body).toBe(`${blank.draft}\n`);
   });
 
-  it('keeps the safety block and each byte outside the block in a file with CRLF line ends', async () => {
+  it('keeps the other blocks and each byte outside the block in a file with CRLF line ends', async () => {
     const { deps, draft } = await packetNode();
     const before = `Outside text.\n\n${read(deps, layout.claudeMd)}\nOutside end.\n`.replaceAll('\n', '\r\n');
     deps.seed(layout.claudeMd, before);
     expect(await apply(deps)).toMatchObject({ exit: 0 });
     const after = read(deps, layout.claudeMd);
-    const [old, now, safety] = [findBlock(before), findBlock(after), findBlock(before, blockNames.safety)];
+    const [old, now, context] = [findBlock(before), findBlock(after), findBlock(before, blockNames.context)];
     expect(now.body).toBe(draft);
     expect(after.slice(0, now.start)).toBe(before.slice(0, old.start));
     expect(after.slice(now.end)).toBe(before.slice(old.end));
-    expect(after).toContain(before.slice(safety.start, safety.end));
+    expect(after).toContain(before.slice(context.start, context.end));
   });
 
   it('keeps a later owner edit and its base, and puts the packet and the draft back, after a failed commit', async () => {

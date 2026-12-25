@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { recordDelegation, requireOwnerChannel } from '../core/owner-record.js';
@@ -8,8 +7,6 @@ import {
   approvalQuestion,
   commands,
   commandText,
-  dirs,
-  files,
   flags,
   flagText,
   guardIds,
@@ -160,27 +157,9 @@ export const askApprovals = async (
   return ok({ modes, set: points.filter((point) => set.has(point.id)).map((point) => point.id) });
 };
 
-/**
- * The lines of the summary of `init`: the mode that counts for each point. After a recorded delegation on a new root the
- * text of the coordinator still names the owner, because `init` renders it before it records anything. The line names the
- * command that renders it again. A run that rendered the text after its records says nothing of the kind (`rendered`).
- */
-export const approvalLines = (
-  home: string,
-  modes: ApprovalModes,
-  rendered = false,
-): readonly { readonly level: 'text'; readonly text: string }[] => [
+/** The lines of the summary of `init`: the mode that counts for each point. */
+export const approvalLines = (modes: ApprovalModes): readonly { readonly level: 'text'; readonly text: string }[] => [
   { level: 'text', text: `Approval points: ${Object.entries(modes).map(([id, mode]) => `${id} ${mode}`).join(', ')}.` },
-  ...(!rendered && Object.values(modes).includes(DELEGATED_MODE)
-    ? [
-        {
-          level: 'text' as const,
-          text:
-            `The text in ${join(dirs.coordinator, files.claudeMd)} still names the ${roles.owner} for each approval point. ` +
-            `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}" to render it again.`,
-        },
-      ]
-    : []),
 ];
 
 /**

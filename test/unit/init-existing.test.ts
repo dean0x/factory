@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { appendBlocks, parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
+import { appendBlocks, renderBlock } from '../../src/blocks/managed.js';
 import { exitCodeOf, failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { InitOptions } from '../../src/commands/init.js';
@@ -12,7 +12,7 @@ import { locateHome } from '../../src/core/home.js';
 import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { blockNames, commands, env, guardIds, mergeBlockNames, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
+import { commands, env, guardIds, stateGuard, stateKeys, stateLock, values } from '../../src/names.js';
 import type { ApprovalModes } from '../../src/recipes/index.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
@@ -36,9 +36,7 @@ import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-f
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { acceptSetupText } from '../helpers/setup-acceptance.js';
-import { allOn } from '../../src/guards/effective.js';
 import type { GuardValues } from '../../src/guards/types.js';
-import { countReadsOf } from '../helpers/read-count.js';
 import {
   FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OFF_GUARD, OTHER_NODE_ID, withGuardsOff, type GuardedSetup,
 } from '../helpers/guarded-node.js';
@@ -782,225 +780,17 @@ describe('init: the approval points of a registered root', () => {
   });
 });
 
-describe('init: the text of the coordinator follows a changed mode of a registered root', () => {
-  const COORDINATOR_FILE = `${ROOT}/coordinator/CLAUDE.md`;
-  const OWNER: ApprovalModes = { merge: 'owner', release: 'owner' };
-
-  /** The text of the coordinator file for these modes, as `init` and `upgrade` render it. */
-  const textFor = (modes: ApprovalModes, setup: { coordinator: string | null; worker: string | null } = { coordinator: null, worker: null }): string => {
-    const templates = blockTemplatesFor(blockInputOf(configOf({}), setup, modes, allOn));
-    const blocks = templates
-      .filter((template) => template.target === 'claudeFile')
-      .map((template) => {
-        const rendered = renderBlock(template);
-        if (!rendered.ok) throw new Error(rendered.error.message);
-        return rendered.value;
-      });
-    return appendBlocks('', blocks);
-  };
-
-  /** A person who gives the answers of the list for the approval points, one after the other, and says no to the files. */
-  const answering = (points: string[]): Prompt => (question) =>
-    ok(question.includes('Approval point') ? (points.shift() ?? '') : question.includes('Accept these files?') ? 'n' : '');
-
-  const withText = (made: Existing, extra: FakeOptions, text: string = textFor(OWNER)) => {
-    const fake = existing(made, extra);
-    fake.deps.seed(COORDINATOR_FILE, text);
-    return fake;
-  };
-
-  const writesOf = (deps: FakeDeps, from = 0): string[] =>
-    deps.atomicWrites.slice(from).filter((path) => [LOCAL, INDEX, COORDINATOR_FILE, RECORDS].includes(path));
-
-  it('keeps confirmed off guard text in both renders of a changed approval mode with one store read', async () => {
-    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) });
-    const guards: GuardValues = { 'approval-merge': 'off', 'resume-routines': 'off', 'install-rules': 'off' };
-    deps.seed(LOCAL, `${deps.files.get(LOCAL) ?? ''}\nguards: ${JSON.stringify(guards)}\n`);
-    const store = '/state/factory/guard-records.json';
-    const record = JSON.stringify({ schema: 1, records: [{ node: 'demo', root: ROOT, prefix: null,
-      values: Object.fromEntries(Object.entries(guards).map(([id, value]) => [id, { value, at: '2030-01-02T03:04:05.678Z' }])),
-    }] });
-    deps.seed(store, record);
-    const counted = countReadsOf(deps, store);
-    const result = await runInit(counted.deps, options());
-    expect(result.ok).toBe(true);
-    const expected = blockTemplatesFor(blockInputOf(configOf({}), { coordinator: null, worker: null }, DELEGATED, guards))
-      .filter((template) => template.target === 'claudeFile').map((template) => {
-        const rendered = renderBlock(template);
-        if (!rendered.ok) throw new Error(rendered.error.message);
-        return rendered.value;
-      });
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(appendBlocks('', expected));
-    expect(counted.count()).toBe(1);
-    expect(deps.files.get(store)).toBe(record);
-    expect((await loadConfig(deps, ROOT))).toMatchObject({ ok: true, value: { core: { guards } } });
-  });
-
-  it('names the new mode in the text after the run, and prints no line that asks for an upgrade', async () => {
-    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) });
+describe('init: the coordinator file of a registered root', () => {
+  it.each([['', 'owner', 'owner'], [' with a new mode', 'delegated', 'owner']])('stays byte-equal after a run%s', async (_change, merge, release) => {
+    const file = `${ROOT}/coordinator/CLAUDE.md`;
+    const { deps } = existing({}, { ...terminal, prompt: person({ accept: 'n', points: [merge, release] }) });
+    const text = 'Owner text.\n<!-- factory:begin old broken -->\n';
+    deps.seed(file, text);
     const result = await runInit(deps, options());
     expect(result.ok).toBe(true);
-    expect(textFor(DELEGATED)).not.toBe(textFor(OWNER));
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(DELEGATED));
-    expect(linesOf(result)).not.toContain('still names');
-    expect(linesOf(result)).toContain('coordinator/CLAUDE.md');
-    expect(result.ok && result.value.json['files']).toContain('coordinator/CLAUDE.md');
-  });
-
-  it.each([false, true])('saves bases under the lock and stops after a partial render: %s', async (partial) => {
-    const old = textFor(OWNER);
-    const parsed = parseBlocks(old);
-    const settled = parseBlocks(textFor(DELEGATED));
-    if (!parsed.ok || !settled.ok) throw new Error('expected valid blocks');
-    const names: readonly string[] = [blockNames.coordinator, blockNames.context];
-    const roles = parsed.value.filter(({ name }) => names.includes(name));
-    expect(roles).toHaveLength(names.length);
-    const stale = [...roles].reverse().reduce((text, role) => {
-      const rendered = renderBlock({ ...role, body: `Earlier ${role.name} text.` });
-      if (!rendered.ok) throw new Error(rendered.error.message);
-      return replaceBlock(text, role, rendered.value);
-    }, old);
-    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) }, stale);
-    const lock = `${STATE}/locks/${stateLock.name}${stateLock.lock.suffix}`;
-    const baseDir = `${STATE}/merge/bases/`;
-    const coordinatorLocks: boolean[] = [];
-    const watched = withFsWatch(deps, (method, path) => {
-      if (method !== 'writeTextAtomic') return;
-      if (path.startsWith(baseDir)) expect(deps.files.has(lock), path).toBe(true);
-      if (path === COORDINATOR_FILE) coordinatorLocks.push(deps.files.has(lock));
-    });
-    let firstBase: string | null = null;
-    const source = partial ? withFailingWrites(watched, (path) => {
-      if (path === RECORDS) return true;
-      if (!path.startsWith(baseDir)) return false;
-      if (firstBase === null) {
-        firstBase = path;
-        return false;
-      }
-      deps.seed(firstBase, 'Owner text.');
-      return true;
-    }) : watched;
-    const result = await runInit(source, options());
-    expect(result.ok).toBe(true);
-    if (partial) {
-      const warnings = warningsOf(result).join(' ');
-      expect(warnings).toContain('Do not commit yet.');
-      expect(warnings).not.toMatch(/Run "|again|then commit/);
-      expect(deps.files.get(COORDINATOR_FILE)).toBe(stale);
-      expect(deps.files.get(firstBase ?? '')).toBe('Owner text.');
-      expect(coordinatorLocks).toEqual([]);
-      return;
-    }
-    const changedAgain = settled.value.filter(({ name, sha }) => mergeBlockNames.includes(name) &&
-      !parsed.value.some((before) => before.name === name && before.sha === sha));
-    const expected = new Map([...roles, ...changedAgain].map(({ sha, body }) => [`${baseDir}${sha}`, body]));
-    expect(new Map([...deps.files].filter(([path]) => path.startsWith(baseDir)))).toEqual(expected);
-    expect(coordinatorLocks).toEqual([true, true]);
-  });
-
-  it('writes the text again when the owner ends a delegation, and the text names the owner', async () => {
-    const points = ['delegated', 'owner'];
-    const { deps } = withText({}, { ...terminal, prompt: answering(points) });
-    expect((await runInit(deps, options())).ok).toBe(true);
-    points.push('owner', 'owner');
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(OWNER));
-  });
-
-  it('renders again before the records when a mode goes to owner, and after the records when a mode goes to delegated', async () => {
-    const points = ['delegated', 'owner'];
-    const { deps } = withText({}, { ...terminal, prompt: answering(points) });
-    expect((await runInit(deps, options())).ok).toBe(true);
-    // One record for each point that the owner set: two.
-    expect(writesOf(deps)).toEqual([LOCAL, INDEX, RECORDS, RECORDS, COORDINATOR_FILE]);
-
-    const from = deps.atomicWrites.length;
-    points.push('owner', 'owner');
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(writesOf(deps, from)).toEqual([LOCAL, INDEX, COORDINATOR_FILE, RECORDS, RECORDS]);
-  });
-
-  it('leaves the text byte-equal and writes no file when no mode changes, also for a text that differs from the modes', async () => {
-    const stale = textFor(DELEGATED);
-    const { deps } = withText({}, { ...terminal, prompt: answering(['owner', 'owner']) }, stale);
-    const result = await runInit(deps, options());
-    expect(result.ok).toBe(true);
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(stale);
-    expect(deps.atomicWrites).not.toContain(COORDINATOR_FILE);
+    expect((await loadConfig(deps, ROOT))).toMatchObject({ ok: true, value: { core: { approval: { merge, release } } } });
+    expect(deps.files.get(file)).toBe(text);
     expect(linesOf(result)).not.toContain('coordinator/CLAUDE.md');
-  });
-
-  it('leaves the text byte-equal with the yes flag and with no terminal window, which set no point', async () => {
-    for (const extra of [{ ...terminal, prompt: answering([]) }, { stdinIsTTY: false, stdoutIsTTY: false }]) {
-      const { deps } = withText({ approval: DELEGATED }, extra, textFor(DELEGATED));
-      expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-      expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(DELEGATED));
-      expect(deps.atomicWrites).not.toContain(COORDINATOR_FILE);
-    }
-  });
-
-  it('names the delegation after the run that writes the record the first run could not write', async () => {
-    const { deps } = withText({ approval: DELEGATED }, { ...terminal, prompt: answering(['delegated', 'owner']) });
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(OWNER));
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(DELEGATED));
-  });
-
-  it('keeps the owner in the text for a point whose record can not be written, and warns', async () => {
-    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) });
-    const result = await runInit(failingWrite(deps, '/owner-records.json'), options());
-    expect(result.ok).toBe(true);
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(OWNER));
-    expect(warningsOf(result).some((warning) => warning.includes('counts as owner'))).toBe(true);
-    expect(linesOf(result)).not.toContain('coordinator/CLAUDE.md');
-  });
-
-  it('names the owner in the text when the owner ends a delegation and the record can not be written', async () => {
-    const points = ['delegated', 'owner'];
-    const { deps } = withText({}, { ...terminal, prompt: answering(points) });
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(DELEGATED));
-    points.push('owner', 'owner');
-    expect((await runInit(failingWrite(deps, '/owner-records.json'), options())).ok).toBe(true);
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(OWNER));
-  });
-
-  it('changes neither the text nor the local file when the factory list can not be written', async () => {
-    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) });
-    const before = rootFiles(deps);
-    const result = await runInit(failingWrite(deps, '/homes.json'), options());
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(rootFiles(deps)).toBe(before);
-    expect(deps.atomicWrites).not.toContain(COORDINATOR_FILE);
-  });
-
-  it('keeps an edited block as it is, renders the others, and names the command that says why', async () => {
-    const edited = textFor(OWNER).replace('A merge waits for the go of the owner.', 'A merge waits for nobody.');
-    expect(edited).not.toBe(textFor(OWNER));
-    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) }, edited);
-    const result = await runInit(deps, options());
-    expect(result.ok).toBe(true);
-    expect(deps.files.get(COORDINATOR_FILE)).toContain('A merge waits for nobody.');
-    expect(warningsOf(result).join('\n')).toContain(`factory upgrade --home ${ROOT}`);
-    expect(linesOf(result)).toContain('still names');
-  });
-
-  it('leaves the block of the setup text as it is: a render of the modes never carries a text that is not accepted', async () => {
-    const setup = { coordinator: 'Setup text from an older pull.\n', worker: null };
-    const { deps } = withText({}, { ...terminal, prompt: answering(['delegated', 'owner']) }, textFor(OWNER, setup));
-    expect((await runInit(deps, options())).ok).toBe(true);
-    expect(deps.files.get(COORDINATOR_FILE)).toBe(textFor(DELEGATED, setup));
-    expect(deps.files.get(COORDINATOR_FILE)).toContain('Setup text from an older pull.');
-    expect(deps.files.get(COORDINATOR_FILE)).not.toContain(COORDINATOR_TEXT.trim());
-  });
-
-  it('writes no coordinator file that is not there, and gives no warning for it', async () => {
-    const { deps } = existing({}, { ...terminal, prompt: answering(['delegated', 'owner']) });
-    expect(deps.files.has(COORDINATOR_FILE)).toBe(false);
-    const result = await runInit(deps, options());
-    expect(result.ok).toBe(true);
-    expect(deps.files.has(COORDINATOR_FILE)).toBe(false);
-    expect(warningsOf(result).join('\n')).not.toContain('coordinator');
   });
 });
 
@@ -1267,7 +1057,7 @@ describe('init: an entry with another node id', () => {
 });
 
 describe('init: a root with no state folder', () => {
-  it('restores the worker file with confirmed off guard values and leaves the guard files unchanged', async () => {
+  it('restores the worker file and leaves the guard files unchanged', async () => {
     const { deps } = existing({ state: 'absent' });
     const guards: GuardValues = { 'install-rules': 'off' };
     deps.seed(LOCAL, `${deps.files.get(LOCAL) ?? ''}\nguards: ${JSON.stringify(guards)}\n`);
@@ -1281,7 +1071,7 @@ describe('init: a root with no state folder', () => {
     expect(result.ok).toBe(true);
     const expected = blockTemplatesFor(blockInputOf(configOf({}), {
       coordinator: COORDINATOR_TEXT, worker: WORKER_TEXT,
-    }, configOf({}).core.approval, guards)).filter((template) => template.target === 'workerFile').map((template) => {
+    })).filter((template) => template.target === 'workerFile').map((template) => {
       const rendered = renderBlock(template);
       if (!rendered.ok) throw new Error(rendered.error.message);
       return rendered.value;

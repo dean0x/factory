@@ -12,7 +12,6 @@ import {
   mergeMethods,
   softwareGlossary,
   softwareProjectKeys,
-  softwareSafetyLines,
   softwareWordList,
 } from './words.js';
 
@@ -23,7 +22,6 @@ export const softwareRecipe: RecipeEntry = {
   approvalPoints: softwareApprovalPoints,
   words: softwareWordList,
   glossary: softwareGlossary,
-  safetyLines: softwareSafetyLines,
   projectKeys: [softwareProjectKeys.mergeMethod],
   projectDefaults: { [softwareProjectKeys.mergeMethod]: mergeMethods[0] },
   initProjectKeys: [keys.project.url, keys.project.repo, keys.project.defaultBranch, keys.project.gate],

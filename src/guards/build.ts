@@ -8,14 +8,8 @@ export const at = (path: string, ...symbols: readonly string[]): readonly RowSit
 /** A row for a check in code that follows the value of its guard. */
 export const codeRow = (input: RowFacts): GuardRow => ({ ...input, kind: guardKinds.code, alwaysOn: false });
 
-/** A row for a rule in the role text that follows the value of its guard. */
-export const textRow = (input: RowFacts): GuardRow => ({ ...input, kind: guardKinds.text, alwaysOn: false });
-
 /** A row for a check in code that always runs: no value of its guard changes it. */
 export const alwaysOnRow = (input: RowFacts): GuardRow => ({ ...input, kind: guardKinds.code, alwaysOn: true });
-
-/** A row for a rule text that always stays, because the check that it describes always runs: no value of its guard removes it. */
-export const fixedTextRow = (input: RowFacts): GuardRow => ({ ...input, kind: guardKinds.text, alwaysOn: true });
 
 /**
  * A guard definition. The facts that its rows give (the harm mark, the kinds and the row ids) are not stated here: `guardsFor`

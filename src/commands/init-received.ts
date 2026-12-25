@@ -11,7 +11,6 @@ import { checkInitGuardRecord, clearInitGuardRecord } from '../core/guard-record
 import { currentConfigValue, ignoredPathsOf, isWorkTreeRoot, trackedFilesOf } from '../core/git.js';
 import { rootRefusalOf } from '../core/home.js';
 import { entryOfHome, readHomeIndex } from '../core/home-index.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { ok } from '../core/result.js';
 import {
   describeTrackedProblems,
@@ -36,7 +35,6 @@ import {
 } from '../core/setup-acceptance.js';
 import { describeIssues } from '../core/zod.js';
 import { refuse } from '../migrate/inspect.js';
-import { allOn } from '../guards/effective.js';
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import {
   commands,
@@ -568,7 +566,7 @@ export const runReceived = async (
       ...listing.map((line): OutLine => ({ level: 'text', text: line })),
       ...written.map((name): OutLine => ({ level: 'text', text: `  ${name}` })),
       ...cloned.value.map((target): OutLine => ({ level: 'text', text: `Cloned into ${target}.` })),
-      ...approvalLines(home, applied.value.approval),
+      ...approvalLines(applied.value.approval),
       ...(planned.value.acceptance === null ? [] : acceptanceLines(planned.value.acceptance, applied.value.accepted)),
       ...kept,
       ...guards.value.lines,
@@ -608,11 +606,9 @@ interface ReceivedInput {
 /** The plan for a received root: the local file, the state files and the text of the coordinator folder. Nothing is written. */
 const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult<InitPlan>> => {
   const { home, root, owner, approvals, keepSetupTextOn } = input;
-  // The text of the blocks names the owner for each point until a recorded delegation is read by `upgrade`.
   const forBlocks = configOf(root.shared, owner, NO_APPROVALS, keepSetupTextOn);
   if (!forBlocks.ok) return forBlocks;
-  const modes = await effectiveModes(deps, home, forBlocks.value);
-  const templates = blockTemplatesFor(blockInputOf(forBlocks.value, input.rendered, modes, allOn));
+  const templates = blockTemplatesFor(blockInputOf(forBlocks.value, input.rendered));
   const blocks = await blockTexts(deps, root.layout.claudeMd, templates);
   if (!blocks.ok) return blocks;
   const stateFiles = stateFilesOf(templates, blocks.value.workerText, queueKeyOf(forBlocks.value.entry));
@@ -640,7 +636,7 @@ const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult
     stateFiles: stateFiles.value,
     approvals,
     warnings: [
-      ...(config.value.entry.roles.nameForLayer(layer) === null ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks.`] : []),
+      ...(config.value.entry.roles.nameForLayer(layer) === null ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the context block.`] : []),
       ...input.warnings,
     ],
   });

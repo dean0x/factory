@@ -354,7 +354,7 @@ const rebootOutside = async (
  * after the stop (exit 1). Outside the session, the git checks of
  * `start` come next (exit 1): a git older than 2.26 stops the reboot before the first stop. With no session, nothing stops and the
  * start path recovers the workers as `start` does.
- * Outside the session, the steps of `start` that change a file come first (the safety and role blocks rendered again, and the hook
+ * Outside the session, the steps of `start` that change a file come first (the managed blocks rendered again, and the hook
  * settings), before the first stop. Then the session ends as `shutdown` ends it, and it starts again with its recovery. Inside the session (the pane
  * of the caller is a pane of it), only the workers stop and start again, and the coordinator pane stays. A fault after the first
  * stop names the workers that stopped, and its remedy finishes the reboot (`rebootFault`). A worker that did not start again is named,

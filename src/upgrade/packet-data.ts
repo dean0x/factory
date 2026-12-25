@@ -6,13 +6,13 @@ import type { FactoryConfig } from '../config/schema.js';
 import type { GuardReadState } from '../core/guard-records.js';
 import { canonicalRequestText } from '../core/request-hash.js';
 import { ok, type Result } from '../core/result.js';
-import { blockNames, commandText, dirs, files, mergeBlockNames, mergeLimits, packetApplyOf } from '../names.js';
+import { commandText, dirs, files, mergeBlockNames, mergeLimits, packetApplyOf } from '../names.js';
 import type { ApprovalModes } from '../recipes/index.js';
 
 const PACKET_FILE = `${dirs.coordinator}/${files.claudeMd}`;
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
 const version = z.number().int().positive();
-const block = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).refine((name) => name !== blockNames.safety);
+const block = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
 const body = z.string().max(mergeLimits.maxBytes).refine((text) => Buffer.byteLength(text) <= mergeLimits.maxBytes);
 const diffLine = z.strictObject({ kind: z.enum(['equal', 'remove', 'insert']), line: z.string().max(mergeLimits.maxLineBytes) });
 

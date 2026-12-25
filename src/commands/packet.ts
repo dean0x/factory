@@ -17,7 +17,7 @@ import { requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { allGuardsOn, isGuardOn } from '../guards/effective.js';
 import { blockRenamesOf } from '../migrate/files.js';
-import { blockMergeActions, blockNames, commandText, commands, dirs, files, guardIds, maxDisplayWidth, maxFileBytes, mergeBlockNames,
+import { blockMergeActions, commandText, commands, dirs, files, guardIds, maxDisplayWidth, maxFileBytes, mergeBlockNames,
   packetApplyOf, places, roles, schemaIds, stateSaveWords, type PacketApplyCommand } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, type Layout } from '../state/layout.js';
@@ -33,7 +33,7 @@ import {
 import { applyCheckLines, changesOnlyBlock, draftBodyOf, packetReviewOf, type ApplyCheck, type ApplyChecks } from '../upgrade/packet-review.js';
 import { isNewerBlock, planFile, type BlockPlan } from '../upgrade/plan.js';
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
-import { conflictingMergedRoleGuard, requireConfirmedPrefix } from './launch-checks.js';
+import { requireConfirmedPrefix } from './launch-checks.js';
 
 interface PacketApplyOptions {
   readonly block: string;
@@ -89,7 +89,7 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
   if (!input.ok) return stale();
 
   const name = stored.packet.binding.template;
-  const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, modes, guards.state.values));
+  const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }));
   const template = templates.find((entry) => entry.name === name && entry.target === 'claudeFile');
   if (template === undefined) return stale();
   const read = await guards.deps.fs.openChecked(claudeMd, { uid: null, access: 'content', maxBytes: maxFileBytes, decode: 'fatal' });
@@ -104,8 +104,7 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
   const aliases = new Set(renames.filter(({ to }) => to === name).map(({ from }) => from));
   const matches = previous.value.filter((block) => block.name === name || aliases.has(block.name));
   const [block] = matches;
-  if (matches.length !== 1 || block === undefined || block.name === blockNames.safety ||
-      verifyBlock(block) !== 'edited') return stale();
+  if (matches.length !== 1 || block === undefined || verifyBlock(block) !== 'edited') return stale();
   const status = { kind: 'edited' as const, template, file: claudeMd, block,
     ...(block.name === name ? {} : { renamedFrom: block.name }) };
   if (isNewerBlock(status)) return stale();
@@ -120,9 +119,6 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
   if (!changesOnlyBlock(original, file.value.text, block, name, body.value)) {
     return safetyRefusal(`the draft file would change other text or block names in ${label}`, `Put only the block body in the draft file. ${retry(command)}`);
   }
-  const guard = conflictingMergedRoleGuard(config, modes, guards.state, name, body.value);
-  if (guard !== null) return safetyRefusal(`the draft file lacks the text of the on guard ${guard}`,
-    `Put the guard text back in the draft file and run "${commandText(command)}" again. Or turn off ${guard} and run "${commandText(commands.upgrade)}" again.`);
   return ok({ deps: guards.deps, guards: guards.state, comparedPrefix: prefix.value, plan, file: file.value, body: body.value, block, original });
 };
 
@@ -158,12 +154,12 @@ const applyChecksOf = (guards: GuardReadState, comparedPrefix: boolean, checkedS
   const git = isGuardOn(guards.values, guardIds.gitSafety);
   const off = [
     // With no prefix record there is nothing to compare, so the guard did not turn that check off.
-    { guard: guardIds.safetyBlock, checks: [...when(!safety && guards.prefix !== null, 'owner-prefix'), ...when(!safety, 'guard-text')] },
+    { guard: guardIds.safetyBlock, checks: when(!safety && guards.prefix !== null, 'owner-prefix') },
     { guard: guardIds.gitSafety, checks: when(!git && checkedStateRepo, 'state-changes') },
   ];
   return {
     ran: ['packet-binding', 'draft-text', 'block-order', 'packet-files', ...when(comparedPrefix, 'owner-prefix'),
-      ...when(safety, 'guard-text'), ...when(checkedStateRepo, 'state-repo'), ...when(git && checkedStateRepo, 'state-changes')],
+      ...when(checkedStateRepo, 'state-repo'), ...when(git && checkedStateRepo, 'state-changes')],
     off: off.filter(({ checks }) => checks.length > 0),
   };
 };
@@ -302,7 +298,6 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   const command = packetApplyOf(mergeBlockNames.includes(block) ? block : '<block>');
   const channel = requireApplyChannel(deps, command, dryRun);
   if (!channel.ok) return channel;
-  if (block === blockNames.safety) return safetyRefusal('the safety block cannot have a packet', upgradeRemedy);
   if (!mergeBlockNames.includes(block)) return usageError('this block is not a packet target', `The packet targets are: ${mergeBlockNames.join(', ')}. ${retry(command)}`);
   const located = await locateHomeFolder(deps, home, (base, dir) => readNodeIdentity(base, dir, registry), command);
   if (!located.ok) return err(withRetry(located.error, command));

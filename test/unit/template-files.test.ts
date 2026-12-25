@@ -15,7 +15,10 @@ import { gitHandler } from '../helpers/git-fake.js';
 import { currentSpec } from '../helpers/package-registry.js';
 
 const pins = {
-  'profile-format': ['2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577'],
+  'profile-format': [
+    '2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577',
+    'fdbd2cb67a3e1b28a758ef28e4d82711774258dd681bf560787755170015ad80',
+  ],
   'roadmaps-readme': [
     '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',
     '1801881672fac0bc418bf2b7236080c970c2810dbcd83543b38a8351291c617d',
@@ -92,7 +95,7 @@ it.each([
   const file = templateFiles.find((item) => item.name === name);
   if (file === undefined) throw new Error(`No release list for ${name}`);
   expect((await plan(original, file)).file).toMatchObject({
-    action: 'replace', original, template: { name, version: name === 'roadmaps-readme' ? 2 : 1 },
+    action: 'replace', original, template: { name, version: 2 },
   });
 });
 

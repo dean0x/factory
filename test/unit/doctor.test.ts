@@ -42,7 +42,6 @@ import { ok } from '../../src/core/result.js';
 import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, env, files, guardConfigWords, guardDoctorWords, guardIds, guardRecords, instructionFiles, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
 import { blockInputOf, blockTemplatesFor, workerFileTemplatesFor } from '../../src/templates/index.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
-import { allOn } from '../../src/guards/effective.js';
 import type { GuardValues } from '../../src/guards/types.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
@@ -148,8 +147,8 @@ describe('doctor: shared guard state', () => {
     const config = sampleConfig();
     return { ...config, core: { ...config.core, guards: values } };
   };
-  const seedBlocks = (deps: FakeDeps, config: FactoryConfig, values: GuardValues): void => {
-    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }, config.core.approval, values));
+  const seedBlocks = (deps: FakeDeps, config: FactoryConfig): void => {
+    const templates = blockTemplatesFor(blockInputOf(config, { coordinator: null, worker: null }));
     for (const target of ['claudeFile', 'workerFile'] as const) {
       const blocks = templates.filter((template) => template.target === target).map((template) => {
         const rendered = renderBlock(template);
@@ -160,11 +159,11 @@ describe('doctor: shared guard state', () => {
     }
   };
 
-  it('uses one effective state for the rendered blocks and delivered worker text', async () => {
+  it('reads the guard store once for the blocks and the delivered worker text', async () => {
     const deps = makeDeps();
     const config = withGuards(guards);
     writeConfig(deps, config);
-    seedBlocks(deps, config, guards);
+    seedBlocks(deps, config);
     deps.seed(STORE, JSON.stringify({ schema: 1, records: [{ node: config.core.node.id, root: HOME, prefix: null,
       values: Object.fromEntries(Object.entries(guards).map(([id, value]) => [id, { value, at: '2030-01-02T03:04:05.678Z' }])),
     }] }));
@@ -172,7 +171,7 @@ describe('doctor: shared guard state', () => {
     const result = await runDoctor(counted.deps, { home: HOME });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    const size = composeRoleText(workerFileTemplatesFor(config, null, guards)).length;
+    const size = composeRoleText(workerFileTemplatesFor(config, null)).length;
     expect(result.value.json).toMatchObject({ checks: expect.arrayContaining([
       expect.objectContaining({ id: checkIds.blocks, level: 'ok' }),
       expect.objectContaining({ id: checkIds.roleDelivery, level: 'ok', text: expect.stringContaining(`role text ${size} of`) }),
@@ -347,17 +346,17 @@ describe('doctor: shared guard state', () => {
     expect(counted.count()).toBe(1);
   });
 
-  it('keeps both text checks on when the guard store cannot be read', async () => {
+  it('checks both texts when the guard store cannot be read', async () => {
     const deps = makeDeps();
     const config = withGuards(guards);
     writeConfig(deps, config);
-    seedBlocks(deps, config, {});
+    seedBlocks(deps, config);
     deps.seed(STORE, 'invalid');
     const counted = countReadsOf(deps, STORE);
     const result = await runDoctor(counted.deps, { home: HOME });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    const size = composeRoleText(workerFileTemplatesFor(config, null, allOn)).length;
+    const size = composeRoleText(workerFileTemplatesFor(config, null)).length;
     expect(result.value.json).toMatchObject({ checks: expect.arrayContaining([
       expect.objectContaining({ id: checkIds.blocks, level: 'ok' }),
       expect.objectContaining({ id: checkIds.roleDelivery, level: 'ok', text: expect.stringContaining(`role text ${size} of`) }),
@@ -462,22 +461,22 @@ describe('doctor: blocks', () => {
     expect(checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks))).toMatchObject({
       id: 'blocks',
       level: 'ok',
-      text: '8 managed blocks are intact',
+      text: '6 managed blocks are intact',
     });
   });
 
   it('reports ok for owner text when the marker hash matches', async () => {
     const deps = await initialized();
-    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('Coordinate. Do not produce.', 'Do as you like.'));
+    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('A stage shows where the work is.', 'Do as you like.'));
 
     const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
 
-    expect(result).toMatchObject({ id: 'blocks', level: 'ok', text: '8 managed blocks need no update' });
+    expect(result).toMatchObject({ id: 'blocks', level: 'ok', text: '6 managed blocks need no update' });
   });
 
   it('warns about an edited role with a different marker hash and names upgrade', async () => {
     const deps = await initialized();
-    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('Coordinate. Do not produce.', 'Do as you like.'));
+    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('A stage shows where the work is.', 'Do as you like.'));
     const next = layer1Blocks.map((block) => block.name === 'coordinator' ? { ...block, body: `${block.body}\nNew package text.\n` } : block);
 
     const result = checkBlocks(await inspectBlocks(deps, HOME, next));
@@ -498,11 +497,11 @@ describe('doctor: blocks', () => {
   describe('a block that the file lacks', () => {
     const NODE_JSON = `${HOME}/.factory/node.json`;
 
-    /** Cut the work rules block out of the coordinator file. */
-    const cutWorkRules = (deps: FakeDeps): void => {
+    /** Cut the context block out of the coordinator file. */
+    const cutContext = (deps: FakeDeps): void => {
       const text = deps.files.get(CLAUDE_MD) ?? '';
       const parsed = parseBlocks(text);
-      const block = parsed.ok ? parsed.value.find((candidate) => candidate.name === 'work-rules') : undefined;
+      const block = parsed.ok ? parsed.value.find((candidate) => candidate.name === 'context') : undefined;
       expect(block).toBeDefined();
       if (block !== undefined) deps.files.set(CLAUDE_MD, `${text.slice(0, block.start)}${text.slice(block.end)}`);
     };
@@ -519,15 +518,15 @@ describe('doctor: blocks', () => {
 
     it('names the upgrade command when the state never recorded the block', async () => {
       const deps = await initialized();
-      cutWorkRules(deps);
+      cutContext(deps);
       const result = checkBlocks(
         await inspectBlocks(deps, HOME, layer1Blocks),
-        new Set(allNames.filter((name) => name !== 'work-rules')),
+        new Set(allNames.filter((name) => name !== 'context')),
       );
       expect(result.level).toBe('warn');
-      expect(result.text).toContain('work-rules (missing');
+      expect(result.text).toContain('context (missing');
       expect(result.text).toContain('Run "factory upgrade".');
-      expect(result.text).not.toContain('--overwrite work-rules');
+      expect(result.text).not.toContain('--overwrite context');
     });
 
     it('names the overwrite command when the state never recorded the block and its file is not there', async () => {
@@ -535,136 +534,61 @@ describe('doctor: blocks', () => {
       deps.files.delete(CLAUDE_MD);
       const result = checkBlocks(
         await inspectBlocks(deps, HOME, layer1Blocks),
-        new Set(allNames.filter((name) => name !== 'work-rules')),
+        new Set(allNames.filter((name) => name !== 'context')),
       );
-      expect(result.text).toContain('work-rules (missing');
-      expect(result.text).toContain('Run "factory upgrade --overwrite work-rules" to add it.');
-    });
-
-    it('names the overwrite command for a safety block that the state never recorded', async () => {
-      const deps = await initialized();
-      const text = deps.files.get(CLAUDE_MD) ?? '';
-      const parsed = parseBlocks(text);
-      const block = parsed.ok ? parsed.value.find((candidate) => candidate.name === 'safety') : undefined;
-      expect(block).toBeDefined();
-      if (block !== undefined) deps.files.set(CLAUDE_MD, `${text.slice(0, block.start)}${text.slice(block.end)}`);
-      const result = checkBlocks(
-        await inspectBlocks(deps, HOME, layer1Blocks),
-        new Set(allNames.filter((name) => name !== 'safety')),
-      );
-      expect(result.level).toBe('fail');
-      expect(result.text).toContain('safety (missing');
-      expect(result.text).toContain('Run "factory upgrade --overwrite safety" to add it.');
-      expect(result.text).not.toContain('Run "factory upgrade".');
+      expect(result.text).toContain('context (missing');
+      expect(result.text).toContain('Run "factory upgrade --overwrite context" to add it.');
     });
 
     it('keeps the overwrite command when the state records the block', async () => {
       const deps = await initialized();
-      cutWorkRules(deps);
+      cutContext(deps);
       const result = checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks), new Set(allNames));
-      expect(result.text).toContain('work-rules (missing');
-      expect(result.text).toContain('Run "factory upgrade --overwrite work-rules" to add it.');
+      expect(result.text).toContain('context (missing');
+      expect(result.text).toContain('Run "factory upgrade --overwrite context" to add it.');
     });
 
     it('counts every block as recorded when no record is known', async () => {
       const deps = await initialized();
-      cutWorkRules(deps);
+      cutContext(deps);
       const result = checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks), null);
-      expect(result.text).toContain('Run "factory upgrade --overwrite work-rules" to add it.');
+      expect(result.text).toContain('Run "factory upgrade --overwrite context" to add it.');
     });
 
     it('reads the record from the state file of the node', async () => {
       const deps = await initialized();
-      cutWorkRules(deps);
+      cutContext(deps);
       const recorded = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
-      expect(recorded.text).toContain('Run "factory upgrade --overwrite work-rules" to add it.');
-      forget(deps, 'work-rules');
+      expect(recorded.text).toContain('Run "factory upgrade --overwrite context" to add it.');
+      forget(deps, 'context');
       const forgotten = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
       expect(forgotten.level).toBe('warn');
-      expect(forgotten.text).toContain('work-rules (missing');
+      expect(forgotten.text).toContain('context (missing');
       expect(forgotten.text).toContain('Run "factory upgrade".');
-      expect(forgotten.text).not.toContain('--overwrite work-rules');
+      expect(forgotten.text).not.toContain('--overwrite context');
     });
   });
 
-  it('fails when the markers of the file that holds the safety block are broken', async () => {
+  it('warns when the markers of the file are broken', async () => {
     const deps = await initialized();
     deps.files.set(CLAUDE_MD, '<!-- factory:begin x v1 sha256=zz -->\n');
     const broken = checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks));
-    expect(broken.level).toBe('fail');
+    expect(broken.level).toBe('warn');
     expect(broken.text).toContain('coordinator (malformed');
-    expect(broken.text).toContain('safety (malformed');
+    expect(broken.text).toContain('context (malformed');
   });
 
-  describe('the safety block', () => {
-    const editSafety = (deps: FakeDeps): void => {
-      const claude = deps.files.get(CLAUDE_MD) ?? '';
-      const at = claude.indexOf('<!-- factory:begin safety');
-      expect(at).toBeGreaterThan(-1);
-      deps.files.set(CLAUDE_MD, `${claude.slice(0, at)}${claude.slice(at).replace('Never skip permissions', 'Skip permissions')}`);
-    };
+  it('warns about a newer edited role block even when the marker hash matches', async () => {
+    const deps = await initialized();
+    const claude = (deps.files.get(CLAUDE_MD) ?? '')
+      .replace(/(factory:begin coordinator v)(\d+)/, (_, marker: string, version: string) => `${marker}${Number(version) + 1}`)
+      .replace('A stage shows where the work is.', 'Do as you like.');
+    deps.files.set(CLAUDE_MD, claude);
 
-    it('fails when the text does not match the hash of its marker, and names the command that puts it back and keeps the old text', async () => {
-      const deps = await initialized();
-      editSafety(deps);
-      const result = checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks));
-      expect(result.level).toBe('fail');
-      expect(result.text).toContain('safety (edited, in /w/node/coordinator/CLAUDE.md)');
-      expect(result.text).toContain('Run "factory upgrade --overwrite safety" to replace the text. It keeps the old text in a backup file.');
-    });
+    const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
 
-    it('fails when the file has no safety block', async () => {
-      const deps = await initialized();
-      const claude = deps.files.get(CLAUDE_MD) ?? '';
-      const at = claude.indexOf('<!-- factory:begin safety');
-      const end = claude.indexOf('<!-- factory:end safety -->') + '<!-- factory:end safety -->'.length;
-      deps.files.set(CLAUDE_MD, `${claude.slice(0, at)}${claude.slice(end)}`);
-      const result = checkBlocks(await inspectBlocks(deps, HOME, layer1Blocks));
-      expect(result.level).toBe('fail');
-      expect(result.text).toContain('safety (missing, in /w/node/coordinator/CLAUDE.md)');
-      expect(result.text).toContain('Run "factory upgrade --overwrite safety" to add it.');
-    });
-
-    it('fails when the file is not there', async () => {
-      const deps = await initialized();
-      deps.files.delete(CLAUDE_MD);
-      const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
-      expect(result.level).toBe('fail');
-      expect(result.text).toContain('safety (missing');
-    });
-
-    it('fails the node check and the whole run for an edited block, and names the command in one line', async () => {
-      const deps = await initialized();
-      editSafety(deps);
-      const output = await doctor(deps);
-      expect(output.failed).toBe(true);
-      const blocks = output.lines.find((line) => line.text.startsWith('blocks '));
-      expect(blocks?.level).toBe('fail');
-      expect(blocks?.text).toContain('factory upgrade --overwrite safety');
-    });
-
-    it('fails for an edited prefix line, because the owner prefix is part of the block', async () => {
-      const deps = await initialized();
-      const claude = deps.files.get(CLAUDE_MD) ?? '';
-      expect(claude).toContain('- The owner prefix is');
-      deps.files.set(CLAUDE_MD, claude.replace(/- The owner prefix is `[^`]*`/, '- The owner prefix is `[From anyone]`'));
-      const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
-      expect(result.level).toBe('fail');
-      expect(result.text).toContain('safety (edited');
-    });
-
-    it('warns about a newer edited role block even when the marker hash matches', async () => {
-      const deps = await initialized();
-      const claude = (deps.files.get(CLAUDE_MD) ?? '')
-        .replace(/(factory:begin coordinator v)(\d+)/, (_, marker: string, version: string) => `${marker}${Number(version) + 1}`)
-        .replace('Coordinate. Do not produce.', 'Do as you like.');
-      deps.files.set(CLAUDE_MD, claude);
-
-      const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
-
-      expect(result.level).toBe('warn');
-      expect(result.text).toContain('coordinator (edited');
-    });
+    expect(result.level).toBe('warn');
+    expect(result.text).toContain('coordinator (edited');
   });
 
   it('keeps the text of the owner out of the verdict', async () => {
@@ -685,7 +609,7 @@ describe('doctor: the blocks of a layer', () => {
 
   it('checks the core and setup blocks of a node on layer 1', async () => {
     const deps = await initialized();
-    expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'ok', text: '8 managed blocks are intact' });
+    expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'ok', text: '6 managed blocks are intact' });
   });
 
   it('warns that the role block does not match when the layer was changed by hand', async () => {
@@ -716,7 +640,7 @@ describe('doctor: the blocks of a layer', () => {
     setLayer(deps, 2);
     deps.files.set(CLAUDE_MD, fileOf('claudeFile'));
     deps.files.set(WORKER_FILE, fileOf('workerFile'));
-    expect(await nodeBlocks(deps)).toMatchObject({ level: 'ok', text: '7 managed blocks are intact' });
+    expect(await nodeBlocks(deps)).toMatchObject({ level: 'ok', text: '6 managed blocks are intact' });
   });
 
   it('warns that a node on layer 2 from before has no worker file, and names the commands that add it', async () => {
@@ -735,49 +659,6 @@ describe('doctor: the blocks of a layer', () => {
     const deps = await initialized();
     deps.files.delete(`${HOME}/factory.yaml`);
     expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'warn', text: 'not checked: factory.yaml is not valid' });
-  });
-
-  describe('with a delegated value in the local file', () => {
-    const STORE = '/state/factory/owner-records.json';
-
-    const delegateInLocalFile = (deps: FakeDeps): void => {
-      const path = `${HOME}/factory.local.yaml`;
-      const text = deps.files.get(path) ?? '';
-      expect(text).toContain('merge: owner');
-      deps.files.set(path, text.replace('merge: owner', 'merge: delegated'));
-    };
-
-    const record = (point: string, mode: string): string =>
-      `${JSON.stringify({ schema: 1, records: [{ kind: 'delegation', node: 'demo', root: HOME, point, mode, at: '2030-01-01T00:00:00.000Z' }] })}\n`;
-
-    it('checks the blocks against the owner text when no record backs the value', async () => {
-      const deps = await initialized();
-      delegateInLocalFile(deps);
-      expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'ok', text: '8 managed blocks are intact' });
-    });
-
-    it('checks the blocks against the owner text when a record file lies inside the folder only', async () => {
-      const deps = await initialized();
-      delegateInLocalFile(deps);
-      deps.seed(`${HOME}/owner-records.json`, record('merge', 'delegated'));
-      expect(await nodeBlocks(deps)).toMatchObject({ level: 'ok' });
-    });
-
-    it('checks the blocks against the delegated text when a delegation record backs the value', async () => {
-      const deps = await initialized();
-      delegateInLocalFile(deps);
-      deps.seed(STORE, record('merge', 'delegated'));
-      const result = await nodeBlocks(deps);
-      expect(result.level).toBe('warn');
-      expect(result.text).toContain('coordinator');
-    });
-
-    it('checks the blocks against the owner text when the newest record has the mode owner', async () => {
-      const deps = await initialized();
-      delegateInLocalFile(deps);
-      deps.seed(STORE, record('merge', 'owner'));
-      expect(await nodeBlocks(deps)).toMatchObject({ level: 'ok' });
-    });
   });
 });
 
@@ -1699,7 +1580,7 @@ describe('doctor: the role of the layer', () => {
     const result = checkRoles(await stateWithLayer(layer));
     expect(result.level).toBe('warn');
     expect(result.text).toContain(`layer ${layer} has no role template`);
-    expect(result.text).toContain('CLAUDE.md holds the safety and context blocks');
+    expect(result.text).toContain('CLAUDE.md holds the context block');
   });
 
   it('is not checked when the config is not valid', async () => {
@@ -3059,7 +2940,6 @@ describe('doctor: the setup text and the rendered blocks', () => {
   const SETUP = `${HOME}/setup/coordinator.md`;
   const SETUP_WORKER = `${HOME}/setup/roles/worker.md`;
   const WORKER_MD = `${HOME}/.factory/roles/worker.md`;
-  const LOCAL = `${HOME}/factory.local.yaml`;
   const setupCheck = async (deps: FakeDeps): Promise<CheckResult> => checkSetupText(deps, HOME);
 
   it('is ok on a new node, where every line is in a block', async () => {
@@ -3113,7 +2993,7 @@ describe('doctor: the setup text and the rendered blocks', () => {
 
   it('does not count the lines inside a block, edited or not', async () => {
     const deps = await initialized();
-    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('Coordinate. Do not produce.', 'Do as you like.'));
+    deps.files.set(CLAUDE_MD, (deps.files.get(CLAUDE_MD) ?? '').replace('A stage shows where the work is.', 'Do as you like.'));
     expect((await setupCheck(deps)).level).toBe('ok');
   });
 
@@ -3166,17 +3046,6 @@ describe('doctor: the setup text and the rendered blocks', () => {
     const blocks = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
     expect(blocks.level).toBe('fail');
     expect(blocks.text).toContain('setup/coordinator.md holds a line that starts a managed block');
-  });
-
-  it('warns that an intact safety block is out of date after a prefix change in the local file, and names upgrade', async () => {
-    const deps = await initialized();
-    const before = deps.files.get(LOCAL) ?? '';
-    expect(before).toContain('typed by');
-    deps.files.set(LOCAL, before.replace('typed by', 'sent by'));
-    const result = await checkNodeBlocks(deps, HOME, await inspectConfig(deps, HOME));
-    expect(result.level).toBe('warn');
-    expect(result.text).toContain('safety (out of date, in /w/node/coordinator/CLAUDE.md)');
-    expect(result.text).toContain('Run "factory upgrade".');
   });
 
   it('warns that a setup block is out of date after a change of the setup file, and names upgrade', async () => {
@@ -3834,7 +3703,7 @@ describe('doctor: the packets of kept edits', () => {
 
   it('reads only the packets of the blocks that can have one', async () => {
     const { deps } = await packetNode();
-    const others = [blockNames.safety, blockNames.setup, 'other'].map((name) => join(layout.mergePacketsDir, `${name}.json`));
+    const others = ['safety', blockNames.setup, 'other'].map((name) => join(layout.mergePacketsDir, `${name}.json`));
     for (const path of others) deps.seed(path, 'not json');
     const seen = new Set<string>();
     const finding = await findingOf(withFsWatch(deps, (_method, path) => { seen.add(path); }), checkIds.packets);

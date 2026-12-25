@@ -110,10 +110,8 @@ describe('factory init (built binary)', () => {
       expect(result.code, result.screen).toBe(0);
       const output = result.screen.slice(result.screen.indexOf('Created the node')).trim();
       expectShortOutput(output.replaceAll(await realpath(home), '<node folder>'));
-      const role = await box.read(join(home, 'coordinator', 'CLAUDE.md'));
-      const blocks = parseBlocks(role);
+      const blocks = parseBlocks(await box.read(join(home, 'coordinator', 'CLAUDE.md')));
       expect(blocks.ok && blocks.value.every((block) => verifyBlock(block) === 'intact')).toBe(true);
-      expect(role).toContain('Never let two workers share a work copy.');
       expect(result.screen).toContain('factory guard set <id> on');
       const saved = JSON.parse(await box.read(join(store, 'guard-records.json'))) as { records: { node: string }[] };
       expect(saved.records.at(-1)?.node).toBe(node);
@@ -719,20 +717,19 @@ describe('factory init: the home rules (built binary)', () => {
     },
   );
 
-  it('makes a node on layer 1 with the work rules block between the safety block and the setup block, and doctor accepts it', async () => {
+  it('makes a node on layer 1 with the context block between the coordinator block and the setup block, and doctor accepts it', async () => {
     const result = await box.run(initArgs([]));
     expect(result.code).toBe(0);
     const claude = await box.read(join(box.node, 'coordinator', 'CLAUDE.md'));
     const begin = (name: string): number => claude.indexOf(`<!-- factory:begin ${name} v`);
-    expect(begin('work-rules')).toBeGreaterThan(begin('safety'));
-    expect(begin('context')).toBeGreaterThan(begin('work-rules'));
+    expect(begin('coordinator')).toBeGreaterThan(-1);
+    expect(begin('context')).toBeGreaterThan(begin('coordinator'));
     expect(begin('setup')).toBeGreaterThan(begin('context'));
     const worker = await box.read(join(box.node, '.factory', 'roles', 'worker.md'));
-    expect(worker).not.toContain('factory:begin work-rules');
-    expect(worker).toContain('factory:begin worker-context v1');
+    expect(worker).toContain('factory:begin worker-context v2');
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('8 managed blocks are intact');
+    expect(doctor.stdout).toContain('6 managed blocks are intact');
   });
 
   it('makes a node on layer 2 with the manager block and a worker file, and doctor accepts it', async () => {
@@ -741,29 +738,27 @@ describe('factory init: the home rules (built binary)', () => {
     const claude = await box.read(join(box.node, 'coordinator', 'CLAUDE.md'));
     expect(claude).toContain('factory:begin manager');
     expect(claude).not.toContain('factory:begin coordinator');
-    expect(claude).not.toContain('factory:begin work-rules');
     const worker = await box.read(join(box.node, '.factory', 'roles', 'worker.md'));
-    expect(worker).toContain('The manager is the single contact of the owner.');
+    expect(worker).toContain('# Worker');
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
-    expect(doctor.stdout).toContain('7 managed blocks are intact');
+    expect(doctor.stdout).toContain('6 managed blocks are intact');
   });
 
-  it('makes a node on layer 3 with the safety block in CLAUDE.md and a worker file, warns and names the layer, and doctor warns the same', async () => {
+  it('makes a node on layer 3 with the context block in CLAUDE.md and a worker file, warns and names the layer, and doctor warns the same', async () => {
     const result = await box.run(initArgs(['--layer', '3']));
     expect(result.code).toBe(0);
     expect(result.stderr).toContain('Layer 3 has no role template');
     const claude = await box.read(join(box.node, 'coordinator', 'CLAUDE.md'));
-    expect(claude).toContain('factory:begin safety');
+    expect(claude).toContain('factory:begin context');
     expect(claude).not.toContain('factory:begin coordinator');
     expect(claude).not.toContain('factory:begin manager');
-    expect(claude).not.toContain('factory:begin work-rules');
     expect(existsSync(join(box.node, '.factory', 'roles', 'worker.md'))).toBe(true);
 
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
     expect(doctor.stdout).toContain('layer 3 has no role template');
-    expect(doctor.stdout).toContain('6 managed blocks are intact');
+    expect(doctor.stdout).toContain('5 managed blocks are intact');
   });
 
   it.each(['0', '17', 'x'])('exits 2 for the layer "%s"', async (layer) => {
@@ -954,31 +949,13 @@ describe('factory init: a received factory (built binary)', () => {
     CASE_MS,
   );
 
-  it('renders the shared limits into the coordinator text', async () => {
-    const received = await receivedFactory();
-    expect((await box.run(['init', '--yes'], { cwd: received, env: second() })).code).toBe(0);
-    const coordinator = await box.read(join(received, 'coordinator', 'CLAUDE.md'));
-    expect(coordinator).toContain('At the 25% trigger');
-    expect(coordinator).toContain('At the 40% cap');
-    expect(existsSync(store('setup-acceptances.json'))).toBe(false);
-  });
-
-  it('renders the limits of the sender into the coordinator text, and start --dry-run launches with the model of the sender', async () => {
+  it('launches with the model of the sender in start --dry-run', async () => {
     const received = await receivedFactory({
       edit: (shared) =>
-        shared
-          .replace(/^( {2}model: ).*$/m, '$1opus')
-          .replace(/^( {2}context_prepare_pct: ).*$/m, (_line, key: string) => `${key}33`)
-          .replace(/^( {2}context_max_pct: ).*$/m, (_line, key: string) => `${key}55`),
+        shared.replace(/^( {2}model: ).*$/m, '$1opus'),
     });
     expect(await box.read(join(received, 'factory.yaml'))).toContain('model: opus');
     expect((await box.run(['init', '--yes'], { cwd: received, env: second() })).code).toBe(0);
-    const coordinator = await box.read(join(received, 'coordinator', 'CLAUDE.md'));
-    expect(coordinator).toContain('At the 33% trigger');
-    expect(coordinator).toContain('At the 55% cap');
-    const worker = await box.read(join(received, '.factory', 'roles', 'worker.md'));
-    expect(worker).toContain('At the 33% trigger');
-    expect(worker).toContain('At the 55% cap');
     const dry = await box.run(['start', '--dry-run', '--home', received], { env: second() });
     expect(dry.code).toBe(0);
     expect(dry.stdout).toContain('--model opus');

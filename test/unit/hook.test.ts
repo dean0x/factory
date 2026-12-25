@@ -5,9 +5,8 @@ import type { CliResult } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
-import { allOn } from '../../src/guards/effective.js';
 import type { HookOutcome } from '../../src/hooks/hook.js';
-import { blockNames, files, guardIds, guardValues, hookNames, roleText, schemaIds, setupFileOf, type HookEvent } from '../../src/names.js';
+import { blockNames, files, guardIds, hookNames, roleText, schemaIds, setupFileOf, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { workerFileTemplatesFor } from '../../src/templates/index.js';
 import {
@@ -20,7 +19,7 @@ import {
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
 import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
-import { FOLDER_ORIGINS, guardStatesOf, guardStoreText, OTHER_NODE_ID, withFirstConfigReadFault, withGuardsOff } from '../helpers/guarded-node.js';
+import { FOLDER_ORIGINS, guardStatesOf, guardStoreText, withGuardsOff } from '../helpers/guarded-node.js';
 import { runHook } from '../helpers/package-registry.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { countReadsOf } from '../helpers/read-count.js';
@@ -702,7 +701,7 @@ describe('factory hook: the role text of a worker session', () => {
   const DECOY_FILE = layoutOf(HOME).workerMd;
   const paths = workerPathsOf(HOME, WORKER_ID);
 
-  const textOf = (setup: string | null): string => composeRoleText(workerFileTemplatesFor(sampleConfig(), setup, allOn));
+  const textOf = (setup: string | null): string => composeRoleText(workerFileTemplatesFor(sampleConfig(), setup));
   const outputOf = (text: string): string =>
     JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } });
   const refusedOutput = outputOf(roleText.refusal);
@@ -765,20 +764,11 @@ describe('factory hook: the role text of a worker session', () => {
     }] }));
   };
 
-  it('delivers effective worker text with one guard store read', async () => {
+  it.each(['valid', 'missing', 'invalid'])('gives the worker text with a guard value in the local file and a guard store that is %s', async (store) => {
     const deps = await makeStart();
     seedOff(deps);
-    const counted = countReadsOf(deps, STORE);
-    const expected = composeRoleText(workerFileTemplatesFor(sampleConfig(), SETUP, guards));
-    expect(await ranFor(counted.deps)).toEqual({ code: 0, out: [outputOf(expected)], err: [] });
-    expect(counted.count()).toBe(1);
-  });
-
-  it.each(['missing record', 'invalid store'])('keeps worker rules on with %s', async (fault) => {
-    const deps = await makeStart();
-    seedOff(deps);
-    if (fault === 'missing record') deps.files.delete(STORE);
-    else deps.seed(STORE, 'invalid');
+    if (store === 'missing') deps.files.delete(STORE);
+    if (store === 'invalid') deps.seed(STORE, 'invalid');
     expect(await ranFor(deps)).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [] });
   });
 
@@ -789,34 +779,9 @@ describe('factory hook: the role text of a worker session', () => {
       registerRoot(deps, HOME, NODE_ID, [], origin);
       seedConfig(deps, HOME, withGuardsOff(sampleConfig(), off));
       if (setup.record !== false) deps.seed(STORE, guardStoreText(NODE_ID, HOME, off, new Date(NOW)));
-      const offText = outputOf(composeRoleText(workerFileTemplatesFor(sampleConfig(), SETUP, { [guardIds.setupText]: guardValues.off })));
       expect(await ranFor(deps)).toEqual(
-        on ? { code: 0, out: [refusedOutput], err: [reasonLine(roleText.reasons.notAccepted)] } : { code: 0, out: [offText], err: [] },
+        on ? { code: 0, out: [refusedOutput], err: [reasonLine(roleText.reasons.notAccepted)] } : { code: 0, out: [outputOf(textOf(SETUP))], err: [] },
       );
-    });
-  });
-
-  describe.each(FOLDER_ORIGINS)('the worker rules in %s', (_folder, origin) => {
-    it.each(guardStatesOf(guardIds.contextLimits))('gives the context rules with the marks guard %s', async (_state, setup) => {
-      const deps = await makeStart();
-      const off = setup.off ?? [];
-      registerRoot(deps, HOME, NODE_ID, [], origin);
-      seedConfig(deps, HOME, withGuardsOff(sampleConfig(), off));
-      if (setup.record !== false) deps.seed(STORE, guardStoreText(NODE_ID, HOME, off, new Date(NOW)));
-      const ran = await ranFor(deps);
-      expect(ran).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [] });
-      expect(ran.out[0]).toContain('At the 30% trigger');
-      expect(ran.out[0]).toContain('At the 40% cap');
-      expect(ran.out[0]).toContain('Do not compact or clear yourself.');
-    });
-
-    it('keeps the install rules when only the proof finds another node id in the factory list', async () => {
-      const deps = await makeStart();
-      seedOff(deps);
-      registerRoot(deps, HOME, OTHER_NODE_ID, [], origin);
-      const ran = await ranFor(withFirstConfigReadFault(deps, HOME));
-      expect(ran).toEqual({ code: 0, out: [outputOf(textOf(SETUP))], err: [] });
-      expect(ran.out[0]).toContain('Do not install outside your work copy');
     });
   });
 

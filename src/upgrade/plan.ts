@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { parseBlocks, sha256Hex } from '../blocks/managed.js';
 import { isAddedAsNewBlock, renamedFromOf, type BlockStatus } from '../blocks/status.js';
-import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
+import { failure, type CliResult } from '../cli/errors.js';
 import type { OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { err, ok } from '../core/result.js';
@@ -9,22 +9,16 @@ import { localFileAccess, requireInit } from '../config/load.js';
 import { mixConfigValue, SPLIT_SCHEMA_VERSION } from '../config/schema.js';
 import { GIT_ENTRY } from '../core/git.js';
 import { requireNoLinks } from '../core/root-paths.js';
-import { allOn, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { stepsBetween, type FileStep, type RootMove } from '../migrate/files.js';
 import { readFileState, refuse } from '../migrate/inspect.js';
 import { planMigrations, runMigrations, type Migration } from '../migrate/runner.js';
 import {
   blockMergeActions,
-  blockNames,
   boardKeys,
   commands,
   commandText,
   dirs,
   files,
-  flags,
-  flagText,
-  guardIds,
   maxFileBytes,
   mergeBlockNames,
   overwriteCommand,
@@ -47,7 +41,7 @@ import type { Layout } from '../state/layout.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { renameQueueKey } from './board-key.js';
 import type { MergePacket } from './packet-data.js';
-import type { BlockSet, GuardsOf, ModesOf, UpgradeFile, UpgradeSpec } from './spec.js';
+import type { BlockSet, UpgradeFile, UpgradeSpec } from './spec.js';
 import type { TemplateFilePlan } from './template-files.js';
 
 export type FilePlan =
@@ -63,7 +57,7 @@ export type FilePlan =
     };
 
 /**
- * What the upgrade does with a block. An edit of the safety block stops the command (`refuse-edited`) while its guard is on.
+ * What the upgrade does with a block.
  * An edited setup block goes back to the text of its setup file (`replace`).
  * An edited merge target stays without a warning if its marker hash matches the rendered text (`owner-text`).
  * An intact block of the current version that differs from the rendered text gets the rendered text (`render`).
@@ -77,7 +71,6 @@ export type BlockAction =
   | 'add'
   | 'skip-missing'
   | 'skip-edited'
-  | 'refuse-edited'
   | 'refuse-other';
 
 export interface BlockPlan {
@@ -173,17 +166,15 @@ const migratedConfig = (config: FilePlan, local: LocalPlan, upgrade: UpgradeSpec
 };
 
 /** The managed blocks of the node, as its config is after the migrations, with the setup texts of the root. */
-export const planBlockSet = async (
+export const planBlockSet = (
   config: FilePlan,
   local: LocalPlan,
   upgrade: UpgradeSpec,
   setup: SetupTexts,
-  modesOf: ModesOf,
-  guardsOf: GuardsOf,
-): Promise<CliResult<BlockSet>> => {
+): CliResult<BlockSet> => {
   const migrated = migratedConfig(config, local, upgrade);
   if (!migrated.ok) return migrated;
-  const set = await upgrade.blocksOf(migrated.value, setup, modesOf, guardsOf);
+  const set = upgrade.blocksOf(migrated.value, setup);
   return set.ok ? set : failure(`${upgrade.config.spec.file}: ${set.error.message}`);
 };
 
@@ -414,10 +405,9 @@ export const isNewerBlock = (status: BlockStatus): boolean =>
 
 /**
  * Plan one block. `recorded` says whether the node state records the block. A caller that does not read the state keeps
- * the default, which counts every block as recorded. While the guard of the safety block is off in `guards`, an edited safety
- * block is kept like any other edited block. A newer block is refused with every value.
+ * the default, which counts every block as recorded. A newer block is refused.
  */
-export const planBlock = (status: BlockStatus, overwrite: boolean, recorded = true, guards: GuardValues = allOn): BlockPlan => {
+export const planBlock = (status: BlockStatus, overwrite: boolean, recorded = true): BlockPlan => {
   const { template } = status;
   switch (status.kind) {
     case 'malformed':
@@ -425,7 +415,6 @@ export const planBlock = (status: BlockStatus, overwrite: boolean, recorded = tr
     case 'missing': {
       // The setup text is written to be rendered, so a block of it that is not there yet is added to a file that is there.
       // A block that the state never recorded is new in this version of the package, so it is added to a file that is there too.
-      // The safety block is not added this way: only the owner adds it, outside a session.
       // A block that the state records, and that the file lacks, was removed by the owner: only a person who names it adds it.
       const setupAdds = setupBlockNames.includes(template.name) && !status.fileAbsent;
       const add = overwrite || setupAdds || isAddedAsNewBlock(status, recorded);
@@ -450,8 +439,7 @@ export const planBlock = (status: BlockStatus, overwrite: boolean, recorded = tr
         if (mergeBlockNames.includes(template.name) && status.block.sha === sha256Hex(template.body)) {
           return { template, status, action: blockMergeActions.ownerText, from };
         }
-        const kept = template.name === blockNames.safety && isGuardOn(guards, guardIds.safetyBlock) ? 'refuse-edited' : 'skip-edited';
-        return { template, status, action: kept, from };
+        return { template, status, action: 'skip-edited', from };
       }
       if (from < template.version || renamed) return { template, status, action: 'update', from };
       // The text depends on the package, on the settings and on the setup text. An intact block of this version that
@@ -476,21 +464,9 @@ export const settleSetupBlocks = (plans: readonly BlockPlan[]): readonly BlockPl
     return waiting && fileComes ? { ...plan, action: 'add' } : plan;
   });
 
-/** The name that the file holds for the block: the old name, when the block is about to get a new name. */
-const labelOf = (plan: BlockPlan): string => renamedFromOf(plan.status) ?? plan.template.name;
-
 export const refusalOf = (blocks: readonly BlockPlan[]): CliResult<void> => {
-  const other = blocks.filter((plan) => plan.action === 'refuse-other');
-  if (other.length > 0) return failure(other.map((plan) => plan.reason ?? plan.template.name).join('\n'));
-
-  const edited = blocks.filter((plan) => plan.action === 'refuse-edited');
-  if (edited.length === 0) return ok(undefined);
-  const lines = edited.map((plan) => `block ${labelOf(plan)} was edited. ${program} did not change it.`);
-  return safetyRefusal(
-    lines.join('\n'),
-    `Run "${commandText(commands.upgrade)} ${flagText(flags.overwrite)} ${blockNames.safety}" to replace the text with the template. ` +
-      `Make a copy of your edits first.`,
-  );
+  const refused = blocks.filter((plan) => plan.action === 'refuse-other');
+  return refused.length === 0 ? ok(undefined) : failure(refused.map((plan) => plan.reason ?? plan.template.name).join('\n'));
 };
 
 /** The lines for the root files. A current `.gitignore` and a root that holds a repo already give no line. */
@@ -649,8 +625,6 @@ export const planLines = (
           level: 'warn',
           text: plan.reason ?? `block ${old ?? name} was edited, so ${program} keeps it. Run "${commandText(commands.upgrade)}" on this ${roles.node} to merge it.`,
         };
-      case 'refuse-edited':
-        return { level: 'fail', text: `block ${old ?? name} was edited` };
       case 'refuse-other':
         return { level: 'fail', text: plan.reason ?? `block ${name} cannot change` };
       default: {

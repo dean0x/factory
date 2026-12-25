@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { allOn } from '../../src/guards/effective.js';
 import { workerFileTemplatesFor } from '../../src/templates/index.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
 import { sampleConfig } from '../helpers/sample-config.js';
@@ -47,12 +46,12 @@ describe('parseBudgetRows', () => {
 });
 
 it('documents the size of the software worker block and the full role text', () => {
-  const templates = workerFileTemplatesFor(sampleConfig(), null, allOn);
+  const templates = workerFileTemplatesFor(sampleConfig(), null);
   const [worker] = templates;
   const tokens = tokensOf(worker?.body ?? '');
   const budget = readFileSync(BUDGET_FILE, 'utf8');
   expect(budget).toContain(
-    `The sample software worker block (version ${worker?.version}) uses ${tokens} tokens with all guards on and no setup text.`,
+    `The sample software worker block (version ${worker?.version}) uses ${tokens} tokens with no setup text.`,
   );
   expect(budget).toContain(`With the source line and context rules, the full sample uses ${tokensOf(composeRoleText(templates))} tokens.`);
 });

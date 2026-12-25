@@ -6,6 +6,7 @@ import {
   address,
   approvalOptions,
   blockNames,
+  retiredBlockNames,
   boardKeys,
   boardTextLimits,
   checkIds,
@@ -1092,13 +1093,7 @@ describe('template placeholders', () => {
 
   it('builds the paths of the state files from the constants', () => {
     expect(templateValues['nodeFile']).toBe(`${dirs.state}/${files.nodeState}`);
-    expect(templateValues['ownerPrefixKey']).toBe(`${keys.root.owner}.${keys.owner.prefix}`);
     expect(templateValues['profileDir']).toBe(`${dirs.state}/${dirs.profile}/`);
-  });
-
-  it('puts the program name in the safety block', () => {
-    const safety = allBlocks.find((template) => template.name === 'safety');
-    expect(safety?.body).toContain(`${program[0]?.toUpperCase()}${program.slice(1)} enforces them`);
   });
 });
 
@@ -1690,11 +1685,6 @@ describe('the heavy lock policy and the lock words', () => {
     expect(new Set(words).size).toBe(words.length);
     for (const word of words) expect(lockLine(word, 'x')).toBe(`factory lock run: ${word}. x`);
   });
-
-  it('gives the worker text the lock command and the priority flag', () => {
-    expect(templateValues['lockRunCommand']).toBe('factory lock run');
-    expect(templateValues['lockPriorityFlag']).toBe('--priority');
-  });
 });
 
 describe('the names of node send', () => {
@@ -1751,11 +1741,6 @@ describe('the names of node send', () => {
     expect(templateValues['nodeInboxDir']).toBe(`${dirs.state}/${dirs.inbox}/`);
     expect(coordinatorTemplateValues['nodeInboxDir']).toBe(`../${dirs.state}/${dirs.inbox}/`);
     expect(coordinatorTemplateValues['nodeSendCommand']).toBe(templateValues['nodeSendCommand']);
-  });
-
-  it('gives the note of the header to the template texts, so that no text outside names.ts holds the word of the note', () => {
-    expect(templateValues['inboxNotice']).toBe(messageHeader.notice);
-    expect(coordinatorTemplateValues['inboxNotice']).toBe(messageHeader.notice);
   });
 });
 
@@ -1816,10 +1801,6 @@ describe('the names of the board records', () => {
 
   it('fixes the option keys of a linked approval request', () => {
     expect(approvalOptions).toEqual({ go: 'approve', stop: 'stop' });
-  });
-
-  it('gives the linked approval option keys to the templates', () => {
-    expect(templateValues).toMatchObject({ approvalGoOption: 'approve', approvalStopOption: 'stop' });
   });
 
   it('reserves the two item keys, so that no owner field can take their name', () => {
@@ -1885,16 +1866,12 @@ describe('the lessons file of the coordinator', () => {
     expect(Object.values(files).filter((name) => name === files.lessons)).toHaveLength(1);
   });
 
-  it('holds at most 40 entries, and the texts get that number as a value', () => {
+  it('holds at most 40 entries', () => {
     expect(lessonLimits.maxEntries).toBe(40);
-    expect(templateValues['maxLessons']).toBe('40');
-    expect(coordinatorTemplateValues['maxLessons']).toBe('40');
   });
 
-  it('holds at most 32768 bytes, and the texts get that number as a value', () => {
+  it('holds at most 32768 bytes', () => {
     expect(lessonLimits.maxBytes).toBe(32_768);
-    expect(templateValues['maxLessonBytes']).toBe('32768');
-    expect(coordinatorTemplateValues['maxLessonBytes']).toBe('32768');
   });
 });
 
@@ -1977,10 +1954,11 @@ describe('the names of the role text delivery', () => {
     });
   });
 
-  it('names the setting that turns off every hook, the check id and the block name', () => {
+  it('names the setting that turns off every hook and the check id, and keeps each retired block name out of the block names', () => {
     expect(claudeSettingKeys.disableAllHooks).toBe('disableAllHooks');
     expect(checkIds.roleDelivery).toBe('role-delivery');
-    expect(blockNames.workRules).toBe('work-rules');
+    expect(retiredBlockNames).toEqual(['safety', 'work-rules']);
+    for (const name of retiredBlockNames) expect(Object.values(blockNames)).not.toContain(name);
     expect(new Set(Object.values(blockNames)).size).toBe(Object.values(blockNames).length);
   });
 

@@ -25,13 +25,12 @@ import {
 import { indexPathOf, recordNode } from '../core/home-index.js';
 import { checkInitGuardRecord, clearInitGuardRecord, recordGuards, requireGuardChannel } from '../core/guard-records.js';
 import { warnInstructionFiles } from '../core/instruction-files.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { missingFolders } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
 import { entryOfText, recordSetupAcceptance, type AcceptanceInput, type ManifestEntry } from '../core/setup-acceptance.js';
 import { describeIssues } from '../core/zod.js';
-import { allOn, isSettable } from '../guards/effective.js';
+import { isSettable } from '../guards/effective.js';
 import { guardsFor } from '../guards/registry.js';
 import { runHomeTrust } from '../launch/home-trust.js';
 import {
@@ -658,8 +657,6 @@ const checkOptions = async (
     );
   }
   const base = { layer: layer.value, recipe: recipe.value, ownerName, id, approvals: approvals.value };
-  // The text of the blocks follows the modes of a root that has no record yet, so it names the owner for each point.
-  // After a recorded delegation, `upgrade` renders the text again.
   const settings = parseSettings(
     settingsOf({ ...base, approvals: NO_APPROVALS }, options.ownerGithub, { projects: [], sources: {} }),
     registry,
@@ -669,8 +666,7 @@ const checkOptions = async (
   if (!record.ok) return record;
   const root = await rootTextsOf(deps, layoutOf(home));
   if (!root.ok) return root;
-  const modes = await effectiveModes(deps, home, settings.value);
-  const templates = blockTemplatesFor(blockInputOf(settings.value, root.value.setup, modes, allOn));
+  const templates = blockTemplatesFor(blockInputOf(settings.value, root.value.setup));
   const blocks = await blockTexts(deps, layoutOf(home).claudeMd, templates);
   if (!blocks.ok) return blocks;
   return ok({ ...base, templates, blocks: blocks.value, root: root.value });
@@ -760,7 +756,7 @@ const planChecked = async (
     approvals: checked.approvals,
     warnings: [
       ...(checked.recipe.roles.nameForLayer(layer) === null
-        ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks.`]
+        ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the context block.`]
         : []),
       ...leftover.value.map(tempFolderWarning),
       ...projects.value.warnings,
@@ -1215,7 +1211,7 @@ export const runInit = async (
       ...written.map((name) => ({ level: 'text' as const, text: `  ${name}` })),
       ...made.map((target) => ({ level: 'text' as const, text: `Cloned into ${target}.` })),
       ...skipped.map((folder) => ({ level: 'text' as const, text: `Skipped ${folder.path}: ${folder.reason}.` })),
-      ...approvalLines(plan.value.home, applied.value.approval),
+      ...approvalLines(applied.value.approval),
       ...(plan.value.acceptance === null ? [] : acceptanceLines(plan.value.acceptance, applied.value.accepted)),
       ...guards.value.lines,
       {

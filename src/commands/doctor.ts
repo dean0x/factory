@@ -8,7 +8,6 @@ import {
   inspectBlocks,
   isAddedAsNewBlock,
   isBlockRecorded,
-  isSafetyStop,
   malformedStep,
   NO_PENDING_FILES,
   recordedBlockNames,
@@ -50,7 +49,6 @@ import { blockRenamesOf, fileSteps } from '../migrate/files.js';
 import { isRecord, type DocState } from '../migrate/inspect.js';
 import { guardsFor } from '../guards/registry.js';
 import {
-  blockNames,
   boardWarnPercent,
   actionTreeStates,
   checkIds,
@@ -91,7 +89,7 @@ import {
   treeReasons,
   values,
 } from '../names.js';
-import { queueKeyOf, type ApprovalModes, type RecipeRegistry } from '../recipes/index.js';
+import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import { findTokenPaths } from '../safety/secrets.js';
 import { locateShareList } from '../state/files.js';
@@ -444,13 +442,9 @@ const packetRemedy = (name: string, openPackets: ReadonlySet<string>): string =>
   openPackets.has(name) ? openPacketRemedy(name) : UPGRADE_REMEDY;
 
 /**
- * The remedy for an edited block. The safety block is a fixed rule: the owner replaces it, and the old text stays in a
- * backup file. The text of a setup block comes from its setup file, so `upgrade` puts the file text back by itself.
+ * The remedy for an edited block. The text of a setup block comes from its setup file, so `upgrade` puts the file text back by itself.
  */
 const editedRemedy = (name: string, openPackets: ReadonlySet<string>): string => {
-  if (name === blockNames.safety) {
-    return `Run "${overwriteCommand(name)}" to replace the text. It keeps the old text in a backup file.`;
-  }
   if (setupBlockNames.includes(name)) {
     return (
       `Move your edit to ${setupFileOf(name)}, then run "${commandText(commands.upgrade)}". ` +
@@ -483,8 +477,8 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
     case 'edited':
       return [{ text: `${name} (${where})`, remedy: editedRemedy(name, openPackets) }];
     case 'missing': {
-      // `upgrade` adds a setup block, and a block that the state never recorded when its file is there. It never adds the
-      // safety block. A block that the state records was removed.
+      // `upgrade` adds a setup block, and a block that the state never recorded when its file is there. A block that the state
+      // records was removed.
       const upgradeAdds = setupBlockNames.includes(name) || isAddedAsNewBlock(status, isBlockRecorded(recorded, name));
       return [{ text: `${name} (${where})`, remedy: upgradeAdds ? UPGRADE_REMEDY : `Run "${overwriteCommand(name)}" to add it.` }];
     }
@@ -498,14 +492,12 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
 };
 
 /**
- * A safety block that is edited, missing or malformed fails the check while the guard of the safety block is on. Any other block
- * problem is a warning. `recorded` holds the names that the node state records. With null, every block counts as recorded.
+ * A block problem is a warning. `recorded` holds the names that the node state records. With null, every block counts as recorded.
  * `openPackets` holds the names of the blocks whose packet `packet apply` can use now.
  */
 export const checkBlocks = (
   statuses: readonly BlockStatus[],
   recorded: ReadonlySet<string> | null = null,
-  guards: GuardValues = allOn,
   openPackets: ReadonlySet<string> = new Set(),
 ): CheckResult => {
   const problems = statuses.flatMap((status) => describeBlockProblem(status, recorded, openPackets));
@@ -515,18 +507,18 @@ export const checkBlocks = (
   }
   return check(
     checkIds.blocks,
-    statuses.some(isSafetyStop) && isGuardOn(guards, guardIds.safetyBlock) ? 'fail' : 'warn',
+    'warn',
     `${problems.map((problem) => problem.text).join('; ')}. ${[...new Set(problems.map((problem) => problem.remedy))].join(' ')}`,
   );
 };
 
-/** The layer of the node sets its role. `CLAUDE.md` has the safety and context blocks on every layer. */
+/** The layer of the node sets its role. `CLAUDE.md` has the context block on every layer. */
 export const checkRoles = (state: DocState<FactoryConfig>): CheckResult => {
   if (state.kind !== 'valid') return notChecked(checkIds.roles, `${files.config} is not valid`);
   const { layer } = state.value.core.node;
   const role = state.value.entry.roles.nameForLayer(layer);
   return role === null
-    ? check(checkIds.roles, 'warn', `layer ${layer} has no role template: ${files.claudeMd} holds the safety and context blocks`)
+    ? check(checkIds.roles, 'warn', `layer ${layer} has no role template: ${files.claudeMd} holds the context block`)
     : check(checkIds.roles, 'ok', `layer ${layer} has the ${role} role template`);
 };
 
@@ -566,23 +558,21 @@ export const checkInstructionFiles = async (deps: Deps, home: string): Promise<C
 const failedFrom = (id: string, error: CliError): CheckResult =>
   check(id, 'fail', `${error.message}.${error.hint === undefined ? '' : ` ${error.hint}`}`);
 
-/** The managed blocks on disk, the names that the node state records, and the modes that the block texts use. */
+/** The managed blocks on disk and the names that the node state records. */
 interface NodeBlocks {
   readonly statuses: readonly BlockStatus[];
   readonly recorded: ReadonlySet<string> | null;
-  readonly modes: ApprovalModes;
 }
 
-const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig, guards: GuardValues): Promise<CliResult<NodeBlocks>> => {
+const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig): Promise<CliResult<NodeBlocks>> => {
   const setup = await readSetupTexts(deps, layoutOf(home), commands.doctor);
   if (!setup.ok) return setup;
-  const modes = await effectiveModes(deps, home, config);
-  const input = blockInputOf(config, setup.value, modes, guards);
+  const input = blockInputOf(config, setup.value);
   const pending = { ...NO_PENDING_FILES, renames: [...blockRenamesOf(fileSteps), ...roleBlockRenames(input.recipe, input.layer)] };
   // A node state that is not valid gives no record, and every block then counts as recorded.
   const nodeState = await inspectState(deps, home);
   const recorded = nodeState.kind === 'valid' ? recordedBlockNames(nodeState.raw, pending.renames) : null;
-  return ok({ statuses: await inspectBlocks(deps, home, blockTemplatesFor(input), pending), recorded, modes });
+  return ok({ statuses: await inspectBlocks(deps, home, blockTemplatesFor(input), pending), recorded });
 };
 
 /**
@@ -600,9 +590,9 @@ export const checkNodeBlocks = async (
   if (state.kind !== 'valid') return notChecked(checkIds.blocks, `${files.config} is not valid`);
   const plain = await requireNoRootLinks(deps, layoutOf(home), { allowLinks: !isGuardOn(guards, guardIds.fileLinkSafety) });
   if (!plain.ok) return failedFrom(checkIds.blocks, plain.error);
-  const blocks = await readNodeBlocks(deps, home, state.value, guards);
+  const blocks = await readNodeBlocks(deps, home, state.value);
   if (!blocks.ok) return failedFrom(checkIds.blocks, blocks.error);
-  return checkBlocks(blocks.value.statuses, blocks.value.recorded, guards, openPackets);
+  return checkBlocks(blocks.value.statuses, blocks.value.recorded, openPackets);
 };
 
 /**
@@ -614,12 +604,12 @@ const currentInputsOf = async (
 ): Promise<CurrentInputs | null> => {
   if (state.kind !== 'valid' || guards === null || !requireConfirmedPrefix(state.value, guards).ok) return null;
   if (!(await requireNoRootLinks(deps, layoutOf(home))).ok) return null;
-  const read = await readNodeBlocks(deps, home, state.value, guards.values);
+  const read = await readNodeBlocks(deps, home, state.value);
   if (!read.ok) return null;
-  const { statuses, recorded, modes } = read.value;
-  const hash = inputHashOf(state.value, modes, guards);
+  const { statuses, recorded } = read.value;
+  const hash = inputHashOf(state.value, await effectiveModes(deps, home, state.value), guards);
   if (!hash.ok) return null;
-  const blocks = statuses.map((status) => planBlock(status, false, isBlockRecorded(recorded, status.template.name), guards.values));
+  const blocks = statuses.map((status) => planBlock(status, false, isBlockRecorded(recorded, status.template.name)));
   return { blocks, hash: hash.value };
 };
 
@@ -760,7 +750,7 @@ export const checkRoleDelivery = async (
   const id = checkIds.roleDelivery;
   if (state.kind !== 'valid') return notChecked(id, `${files.config} is not valid`);
   const config = state.value;
-  if (workerFileTemplatesFor(config, null, guards ?? allOn).length === 0) return check(id, 'ok', roleText.doctor.noWorkerFile);
+  if (workerFileTemplatesFor(config, null).length === 0) return check(id, 'ok', roleText.doctor.noWorkerFile);
   const listed = await listWorkerRecords(deps, home);
   if (!listed.ok) return failedFrom(id, listed.error);
   const gaps: string[] = [];

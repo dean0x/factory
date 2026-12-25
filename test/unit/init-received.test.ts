@@ -871,7 +871,7 @@ describe('init: the setup acceptance of a received root', () => {
       expect(linesOf(result)).toContain('factory init');
       expect(linesOf(result)).toContain('terminal window');
       expect.soft(linesOf(result)).toContain(
-        'Guards: 29 off; 28 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.',
+        'Guards: 29 off; 27 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.',
       );
       expect.soft(await loadConfig(deps, ROOT)).toMatchObject({ ok: true, value: { core: { guards: { 'setup-text': 'on' }, shared_guards: {} } } });
       const store = await readGuardStore(deps, '/state/factory/guard-records.json');
@@ -919,17 +919,17 @@ describe('init: the setup acceptance of a received root', () => {
   describe('a received factory that a person accepts at the prompt', () => {
     const SENDER_MODEL = 'opus';
 
-    it('warns that a layer 3 node has no role template and names the safety and context blocks', async () => {
+    it('warns that a layer 3 node has no role template and names the context block', async () => {
       const base = sampleConfig();
       const config = { ...base, core: { ...base.core, node: { ...base.core.node, layer: 3 } } };
       const { deps } = received({ config, unaccepted: true }, { ...terminal, prompt: person('y') });
       const result = await runInit(deps, options());
       expect(result.ok && result.value.warnings).toContain(
-        'Layer 3 has no role template: CLAUDE.md holds the safety and context blocks.',
+        'Layer 3 has no role template: CLAUDE.md holds the context block.',
       );
     });
 
-    it('puts the accepted setup text and the limits of the sender into the coordinator text, and start --dry-run launches with the model of the sender', async () => {
+    it('puts the accepted setup text into the coordinator text, keeps the limits of the sender, and start --dry-run launches with the model of the sender', async () => {
       const base = sampleConfig();
       const sender: FactoryConfig = {
         ...base,
@@ -948,10 +948,10 @@ describe('init: the setup acceptance of a received root', () => {
       const result = await runInit(deps, options());
       expect(result.ok).toBe(true);
       expect(acceptancesOf(deps)).toEqual([expect.objectContaining({ root: ROOT, node: 'demo', hash: SETUP_HASH })]);
-      const text = coordinatorText(deps);
-      expect(text).toContain(COORDINATOR_TEXT.trim());
-      expect(text).toContain('At the 33% trigger');
-      expect(text).toContain('At the 55% cap');
+      expect(coordinatorText(deps)).toContain(COORDINATOR_TEXT.trim());
+      expect(await loadConfig(deps, ROOT)).toMatchObject({
+        ok: true, value: { core: { limits: { context_prepare_pct: 33, context_max_pct: 55 } } },
+      });
 
       const { handler } = tmuxHandler();
       const withTmux = {

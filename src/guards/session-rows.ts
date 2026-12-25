@@ -1,5 +1,5 @@
 import { assignmentSource, commandLines, commands, flags, flagText, guardIds, places, program, requestWords, roles } from '../names.js';
-import { alwaysOnRow, at, codeRow, fixedTextRow, textRow } from './build.js';
+import { alwaysOnRow, at, codeRow } from './build.js';
 import type { GuardRow } from './types.js';
 
 const { coordinator, node, owner, worker } = roles;
@@ -210,14 +210,6 @@ const sessionCheckRows: readonly GuardRow[] = [
     harm: true,
     sites: at('src/commands/upgrade.ts', 'requireRegistrationConsent'),
   }),
-  alwaysOnRow({
-    id: 'overwrite-safety-outside-session',
-    guard: guardIds.sessionChecks,
-    name: 'A session cannot rewrite the safety block, also with the flag that answers every question',
-    applies: `${commands.upgrade} with an overwrite of the safety block`,
-    harm: true,
-    sites: at('src/commands/upgrade.ts', 'runUpgrade'),
-  }),
   codeRow({
     id: 'dismiss-yes-in-session',
     guard: guardIds.sessionChecks,
@@ -411,38 +403,6 @@ const ownerGoRows: readonly GuardRow[] = [
     applies: 'Every read and write of an approval record',
     harm: true,
     sites: at('src/core/owner-record.ts', 'userFilePathOf', 'storePathOf'),
-  }),
-  fixedTextRow({
-    id: 'profile-owner-only-wait-text',
-    guard: guardIds.ownerGo,
-    name: `A decision that needs the authority of the ${owner} waits for the ${owner}, also when the decision profile covers it`,
-    applies: 'Rules of the decision profile',
-    harm: true,
-    sites: at('src/templates/decision-profile.ts', 'PROFILE_README_LINES'),
-  }),
-  fixedTextRow({
-    id: 'profile-no-invented-decision-text',
-    guard: guardIds.ownerGo,
-    name: `The decision profile records only what the ${owner} said or what a principle covers, never an invented decision or quote`,
-    applies: 'Rules of the decision profile',
-    harm: true,
-    sites: at('src/templates/decision-profile.ts', 'PROFILE_README_LINES'),
-  }),
-  fixedTextRow({
-    id: 'glossary-owner-approves-text',
-    guard: guardIds.ownerGo,
-    name: `The glossary says that only the ${owner} can approve work or answer a decision`,
-    applies: 'The word list of the help',
-    harm: false,
-    sites: at('src/glossary.ts', 'SENTENCES'),
-  }),
-  fixedTextRow({
-    id: 'stage-not-approval-glossary-text',
-    guard: guardIds.ownerGo,
-    name: 'The glossary says that a stage does not prove approval',
-    applies: 'The word list of the help',
-    harm: false,
-    sites: at('src/glossary.ts', 'SENTENCES'),
   }),
 ];
 
@@ -670,14 +630,6 @@ const permissionModeRows: readonly GuardRow[] = [
       'settingsOfFolder', 'judgeSources', 'unreadFindings', 'scanSettings', 'checkFolderSettings', 'checkTrackedSettings', 'requireNoFailures',
     ),
   }),
-  textRow({
-    id: 'permission-mode-text',
-    guard: guardIds.permissionMode,
-    name: 'The safety block says that every session runs in the auto permission mode and that the program has no flag to skip the permissions',
-    applies: 'Safety block',
-    harm: true,
-    sites: at('src/templates/safety.ts', 'safetyLines'),
-  }),
 ];
 
 const proxyRows: readonly GuardRow[] = [
@@ -725,30 +677,6 @@ const proxyRows: readonly GuardRow[] = [
     applies: 'Proxy health check',
     harm: false,
     sites: at('src/core/node-deps.ts', 'createNodeDeps'),
-  }),
-  fixedTextRow({
-    id: 'proxy-from-config-text',
-    guard: guardIds.proxy,
-    name: 'The safety block says that a session uses a proxy only when the local config names one and that the program clears a stray proxy variable before each launch',
-    applies: 'Safety block',
-    harm: true,
-    sites: at('src/templates/safety.ts', 'safetyLines'),
-  }),
-  textRow({
-    id: 'proxy-down-text',
-    guard: guardIds.proxy,
-    name: 'The safety block says that a launch stops when the proxy does not answer, unless the config allows a direct launch',
-    applies: 'Safety block',
-    harm: true,
-    sites: at('src/templates/safety.ts', 'safetyLines'),
-  }),
-  textRow({
-    id: 'proxy-display-text',
-    guard: guardIds.proxy,
-    name: 'The safety block says that a session shows only the proxy id, host and port, never user info, query text or headers',
-    applies: 'Safety block',
-    harm: true,
-    sites: at('src/templates/safety.ts', 'safetyLines'),
   }),
 ];
 

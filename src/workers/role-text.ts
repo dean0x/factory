@@ -60,17 +60,12 @@ const freeRoomOf = (packageText: string): number =>
  * The warning for a role text above the cap, or null when the text fits or the templates hold no worker block. A command
  * that renders the worker file gives this warning and still writes its files. The text names its size, the cap and the
  * characters that the setup text may hold. `retry` is the command that a person runs again after the fix.
- * Pass the all-on package templates for a stable setup allowance when guards alter the rendered text.
  */
-export const roleTextSizeWarning = (
-  templates: readonly BlockTemplate[],
-  retry: string,
-  allOnTemplates: readonly BlockTemplate[] = templates,
-): string | null => {
+export const roleTextSizeWarning = (templates: readonly BlockTemplate[], retry: string): string | null => {
   if (!templates.some((template) => template.name === blockNames.worker)) return null;
   const size = composeRoleText(templates).length;
   if (size <= roleText.maxChars) return null;
-  const free = freeRoomOf(composeRoleText(allOnTemplates.filter((template) => template.name !== blockNames.setupWorker)));
+  const free = freeRoomOf(composeRoleText(templates.filter((template) => template.name !== blockNames.setupWorker)));
   return `${roleText.tooLargeText(size, 'characters')}. ${roleText.remedies.shorten(free, retry)}`;
 };
 
@@ -113,11 +108,11 @@ const sameAsAccepted = (accepted: ManifestEntry | null, read: ManifestEntry): bo
  * no block marker. `plainSetupText` refuses a control character, an invisible filler and a marker with one error, and gives
  * the text with LF line ends. The text of that error is dropped. The fault names the marker when the raw text holds one.
  */
-const roleOfSetupText = (raw: string, config: FactoryConfig, guards: GuardValues, free: number): CliResult<RoleRead> => {
+const roleOfSetupText = (raw: string, config: FactoryConfig, free: number): CliResult<RoleRead> => {
   const plain = plainSetupText(setupFileOf(blockNames.setupWorker), raw, commands.doctor);
   if (!plain.ok) return refused({ kind: holdsBlockMarker(raw) ? 'blockMarker' : 'notPlainText' });
   if (removedByDisplay(plain.value)) return refused({ kind: 'notPlainText' });
-  return withinCap(composeRoleText(workerFileTemplatesFor(config, renderableSetupText(plain.value), guards)), free);
+  return withinCap(composeRoleText(workerFileTemplatesFor(config, renderableSetupText(plain.value))), free);
 };
 
 /**
@@ -141,10 +136,10 @@ export const readRoleText = async (
 ): Promise<CliResult<RoleRead>> => {
   const { home, config, guards = allOn } = input;
   const checked = isGuardOn(guards, guardIds.setupText);
-  const packageTemplates = workerFileTemplatesFor(config, null, guards);
+  const packageTemplates = workerFileTemplatesFor(config, null);
   if (!packageTemplates.some((template) => template.name === blockNames.worker)) return refused({ kind: 'configNotUsable' });
   const packageText = composeRoleText(packageTemplates);
-  const free = freeRoomOf(composeRoleText(workerFileTemplatesFor(config, null, allOn)));
+  const free = freeRoomOf(packageText);
 
   const layout = layoutOf(home);
   const linked = await requireNoLinks(deps, home, [layout.setupWorkerFile]);
@@ -184,7 +179,7 @@ export const readRoleText = async (
         if (!accepted.ok) return accepted;
         if (!sameAsAccepted(accepted.value, entryOfText(path, found.text))) return refused({ kind: 'notAccepted' });
       }
-      return roleOfSetupText(found.text, config, guards, free);
+      return roleOfSetupText(found.text, config, free);
     }
     default: {
       const unreachable: never = found;

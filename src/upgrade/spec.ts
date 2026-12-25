@@ -16,13 +16,12 @@ import { fileSteps, rootMoves, type BlockRename, type FileStep, type RootMove } 
 import { isRecord, type SchemaParser, type TextParser, type VersionSpec } from '../migrate/inspect.js';
 import { removeGuardKeysText } from '../config/edit.js';
 import { guardsFor, retiredGuardIds } from '../guards/registry.js';
-import type { GuardValues } from '../guards/types.js';
 import { files, guardConfigWords, guardKeys } from '../names.js';
 import type { Migration } from '../migrate/runner.js';
 import { stateMigrations } from '../migrate/state.js';
 import { jsonText } from '../state/files.js';
 import { STATE_SPEC, parseJsonText } from '../state/load.js';
-import { queueKeyOf, type ApprovalModes, type RecipeRegistry } from '../recipes/index.js';
+import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import { nodeStateSchema } from '../state/schema.js';
 import { blockInputOf, blockTemplatesFor, roleBlockRenames, templateFiles, type TemplateFile } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
@@ -45,6 +44,8 @@ export interface UpgradeFile {
 
 /** The managed blocks of one node, and the key of the queue in its board file: the recipe of the config gives both. */
 export interface BlockSet {
+  /** The config after the migrations. */
+  readonly config: FactoryConfig;
   readonly templates: readonly BlockTemplate[];
   /** Role blocks that the node may hold under the name of another layer. Each one is renamed when found. */
   readonly renames: readonly BlockRename[];
@@ -71,19 +72,11 @@ export interface UpgradeSpec {
   /** The value of the local file, taken from a migrated config value that holds the keys of both files. */
   localPartOf(config: unknown): unknown;
   /**
-   * The managed blocks of the node that a config value describes, with the setup texts of the root and the effective
-   * mode of each approval point and guard values. The value holds both files in the current schema versions.
-   * Both callbacks get the parsed config, because their values follow its node id and local values.
-   * Await guardsOf before a successful result. It supplies the prefix check and the guard values.
+   * The managed blocks of the node that a config value describes, with the setup texts of the root. The value holds both
+   * files in the current schema versions.
    */
-  blocksOf(config: unknown, setup: SetupTexts, modesOf: ModesOf, guardsOf: GuardsOf): Promise<CliResult<BlockSet>>;
+  blocksOf(config: unknown, setup: SetupTexts): CliResult<BlockSet>;
 }
-
-/** The effective mode of each approval point of a parsed config. */
-export type ModesOf = (config: FactoryConfig) => Promise<ApprovalModes>;
-
-/** The effective guard values of a parsed config. */
-export type GuardsOf = (config: FactoryConfig) => Promise<GuardValues>;
 
 export const finisher =
   <T>(schema: SchemaParser<T>, render: (value: T) => string) =>
@@ -145,18 +138,17 @@ export const localFinisher = (
 };
 
 /**
- * The blocks come from the combined config of the two files: the layer sets the role, the recipe sets the approval
- * points, the local file sets the owner prefix, and the shared file sets the context limits. The setup texts follow the
- * core blocks.
+ * The blocks come from the combined config of the two files: the layer sets the role. The setup texts follow the core blocks.
  */
 const blocksOfNode =
   (registry: RecipeRegistry) =>
-  async (config: unknown, setup: SetupTexts, modesOf: ModesOf, guardsOf: GuardsOf): Promise<CliResult<BlockSet>> => {
+  (config: unknown, setup: SetupTexts): CliResult<BlockSet> => {
     const { shared, local } = splitConfigValue(config);
     const parsed = parseConfig(shared, local, registry);
     if (!parsed.success) return failure(describeIssues(parsed.error));
-    const input = blockInputOf(parsed.data, setup, await modesOf(parsed.data), await guardsOf(parsed.data));
+    const input = blockInputOf(parsed.data, setup);
     return ok({
+      config: parsed.data,
       templates: blockTemplatesFor(input),
       renames: roleBlockRenames(parsed.data.entry, input.layer),
       queueKey: queueKeyOf(parsed.data.entry),

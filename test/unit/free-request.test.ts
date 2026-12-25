@@ -5,7 +5,7 @@ import { parseWaiting } from '../../src/board/files.js';
 import { freeCommandLines, freeRequestOf, freeTitleOf, freeWorkerOf, homeIssue, isReservedFreeForm } from '../../src/board/free-request.js';
 import type { CliResult } from '../../src/cli/errors.js';
 import { printable } from '../../src/cli/output.js';
-import { boardTextLimits, dismissWords, flags, templateValues } from '../../src/names.js';
+import { boardTextLimits, dismissWords, flags } from '../../src/names.js';
 
 const HOME = "/example/owner's home";
 const FREE_FIELD = { label: 'Worker to free', text: 'alpha' };
@@ -62,9 +62,8 @@ describe('free request', () => {
     expect(question).not.toContain('factory dismiss');
   });
 
-  it('names the flag and the request add command in the template values', () => {
+  it('names the flag', () => {
     expect(flags).toHaveProperty('askOwner', 'ask-owner');
-    expect(templateValues).toMatchObject({ askOwnerFlag: '--ask-owner', requestAddCommand: 'factory request add' });
   });
 
   it('rebuilds both command lines from the worker field and the board home', () => {

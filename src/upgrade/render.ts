@@ -6,28 +6,19 @@ import type { Deps } from '../core/deps.js';
 import { requireCleanStatePath, requireStateRepoCommit } from '../core/git.js';
 import { err, ok } from '../core/result.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { allOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { dirs, files, mergeBlockNames, setupBlockNames, type CommandName } from '../names.js';
-import type { ApprovalModes } from '../recipes/index.js';
 import { MERGE_GITIGNORE_LINE } from '../state/files.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { beforeSaveWrite, landSave, prepareSave, saveState, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
-import type { BlockTemplate, SetupTexts } from '../templates/types.js';
+import type { SetupTexts } from '../templates/types.js';
 import { blockFileTexts, inStateRepo, writeAll } from './apply.js';
 import { baseFilesFor, mergeStoreRemedy } from './merge-store.js';
 import { planBlock, planStateGitignore, type BlockPlan } from './plan.js';
 
-/** The blocks of the coordinator file leave out the setup texts: a render of the modes never carries a text that is not accepted. */
-const NO_SETUP: SetupTexts = { coordinator: null, worker: null };
-
 /** These actions need no note: the block is current, holds owner text with no update, or is not there. */
 const QUIET: readonly BlockPlan['action'][] = ['current', 'owner-text', 'skip-missing'];
-
-/** The actions of `planBlock` that the render of the text of the modes writes: an intact block that differs from its template. */
-const MODE_WRITES: readonly BlockPlan['action'][] = ['render'];
 
 /** The actions that the render of the setup text writes: a changed text, and a block that is not there yet. */
 const SETUP_WRITES: readonly BlockPlan['action'][] = ['render', 'add'];
@@ -137,7 +128,7 @@ export const writeBlockPlans = (
   return withStateLock(deps, layout, (checkLock) => writeAndCommit(deps, home, layout, changes, command, checkLock), command);
 };
 
-export interface CoordinatorRender {
+interface SetupRender {
   /** True when the render wrote a file. */
   readonly wrote: boolean;
   /** The names of the blocks that the render leaves as they are: edited, malformed, or of an older version. */
@@ -145,64 +136,20 @@ export interface CoordinatorRender {
 }
 
 /**
- * Render these templates again with the checks of `upgrade`: the same templates, the same check of each block, the same
- * edit and the same atomic write. It writes a block only when its plan has one of the `writes` actions. A block that was
- * edited, a file that is not valid and a block of an older version stay as they are, and the result names them. A file or
- * a block that is not there is not written, unless the actions say so.
- */
-const renderTemplates = async (
-  deps: Deps,
-  home: string,
-  templates: readonly BlockTemplate[],
-  writes: readonly BlockPlan['action'][],
-  command: CommandName,
-): Promise<CliResult<CoordinatorRender>> => {
-  const plans = (await inspectBlocks(deps, home, templates)).map((status) => planBlock(status, false));
-  const kept = plans.filter((plan) => ![...QUIET, ...writes].includes(plan.action)).map((plan) => plan.template.name);
-  const changes = plans.filter((plan) => writes.includes(plan.action));
-  if (changes.length === 0) return ok({ wrote: false, kept });
-
-  const wrote = await writeBlockPlans(deps, home, changes, command);
-  return wrote.ok ? ok({ wrote: wrote.value, kept }) : wrote;
-};
-
-/**
- * Render the blocks of the coordinator file again for these modes. This is the render of `upgrade`. It changes only a block
- * that is intact, of the current version and different from its template.
- */
-export const renderCoordinatorText = (
-  deps: Deps,
-  home: string,
-  config: FactoryConfig,
-  modes: ApprovalModes,
-  command: CommandName,
-  guards: GuardValues = allOn,
-): Promise<CliResult<CoordinatorRender>> =>
-  renderTemplates(
-    deps,
-    home,
-    blockTemplatesFor(blockInputOf(config, NO_SETUP, modes, guards)).filter((template) => template.target === 'claudeFile'),
-    MODE_WRITES,
-    command,
-  );
-
-/**
  * Render the setup blocks again from the texts that the owner accepted: the coordinator text and the worker text. These are
  * the bytes that the hash of the acceptance covers. A setup block that a person edited stays as it is, and the result names
  * it, because `upgrade` puts the text back and keeps the edit in a backup file.
  */
-export const renderSetupText = (
+export const renderSetupText = async (
   deps: Deps,
   home: string,
   config: FactoryConfig,
-  modes: ApprovalModes,
   texts: SetupTexts,
   command: CommandName,
-): Promise<CliResult<CoordinatorRender>> =>
-  renderTemplates(
-    deps,
-    home,
-    blockTemplatesFor(blockInputOf(config, texts, modes, allOn)).filter((template) => setupBlockNames.includes(template.name)),
-    SETUP_WRITES,
-    command,
-  );
+): Promise<CliResult<SetupRender>> => {
+  const templates = blockTemplatesFor(blockInputOf(config, texts)).filter((template) => setupBlockNames.includes(template.name));
+  const plans = (await inspectBlocks(deps, home, templates)).map((status) => planBlock(status, false));
+  const kept = plans.filter((plan) => ![...QUIET, ...SETUP_WRITES].includes(plan.action)).map((plan) => plan.template.name);
+  const wrote = await writeBlockPlans(deps, home, plans.filter((plan) => SETUP_WRITES.includes(plan.action)), command);
+  return wrote.ok ? ok({ wrote: wrote.value, kept }) : wrote;
+};

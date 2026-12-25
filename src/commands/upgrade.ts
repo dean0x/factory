@@ -17,14 +17,14 @@ import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLo
 import { ownerSchema, type CoreConfig, type FactoryConfig } from '../config/schema.js';
 import { GIT_ENTRY, requireStateConfigSafe, requireStateRepoCommit } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
-import type { ApprovalModes, RecipeRegistry } from '../recipes/index.js';
+import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home-index.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { plannedGuardState, recordExactRoot, type GuardReadState } from '../core/guard-records.js';
 import { guardReadOf, guardSourceFor, type GuardRead } from '../core/guard-source.js';
-import { conflictingMergedRoleGuard, requireConfirmedPrefix } from './launch-checks.js';
+import { requireConfirmedPrefix } from './launch-checks.js';
 import { isRecord } from '../migrate/inspect.js';
-import { allGuardsOn, allOn, guardSourceOf } from '../guards/effective.js';
+import { allGuardsOn, guardSourceOf } from '../guards/effective.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
@@ -40,7 +40,6 @@ import {
   dirs,
   flags,
   flagText,
-  guardConfirmWords,
   guardDoctorWords,
   guardKeys,
   guardRecordWords,
@@ -48,7 +47,6 @@ import {
   keys,
   localFileModes,
   maxFileBytes,
-  overwriteCommand,
   places,
   program,
   roles,
@@ -66,8 +64,7 @@ import { pruneKeptTexts } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { nodeStateSchema } from '../state/schema.js';
 import { withStateLock } from '../state/state-lock.js';
-import { workerFileTemplatesFor } from '../templates/index.js';
-import type { BlockTemplate, SetupTexts } from '../templates/types.js';
+import type { SetupTexts } from '../templates/types.js';
 import {
   applyMoves,
   backup,
@@ -87,8 +84,10 @@ import {
   type NewFile,
 } from '../upgrade/apply.js';
 import {
-  closedPacketLine, dryPacketLines, packetSummaryOf, planMerge, planMerges, planPacketChanges, type CheckMergedRole, type PacketInputs,
+  closedPacketLine, dryPacketLines, packetSummaryOf, planMerge, planMerges, planPacketChanges, type PacketInputs,
 } from '../upgrade/merge-plan.js';
+import { planRetiredBlocks, retiredBlockLines } from '../upgrade/retired-blocks.js';
+import { stoppedRunFiles } from '../upgrade/stopped-run.js';
 import {
   baseFilesFor, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf,
   packetCloseWarning, packetFileOf, packetInputsChanged, planBaseWrites, planPacketClose, preparePacketStore,
@@ -423,36 +422,14 @@ const upgradeAt = async (
   if (!root.ok) return root;
   const stateGitignore = await planStateGitignore(base, layout);
   if (!stateGitignore.ok) return stateGitignore;
-  let allOnPackage: readonly BlockTemplate[] | undefined;
-  // One read of the guard values serves the approval modes, the render, the prefix gate and every later step of the run. An off
-  // value counts only from the config on disk that loads now, never from the config after the migrations.
-  const guardRead: { value: UpgradeGuardRead | null } = { value: null };
-  const guardReadFor = async (parsed: FactoryConfig): Promise<GuardRead> =>
-    (guardRead.value ??= await upgradeGuardRead(base, home, parsed, options.dryRun)).read;
-  const prefix: { result: CliResult<boolean> | null } = { result: null };
-  const role: { config?: FactoryConfig; modes?: ApprovalModes; check?: CheckMergedRole } = {};
-  const blockSet = await planBlockSet(
-    config.value, local.value, upgrade, setupPlan.value.texts,
-    async (parsed) => {
-      const modes = await effectiveModes((await guardReadFor(parsed)).deps, home, parsed);
-      role.modes = modes;
-      return modes;
-    },
-    async (parsed) => {
-      allOnPackage = workerFileTemplatesFor(parsed, null, allOn);
-      const guards = (await guardReadFor(parsed)).state;
-      prefix.result = requireConfirmedPrefix(parsed, guards);
-      role.config = parsed;
-      role.check = (name, body) => conflictingMergedRoleGuard(parsed, role.modes ?? parsed.core.approval, guards, name, body);
-      return guards.values;
-    },
-  );
+  const blockSet = planBlockSet(config.value, local.value, upgrade, setupPlan.value.texts);
   if (!blockSet.ok) return blockSet;
-  // The same guard read supplies the render and the gate, before acceptance writes or mode changes.
-  if (prefix.result === null) return failure(guardConfirmWords.checkIncomplete);
-  if (!prefix.result.ok) return withWriteCause(prefix.result.error, guardRead.value?.cause ?? null);
-  const deps = guardRead.value?.read.deps ?? withGuards(base, allGuardsOn);
-  const recordLines = guardRead.value?.lines ?? [];
+  const { config: parsed } = blockSet.value;
+  // One read of the guard values serves the prefix gate and every later step of the run. An off value counts only from the config on
+  // disk that loads now, never from the config after the migrations. The gate comes before the acceptance writes.
+  const { read: { deps, state: guards }, lines: recordLines, cause } = await upgradeGuardRead(base, home, parsed, options.dryRun);
+  const confirmed = requireConfirmedPrefix(parsed, guards);
+  if (!confirmed.ok) return withWriteCause(confirmed.error, cause);
   const setup = await setupPlan.value.accept();
   if (!setup.ok) return setup;
   const modeNotes = await settleLocalMode(deps, home, !options.dryRun);
@@ -482,37 +459,30 @@ const upgradeAt = async (
     sourceSchema: state.value.kind === 'current' ? state.value.version : state.value.from,
   });
   const fileChanges = templatePlans.filter((plan): plan is TemplateFileChange => 'original' in plan);
-  const guards = guardRead.value?.read.state.values ?? allOn;
   const blockPlansFor = async (): Promise<readonly BlockPlan[]> => settleSetupBlocks(
     (await inspectBlocks(deps, home, blockSet.value.templates, pending)).map((status) =>
-      planBlock(status, named(status), isBlockRecorded(recorded, status.template.name), guards),
+      planBlock(status, named(status), isBlockRecorded(recorded, status.template.name)),
     ),
   );
   const blockPlans = await blockPlansFor();
   const refused = refusalOf(blockPlans);
   if (!refused.ok) return refused;
-  const checkRole = role.check ?? null;
-  const guardState = guardRead.value?.read.state;
   const configText = await configFileText(deps, layout.configFile, config.value, upgrade);
   if (!configText.ok) return configText;
   const localText = localFileText(config.value, local.value, upgrade);
   if (!localText.ok) return localText;
   const rewritesConfig = configText.value !== null || localText.value !== null;
-  const packetInputsFor = async (current: FactoryConfig, guards: GuardReadState, modes: ApprovalModes): Promise<PacketInputs | null> => {
-    const set = rewritesConfig
-      ? await planBlockSet(config.value, local.value, upgrade, setupPlan.value.texts, async () => modes, async () => guards.values)
-      : blockSet;
-    const hash = inputHashOf(current, modes, guards);
-    return set.ok && hash.ok && requireConfirmedPrefix(current, guards).ok
-      ? { hash: hash.value, ownerPrefix: current.core.owner.prefix, templates: set.value.templates } : null;
+  const packetInputsFor = async (current: FactoryConfig, state: GuardReadState, from: Deps): Promise<PacketInputs | null> => {
+    const hash = inputHashOf(current, await effectiveModes(from, home, current), state);
+    return hash.ok && requireConfirmedPrefix(current, state).ok
+      ? { hash: hash.value, ownerPrefix: current.core.owner.prefix, templates: blockSet.value.templates } : null;
   };
   // `packet apply` reads the files that this run leaves. When the run rewrites the config, a packet uses the new config and its off
   // guards. Every other step of the run keeps the guard values that it read first.
   const readPacketInputs = async (): Promise<PacketInputs | null> => {
-    if (role.config === undefined) return null;
     if (!rewritesConfig) {
-      const { state: fresh } = await guardReadOf(withGuards(deps, allGuardsOn), home, role.config, 'always');
-      return packetInputsFor(role.config, fresh, await effectiveModes(deps, home, role.config));
+      const { state: fresh } = await guardReadOf(withGuards(deps, allGuardsOn), home, parsed, 'always');
+      return packetInputsFor(parsed, fresh, deps);
     }
     const shared = configText.value?.text ?? config.value.text;
     const own = localText.value?.text ?? (local.value.kind === 'create' ? null : local.value.text);
@@ -520,17 +490,14 @@ const upgradeAt = async (
     const next = parseConfigTexts(shared, own, registry);
     if (!next.ok) return null;
     const planned = await plannedGuardState(deps, home, next.value);
-    const guarded = withGuards(deps, guardSourceOf({ home, values: planned.values, state: planned }));
-    return packetInputsFor(next.value, planned, await effectiveModes(guarded, home, next.value));
+    return packetInputsFor(next.value, planned, withGuards(deps, guardSourceOf({ home, values: planned.values, state: planned })));
   };
   const planPacketInputs = async (): Promise<PacketInputs | null> => {
     if (tree || !blockPlans.some(({ action }) => action === 'skip-edited')) return null;
-    if (rewritesConfig) return readPacketInputs();
-    return role.config === undefined || guardState === undefined ? null
-      : packetInputsFor(role.config, guardState, role.modes ?? role.config.core.approval);
+    return rewritesConfig ? readPacketInputs() : packetInputsFor(parsed, guards, deps);
   };
   const packetInputs = await planPacketInputs();
-  const blocks = await planMerges(deps, layout, blockPlans, checkRole, packetInputs, tree);
+  const blocks = await planMerges(deps, layout, blockPlans, packetInputs, tree);
   const packets = tree ? ok([]) : await planPacketChanges(deps, layout, blocks);
   if (!packets.ok) return packets;
   const packetChanges = packets.value.filter(({ action }) => action !== 'open');
@@ -550,8 +517,13 @@ const upgradeAt = async (
   if (!guard.ok) return guard;
 
   const changes = blocks.filter(isChange);
-  const preview = await blockFileTexts(deps, home, changes, files.moves);
+  const retiredPlan = await planRetiredBlocks(deps, layout, checkedState.data?.[stateKeys.blocks] ?? {}, files.moves);
+  if (!retiredPlan.ok) return retiredPlan;
+  const retired = retiredPlan.value;
+  const preview = await blockFileTexts(deps, home, changes, files.moves, commands.upgrade, undefined, retired);
   if (!preview.ok) return preview;
+  const stopped = await stoppedRunFiles(deps, layout, state.value.text, blockSet.value.templates, templatePlans);
+  if (!stopped.ok) return stopped;
   const stateChanges =
     config.value.kind === 'migrate' ||
     local.value.kind !== 'current' ||
@@ -561,13 +533,15 @@ const upgradeAt = async (
     boardKey.value.action !== 'current' ||
     root.value.gitignore.action !== 'current' ||
     root.value.repo ||
-    changes.length > 0 || fileChanges.length > 0 || packetChanges.length > 0;
+    changes.length > 0 || retired.length > 0 || stopped.value.length > 0 || fileChanges.length > 0 || packetChanges.length > 0;
   // The guard is written inside the git folder, so it is no change of the saved state: it needs no backup and no commit.
   const otherChanges = stateChanges || hooks.value.length > 0 || recordLines.length > 0 || (tree && modeNotes.value.length > 0);
   const changed = otherChanges || guard.value.action === 'install';
 
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
-  const stateText = stateFileText(state.value, upgrade, changes, fileChanges.map(({ template }) => template));
+  // With a retired block, the record also gets the version of each block that a stopped run wrote before the record.
+  const written = retired.length === 0 ? [] : blocks.filter(({ action }) => action === 'current').map(({ template }) => template);
+  const stateText = stateFileText(state.value, upgrade, changes, [...written, ...fileChanges.map(({ template }) => template)], retired);
   if (!stateText.ok) return stateText;
   const valueFiles = [
     ...(configText.value?.path === 'value' ? [upgrade.config.spec.file] : []),
@@ -593,16 +567,19 @@ const upgradeAt = async (
   }
 
   // A role text above the cap is a warning only: the run writes its files, and a worker refuses the text until it is shorter.
-  const roleSizeWarning = roleTextSizeWarning(blockSet.value.templates, commandText(commands.upgrade), allOnPackage);
+  const roleSizeWarning = roleTextSizeWarning(blockSet.value.templates, commandText(commands.upgrade));
   const roleSizeWarnings = roleSizeWarning === null ? [] : [roleSizeWarning];
 
   const guardRaw = local.value.kind === 'create' ? config.value.raw : local.value.raw;
   const noGuardKey = isRecord(guardRaw) && !Object.hasOwn(guardRaw, guardKeys.local);
+  const stoppedPaths = stopped.value.map(({ path }) => relative(home, path)).join(', ');
   const lines: OutLine[] = [
     ...(options.dryRun && noGuardKey ? [{ level: 'ok' as const, text: guardDoctorWords.noKey }] : []),
     ...recordLines,
     ...planLines(config.value, local.value, state.value, files, templatePlans, stateGitignore.value, boardKey.value,
       guard.value, root.value, blocks, upgrade, !tree, options.dryRun),
+    ...retiredBlockLines(retired),
+    ...(stoppedPaths === '' ? [] : [{ level: 'text' as const, text: `commit the files of an upgrade that stopped: ${stoppedPaths}` }]),
     ...(options.dryRun ? dryPacketLines(packetChanges) : []),
     ...resumeLines(changes),
     ...[...localNotices, ...configNotices].map((text): OutLine => ({ level: 'ok', text })),
@@ -631,13 +608,16 @@ const upgradeAt = async (
     ...(root.value.gitignore.dropped.length === 0 ? {} : { droppedShareLines: root.value.gitignore.dropped.length }),
     rootRepo: root.value.repo,
     ...(packets.value.length === 0 ? {} : { packets: packets.value.map(packetSummaryOf) }),
-    blocks: blocks.map((plan) => ({
-      name: plan.template.name,
-      action: plan.action,
-      from: plan.from,
-      to: plan.template.version,
-      renamedFrom: renamedFromOf(plan.status) ?? null,
-    })),
+    blocks: [
+      ...blocks.map((plan) => ({
+        name: plan.template.name,
+        action: plan.action,
+        from: plan.from,
+        to: plan.template.version,
+        renamedFrom: renamedFromOf(plan.status) ?? null,
+      })),
+      ...retired.map(({ name, block }) => ({ name, action: 'remove', from: block?.version ?? null, to: null, renamedFrom: null })),
+    ],
   };
   const done = (
     extra: readonly OutLine[],
@@ -727,6 +707,7 @@ const upgradeAt = async (
     ...(boardKey.value.text === null ? [] : [boardKey.value.filePath]),
     ...(stateText.value === null ? [] : [layout.nodeJson]),
     ...changes.map((change) => fileOfTarget(layout, change.template.target)),
+    ...stopped.value.map(({ path }) => path),
   ]);
 
   const stateMoves = files.moves.flatMap(({ fromPath, toPath }) => inStateRepo(layout, [fromPath, toPath]).length === 2
@@ -748,7 +729,7 @@ const upgradeAt = async (
     const freshPlans = await blockPlansFor();
     const allowed = refusalOf(freshPlans);
     if (!allowed.ok) return allowed;
-    const freshBlocks = await planMerges(deps, layout, freshPlans, checkRole, packetInputs, false);
+    const freshBlocks = await planMerges(deps, layout, freshPlans, packetInputs, false);
     const freshPackets = await planPacketChanges(deps, layout, freshBlocks);
     if (!freshPackets.ok) return freshPackets;
     return isDeepStrictEqual(freshPackets.value, packets.value) ? ok(undefined) : packetInputsChanged();
@@ -756,7 +737,7 @@ const upgradeAt = async (
   const applyChanges = async (checkLock: CheckLock = noLock): Promise<CliResult<Applied | UpgradeOutput>> => {
     const ready = touched.length > 0
       ? await requireStateRepoCommit(deps, layout.stateDir, touched, 'the upgrade', commands.upgrade, {
-          folderMoves: stateMoves, dirtyHint: templateFileReadyHint(layout.stateDir, upgrade.templateFiles, options.overwrite, onOpenEdit),
+          folderMoves: stateMoves, allowDirty: stopped.value.map(({ path }) => relative(layout.stateDir, path)), dirtyHint: templateFileReadyHint(layout.stateDir, upgrade.templateFiles, options.overwrite, onOpenEdit),
         })
       : ok(null);
     if (!ready.ok) return ready;
@@ -794,9 +775,9 @@ const upgradeAt = async (
     const blockTexts = await blockFileTexts(deps, home, changes, files.moves, commands.upgrade, async (plan, block) => {
       const { status } = plan;
       if (status.kind !== 'edited') return undefined;
-      const locked = await planMerge(deps, layout, { ...plan, action: 'skip-edited', status: { ...status, block } }, checkRole);
+      const locked = await planMerge(deps, layout, { ...plan, action: 'skip-edited', status: { ...status, block } });
       return locked.action === blockMergeActions.merge ? locked.merged : undefined;
-    });
+    }, retired);
     if (!blockTexts.ok) return blockTexts;
     const folders = await checkBaseFolders(deps, layout);
     if (!folders.ok) return folders;
@@ -811,7 +792,7 @@ const upgradeAt = async (
     }
     const baseWrites = await planBaseWrites(deps, layout, changes.map(({ template }) => template), commands.upgrade);
     if (!baseWrites.ok) return baseWrites;
-    const plannedFiles: NewFile[] = [
+    const newFiles: NewFile[] = [
       ...(ignore.text === null ? [] : [{ path: ignore.filePath, text: ignore.text, expected: ignore.original }]),
       ...blockTexts.value,
       ...templateWrites,
@@ -826,6 +807,7 @@ const upgradeAt = async (
             expected: local.value.kind === 'create' ? null : local.value.text }]),
       ...(configText.value === null ? [] : [{ path: layout.configFile, text: configText.value.text, expected: config.value.text }]),
     ];
+    const plannedFiles = [...stopped.value.filter(({ path }) => !newFiles.some((file) => file.path === path)), ...newFiles];
     const stateFiles = plannedFiles.flatMap((file) => inStateRepo(layout, [file.path])
       .map((path) => ({ ...file, path, expected: file.expected ?? null })));
     const prepared = ready.value !== null && stateFiles.length + stateMoves.length > 0
@@ -843,7 +825,7 @@ const upgradeAt = async (
     const backupPath = relative(home, backupDir.value);
     // The old text of a block that this run replaces is kept before the first write. A stop here changed no file.
     const withBackup = (error: CliError): CliResult<never> => err(withErrorFacts(error, [`The backup is in ${backupPath}.`]));
-    const savedBlocks = await backupBlocks(deps, home, changes);
+    const savedBlocks = await backupBlocks(deps, home, changes, commands.upgrade, retired);
     if (!savedBlocks.ok) {
       return tree ? done([{ level: 'ok', text: `The backup is in ${backupPath}.` }], backupPath, false, [], [], savedBlocks.error,
         { action: 'current' }, false) : withBackup(savedBlocks.error);
@@ -1169,13 +1151,6 @@ export const runUpgrade = async (
   upgrade: UpgradeSpec = specFor(registry),
 ): Promise<CliResult<CommandOutput>> => {
   if (options.tree === true) return runTreeUpgrade(base, options, registry, upgrade);
-  // The safety rules are a security boundary, so only the owner replaces the block, outside a session, also with yes.
-  if (inFactorySession(base) && options.overwrite.includes(blockNames.safety)) {
-    return safetyRefusal(
-      `a ${places.session} can not replace the ${blockNames.safety} block`,
-      `Run "${overwriteCommand(blockNames.safety)}" in a terminal window outside a ${places.session}.`,
-    );
-  }
   const located = await upgradeHome(base, options.home, registry, false);
   return located.ok ? upgradeAt(base, options, registry, upgrade, located.value) : located;
 };

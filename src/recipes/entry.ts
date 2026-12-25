@@ -5,11 +5,9 @@ import type { RecordedWork, WorkItemLookup, WorkItemQuery } from '../board/recor
 import type { CliResult } from '../cli/errors.js';
 import type { Command } from '../cli/table.js';
 import type { Deps } from '../core/deps.js';
-import { allOn } from '../guards/effective.js';
 import type { GuardDefinition, GuardRow, GuardValues } from '../guards/types.js';
-import { boardKeys, guardValues, keys, values, type CommandName, type flags } from '../names.js';
+import { boardKeys, keys, values, type CommandName, type flags } from '../names.js';
 import type { EventFileInput, EventWrite } from '../report/event-file.js';
-import type { TextPart } from '../templates/fill.js';
 import type { BlockInput, BlockTemplate } from '../templates/types.js';
 
 /** The mode of an approval point: `owner` or `delegated`. */
@@ -19,18 +17,12 @@ export type ApprovalMode = (typeof values.approvalModes)[number];
 export type ApprovalModes = Readonly<Record<string, ApprovalMode>>;
 
 /**
- * A step of the work that needs an approval, as a recipe names it. The texts hold placeholders such as {{owner}}.
- * `guard` names a guard of the recipe. An off guard uses `offText`, regardless of the mode.
- * `ownerText` says what the text says when the point waits for the owner. `delegatedText` names the proof.
+ * A step of the work that needs an approval, as a recipe names it. `guard` names a guard of the recipe.
  */
 export interface ApprovalPoint {
   readonly id: string;
   readonly label: string;
   readonly guard: string;
-  readonly ownerText: string;
-  readonly delegatedText: string;
-  readonly offText: string;
-  readonly proof: string;
 }
 
 /**
@@ -215,7 +207,6 @@ export interface RecipeHost {
  * - `approvalPoints` lists the steps that need an approval.
  * - `words` lists the words that only this recipe uses. No core text holds one.
  * - `glossary` holds the plain description of each word of the recipe.
- * - `safetyLines` is the part of the safety block that belongs to the recipe. A part can name the guards that keep it.
  * - `projectKeys` names the keys that the recipe adds to a project, in the order of the file.
  * - `projectDefaults` gives the value of each of those keys for a new project.
  * - `initProjectKeys` names the keys of the core that `init` writes into a new project. A project of the recipe holds no other.
@@ -234,7 +225,6 @@ export interface RecipeEntry {
   readonly approvalPoints: readonly ApprovalPoint[];
   readonly words: readonly string[];
   readonly glossary: readonly GlossaryEntry[];
-  readonly safetyLines: readonly TextPart[];
   readonly projectKeys: readonly string[];
   readonly projectDefaults: Readonly<Record<string, string>>;
   readonly initProjectKeys: readonly InitProjectKey[];
@@ -257,23 +247,8 @@ export const recipeIds = (registry: RecipeRegistry): readonly string[] => regist
 export const findRecipe = (registry: RecipeRegistry, id: string): RecipeEntry | undefined =>
   registry.find((entry) => entry.id === id);
 
-const [OWNER_MODE, DELEGATED_MODE] = values.approvalModes;
+const [OWNER_MODE] = values.approvalModes;
 
 /** The modes of a list of points where every point waits for the owner. This is the default. */
 export const ownerModes = (points: readonly ApprovalPoint[]): ApprovalModes =>
   Object.fromEntries(points.map((point) => [point.id, OWNER_MODE]));
-
-/**
- * One line of text for each point, in the order of the recipe. An off guard uses the off text before the mode applies.
- * An absent guard value means on. A point that the mode map does not name gets the owner text.
- * A point that the list does not hold is left out.
- */
-export const approvalLines = (
-  points: readonly ApprovalPoint[],
-  modes: ApprovalModes,
-  guards: GuardValues = allOn,
-): readonly string[] =>
-  points.map((point) => {
-    const text = modes[point.id] === DELEGATED_MODE ? point.delegatedText : point.ownerText;
-    return `- \`${point.id}\` (${point.label}): ${guards[point.guard] === guardValues.off ? point.offText : text}`;
-  });

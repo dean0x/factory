@@ -122,7 +122,7 @@ describe('factory doctor (built binary)', () => {
     await initNode();
     const claude = join(box.node, 'coordinator', 'CLAUDE.md');
     const text = await box.read(claude);
-    const edited = text.replace('Coordinate. Do not produce.', 'Do as you like.');
+    const edited = text.replace('A stage shows where the work is.', 'Do as you like.');
     expect(edited).not.toBe(text);
     await writeFile(claude, edited);
     const result = await box.run(['doctor', '--home', box.node]);
@@ -135,7 +135,7 @@ describe('factory doctor (built binary)', () => {
     await initNode();
     const claude = join(box.node, 'coordinator', 'CLAUDE.md');
     const text = await box.read(claude);
-    const edited = text.replace('Coordinate. Do not produce.', 'Do as you like.');
+    const edited = text.replace('A stage shows where the work is.', 'Do as you like.');
     expect(edited).not.toBe(text);
     // A marker hash of another text means that the package text changed after the last write of the block.
     const waiting = edited.replace(/(factory:begin coordinator v\d+ sha256=)[0-9a-f]{64}/, `$1${'0'.repeat(64)}`);
@@ -144,19 +144,6 @@ describe('factory doctor (built binary)', () => {
     const result = await box.run(['doctor', '--home', box.node]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('coordinator (edited');
-  });
-
-  it('fails for an edited safety block, exits 1 and names the command that puts it back', async () => {
-    await initNode();
-    const claude = join(box.node, 'coordinator', 'CLAUDE.md');
-    const text = await box.read(claude);
-    const edited = text.replace('Never skip permissions', 'Skip permissions');
-    expect(edited).not.toBe(text);
-    await writeFile(claude, edited);
-    const result = await box.run(['doctor', '--home', box.node]);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toContain('safety (edited');
-    expect(result.stdout).toContain('factory upgrade --overwrite safety');
   });
 
   it('exits 1 for a bad config and names the key', async () => {

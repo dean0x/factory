@@ -31,7 +31,7 @@ import {
   schemaIds,
   values,
 } from '../names.js';
-import { ownerModes, queueKeyOf, type ApprovalModes, type ApprovalPoint, type RecipeRegistry } from '../recipes/index.js';
+import { queueKeyOf, type ApprovalModes, type ApprovalPoint, type RecipeRegistry } from '../recipes/index.js';
 import { parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import {
   guardBackupText,
@@ -45,12 +45,11 @@ import {
 } from '../state/guard.js';
 import { stagingDirOf, stateRel, type Layout } from '../state/layout.js';
 import { STATE_LABEL } from '../state/load.js';
-import { beforeSaveWrite, isPartialSave, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type LocalUndo, type SaveJournal } from '../state/save.js';
+import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, writeSave, type LocalUndo, type SaveJournal } from '../state/save.js';
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import { restoreFile, writeAll, type Written as FileWrite } from '../upgrade/apply.js';
-import { renderCoordinatorText, type CoordinatorRender } from '../upgrade/render.js';
 import { recordAcceptance, stateFilesOf, workerTextOf, type InitOptions, type PlannedAcceptance, type StateFile } from './init.js';
 import {
   approvalLines,
@@ -342,9 +341,9 @@ const localChangeOf = async (
 
 /** The state files for a folder or marker repair. A marker repair records no template file version. */
 const stateFilesFor = (
-  config: FactoryConfig, rendered: SetupTexts, points: readonly ApprovalPoint[], guards: GuardValues, kind: 'folder' | 'marker',
+  config: FactoryConfig, rendered: SetupTexts, kind: 'folder' | 'marker',
 ): CliResult<readonly StateFile[]> => {
-  const templates = blockTemplatesFor(blockInputOf(config, rendered, ownerModes(points), guards));
+  const templates = blockTemplatesFor(blockInputOf(config, rendered));
   const worker = workerTextOf(templates);
   return worker.ok ? stateFilesOf(templates, worker.value, queueKeyOf(config.entry), kind) : worker;
 };
@@ -354,40 +353,12 @@ const markerTextOf = (stateFiles: readonly StateFile[]): CliResult<string> => {
   return marker === undefined ? failure(`the ${roles.node} state holds no marker`) : ok(marker.text);
 };
 
-/** The points whose effective mode this run changes, and the effective mode of each point before the run. */
-interface ModeChange {
-  readonly before: ApprovalModes;
-  readonly points: readonly string[];
-}
-
-/**
- * The effective mode of a point changes when the owner sets it (a flag or an answer) to a mode other than the one that
- * counts now. A point that the owner did not set keeps its mode, because no record is written for it. A run with no such
- * point renders no text.
- */
-const modeChangeOf = async (deps: Deps, checked: Checked, approvals: ApprovalChoice): Promise<ModeChange | null> => {
-  const { config, points, root } = checked;
-  const before = await effectiveModes(deps, root.layout.home, config);
-  const changed = points
-    .filter((point) => approvals.set.includes(point.id) && approvals.modes[point.id] !== before[point.id])
-    .map((point) => point.id);
-  return changed.length === 0 ? null : { before, points: changed };
-};
-
-/** The modes for the first render: each point that changes counts as `owner`, and every other point keeps its mode. */
-const tightModes = (points: readonly ApprovalPoint[], change: ModeChange): ApprovalModes =>
-  Object.fromEntries(
-    points.map((point) => [point.id, change.points.includes(point.id) ? OWNER_MODE : (change.before[point.id] ?? OWNER_MODE)]),
-  );
-
 /** What the run writes. Nothing is written before the plan is complete. */
 interface Plan {
   readonly local: LocalChange | null;
   readonly stateFiles: readonly StateFile[];
   readonly marker: string | null;
   readonly approvals: ApprovalChoice;
-  /** The change of an effective mode, or null when the run renders no text. */
-  readonly modeChange: ModeChange | null;
   readonly acceptance: PlannedAcceptance | null;
 }
 
@@ -398,13 +369,13 @@ const planOf = async (
   decision: AcceptanceDecision,
   setup: CollectedSetup,
 ): Promise<CliResult<Plan>> => {
-  const { config, points, repair, root } = checked;
+  const { config, repair, root } = checked;
   const local = checked.standing.registration === 'registered' ? await localChangeOf(deps, checked, approvals.modes) : ok(null);
   if (!local.ok) return local;
   let stateFiles: readonly StateFile[] = [];
   let marker: string | null = null;
   if (repair.kind !== 'none') {
-    const made = stateFilesFor(config, renderedTexts(decision, setup), points, checked.guards, repair.kind);
+    const made = stateFilesFor(config, renderedTexts(decision, setup), repair.kind);
     if (!made.ok) return made;
     stateFiles = made.value;
     if (repair.kind === 'marker') {
@@ -418,18 +389,9 @@ const planOf = async (
     stateFiles,
     marker,
     approvals,
-    modeChange: checked.standing.registration === 'registered' ? await modeChangeOf(deps, checked, approvals) : null,
     acceptance: plannedAcceptance(decision, { home: root.layout.home, node: config.core.node.id, setup }),
   });
 };
-
-/** What the render of the coordinator text left after the run. */
-interface TextOutcome {
-  /** True when a render wrote the coordinator file. */
-  readonly wrote: boolean;
-  /** True when the text names the modes that count. False when a block stays as it was, or a render failed. */
-  readonly current: boolean;
-}
 
 interface Applied {
   readonly committed: boolean;
@@ -439,30 +401,7 @@ interface Applied {
   readonly warnings: readonly string[];
   readonly accepted: boolean;
   readonly approval: ApprovalModes;
-  /** The result of the render of the coordinator text, or null when no mode changed and the run rendered nothing. */
-  readonly text: TextOutcome | null;
 }
-
-const COORDINATOR_PATH = join(dirs.coordinator, files.claudeMd);
-
-/** The warnings of the renders of the coordinator text. A block that stays as it was is named once, from the last render. */
-const renderWarnings = (home: string, tightened: CliResult<CoordinatorRender>, settled: CliResult<CoordinatorRender> | null): readonly string[] => {
-  const runs = settled === null ? [tightened] : [tightened, settled];
-  const partial = runs.find((run) => !run.ok && isPartialSave(run.error));
-  if (partial?.ok === false) return [`${partial.error.message} ${partial.error.hint ?? ''}`.trim()];
-  const upgrade = `Run "${commandText(commands.upgrade)} ${flagText(flags.home)} ${home}"`;
-  const failed = runs.flatMap((run) =>
-    run.ok ? [] : [`The text in ${COORDINATOR_PATH} was not rendered again (${run.error.message}). ${upgrade} to render it again.`],
-  );
-  const kept =
-    settled?.ok === true && settled.value.kept.length > 0
-      ? [`${COORDINATOR_PATH} holds blocks that ${program} does not change here: ${settled.value.kept.join(', ')}. ${upgrade} to see why.`]
-      : [];
-  return [...new Set([...failed, ...kept])];
-};
-
-/** After a part of a render, no other warning gives a next step that writes or commits. */
-const withoutNextStep = (text: string): string => text.replace(/ (?:Run "|Set user\.name )[^\n]*$/, '');
 
 /** What the writes of `init` up to the marker commit made: whether the state repo holds a commit of it, and the warnings. */
 interface Written {
@@ -642,11 +581,10 @@ const applyWrites = async (
 };
 
 /**
- * Write the plan, then the approval records, the setup acceptance and the render of the coordinator text. A state folder that
+ * Write the plan, then the approval records and the setup acceptance. A state folder that
  * was there can have another writer, so the writes up to the marker commit run inside the state lock when the run writes the
  * marker: a lock that another writer holds for the whole wait stops the run (exit 1, the message names the lock) before the
- * first write. The renders take the lock themselves, so they come after it is let go. A record or an acceptance that fails is
- * a warning.
+ * first write. A record or an acceptance that fails is a warning.
  */
 const applyExisting = async (
   deps: Deps,
@@ -663,12 +601,6 @@ const applyExisting = async (
       : await applyWrites(deps, checked, plan, indexPath);
   if (!wrote.ok) return wrote;
   const { committed, guarded, warnings, guardDetails } = wrote.value;
-  // The text of the coordinator follows a changed mode, and it fails closed. The first render comes before any record is
-  // written, and it counts each changed point as `owner`. The second render comes after the records and follows the modes
-  // that count, so a point whose record failed stays `owner`. A run that changes no mode renders nothing.
-  const change = plan.modeChange;
-  const tightened =
-    change === null ? null : await renderCoordinatorText(deps, layout.home, config, tightModes(points, change), commands.init, checked.guards);
   const records =
     standing.registration === 'registered'
       ? await recordApprovals(deps, layout.home, id, points, plan.approvals)
@@ -678,36 +610,21 @@ const applyExisting = async (
     ...config,
     core: { ...config.core, approval: plan.approvals.modes },
   });
-  const settled = change === null || (tightened?.ok === false && isPartialSave(tightened.error))
-    ? null : await renderCoordinatorText(deps, layout.home, config, approval, commands.init, checked.guards);
   const accepted = await recordAcceptance(deps, plan.acceptance);
-  const others = [...warnings, ...records.warnings, ...accepted.warnings];
-  const part = [tightened, settled].some((run) => run?.ok === false && isPartialSave(run.error));
   return ok({
     committed,
     guarded,
     guardDetails,
     accepted: accepted.accepted,
     approval,
-    text:
-      tightened === null
-        ? null
-        : {
-            wrote: [tightened, settled].some((run) => run?.ok === true && run.value.wrote),
-            current: tightened.ok && settled?.ok === true && settled.value.kept.length === 0,
-          },
-    warnings: [
-      ...(part ? others.map(withoutNextStep) : others),
-      ...(tightened === null ? [] : renderWarnings(layout.home, tightened, settled)),
-    ],
+    warnings: [...warnings, ...records.warnings, ...accepted.warnings],
   });
 };
 
-const writtenNames = (plan: Plan, repair: Repair, text: TextOutcome | null, guarded: boolean): readonly string[] => {
+const writtenNames = (plan: Plan, repair: Repair, guarded: boolean): readonly string[] => {
   const names = { none: [], marker: [STATE_LABEL], folder: [`${dirs.state}/`] };
   return [
     ...(plan.local === null ? [] : [files.localConfig]),
-    ...(text?.wrote === true ? [COORDINATOR_PATH] : []),
     ...names[repair.kind],
     ...(guarded ? [guardFolderLabel] : []),
   ];
@@ -721,8 +638,7 @@ const existingOf = (standing: Standing, repair: Repair): string => {
 /**
  * `init` for a folder that holds both config files. Every check comes before the first question, and every question comes
  * before the first write. The run changes nothing else than what the state of the folder needs: it never writes
- * `factory.yaml`, the root `.gitignore` or the setup texts. It renders the blocks of the coordinator text again only when
- * the owner changes the effective mode of a point.
+ * `factory.yaml`, the root `.gitignore`, the setup texts or the blocks of the coordinator text.
  */
 export const runExisting = async (
   deps: Deps,
@@ -769,7 +685,7 @@ export const runExisting = async (
   }
 
   const written = [
-    ...writtenNames(plan.value, checked.value.repair, applied.value.text, applied.value.guarded),
+    ...writtenNames(plan.value, checked.value.repair, applied.value.guarded),
     ...hook.value.written,
   ];
   const warnings = [...checked.value.warnings, ...delegationWarnings(checked.value), ...applied.value.warnings, ...hook.value.warnings];
@@ -780,7 +696,7 @@ export const runExisting = async (
     { level: 'text', text: headline },
     ...listing.map((line): OutLine => ({ level: 'text', text: line })),
     ...written.map((name): OutLine => ({ level: 'text', text: `  ${name}` })),
-    ...(received ? [] : approvalLines(home, applied.value.approval, applied.value.text?.current === true)),
+    ...(received ? [] : approvalLines(applied.value.approval)),
     ...(plan.value.acceptance === null ? [] : acceptanceLines(plan.value.acceptance, applied.value.accepted)),
     ...(decision.value.kind === 'declined' ? declinedLines() : []),
     { level: 'text', text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${home}".` },

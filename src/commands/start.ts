@@ -14,7 +14,6 @@ import { readHookSettings } from '../workers/session-checks.js';
 import { gitVersionProblem, requireStateConfigListable } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
 import { warnInstructionFiles } from '../core/instruction-files.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { err, ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { toolNames } from '../core/tools.js';
@@ -61,7 +60,7 @@ import {
   type RecoveryReport,
   type RecoveryRun,
 } from '../workers/recovery.js';
-import { requireSafetyBlock, toolProblems } from './launch-checks.js';
+import { renderRoleBlocks, requireConfirmedPrefix, requireCoordinatorFolder, toolProblems } from './launch-checks.js';
 import { failsOnlyOnSetup, requireRootClean, rootNotices, scanRoot, withSetupAccepted } from './root-content.js';
 import { acceptReason, settleSetup } from './setup-check.js';
 
@@ -124,7 +123,7 @@ const renderAcceptedSetup = async (
   config: FactoryConfig,
   texts: SetupTexts,
 ): Promise<CliResult<void>> => {
-  const rendered = await renderSetupText(deps, home, config, await effectiveModes(deps, home, config), texts, commands.start);
+  const rendered = await renderSetupText(deps, home, config, texts, commands.start);
   if (!rendered.ok) return rendered;
   if (rendered.value.wrote) deps.warn('Rendered the setup text again from the files that you accepted.');
   for (const name of rendered.value.kept) {
@@ -475,7 +474,7 @@ const settleHook = async (
 };
 
 /**
- * The steps of `start` that change a file before it launches the coordinator: the safety and role blocks rendered again when out of
+ * The steps of `start` that change a file before it launches the coordinator: the managed blocks rendered again when out of
  * date (design 4.8), and the hook settings of the coordinator. A command that starts the coordinator itself without `start`
  * (`reboot` outside the session) runs them before its first stop, so a stop in these steps leaves the session as it is. The
  * command has no yes flag, so the hook settings need an answer on a terminal window when they are not in place.
@@ -487,8 +486,12 @@ export const renderStartFiles = async (
   command: CommandName,
   guards: GuardReadState,
 ): Promise<CliResult<void>> => {
-  const safety = await requireSafetyBlock(deps, home, config, guards, false);
-  if (!safety.ok) return safety;
+  const confirmed = requireConfirmedPrefix(config, guards);
+  if (!confirmed.ok) return confirmed;
+  const folder = await requireCoordinatorFolder(deps, home);
+  if (!folder.ok) return folder;
+  const blocks = await renderRoleBlocks(deps, home, config, false);
+  if (!blocks.ok) return blocks;
   const hook = await settleHook(deps, home, { yes: false, dryRun: false, command, idleCompaction: config.core.session.idle_compaction });
   return hook.ok ? ok(undefined) : hook;
 };
@@ -619,9 +622,13 @@ export const runStart = async (
   for (const warning of settled?.value.warnings ?? []) deps.warn(warning);
   const clean = requireRootClean(settled === null ? scan : withSetupAccepted(scan));
   if (!clean.ok) return clean;
-  // The safety block comes after the root checks and before any tool check, proxy request or launch, also in a dry run.
-  const safety = await requireSafetyBlock(deps, home, loaded.value, guards, dryRun);
-  if (!safety.ok) return safety;
+  // The managed blocks come after the root checks and before any tool check, proxy request or launch, also in a dry run.
+  const confirmed = requireConfirmedPrefix(loaded.value, guards);
+  if (!confirmed.ok) return confirmed;
+  const folder = await requireCoordinatorFolder(deps, home);
+  if (!folder.ok) return folder;
+  const blocks = await renderRoleBlocks(deps, home, loaded.value, dryRun);
+  if (!blocks.ok) return blocks;
   // The setup blocks come after the link rule of the coordinator file, from the bytes that the acceptance hashed.
   if (settled !== null) {
     const rendered = await renderAcceptedSetup(deps, home, loaded.value, settled.value.texts);
@@ -674,7 +681,7 @@ export const runStart = async (
 
   const summary = await guardSummary(deps, home, loaded.value, guards);
   if (dryRun) {
-    const output = dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, yes: options.yes, notes: [...notes.value, ...safety.value] });
+    const output = dryRunOutput({ home, id, exists, how, problems, plan: planned, hook: hook.value, yes: options.yes, notes: [...notes.value, ...blocks.value] });
     return ok({ ...output, lines: [...output.lines.slice(0, 1), ...summary, ...output.lines.slice(1)] });
   }
 

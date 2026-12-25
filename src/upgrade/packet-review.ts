@@ -106,7 +106,6 @@ const checkTexts = {
   'block-order': 'the block order',
   'packet-files': 'the packet and draft files',
   'owner-prefix': `the ${roles.owner} prefix`,
-  'guard-text': 'the required guard text',
   'state-repo': 'the state repo and its Git identity',
   'state-changes': `the staged changes, ${files.nodeState} changes and program keys of the state repo`,
 } as const;

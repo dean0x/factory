@@ -29,6 +29,7 @@ import { sharedRootPaths } from '../state/files.js';
 import { keepText, STAMP_PATTERN, timestampOf } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { planFile, type BlockPlan, type FilePlan, type LocalPlan, type MovePlan } from './plan.js';
+import { isEditedRetired, withoutRetiredBlocks, type RetiredBlock } from './retired-blocks.js';
 import type { UpgradeFile, UpgradeSpec } from './spec.js';
 
 /** Report only mismatches proved by the current marker and block reads. */
@@ -178,14 +179,16 @@ type FileVersions = readonly { readonly name: string; readonly version: number }
 
 /**
  * The migrated state and the versions of changed blocks and template files.
- * A block that gets a new name leaves its old name.
+ * A block that gets a new name leaves its old name. The state does not keep the name of a retired block.
  */
-export const nextStateRaw = (migrated: unknown, changes: readonly BlockPlan[], files: FileVersions = []): CliResult<unknown> => {
-  if (changes.length === 0 && files.length === 0) return ok(migrated);
+export const nextStateRaw = (
+  migrated: unknown, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
+): CliResult<unknown> => {
+  if (changes.length === 0 && files.length === 0 && retired.length === 0) return ok(migrated);
   if (!isRecord(migrated)) return failure(`${stateKeys.blocks}: the migrated state is not a mapping`);
   const current = migrated[stateKeys.blocks];
   const versions = Object.fromEntries([...changes.map(({ template }) => template), ...files].map(({ name, version }) => [name, version]));
-  const oldNames = new Set(changes.flatMap((change) => renamedFromOf(change.status) ?? []));
+  const oldNames = new Set([...changes.flatMap((change) => renamedFromOf(change.status) ?? []), ...retired.map(({ name }) => name)]);
   const kept = Object.entries(isRecord(current) ? current : {}).filter(([name]) => !oldNames.has(name));
   return ok({ ...migrated, [stateKeys.blocks]: { ...Object.fromEntries(kept), ...versions } });
 };
@@ -255,6 +258,14 @@ export const pruneBackups = async (deps: Deps, home: string, current: string): P
   return problems;
 };
 
+/** The newest backup folder, or null when there is none. */
+export const newestBackup = async (deps: Deps, home: string): Promise<string | null> => {
+  const { backupsDir } = layoutOf(home);
+  const names = await deps.fs.list(backupsDir);
+  const newest = names.ok ? names.value.filter((name) => BACKUP_NAME.test(name)).sort().at(-1) : undefined;
+  return newest === undefined ? null : join(backupsDir, newest);
+};
+
 /** The backup file of one block: the name that the file held for the block, and the path relative to the home. */
 export interface BlockBackup {
   readonly block: string;
@@ -262,7 +273,7 @@ export interface BlockBackup {
 }
 
 /**
- * Keep the old text of each edited block that the upgrade replaces, one new file for each block in the backups folder,
+ * Keep the old text of each edited block that the upgrade replaces or removes, one new file for each block in the backups folder,
  * before anything is written (`keepText`). The text is the body, as it was in the block.
  */
 export const backupBlocks = async (
@@ -270,12 +281,17 @@ export const backupBlocks = async (
   home: string,
   plans: readonly BlockPlan[],
   command: CommandText = commands.upgrade,
+  retired: readonly RetiredBlock[] = [],
 ): Promise<CliResult<readonly BlockBackup[]>> => {
+  const edited = [
+    ...plans.flatMap(({ action, status, template }) =>
+      (action === 'replace' || action === blockMergeActions.merge) && status.kind === 'edited'
+        ? [{ block: renamedFromOf(status) ?? template.name, body: status.block.body }] : []),
+    ...retired.flatMap((plan) => plan.block !== null && isEditedRetired(plan) ? [{ block: plan.name, body: plan.block.body }] : []),
+  ];
   const saved: BlockBackup[] = [];
-  for (const plan of plans) {
-    if ((plan.action !== 'replace' && plan.action !== blockMergeActions.merge) || plan.status.kind !== 'edited') continue;
-    const block = renamedFromOf(plan.status) ?? plan.template.name;
-    const path = await keepText(deps, home, `block-${block}.md`, `${plan.status.block.body}\n`, command);
+  for (const { block, body } of edited) {
+    const path = await keepText(deps, home, `block-${block}.md`, `${body}\n`, command);
     if (!path.ok) return path;
     saved.push({ block, path: relative(home, path.value) });
   }
@@ -523,30 +539,36 @@ export const blockFileTexts = async (
   moves: readonly MovePlan[] = [],
   command: CommandText = commands.upgrade,
   remerge?: Remerge,
+  retired: readonly RetiredBlock[] = [],
 ): Promise<CliResult<readonly NewFile[]>> => {
   const layout = layoutOf(home);
-  const paths = [...new Set(changes.map((change) => fileOfTarget(layout, change.template.target)))];
+  const paths = [...new Set([
+    ...(retired.some(({ block }) => block !== null) ? [layout.claudeMd] : []),
+    ...changes.map((change) => fileOfTarget(layout, change.template.target)),
+  ])];
   const result: NewFile[] = [];
   for (const path of paths) {
     const source = moves.find((move) => move.toPath === path)?.fromPath ?? path;
     const text = await readIfFile(deps, source);
     if (!text.ok) return text;
-    const edited = await blockFileText(text.value,
+    const kept = path === layout.claudeMd ? withoutRetiredBlocks(text.value ?? '', retired) : text.value;
+    if (path === layout.claudeMd && kept === null) return changedDuringRun(relative(home, path), command);
+    const edited = await blockFileText(kept,
       changes.filter((change) => fileOfTarget(layout, change.template.target) === path),
       path, relative(home, path), command, remerge);
     if (!edited.ok) return edited;
-    result.push(edited.value);
+    result.push({ ...edited.value, expected: text.value });
   }
   return ok(result);
 };
 
 export const stateFileText = (
-  state: FilePlan, upgrade: UpgradeSpec, changes: readonly BlockPlan[], files: FileVersions = [],
+  state: FilePlan, upgrade: UpgradeSpec, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
 ): CliResult<string | null> => {
-  if (state.kind === 'current' && changes.length === 0 && files.length === 0) return ok(null);
+  if (state.kind === 'current' && changes.length === 0 && files.length === 0 && retired.length === 0) return ok(null);
   const migrated = state.kind === 'migrate' ? runMigrations(state.raw, state.steps) : ok(state.raw);
   if (!migrated.ok) return failure(`${upgrade.state.spec.file}: ${migrated.error.message}`);
-  const next = nextStateRaw(migrated.value, changes, files);
+  const next = nextStateRaw(migrated.value, changes, files, retired);
   if (!next.ok) return next;
   const text = upgrade.state.finish(next.value);
   return text.ok ? ok(text.value) : failure(`${upgrade.state.spec.file}: ${text.error.message}`);

@@ -1,15 +1,13 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { hookNames } from '../../src/names.js';
 import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, PREFIX_RECORD_NOTICE, tmuxSocketOf, treeOf, withoutHookNotice, type RunResult, type Sandbox } from './harness.js';
 import { expectLaunchRule } from './lifecycle-lab.js';
-import { runInTerminal, scriptGate } from './fake-terminal.js';
-import { parseBlocks, renderBlock, replaceBlock, verifyBlock } from '../../src/blocks/managed.js';
+import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { STATE_GITIGNORE } from '../../src/state/files.js';
-import { expectShortOutput } from '../helpers/short-output.js';
 import { loadNote, scaled } from './load.js';
 
 const tmuxVersion = spawnSync('tmux', ['-V'], { encoding: 'utf8' }).stdout ?? '';
@@ -328,32 +326,6 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     await unlink(lock);
     expect((await startFactory('--yes')).code).toBe(0);
   });
-  it.skipIf(scriptGate() !== 'run')('first start replaces intact init blocks with the off text and prints one notice', async () => {
-    const argv = ['--home', box.node];
-    const init = await runInTerminal(box, [process.execPath, DIST, 'init', '--yes', ...argv,
-      '--name', 'demo', '--owner-name', 'Test Owner', '--owner-github', 'test-owner']);
-    expect(init.code, init.screen).toBe(0);
-    const role = join(box.node, 'coordinator', 'CLAUDE.md');
-    const worker = join(box.node, '.factory', 'roles', 'worker.md');
-    const readBlocks = async () => {
-      const parsed = parseBlocks(`${await box.read(role)}\n${await box.read(worker)}`);
-      if (!parsed.ok) throw new Error(parsed.error.message);
-      expect(parsed.value.every((block) => verifyBlock(block) === 'intact')).toBe(true);
-      return parsed.value;
-    };
-    const before = await readBlocks();
-    expect(await box.read(role)).toContain('Never let two workers share a work copy.');
-    const started = await startFactory();
-    expect(started.code, started.stderr).toBe(0);
-    const after = await readBlocks();
-    expect(after.map(({ name, version }) => [name, version])).toEqual(before.map(({ name, version }) => [name, version]));
-    expect(await box.read(role)).not.toContain('Never let two workers share a work copy.');
-    expect(await box.read(role)).toContain('names a trust question');
-    expect(started.stderr.trim()).toBe('warning: Rendered the role blocks again after a guard change or a package change: 30 guards off.');
-    expect(started.stdout.match(/Guards: 30 off; \d+ with H/g)).toHaveLength(1);
-    expectShortOutput(`${started.stderr}${started.stdout}`);
-  }, scaled(60_000));
-
   it('prints the warning about an instruction file above the root on stderr, and still exits 0', async () => {
     await initNode();
     const above = join(box.root, 'GEMINI.md');
@@ -429,56 +401,36 @@ describe.skipIf(!hasTmux)('factory start (built binary, separate tmux server)', 
     expect(paths.stdout.trim().split('\n')).toEqual([folder, folder, folder]);
   });
 
-  it('exits 4 and starts no session when the coordinator folder is missing, because the safety block is missing', async () => {
+  it('exits 4 and starts no session when the coordinator folder is missing', async () => {
     await initNode();
     await rm(join(box.node, 'coordinator'), { recursive: true });
     const result = await startFactory();
     expect(result.code).toBe(4);
-    expect(result.stderr).toContain('the block safety is missing in coordinator/CLAUDE.md');
-    expect(result.stderr).toContain('factory upgrade --overwrite safety');
-    expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
-    expect(existsSync(socket)).toBe(false);
-  });
-
-  it('exits 4 for an edited safety block, and goes on after upgrade --overwrite safety kept the old text in a backup file', async () => {
-    await initNode();
-    const path = join(box.node, 'coordinator', 'CLAUDE.md');
-    const text = await readFile(path, 'utf8');
-    const at = text.indexOf('<!-- factory:begin safety');
-    expect(at).toBeGreaterThan(-1);
-    const edited = `${text.slice(0, at)}${text.slice(at).replace('Never skip permissions', 'Skip permissions')}`;
-    expect(edited).not.toBe(text);
-    await writeFile(path, edited);
-
-    const stopped = await startFactory();
-    expect(stopped.code).toBe(4);
-    expect(stopped.stderr).toContain('factory upgrade --overwrite safety');
+    expect(result.stderr).toContain('the folder coordinator is missing');
+    expect(result.stderr).toContain('factory upgrade --overwrite context');
     expect((await tmux(['-S', socket, 'has-session', '-t', '=demo'])).code).not.toBe(0);
     expect(existsSync(socket)).toBe(false);
 
-    const upgraded = await box.run(['upgrade', '--home', box.node, '--overwrite', 'safety']);
-    expect(upgraded.code).toBe(0);
-    expect(await readFile(path, 'utf8')).toBe(text);
-    const saved = (await readdir(join(box.node, '.factory', 'backups'))).filter((name) => name.endsWith('-block-safety.md'));
-    expect(saved).toHaveLength(1);
-    expect(upgraded.stdout).toContain(`Kept the old text of block safety in .factory/backups/${saved[0]}.`);
-    expect(await readFile(join(box.node, '.factory', 'backups', saved[0] ?? '?'), 'utf8')).toContain('Skip permissions');
-
-    const started = await startFactory();
-    expect(started.code).toBe(0);
+    expect((await box.run(['upgrade', '--home', box.node, '--overwrite', 'context'])).code).toBe(0);
+    expect((await startFactory('--yes')).code).toBe(0);
     expect(await waitForLaunch()).toEqual(['launched']);
   });
 
-  it('renders an intact safety block again with a notice on stderr when the prefix changed, and goes on', async () => {
+  it('renders an intact block again with a notice on stderr when its text is out of date, and goes on', async () => {
     await initNode();
-    const local = join(box.node, 'factory.local.yaml');
-    const before = await readFile(local, 'utf8');
-    expect(before).toContain('typed by');
-    await writeFile(local, before.replace('typed by', 'sent by'));
+    const path = join(box.node, 'coordinator', 'CLAUDE.md');
+    const text = await readFile(path, 'utf8');
+    const parsed = parseBlocks(text);
+    const block = parsed.ok ? parsed.value.find(({ name }) => name === 'context') : undefined;
+    expect(block).toBeDefined();
+    if (block === undefined) return;
+    const older = renderBlock({ name: 'context', version: block.version, body: 'Older text of the package.' });
+    if (!older.ok) throw new Error(older.error.message);
+    await writeFile(path, replaceBlock(text, block, older.value));
     const result = await startFactory();
-    expect(result.code).toBe(0);
-    expect(result.stderr).toContain('Rendered the block safety in coordinator/CLAUDE.md again');
-    expect(await readFile(join(box.node, 'coordinator', 'CLAUDE.md'), 'utf8')).toContain('sent by');
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stderr).toContain('The managed block context was rendered again');
+    expect(await readFile(path, 'utf8')).toBe(text);
     expect(await waitForLaunch()).toEqual(['launched']);
   });
 

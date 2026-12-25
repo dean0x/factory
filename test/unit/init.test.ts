@@ -25,7 +25,7 @@ import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { FACTORY_VERSION } from '../../src/version.js';
 import { layer2Blocks } from '../helpers/blocks.js';
 import { denyMatches } from '../helpers/deny-list.js';
-import { loadConfig, planInit, runInit, runUpgrade } from '../helpers/package-registry.js';
+import { loadConfig, planInit, runInit } from '../helpers/package-registry.js';
 import {
   createFakeDeps,
   exited,
@@ -153,7 +153,7 @@ describe('init in an own folder: the owner prefix record', () => {
     }
     const lines = result.value.lines.map((line) => line.text);
     expect(lines.filter((line) => line.startsWith('Guards:'))).toEqual([
-      'Guards: 30 off; 29 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.',
+      'Guards: 30 off; 28 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.',
     ]);
     expectNoGuardIds([...lines, ...result.value.warnings, ...deps.warned].join('\n'), guards);
     expectShortOutput(lines.join('\n'));
@@ -496,18 +496,13 @@ describe('init: the files', () => {
     expect(text).toContain('recipe:\n  id: software');
   });
 
-  it('writes the default context limits and uses them in both role files', async () => {
+  it('writes the default context limits', async () => {
     const { deps } = setup();
     expect((await runInit(deps, options())).ok).toBe(true);
     expect(await loadConfig(deps, HOME)).toMatchObject({
       ok: true,
       value: { core: { limits: { context_prepare_pct: 25, context_max_pct: 40 } } },
     });
-    for (const path of ['coordinator/CLAUDE.md', '.factory/roles/worker.md']) {
-      const text = deps.files.get(`${HOME}/${path}`);
-      expect(text).toContain('At the 25% trigger');
-      expect(text).toContain('At the 40% cap');
-    }
   });
 
   it('writes node.json with the version, the creator and the block versions', async () => {
@@ -519,8 +514,8 @@ describe('init: the files', () => {
         schema_version: STATE_SCHEMA_VERSION,
         created_with: FACTORY_VERSION,
         blocks: {
-          coordinator: 13, safety: 3, 'work-rules': 1, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
-          'profile-format': 1, 'roadmaps-readme': 2,
+          coordinator: 14, context: 2, worker: 9, 'worker-context': 2, setup: 1, 'setup-worker': 1,
+          'profile-format': 2, 'roadmaps-readme': 2,
         },
       },
     });
@@ -534,9 +529,9 @@ describe('init: the files', () => {
       state: await loadState(deps, HOME),
       hashes: paths.map((path) => createHash('sha256').update(deps.files.get(`${HOME}/.factory/${path}`) ?? '').digest('hex')),
     }).toMatchObject({
-      state: { ok: true, value: { blocks: { 'profile-format': 1, 'roadmaps-readme': 2 } } },
+      state: { ok: true, value: { blocks: { 'profile-format': 2, 'roadmaps-readme': 2 } } },
       hashes: [
-        '2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577',
+        'fdbd2cb67a3e1b28a758ef28e4d82711774258dd681bf560787755170015ad80',
         '1801881672fac0bc418bf2b7236080c970c2810dbcd83543b38a8351291c617d',
       ],
     });
@@ -549,8 +544,6 @@ describe('init: the files', () => {
     const worker = parseBlocks(deps.files.get(`${HOME}/.factory/roles/worker.md`) ?? '');
     expect(claude.ok && claude.value.map((block) => [block.name, verifyBlock(block)])).toEqual([
       ['coordinator', 'intact'],
-      ['safety', 'intact'],
-      ['work-rules', 'intact'],
       ['context', 'intact'],
       ['setup', 'intact'],
     ]);
@@ -601,7 +594,7 @@ describe('init: the files', () => {
     const text = deps.files.get(`${HOME}/coordinator/CLAUDE.md`) ?? '';
     expect(text.startsWith('# My rules\n\nBe kind.\n\n')).toBe(true);
     const parsed = parseBlocks(text);
-    expect(parsed.ok && parsed.value.map((block) => block.name)).toEqual(['coordinator', 'safety', 'work-rules', 'context', 'setup']);
+    expect(parsed.ok && parsed.value.map((block) => block.name)).toEqual(['coordinator', 'context', 'setup']);
   });
 
   it('creates the home folder when it does not exist', async () => {
@@ -1066,48 +1059,48 @@ describe('init: the layer and the recipe', () => {
     return parsed.ok ? parsed.value.map((block) => block.name) : [];
   };
 
-  it('makes a node on layer 1 by default, with the coordinator, safety, work rules and worker blocks', async () => {
+  it('makes a node on layer 1 by default, with the coordinator, context and worker blocks', async () => {
     const { deps } = setup();
     expect((await runInit(deps, options())).ok).toBe(true);
     const config = await loadConfig(deps, HOME);
     expect(config.ok && config.value.core.node.layer).toBe(1);
     expect(config.ok && config.value.recipe.id).toBe('software');
-    expect(claudeBlocks(deps)).toEqual(['coordinator', 'safety', 'work-rules', 'context', 'setup']);
+    expect(claudeBlocks(deps)).toEqual(['coordinator', 'context', 'setup']);
     expect(files(deps)).toContain('.factory/roles/worker.md');
   });
 
-  it('makes a node on layer 2 with the manager and safety blocks and a worker file', async () => {
+  it('makes a node on layer 2 with the manager and context blocks and a worker file', async () => {
     const { deps } = setup();
     expect((await runInit(deps, options({ layer: '2' }))).ok).toBe(true);
     const config = await loadConfig(deps, HOME);
     expect(config.ok && config.value.core.node.layer).toBe(2);
-    expect(claudeBlocks(deps)).toEqual(['manager', 'safety', 'context', 'setup']);
+    expect(claudeBlocks(deps)).toEqual(['manager', 'context', 'setup']);
     expect(files(deps)).toContain('.factory/roles/worker.md');
     expect(files(deps)).toContain('.factory/node.json');
     const state = await loadState(deps, HOME);
     expect(state.ok && state.value.blocks).toEqual({
-      manager: 5, safety: 3, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
-      'profile-format': 1, 'roadmaps-readme': 2,
+      manager: 6, context: 2, worker: 9, 'worker-context': 2, setup: 1, 'setup-worker': 1,
+      'profile-format': 2, 'roadmaps-readme': 2,
     });
     const statuses = await inspectBlocks(deps, HOME, layer2Blocks);
-    expect(statuses.map((status) => status.kind)).toEqual(Array(7).fill('intact'));
+    expect(statuses.map((status) => status.kind)).toEqual(Array(6).fill('intact'));
   });
 
-  it('makes a layer 3 node with safety and context blocks, a worker file, and a warning that names the layer', async () => {
+  it('makes a layer 3 node with the context block, a worker file, and a warning that names the layer', async () => {
     const { deps } = setup();
     const result = await runInit(deps, options({ layer: '3' }));
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const config = await loadConfig(deps, HOME);
     expect(config.ok && config.value.core.node.layer).toBe(3);
-    expect(claudeBlocks(deps)).toEqual(['safety', 'context', 'setup']);
+    expect(claudeBlocks(deps)).toEqual(['context', 'setup']);
     expect(files(deps)).toContain('.factory/roles/worker.md');
     const state = await loadState(deps, HOME);
     expect(state.ok && state.value.blocks).toEqual({
-      safety: 3, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
-      'profile-format': 1, 'roadmaps-readme': 2,
+      context: 2, worker: 9, 'worker-context': 2, setup: 1, 'setup-worker': 1,
+      'profile-format': 2, 'roadmaps-readme': 2,
     });
-    expect(result.value.warnings).toContain('Layer 3 has no role template: CLAUDE.md holds the safety and context blocks.');
+    expect(result.value.warnings).toContain('Layer 3 has no role template: CLAUDE.md holds the context block.');
     expect(result.value.json['warnings']).toEqual(result.value.warnings);
   });
 
@@ -3117,7 +3110,7 @@ describe('init: when the factory list can not be written', () => {
     } } };
     expect((await runInit(wrapped, options())).ok).toBe(true);
     const blocks = parseBlocks(deps.files.get(`${HOME}/coordinator/CLAUDE.md`) ?? '');
-    const wanted = blocks.ok ? blocks.value.filter((block) => ['coordinator', 'work-rules', 'context'].includes(block.name)) : [];
+    const wanted = blocks.ok ? blocks.value.filter((block) => ['coordinator', 'context'].includes(block.name)) : [];
     expect(wanted.length).toBeGreaterThan(0);
     expect(writes).toEqual(wanted.map(() => expect.stringContaining('merge/\n')));
     const bases = [...deps.files].filter(([path]) => path.startsWith(`${HOME}/.factory/merge/bases/`));
@@ -3534,7 +3527,7 @@ describe('init: the setup texts and the link rule', () => {
     const { deps } = setup();
     deps.seed(SETUP, 'Our team rules.\nSecond rule.\n');
     expect((await runInit(deps, options())).ok).toBe(true);
-    expect(blockNamesIn(deps, CLAUDE)).toEqual(['coordinator', 'safety', 'work-rules', 'context', 'setup']);
+    expect(blockNamesIn(deps, CLAUDE)).toEqual(['coordinator', 'context', 'setup']);
     expect(bodyOf(deps, CLAUDE, 'setup')?.trimEnd()).toBe('Our team rules.\nSecond rule.');
     expect(deps.files.get(SETUP)).toBe('Our team rules.\nSecond rule.\n');
   });
@@ -3561,12 +3554,12 @@ describe('init: the setup texts and the link rule', () => {
     deps.seed(SETUP, '\n\n');
     deps.seed(SETUP_WORKER, '');
     expect((await runInit(deps, options())).ok).toBe(true);
-    expect(blockNamesIn(deps, CLAUDE)).toEqual(['coordinator', 'safety', 'work-rules', 'context']);
+    expect(blockNamesIn(deps, CLAUDE)).toEqual(['coordinator', 'context']);
     expect(blockNamesIn(deps, WORKER)).toEqual(['worker', 'worker-context']);
     expect(deps.files.get(SETUP)).toBe('\n\n');
     const state = await loadState(deps, HOME);
     expect(state.ok && Object.keys(state.value.blocks).sort()).toEqual([
-      'context', 'coordinator', 'profile-format', 'roadmaps-readme', 'safety', 'work-rules', 'worker', 'worker-context',
+      'context', 'coordinator', 'profile-format', 'roadmaps-readme', 'worker', 'worker-context',
     ]);
   });
 
@@ -3799,16 +3792,6 @@ describe('init: the approval points', () => {
         `Approval points: merge ${delegated}, release ${owner}.`,
       );
     });
-
-    it('says that the text of the coordinator follows the delegation after an upgrade', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      const result = await runInit(deps, options());
-      const lines = result.ok ? result.value.lines.map((line) => line.text).join('\n') : '';
-      expect(lines).toContain('factory upgrade');
-      const none = setup({}, typing([owner, owner]));
-      const second = await runInit(none.deps, options());
-      expect(second.ok && second.value.lines.map((line) => line.text).join('\n')).not.toContain('factory upgrade');
-    });
   });
 
   describe('no terminal window, or the yes flag', () => {
@@ -4027,38 +4010,6 @@ describe('init: the approval points', () => {
       expect(config.ok && (await effectiveModes(deps, HOME, config.value))).toEqual({ merge: owner, release: owner });
       expect(deps.files.has(STORE)).toBe(false);
     });
-
-    it('does not say that the text follows a delegation that was not recorded', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      const result = await runInit(storeFails(deps), options());
-      expect(result.ok && result.value.lines.map((line) => line.text).join('\n')).not.toContain('factory upgrade');
-    });
-  });
-
-  describe('the text of the coordinator', () => {
-    it('names the owner for each point at the end of init, also for a recorded delegation', async () => {
-      const { deps } = setup({}, typing([delegated, delegated]));
-      expect((await runInit(deps, options())).ok).toBe(true);
-      const claude = deps.files.get(`${HOME}/coordinator/CLAUDE.md`) ?? '';
-      expect(claude).toContain('A merge waits for the go of the owner.');
-      expect(claude).toContain('A release waits for the go of the owner.');
-    });
-
-    it('is rendered again by upgrade for a recorded delegation, as the line of init says', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      expect((await runInit(deps, options())).ok).toBe(true);
-      const upgraded = await runUpgrade(deps, { home: HOME, dryRun: true, overwrite: [], yes: false });
-      const lines = upgraded.ok ? upgraded.value.lines.map((line) => line.text).join('\n') : '';
-      expect(lines).toContain('block safety: render the text again');
-    });
-
-    it('plans to render the safety text for the new guard values even when every point is owner', async () => {
-      const { deps } = setup({}, typing([owner, owner]));
-      expect((await runInit(deps, options())).ok).toBe(true);
-      const upgraded = await runUpgrade(deps, { home: HOME, dryRun: true, overwrite: [], yes: false });
-      const lines = upgraded.ok ? upgraded.value.lines.map((line) => line.text).join('\n') : '';
-      expect(lines).toContain('block safety: render the text again');
-    });
   });
 });
 
@@ -4248,7 +4199,7 @@ describe('init: the first acceptance of the setup text on a new root', () => {
     expect(result.ok).toBe(true);
     expect(deps.files.has(ACCEPTANCES)).toBe(false);
     expect.soft(linesOf(result)).toContain(
-      'Guards: 29 off; 28 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.',
+      'Guards: 29 off; 27 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.',
     );
     expect.soft(await loadConfig(deps, HOME)).toMatchObject({ ok: true, value: { core: { guards: { 'setup-text': 'on' }, shared_guards: {} } } });
     const store = await readGuardStore(deps, GUARD_STORE);

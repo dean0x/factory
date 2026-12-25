@@ -6,10 +6,11 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
 import { activeMachine, env, files, guardIds, marker, roleText, schemaIds, stateLock, tmuxNames, type HookEvent } from '../../src/names.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeCoordinatorSession, writeLastSeen } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
-import { claudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
+import { claudeFileText, olderClaudeFileText, noSetupTexts, workerFileText } from '../helpers/blocks.js';
 import {
   createFakeDeps,
   exited,
@@ -64,6 +65,9 @@ const byResume: Readonly<Record<string, string>> = Object.fromEntries(IDS.map((i
 /** The remedy of a reboot that fails after the first stop, before the session ends, and after it ends. */
 const REBOOT_AGAIN = 'Fix the fault. Then run "factory reboot" again: it starts the stopped workers again.';
 const START_AFTER_END = 'The session is ended. Fix the fault, then run "factory start": it starts the session and resumes the workers.';
+
+/** A coordinator file with a marker line that can not be read. */
+const BROKEN_MARKER = '<!-- factory:begin coordinator broken -->\n';
 
 const BAD_SETTINGS = JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://other.example' } });
 const WARNING_SETTINGS = JSON.stringify({ ...ownSettingsEntries, permissions: { allow: ['Bash'] } });
@@ -276,6 +280,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   deps.seedDir(RUNTIME_DIR);
   const config = setup.config ?? sampleConfig();
   seedConfig(deps, HOME, config);
+  deps.seed(layoutOf(HOME).stateGitignoreFile, STATE_GITIGNORE);
   deps.seed(layoutOf(HOME).workerMd, workerFileText(config, noSetupTexts));
   deps.seedDir(COORDINATOR);
   deps.seed(`${COORDINATOR}/CLAUDE.md`, setup.claudeFile ?? claudeFileText(config));
@@ -902,8 +907,7 @@ describe('restart', () => {
 
   describe('the checks of the root come before any stop', () => {
     it('exits 4 and stops nothing when a root check fails', async () => {
-      const config = sampleConfig();
-      const made = await make({ claudeFile: claudeFileText(config).replace('Do not write keys', 'Write keys') });
+      const made = await make({ claudeFile: BROKEN_MARKER });
       const error = await failed(restart(made, 'alpha'));
       expect(exitCodeOf[error.kind]).toBe(4);
       expectNothingStopped(made);
@@ -1117,7 +1121,7 @@ describe('reboot', () => {
 
   describe('the checks come before any stop', () => {
     it('exits 4 and stops nothing when a root check fails', async () => {
-      const made = await make({ claudeFile: claudeFileText(sampleConfig()).replace('Do not write keys', 'Write keys') });
+      const made = await make({ claudeFile: BROKEN_MARKER });
       expect(exitCodeOf[(await failed(reboot(made))).kind]).toBe(4);
       expectNothingStopped(made);
     });
@@ -1231,18 +1235,14 @@ describe('reboot', () => {
   describe('the steps of start that change a file, outside the session', () => {
     const CLAUDE_FILE = `${COORDINATOR}/CLAUDE.md`;
     const RENDERED_NOTICE =
-      'Rendered the block safety in coordinator/CLAUDE.md again, because the package or a setting changed its text.';
-    const outOfDate = (): Setup => {
-      const config = sampleConfig();
-      const changed = { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: '[From {owner}, sent by {node}, {date}]' } } };
-      return { config: changed, claudeFile: claudeFileText(config) };
-    };
+      'The managed block coordinator was rendered again, because the package or a setting changed the text.';
+    const outOfDate = (): Setup => ({ claudeFile: olderClaudeFileText(sampleConfig()) });
 
-    it('renders a safety block that is out of date, before the first stop and before the session starts again', async () => {
+    it('renders a block that is out of date, before the first stop and before the session starts again', async () => {
       const setup = outOfDate();
       const made = await make(setup);
       await succeeded(reboot(made));
-      expect(made.deps.files.get(CLAUDE_FILE)).not.toBe(setup.claudeFile);
+      expect(made.deps.files.get(CLAUDE_FILE)).toBe(claudeFileText(sampleConfig()));
       expect(made.deps.warned).toContain(RENDERED_NOTICE);
       const renderAt = made.events.indexOf(`write ${CLAUDE_FILE}`);
       expect(renderAt).toBeGreaterThanOrEqual(0);
@@ -1252,7 +1252,7 @@ describe('reboot', () => {
       expect(countOf(made, 'new-session')).toBe(1);
     });
 
-    it('exits 1 and stops nothing when the safety block that is out of date can not be rendered again', async () => {
+    it('exits 1 and stops nothing when a block that is out of date can not be rendered again', async () => {
       const setup = outOfDate();
       const made = await make(setup);
       const faulty: Made = { ...made, deps: withFailingWrites(made.deps, (path, attempt) => path === CLAUDE_FILE && attempt === 1) };
@@ -1265,14 +1265,14 @@ describe('reboot', () => {
       expect(made.deps.warned).not.toContain(RENDERED_NOTICE);
     });
 
-    it('renders a safety block that is out of date when no session runs', async () => {
+    it('renders a block that is out of date when no session runs', async () => {
       const made = await make({ ...outOfDate(), sessions: {}, workers: {} });
       await succeeded(reboot(made));
       expect(made.deps.warned).toContain(RENDERED_NOTICE);
       expect(countOf(made, 'new-session')).toBe(1);
     });
 
-    it('leaves a safety block that is out of date as it is when it runs in a pane of the session', async () => {
+    it('leaves a block that is out of date as it is when it runs in a pane of the session', async () => {
       const setup = outOfDate();
       const made = await make({ ...setup, from: 'coordinator' });
       await succeeded(reboot(made));

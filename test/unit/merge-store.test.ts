@@ -46,12 +46,12 @@ describe('the private merge store', () => {
     expect(deps.files.get(layout.nodeJson)).toBe('{}');
   });
 
-  it('prepares bases only for coordinator, manager, work-rules and context', async () => {
+  it('prepares bases only for coordinator, manager and context', async () => {
     const { deps } = await make();
     const templates = Object.values(blockNames).map((name) => ({ ...entry, name, body: name }));
     const bases = await baseFilesFor(deps, layout, templates, commands.start);
     expect(bases.ok && bases.value.map(({ text }) => text).sort())
-      .toEqual(['context', 'coordinator', 'manager', 'work-rules']);
+      .toEqual(['context', 'coordinator', 'manager']);
   });
 
   it('uses only readable bases whose text matches the marker hash', async () => {
