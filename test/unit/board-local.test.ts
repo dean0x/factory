@@ -3826,6 +3826,29 @@ describe('the local connector: the worker field of an item that has a worker', (
     expect(exitOf(changeItemIn(doc, 'B-1', changes, setup, at))).toBe(2);
     expect(valueOf(changeItemIn(doc, 'B-1', changes, { ...setup, config: undefined }, at)).top).not.toBeNull();
   });
+
+  describe('a patch that takes the item from its worker', () => {
+    const full = Array.from({ length: markLimits.maxFormerWorkers }, (_, at) => `w-${at}`);
+    const changed = (former: readonly unknown[], lane = 'w1') => {
+      const doc = valueOf(parseBoard(boardWith([workItem({ lane, unassigned_from: former })]), QUEUE));
+      const setup = { recipe: softwareBoard, config: sampleBoard() };
+      const changes = valueOf(checkPatch(setup, 'B-1', { fields: { lane: 'w2' } }, () => ok(undefined)));
+      return changeItemIn(doc, 'B-1', changes, setup, '2030-01-01T00:00:00.000Z', { 'board-edits': 'off' });
+    };
+
+    it.each([
+      ['a full list', full, 2, `${markLimits.maxFormerWorkers} former workers`],
+      ['a list with a value that is not text', [7], 1, 'is not a list of text'],
+    ])('keeps the worker if the former workers are %s', (_name, former, code, reason) => {
+      const error = errorOf(changed(former));
+      expect(exitCodeOf[error.kind]).toBe(code);
+      expect(error.message).toContain(reason);
+    });
+
+    it('keeps a worker that the full list names already once', () => {
+      expect(valueOf(changed(full, 'w-3')).top).toMatchObject({ items: [{ lane: 'w2', unassigned_from: full }] });
+    });
+  });
 });
 
 describe('the local connector: log a decision', () => {

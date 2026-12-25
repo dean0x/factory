@@ -7,12 +7,13 @@ import type { CommandOutput } from '../../src/cli/output.js';
 import { localBoardOf } from '../../src/commands/board-open.js';
 import { runItem, type ItemOptions } from '../../src/commands/item.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
+import type { Deps } from '../../src/core/deps.js';
 import { recordGuards } from '../../src/core/guard-records.js';
 import { recordDelegation } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
 import { guardsFor } from '../../src/guards/registry.js';
-import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, program, stateLock } from '../../src/names.js';
+import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, maxFileBytes, program, reservedFieldNames, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
@@ -25,7 +26,7 @@ import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../help
 import { inPane } from '../helpers/coordinator-pane.js';
 import { BOARD_PATH, LAYOUT, LOG_PATH, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
 import { exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
-import { HOME, HOOK, STATE } from '../helpers/guard-fixture.js';
+import { HOME, HOOK, linkAt, STATE } from '../helpers/guard-fixture.js';
 import {
   FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, seedGuardedHome, withFirstConfigReadFault, withGuardsOff, type GuardedSetup,
 } from '../helpers/guarded-node.js';
@@ -2352,5 +2353,95 @@ describe('item: the time of the last stage change', () => {
     const at = timeOf(world.repo);
     valueOf(await runMerge(world));
     expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', [boardKeys.stageAt]: at });
+  });
+});
+
+describe('item: the links, the paths and the sizes of a change', () => {
+  const DOC = 'docs/design.md';
+  const runOn = async (deps: Deps, words: readonly string[]): Promise<{ readonly code: number; readonly err: string }> => {
+    const sink = captureSink();
+    const code = await runCli([...words, '--home', HOME], deps, sink);
+    return { code, err: sink.errors.join('') };
+  };
+
+  it.each([
+    ['a path above the factory folder', '../outside.md'],
+    ['a path with a backslash', 'docs\\design.md'],
+    ['a file over the size limit', 'docs/big.md'],
+  ])('item doc refuses %s with exit 2', async (_name, path) => {
+    const repo = await boardNode({ board: START });
+    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
+    expect((await runOn(repo.deps, ['item', 'doc', 'B-1', path])).code).toBe(2);
+    expectUntouched(repo, START);
+  });
+
+  it('item doc refuses the local config and a dot part in a doc folder', async () => {
+    const base = sampleConfigWithBoard();
+    const repo = await boardNode({ board: START, config: { ...base, core: { ...base.core, doc_folders: { guides: '/exports/guides' } } } });
+    for (const path of ['docs/FACTORY.LOCAL.YAML', '.private/notes.md', 'Factory.Local.yaml', 'docs/.private/notes.md']) {
+      repo.deps.seed(`/exports/guides/${path}`, '# Notes');
+      const result = await runOn(repo.deps, ['item', 'doc', 'B-1', `guides:${path}`]);
+      expect(result.code, path).toBe(4);
+      expect(result.err).toContain('the doc folder path has a refused part');
+      expectUntouched(repo, START);
+    }
+  });
+
+  it('item doc stops with exit 4 for the local config, because it holds the owner prefix', async () => {
+    const repo = await boardNode({ board: START });
+    expect((await runOn(repo.deps, ['item', 'doc', 'B-1', fileNames.localConfig])).code).toBe(4);
+    expectUntouched(repo, START);
+  });
+
+  it('item doc stops with exit 4 for a doc in a linked folder', async () => {
+    const repo = await boardNode({ board: START });
+    repo.deps.seed(join(HOME, DOC), '# Design\n');
+    expect((await runOn(linkAt(repo.deps, join(HOME, 'docs')), ['item', 'doc', 'B-1', DOC])).code).toBe(4);
+    expectUntouched(repo, START);
+  });
+
+  it('item doc stops with exit 4 for a file that becomes a link before the read', async () => {
+    const repo = await boardNode({ board: START });
+    const full = join(HOME, DOC);
+    repo.deps.seed(full, '# Design\n');
+    const fs: Deps['fs'] = {
+      ...repo.deps.fs,
+      openChecked: async (path, request) => (path === full ? ok({ state: 'link' }) : repo.deps.fs.openChecked(path, request)),
+    };
+    expect((await runOn({ ...repo.deps, fs }, ['item', 'doc', 'B-1', DOC])).code).toBe(4);
+    expectUntouched(repo, START);
+  });
+
+  it('item add stops with exit 4 for a board file that is a link', async () => {
+    const repo = await boardNode({ board: START });
+    expect((await runOn(linkAt(repo.deps, BOARD_PATH), ['item', 'add', '--title', 'New', '--field', 'priority=P1'])).code).toBe(4);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('item update stops with exit 1 when the new board text is over the size cap of a board file', async () => {
+    const item = (pad: string) => boardText([itemRecord('B-1', { stage: 'ticket', notes: pad })], []);
+    const board = item('x'.repeat(maxFileBytes - 8 - Buffer.byteLength(item(''), 'utf8')));
+    const repo = await boardNode({ board });
+    const result = await runOn(repo.deps, ['item', 'update', 'B-1', '--title', 'A title that makes the board text too large']);
+    expect(result.code, result.err).toBe(1);
+    expect(result.err).toContain(String(maxFileBytes));
+    expectUntouched(repo, board);
+  });
+
+  it('item update refuses an empty worker value with exit 2', async () => {
+    const board = boardText([itemRecord('B-1', { stage: 'ticket', lane: 'alpha' })], []);
+    const repo = await boardNode({ board });
+    expect((await runOn(repo.deps, ['item', 'update', 'B-1', '--field', 'lane='])).code).toBe(2);
+    expectUntouched(repo, board);
+  });
+
+  it('item move stops with exit 1 and makes no change if the config has a reserved field name', async () => {
+    const board = sampleBoard();
+    const field = { name: reservedFieldNames[0] ?? '', target: 'item', kind: 'token', required: false } as const;
+    const repo = await boardNode({ board: START, config: sampleConfigWithBoard({ ...board, fields: [...(board.fields ?? []), field] }) });
+    const result = await runOn(repo.deps, ['item', 'move', 'B-1', '--stage', 'building']);
+    expect(result.code, result.err).toBe(1);
+    expect(result.err).toContain('board.fields.4.name');
+    expectUntouched(repo, START);
   });
 });

@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { renderBlock, sha256Hex } from '../../src/blocks/managed.js';
-import { exitCodeFor, failure, type CliResult } from '../../src/cli/errors.js';
+import { exitCodeFor, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { recordGuards, recordPrefix } from '../../src/core/guard-records.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, env, files, guardDenyWords, guardIds, guardValues, maxFileBytes, setupFileOf, stateLock } from '../../src/names.js';
+import { blockNames, maxFileBytes, setupFileOf, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE, STATE_GITIGNORE } from '../../src/state/files.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { blockInputOf, blockTemplatesFor } from '../../src/templates/index.js';
@@ -16,7 +15,6 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { noSetupTexts } from '../helpers/blocks.js';
 import { createFakeDeps, exited, registerRoot, withFailingWrites, type FakeDeps } from '../helpers/fake-deps.js';
 import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, withoutStateWords } from '../helpers/git-fake.js';
-import { guardStoreText } from '../helpers/guarded-node.js';
 import { runReboot, runRestart, runStart, runUpgrade, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
@@ -26,7 +24,6 @@ import { tmuxHandler } from '../helpers/tmux-fake.js';
 import { startsSessions, withProgram } from '../helpers/worker-program.js';
 
 const HOME = '/w/node';
-const STORE = `/state/factory/${files.guardRecords}`;
 const SESSION = '0b9f3c1e-5d2a-4e7b-9c10-a1b2c3d4e5f6';
 const COPY = `${HOME}/work-copies/web/alpha`;
 const origins = ['own', 'received'] as const;
@@ -88,9 +85,6 @@ const make = async (origin: (typeof origins)[number], config = sampleConfig(), r
   deps.warned.splice(0);
   return { deps, tmux: log, config };
 };
-const confirm = async (deps: FakeDeps, config: FactoryConfig): Promise<void> => {
-  must(await recordPrefix(deps, { root: HOME, node: 'demo', prefix: config.core.owner.prefix }));
-};
 const templateOf = (config: FactoryConfig, name: string) => {
   const template = templates(config).find((entry) => entry.name === name);
   if (template === undefined) throw new Error(`the package has no block ${name}`);
@@ -121,21 +115,6 @@ const expectRefusal = (result: CliResult<CommandOutput>, remedy: string): void =
   if (result.ok) return;
   expect(exitCodeFor(result.error)).toBe(4);
   expect(`${result.error.message} ${result.error.hint}`).toContain(remedy);
-};
-/** The three states of one guard: on, off with the matching owner record, and off with no record. Only the second turns it off. */
-const guardStates = ['on', 'off with a matching record', 'off with no record'] as const;
-/** A node in one state of the guard `id`. */
-const makeIn = async (origin: (typeof origins)[number], id: string, state: (typeof guardStates)[number], running = true) => {
-  const base = sampleConfig();
-  const config = state === 'on' ? base : { ...base, core: { ...base.core, guards: { [id]: guardValues.off } } };
-  const made = await make(origin, config, running);
-  if (state === 'off with a matching record') made.deps.seed(STORE, guardStoreText('demo', HOME, [id], made.deps.now()));
-  return { ...made, on: state !== 'off with a matching record' };
-};
-/** The result of a launch that a guard that counts as on refuses, and that goes on while the guard is off. */
-const expectOnlyOnRefusal = (result: CliResult<CommandOutput>, on: boolean, remedy: string): void => {
-  if (on) expectRefusal(result, remedy);
-  else expect(must(result).failed).toBe(false);
 };
 const fileSnapshot = (deps: FakeDeps) => [deps.files.get(layoutOf(HOME).claudeMd), deps.files.get(layoutOf(HOME).workerMd)];
 const paneStarts = (tmux: ReturnType<typeof tmuxHandler>['log']) =>
@@ -247,46 +226,10 @@ describe('start without the merge ignore rule', () => {
 });
 
 for (const origin of origins) {
-  describe(`guard launch in the ${origin} folder`, () => {
+  describe(`launch checks in the ${origin} folder`, () => {
     for (const command of launches) {
-      it(`${command} refuses a changed prefix in the ${origin} folder before any block write or pane`, async () => {
-        const { deps, tmux, config } = await make(origin);
-        await confirm(deps, config);
-        seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: '[Changed {owner} {node} {date}]' } } });
-        const before = fileSnapshot(deps);
-        expectRefusal(await launch(deps, command), 'factory guard confirm');
-        expect(fileSnapshot(deps)).toEqual(before);
-        expect(paneStarts(tmux)).toEqual([]);
-      });
-      for (const fault of ['invalid', 'link', 'unreadable'] as const) {
-        it(`${command} refuses an ${fault} guard store in the ${origin} folder`, async () => {
-          const { deps, tmux, config } = await make(origin);
-          await confirm(deps, config);
-          if (fault === 'invalid') deps.seed(STORE, '{broken');
-          const checked = { ...deps, fs: { ...deps.fs,
-            lstatInfo: async (path: string) => path === STORE && fault === 'link'
-              ? ok({ kind: 'link' as const, target: '/other/records' }) : deps.fs.lstatInfo(path),
-            openCheckedCore: async (path: string, request: Parameters<typeof deps.fs.openChecked>[1]) => path === STORE && fault === 'unreadable'
-              ? failure('cannot read guard store') : deps.fs.openChecked(path, request),
-          } };
-          const before = fileSnapshot(deps);
-          expectRefusal(await launch(checked, command), 'factory doctor');
-          expect(fileSnapshot(deps)).toEqual(before);
-          expect(paneStarts(tmux)).toEqual([]);
-        });
-      }
-      it(`${command} names the state-folder step for a store place fault in the ${origin} folder`, async () => {
-        const { deps, tmux } = await make(origin);
-        const changed = { ...deps, env: { ...deps.env, [env.stateHome]: HOME } };
-        registerRoot(changed, HOME, 'demo', [], origin);
-        const before = fileSnapshot(deps);
-        expectRefusal(await launch(changed, command), 'Set XDG_STATE_HOME to another absolute folder');
-        expect(fileSnapshot(deps)).toEqual(before);
-        expect(paneStarts(tmux)).toEqual([]);
-      });
       it(`${command} refuses a linked worker role file in the ${origin} folder without a read`, async () => {
-        const { deps, tmux, config } = await make(origin);
-        await confirm(deps, config);
+        const { deps, tmux } = await make(origin);
         const counted = countReadsOf(deps, layoutOf(HOME).workerMd);
         const linked = { ...counted.deps, fs: { ...counted.deps.fs,
           lstat: async (path: string) => path === layoutOf(HOME).workerMd
@@ -311,7 +254,6 @@ for (const origin of origins) {
       it(`${command} exits 1 with no pane after a block write fails in the ${origin} folder`, async () => {
         const config = sampleConfig();
         const { deps, tmux } = await make(origin, config, false);
-        await confirm(deps, config);
         makeOutOfDate(deps, config, [blockNames.worker]);
         const result = await launch(withFailingWrites(deps, (path) => path === layoutOf(HOME).workerMd), command);
         expect(result.ok).toBe(false);
@@ -444,35 +386,17 @@ for (const origin of origins) {
       expect(paneStarts(tmux)).not.toEqual([]);
     });
 
-    it(`start dry run refuses a changed prefix before a block read in the ${origin} folder`, async () => {
-      const { deps, config } = await make(origin);
-      await confirm(deps, config);
-      seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: '[Changed {owner} {node} {date}]' } } });
-      const counted = countReadsOf(deps, layoutOf(HOME).claudeMd);
-      expectRefusal(await launch(counted.deps, 'start', true), 'factory guard confirm');
-      expect(counted.count()).toBe(0);
-    });
     for (const command of launches) {
       it(`${command} keeps owner text without a note when the marker hash matches in the ${origin} folder`, async () => {
         const { deps, config } = await make(origin);
-        await confirm(deps, config);
         editRole(deps, config);
         const before = fileSnapshot(deps);
         must(await launch(deps, command));
         expect(fileSnapshot(deps)).toEqual(before);
         expect(deps.warned.filter((line) => line.includes(`The block ${blockNames.coordinator} `))).toEqual([]);
       });
-      for (const record of ['absent', 'no prefix'] as const) {
-        it(`${command} launches with ${record} record in the ${origin} folder`, async () => {
-          const { deps } = await make(origin);
-          if (record === 'no prefix') must(await recordGuards(deps, { root: HOME, node: 'demo', change: [] }));
-          const result = must(await launch(deps, command));
-          expect(result.failed).toBe(false);
-        });
-      }
       it(`${command} refuses a malformed worker role file in the ${origin} folder`, async () => {
-        const { deps, tmux, config } = await make(origin);
-        await confirm(deps, config);
+        const { deps, tmux } = await make(origin);
         deps.seed(layoutOf(HOME).workerMd, '<!-- factory:begin worker broken -->\n');
         expectRefusal(await launch(deps, command), 'Fix the marker lines in .factory/roles/worker.md, then run "factory doctor".');
         expect(paneStarts(tmux)).toEqual([]);
@@ -480,7 +404,6 @@ for (const origin of origins) {
     }
     it(`start names upgrade when the edited role has a different marker hash in the ${origin} folder`, async () => {
       const { deps, config } = await make(origin);
-      await confirm(deps, config);
       const role = templateOf(config, blockNames.coordinator);
       editRole(deps, config);
       replaceIn(deps, layoutOf(HOME).claudeMd, sha256Hex(role.body), sha256Hex(`${role.body}\nOld role text.\n`));
@@ -498,17 +421,14 @@ for (const origin of origins) {
     for (const command of ['restart', 'worker new', 'worker resume'] as const) {
       it(`${command} writes no role block and notes stale text in the ${origin} folder`, async () => {
         const { deps, config } = await make(origin);
-        await confirm(deps, config);
         makeOutOfDate(deps, config, [blockNames.coordinator, blockNames.worker]);
         const before = fileSnapshot(deps);
-        const counted = countReadsOf(deps, STORE);
-        must(await launch(counted.deps, command));
+        must(await launch(deps, command));
         expect(fileSnapshot(deps)).toEqual(before);
         expect(deps.warned.filter((line) => line.includes('out of date'))).toEqual([
           'The managed blocks coordinator, worker are out of date. A command that starts a worker does not render it again. ' +
             '"factory start" does, and so does "factory reboot" outside the session.',
         ]);
-        expect(counted.count()).toBe(1);
       });
     }
     it(`reboot inside the session writes no role block in the ${origin} folder`, async () => {
@@ -530,7 +450,6 @@ for (const origin of origins) {
       const { deps } = await make(origin, config);
       const current = fileSnapshot(deps);
       makeOutOfDate(deps, config, [blockNames.manager]);
-      await confirm(deps, config);
       must(await launch(deps, 'start'));
       expect(fileSnapshot(deps)).toEqual(current);
       expect(deps.warned.filter((line) => line.includes('rendered again'))).toHaveLength(1);
@@ -564,7 +483,6 @@ for (const origin of origins) {
     }
     it(`start leaves an older role block for upgrade in the ${origin} folder`, async () => {
       const { deps, config } = await make(origin);
-      await confirm(deps, config);
       const template = templateOf(config, blockNames.coordinator);
       const old = must(renderBlock({ ...template, version: template.version - 1, body: 'Older role text.\n' }));
       replaceIn(deps, layoutOf(HOME).claudeMd, must(renderBlock(template)), old);
@@ -572,13 +490,6 @@ for (const origin of origins) {
       must(await launch(deps, 'start'));
       expect(fileSnapshot(deps)).toEqual(before);
       expect(deps.warned).toContain('The block coordinator stays. Run "factory upgrade" to update it.');
-    });
-    it(`start reads the guard store once with all guards on in the ${origin} folder`, async () => {
-      const { deps, config } = await make(origin);
-      await confirm(deps, config);
-      const counted = countReadsOf(deps, STORE);
-      must(await launch(counted.deps, 'start'));
-      expect(counted.count()).toBe(1);
     });
     it(`worker resume refuses a record whose work copy is not the folder of its worker in the ${origin} folder`, async () => {
       const { deps, tmux } = await make(origin);
@@ -589,32 +500,20 @@ for (const origin of origins) {
       expectRefusal(await launch(deps, 'worker resume'), 'is not the record that factory wrote');
       expect(paneStarts(tmux)).toEqual([]);
     });
-    for (const state of guardStates) {
-      it(`worker resume refuses a changed prefix only while the safety block guard counts as on, in the ${origin} folder: ${state}`, async () => {
-        const { deps, tmux, config, on } = await makeIn(origin, guardIds.safetyBlock, state);
-        await confirm(deps, config);
-        seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: '[Changed {owner} {node} {date}]' } } });
-        expectOnlyOnRefusal(await launch(deps, 'worker resume'), on, 'factory guard confirm');
-        expect(paneStarts(tmux).length > 0).toBe(!on);
-      });
-    }
-    for (const state of guardStates) {
-      it(`worker resume refuses a work copy with no hook settings file with every setup text guard value, in the ${origin} folder: ${state}`, async () => {
-        const { deps, tmux } = await makeIn(origin, guardIds.setupText, state);
-        deps.files.delete(`${COPY}/.claude/settings.local.json`);
-        const result = await launch(deps, 'worker resume');
-        expect(result.ok ? 0 : exitCodeFor(result.error), result.ok ? '' : result.error.message).toBe(3);
-        expect(paneStarts(tmux)).toEqual([]);
-      });
-      it(`worker resume refuses a work copy whose settings lack the role hooks only while the setup text guard counts as on, in the ${origin} folder: ${state}`, async () => {
-        const { deps, tmux, on } = await makeIn(origin, guardIds.setupText, state);
-        const hooks = Object.fromEntries(Object.entries(ownSettingsEntries.hooks).filter(([event]) => event !== 'SessionStart'));
-        deps.seed(`${COPY}/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, hooks }));
-        const result = await launch(deps, 'worker resume');
-        expect(result.ok ? 0 : exitCodeFor(result.error), result.ok ? '' : result.error.message).toBe(on ? 3 : 0);
-        expect(paneStarts(tmux).length > 0).toBe(!on);
-        if (!on) expect(deps.warned).toContain(`${guardDenyWords.missing} ${guardDenyWords.remedy}`);
-      });
-    }
+    it(`worker resume refuses a work copy with no hook settings file in the ${origin} folder`, async () => {
+      const { deps, tmux } = await make(origin);
+      deps.files.delete(`${COPY}/.claude/settings.local.json`);
+      const result = await launch(deps, 'worker resume');
+      expect(result.ok ? 0 : exitCodeFor(result.error), result.ok ? '' : result.error.message).toBe(3);
+      expect(paneStarts(tmux)).toEqual([]);
+    });
+    it(`worker resume refuses a work copy whose settings lack the role hooks in the ${origin} folder`, async () => {
+      const { deps, tmux } = await make(origin);
+      const hooks = Object.fromEntries(Object.entries(ownSettingsEntries.hooks).filter(([event]) => event !== 'SessionStart'));
+      deps.seed(`${COPY}/.claude/settings.local.json`, JSON.stringify({ ...ownSettingsEntries, hooks }));
+      const result = await launch(deps, 'worker resume');
+      expect(result.ok ? 0 : exitCodeFor(result.error), result.ok ? '' : result.error.message).toBe(3);
+      expect(paneStarts(tmux)).toEqual([]);
+    });
   });
 }
