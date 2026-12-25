@@ -16,6 +16,8 @@ describe('doc entries', () => {
     ['https://Example.test\\Guide', 'must use visible ASCII and no backslash'],
     ['https://Example.test/Gu\tide', 'must use visible ASCII and no backslash'],
     ['https://Éxample.test/Guide', 'must use visible ASCII and no backslash'],
+    ['https://example.test:8443/Guide', 'must have a plain host name'],
+    ['https:///Guide', 'must have a plain host name'],
     [address.padEnd(301, 'x'), 'has more than 300 characters'],
   ])('refuses a web address that breaks the form rule', (text, reason) => {
     expect(docEntryOf(text)).toEqual({ ok: false, error: { kind: 'usage', message: `the web address ${reason}` } });

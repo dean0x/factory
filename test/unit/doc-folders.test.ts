@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import { ok } from '../../src/core/result.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
@@ -150,6 +151,137 @@ describe('external doc folders', () => {
     const sink = captureSink();
     expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
     expect(sink.errors.join('')).toContain('is not a plain folder');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it.each(['lstatInfo', 'lstat', 'openChecked'] as const)('keeps machine paths out of a JSON doc error from %s', async (method) => {
+    const repo = await node(dir);
+    const file = `${dir}/plan.md`;
+    repo.deps.seed(file, '# Plan');
+    const fs = repo.deps.fs;
+    const fault = failure(`access denied for ${file}`);
+    const deps = { ...repo.deps, fs: { ...fs,
+      lstatInfo: (path: string) => method === 'lstatInfo' && path === file ? Promise.resolve(fault) : fs.lstatInfo(path),
+      lstat: (path: string) => method === 'lstat' && path === file ? Promise.resolve(fault) : fs.lstat(path),
+      openChecked: (...args: Parameters<typeof fs.openChecked>) => method === 'openChecked' && args[0] === file ? Promise.resolve(fault) : fs.openChecked(...args),
+    } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md', '--json'], deps, sink)).toBe(1);
+    const errors = sink.errors.join('');
+    expect(errors).toContain('cannot read "plan.md"');
+    expect(errors).toContain('Make sure that you can read the file. Then run "factory item doc" again.');
+    expect(`${sink.out.join('')}${errors}`).not.toContain('/exports');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  const pathWithParts = (parts: number): string => `${'d/'.repeat(parts - 1)}plan.md`;
+
+  it('links a folder doc with 32 path parts', async () => {
+    const path = pathWithParts(32);
+    const repo = await node(dir);
+    repo.deps.seed(`${dir}/${path}`, '# Plan');
+    expect(await runCli([...link, `guides:${path}`, '--json'], repo.deps, captureSink())).toBe(0);
+    expect(JSON.parse(repo.textOf('board.json') ?? '')).toMatchObject({ items: [{ docs: [`guides:${path}`] }] });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it.each([33, 34])('refuses a folder doc with %i path parts', async (parts) => {
+    const path = pathWithParts(parts);
+    const repo = await node(dir);
+    repo.deps.seed(`${dir}/${path}`, '# Plan');
+    const sink = captureSink();
+    expect(await runCli([...link, `guides:${path}`, '--json'], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('the doc folder path has more than 32 parts');
+    expect(`${sink.out.join('')}${sink.errors.join('')}`).not.toContain('/exports');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('refuses a factory doc with 33 path parts', async () => {
+    const path = pathWithParts(33);
+    const repo = await node(dir);
+    repo.deps.seed(`${HOME}/${path}`, '# Plan');
+    const sink = captureSink();
+    expect(await runCli([...link, path, '--json'], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('the doc path has more than 32 parts');
+    expect(`${sink.out.join('')}${sink.errors.join('')}`).not.toContain(HOME);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  const settings = '/settings/claude';
+
+  it.each([settings, `${settings}/docs`, '/settings'])('refuses a doc folder that overlaps the moved settings folder: %s', async (path) => {
+    const repo = await node(path);
+    repo.deps.seed(`${settings}/settings.json`, '{}');
+    repo.deps.seed(`${path}/plan.md`, '# Plan');
+    const deps = { ...repo.deps, env: { ...repo.deps.env, CLAUDE_CONFIG_DIR: settings } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('folder guides is in a protected place or contains one');
+    expect(sink.errors.join('')).toContain('Run "factory doctor" to check the folder.');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('links a doc outside the moved settings folder', async () => {
+    const repo = await node(dir);
+    repo.deps.seedDir(settings);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    const deps = { ...repo.deps, env: { ...repo.deps.env, CLAUDE_CONFIG_DIR: settings } };
+    expect(await runCli([...link, 'guides:plan.md'], deps, captureSink())).toBe(0);
+    expect(repo.textOf('board.json')).toContain('guides:plan.md');
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('refuses a doc folder when the settings path is relative', async () => {
+    const repo = await node(dir);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    const deps = { ...repo.deps, env: { ...repo.deps.env, CLAUDE_CONFIG_DIR: 'settings/claude' } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('a protected place is unknown');
+    expect(sink.errors.join('')).toContain('Run "factory doctor" to check the folder.');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('refuses a folder whose real path changes during the file read', async () => {
+    const repo = await node(dir);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    repo.deps.seedDir('/exports/archive');
+    let opened = false;
+    const fs = repo.deps.fs;
+    const deps = { ...repo.deps, fs: { ...fs,
+      openChecked: async (...args: Parameters<typeof fs.openChecked>) => {
+        const result = await fs.openChecked(...args);
+        if (args[0] === `${dir}/plan.md`) opened = true;
+        return result;
+      },
+      realpath: (path: string) => opened && path === dir ? Promise.resolve(ok('/exports/archive')) : fs.realpath(path),
+    } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('folder guides changed');
+    expect(sink.errors.join('')).toContain('Run "factory doctor" to check the folder.');
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('refuses a doc folder if the settings folder cannot be resolved', async () => {
+    const repo = await node(dir);
+    repo.deps.seed(`${dir}/plan.md`, '# Plan');
+    repo.deps.seedDir(`${home}/.claude`);
+    const fs = repo.deps.fs;
+    const deps = { ...repo.deps, fs: { ...fs,
+      realpath: (path: string) => path === `${home}/.claude` ? Promise.resolve(failure('cannot resolve the settings folder')) : fs.realpath(path),
+    } };
+    const sink = captureSink();
+    expect(await runCli([...link, 'guides:plan.md'], deps, sink)).toBe(4);
+    expect(sink.errors.join('')).toContain('folder guides cannot be checked');
+    expect(sink.errors.join('')).toContain('Run "factory doctor" to check the folder.');
     expect(repo.textOf('board.json')).toBe(board);
     expect(repo.commits).toEqual([]);
   });
