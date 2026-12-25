@@ -1496,15 +1496,12 @@ export interface CheckedLogEntry {
 }
 
 /**
- * A logged decision: a one-line title, and a decision with a decider that is never the owner. A relayed answer also refuses a title
- * with a character that the screen does not show. A fault is a usage error (exit 2).
+ * A logged decision: a one-line title, and a decision with a decider that is never the owner. A fault is a usage error (exit 2).
  */
 export const checkLogEntry = (input: DecisionLogInput): CliResult<CheckedLogEntry> => {
-  const hidden = input.relayed === true ? visibleLineIssue(input.title) : null;
-  if (hidden !== null) return usageError(`the title ${hidden}`);
   const title = lineOf('title', input.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
-  const settlement = settle(input);
+  const settlement = settle({ decider: input.decider, decision: input.decision });
   return settlement.ok ? ok({ title: title.value, settlement: settlement.value }) : settlement;
 };
 
@@ -1638,7 +1635,6 @@ export const logDecisionIn = (
     [decisionLogKeys.decision]: settlement.decision,
     [decisionLogKeys.date]: date,
     [decisionLogKeys.decider]: settlement.decider,
-    ...relayKeysOf(settlement),
   };
   return ok({ top: { ...log.top, [decisionLogKeys.rows]: [...listAt(log.top, decisionLogKeys.rows), row] }, value: id.value });
 };

@@ -977,7 +977,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.requestClose)} ID [${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} [${flagText(flags.relayedBy)} NAME] ${flagText(flags.decision)} TEXT [${flagText(flags.since)} STAMP] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestLog)} ${flagText(flags.title)} TEXT ${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.requestLog)} ${flagText(flags.relayed)} [${flagText(flags.relayedBy)} NAME] ${flagText(flags.title)} TEXT ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestDoc)} ID PATH|NAME:PATH|https://... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestDoc)} ID TEXT ${flagText(flags.remove)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.question)} TEXT] [${flagText(flags.kind)} KIND] [${flagText(flags.now)} | ${flagText(flags.later)}] [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.home)} DIR]`,
@@ -1095,14 +1094,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${requestCommands.close} and ${requestCommands.log}, together with ${flagText(flags.madeBy)} or ${flagText(flags.relayed)}: ` +
+          `With ${flagText(flags.madeBy)}, or with ${flagText(flags.relayed)} on ${requestCommands.close}: ` +
           `the decision. Use at most ${boardTextLimits.maxDecisionChars} characters and ${boardTextLimits.maxDecisionLines} lines. ` +
           `Type the decision as it is, with no prefix. For a linked relay, give the exact option key.`,
       },
       [flags.relayed]: {
         type: 'boolean',
         description:
-          `With ${requestCommands.close} and ${requestCommands.log}: pass on an answer that the ${roles.owner} gave to you, the ${requestDeciders.coordinator}. ` +
+          `With ${requestCommands.close}: pass on an answer that the ${roles.owner} gave to you, the ${requestDeciders.coordinator}. ` +
           `Run it only in the pane of the ${requestDeciders.coordinator}. It needs ${flagText(flags.decision)}. ` +
           `The row of the log names the ${requestDeciders.coordinator} and says: ${relayedMarker}. ` +
           `It is never an answer of the ${roles.owner}, and the ${requestWords.request} can not get one afterwards.`,

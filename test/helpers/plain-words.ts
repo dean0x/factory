@@ -207,7 +207,7 @@ export const PLAIN_WORDS: readonly PlainWordRow[] = [
     term: 'relayed answer',
     plain: 'stays',
     scan: '-',
-    note: 'glossary entry: an answer of the owner that the coordinator passes on with `request close --relayed` or `request log --relayed`; the log row says that it has no owner proof',
+    note: 'glossary entry: an answer of the owner that the coordinator passes on with `request close --relayed`; the log row says that it has no owner proof',
   },
   {
     term: 'approval point',

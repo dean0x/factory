@@ -58,7 +58,6 @@ import type {
   LocalBoard,
   QueueRowSet,
   RecordApproval,
-  RequestSettlement,
 } from './contract.js';
 import {
   addNewRemedy, approvalProof, approvalVerdict, decideLogRow, linkedApprovalsOf, proofOf, recheckRequest, requestStateOf,
@@ -708,20 +707,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return checkItemTokens(text, guards, commandText(command), `the ${what} looks like a token`);
   };
 
-  /** The token check of each new text of a relay. The command checks the owner prefix, because it knows the words of the flags. */
-  const checkRelayTokens = async (settlement: RequestSettlement | undefined, title: string | undefined, command: CommandText): Promise<CliResult<void>> => {
-    if (settlement?.relayed !== true) return ok(undefined);
-    const texts = [
-      ['relayed title', title], ['relayed decision', settlement.decision], [`text of ${flagText(flags.relayedBy)}`, settlement.relayedBy],
-    ] as const;
-    for (const [what, text] of texts) {
-      if (text === undefined) continue;
-      const safe = checkItemTokens(text, await nodeGuards(), commandText(command), `the ${what} looks like a token`);
-      if (!safe.ok) return safe;
-    }
-    return ok(undefined);
-  };
-
   /** The checks of new text on each given field of the kind `text`. `resolveFields` and `checkRequestFields` check the length. */
   const checkTextFields = async (
     target: Parameters<typeof textFieldNames>[1], given: readonly (readonly [string, unknown])[], command: CommandText,
@@ -1162,8 +1147,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkLogEntry(input);
       if (!checked.ok) return checked;
-      const safe = await checkRelayTokens(checked.value.settlement, checked.value.title, commandLines.requestLog);
-      if (!safe.ok) return safe;
       const place = await decisionPlaceOf(deps, layout.home, options.node);
       if (!place.ok) return place;
       return commit(decisionFiles, commitMessages.logDecision, async (texts) => {
@@ -1194,8 +1177,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       const settled = checkSettlement(settlement);
       if (!settled.ok) return settled;
-      const safe = await checkRelayTokens(settled.value, undefined, commandLines.requestClose);
-      if (!safe.ok) return safe;
       const place = await decisionPlaceOf(deps, layout.home, options.node);
       if (!place.ok) return place;
       return commit(decisionFiles, commitMessages.closeDecision(id), async (texts) => {

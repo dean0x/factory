@@ -292,8 +292,12 @@ export type RequestSettlement =
       readonly since?: string;
     };
 
-/** The input of `logDecision`: a one-line title, and the settlement. The decider is never the owner. A log answers no request, so `since` has no use. */
-export type DecisionLogInput = RequestSettlement & { readonly title: string };
+/** The input of `logDecision`: a one-line title, and the decision with its decider. The decider is never the owner. */
+export interface DecisionLogInput {
+  readonly title: string;
+  readonly decider: RequestDecider;
+  readonly decision: string;
+}
 
 export interface RecordApproval {
   readonly point: string;

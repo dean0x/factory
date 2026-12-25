@@ -11,7 +11,6 @@ import { boardNode } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { inPane } from '../helpers/coordinator-pane.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
-import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
@@ -26,8 +25,6 @@ const BASE: RequestOptions = {
   recommend: undefined, decider: undefined, decision: undefined, relayed: false, later: false,
 };
 const CLOSE: RequestOptions = { ...BASE, words: ['close', 'D-1'], relayed: true, decision: 'Use plan A' };
-const LOG: RequestOptions = { ...BASE, words: ['log'], relayed: true, title: 'Pick a plan', decision: 'Use plan A' };
-const FORMS = [['close', CLOSE], ['log', LOG]] as const;
 
 const WAITING = { id: 'D-1', title: 'Pick a plan', question: 'Which plan?', options: [{ key: 'approve', text: 'Yes' }, { key: 'stop', text: 'No' }] };
 const LINKED = { ...WAITING, fields: [
@@ -69,35 +66,22 @@ const expectRefusal = async (repo: BoardRepo, call: () => Promise<CliResult<unkn
 
 describe('the name of the person who passed on an answer', () => {
   const ROW = { item: 'D-1: Pick a plan', decision: 'Use plan A', date: '2030-01-02', decider: 'coordinator', relayed: MARKER };
-  /** The open request D-1 takes the first number, so a log gives D-2. */
-  const rowOf = (form: string) => (form === 'log' ? { ...ROW, item: 'D-2: Pick a plan' } : ROW);
-
-  it.each(FORMS)('%s keeps the relay row byte for byte when no name is given', async (form, options) => {
+  it('keeps the relay row byte for byte when no name is given', async () => {
     const repo = await nodeOf();
-    const output = valueOf(await act(repo, options));
-    expect(JSON.stringify(rowsOf(repo))).toBe(JSON.stringify([rowOf(form)]));
-    const id = form === 'log' ? 'D-2' : 'D-1';
-    expect(plainText(output).trimEnd()).toBe(`${form === 'log' ? 'Logged' : 'Closed'} ${id}: Pick a plan (${MARKER})`);
-    expect(output.json).toEqual({ schema: 'factory.request/v1', action: form, id, title: 'Pick a plan', decider: 'coordinator', relayed: true });
+    const output = valueOf(await act(repo, CLOSE));
+    expect(JSON.stringify(rowsOf(repo))).toBe(JSON.stringify([ROW]));
+    expect(plainText(output).trimEnd()).toBe(`Closed D-1: Pick a plan (${MARKER})`);
+    expect(output.json).toEqual({ schema: 'factory.request/v1', action: 'close', id: 'D-1', title: 'Pick a plan', decider: 'coordinator', relayed: true });
     expect(repo.commits).toHaveLength(1);
   });
 
-  it.each(FORMS)('%s adds only the name when it is given', async (form, options) => {
+  it('adds only the name when it is given', async () => {
     const repo = await nodeOf();
-    const output = valueOf(await act(repo, { ...options, relayedBy: 'Session-2.a_b' }));
-    expect(JSON.stringify(rowsOf(repo))).toBe(JSON.stringify([{ ...rowOf(form), relayed_by: 'Session-2.a_b' }]));
+    const output = valueOf(await act(repo, { ...CLOSE, relayedBy: 'Session-2.a_b' }));
+    expect(JSON.stringify(rowsOf(repo))).toBe(JSON.stringify([{ ...ROW, relayed_by: 'Session-2.a_b' }]));
     expect(plainText(output)).toContain(`(${MARKER}; passed on by Session-2.a_b)`);
     expect(Object.entries(output.json).slice(-3)).toEqual([['decider', 'coordinator'], ['relayed', true], ['relayedBy', 'Session-2.a_b']]);
     expect(repo.commits).toHaveLength(1);
-  });
-
-  it('writes no request and no owner answer for a relayed log', async () => {
-    const repo = await nodeOf();
-    const waiting = repo.textOf(fileNames.waiting);
-    valueOf(await act(repo, { ...LOG, relayedBy: 'session-2' }));
-    expect(repo.textOf(fileNames.waiting)).toBe(waiting);
-    expect(repo.commits.map(({ staged }) => staged)).toEqual([[fileNames.decisionLog]]);
-    expect(rowsOf(repo)[0]).not.toHaveProperty('by');
   });
 
   it('keeps the name next to the link of an approval request', async () => {
@@ -107,22 +91,22 @@ describe('the name of the person who passed on an answer', () => {
   });
 
   const BAD_NAMES = ['', ' ', 'two words', ' session-2', 'session-2\n', '-first', 'x'.repeat(41), 'owner', 'OWNER', 'Coordinator', 'dElEgAtE'];
-  it.each(FORMS.flatMap(([form, options]) => BAD_NAMES.map((name) => ({ form, options, name }))))(
-    '$form refuses the name $name with exit 2 before a file read', async ({ options, name }) => {
+  it.each(BAD_NAMES)(
+    'refuses the name %j with exit 2 before a file read', async (name) => {
       const repo = await nodeOf();
       const touched: string[] = [];
       const deps = withFsWatch(inPane(repo.deps, '%0'), (_method, path) => touched.push(path));
-      const error = await expectRefusal(repo, () => runRequest(deps, { ...options, relayedBy: name }, recipes), 2);
+      const error = await expectRefusal(repo, () => runRequest(deps, { ...CLOSE, relayedBy: name }, recipes), 2);
       expect(error.message).toBe('--relayed-by takes a token of at most 40 letters, digits, dots, hyphens and underscores, and not owner, coordinator or delegate');
       expect(touched).toEqual([]);
-      expect((await act(repo, { ...options, relayedBy: 'x'.repeat(40) })).ok).toBe(true);
+      expect((await act(repo, { ...CLOSE, relayedBy: 'x'.repeat(40) })).ok).toBe(true);
     },
   );
 
   it('takes the flags from the command line', async () => {
     const repo = await nodeOf();
     const sink = captureSink();
-    const words = ['request', 'log', '--relayed', '--relayed-by', 'session-2', '--title', 'Name', '--decision', 'Yes', '--home', HOME];
+    const words = ['request', 'close', 'D-1', '--relayed', '--relayed-by', 'session-2', '--decision', 'Yes', '--home', HOME];
     expect(await runCli(words, inPane(repo.deps, '%0'), sink), sink.errors.join('')).toBe(0);
     expect(rowsOf(repo)).toMatchObject([{ relayed: MARKER, relayed_by: 'session-2' }]);
   });
@@ -130,56 +114,30 @@ describe('the name of the person who passed on an answer', () => {
 
 describe('the caller of a relay', () => {
   const NAMED = { relayedBy: 'PRIVATE-NAME', decision: 'PRIVATE-TEXT' };
-  const LINES = {
-    close: 'factory request close D-1 --relayed --relayed-by NAME --decision TEXT',
-    log: 'factory request log --relayed --relayed-by NAME --title TEXT --decision TEXT',
-  };
-
-  it.each(FORMS.flatMap(([form, options]) => [[], [guardIds.sessionChecks, guardIds.ownerGo]].map((off) => ({ form, options, off }))))(
-    '$form needs the coordinator pane with a name too, with these guards off: $off', async ({ form, options, off }) => {
+  it.each([{ off: [] }, { off: [guardIds.sessionChecks, guardIds.ownerGo] }])(
+    'needs the coordinator pane with a name too, with these guards off: $off', async ({ off }) => {
       const repo = await nodeOf(off);
-      const error = await expectRefusal(repo, () => act(repo, { ...options, ...NAMED }, '%1'), 2);
+      const error = await expectRefusal(repo, () => act(repo, { ...CLOSE, ...NAMED }, '%1'), 2);
       expect(error.message).toBe('the caller is in the pane %1, but the pane of the coordinator is %0');
-      expect(error.hint).toContain(LINES[form]);
+      expect(error.hint).toContain('factory request close D-1 --relayed --relayed-by NAME --decision TEXT');
       expect(JSON.stringify(error)).not.toContain('PRIVATE');
-      await expectRefusal(repo, () => runRequest(repo.deps, { ...options, ...NAMED }, recipes), 2);
-      expect((await act(repo, { ...options, ...NAMED })).ok).toBe(true);
+      await expectRefusal(repo, () => runRequest(repo.deps, { ...CLOSE, ...NAMED }, recipes), 2);
+      expect((await act(repo, { ...CLOSE, ...NAMED })).ok).toBe(true);
     },
   );
 });
 
-describe('the new text of a relay', () => {
-  const HIDDEN = `a${String.fromCodePoint(0x200b)}b`;
-
-  it.each(FORMS.flatMap(([form, options]) => [[], [guardIds.ownerGo, guardIds.secrets]].map((off) => ({ form, options, off }))))(
-    '$form refuses the owner prefix in the decision, with these guards off: $off', async ({ options, off }) => {
-      const repo = await nodeOf(off);
-      const error = await expectRefusal(repo, () => act(repo, { ...options, decision: PREFIXED }), 2);
-      expect(error.message).toBe('the relayed decision must not include the owner prefix');
-    },
-  );
-
-  it('refuses the owner prefix and a hidden character in the title of a log', async () => {
-    const repo = await nodeOf();
-    expect((await expectRefusal(repo, () => act(repo, { ...LOG, title: PREFIXED }), 2)).message).toBe('the relayed title must not include the owner prefix');
-    expect((await expectRefusal(repo, () => act(repo, { ...LOG, title: HIDDEN }), 2)).message).toBe('the title holds a character that the screen does not show');
-    expect((await expectRefusal(repo, () => act(repo, { ...LOG, title: 'Two\n' }), 2)).message).toContain('line break');
-    valueOf(await act(repo, LOG));
-  });
-
-  const TOKENS = [
-    ['close', { ...CLOSE, decision: FAKE_GITHUB_TOKEN }, 'the relayed decision', 'factory request close'],
-    ['close', { ...CLOSE, relayedBy: FAKE_GITHUB_TOKEN }, 'the text of --relayed-by', 'factory request close'],
-    ['log', { ...LOG, title: FAKE_GITHUB_TOKEN }, 'the relayed title', 'factory request log'],
-    ['log', { ...LOG, decision: FAKE_GITHUB_TOKEN }, 'the relayed decision', 'factory request log'],
-    ['log', { ...LOG, relayedBy: FAKE_GITHUB_TOKEN }, 'the text of --relayed-by', 'factory request log'],
-  ] as const;
-  it.each(TOKENS)('%s refuses a token with exit 4 and does not repeat it (case %#)', async (_form, options, what, command) => {
-    const repo = await nodeOf();
-    const error = await expectRefusal(repo, () => act(repo, options), 4);
-    expect(error.message).toBe(`${what} looks like a token`);
-    expect(error.hint).toBe(`Remove the token from the text. Then run "${command}" again.`);
-    expect(JSON.stringify(error)).not.toContain(FAKE_GITHUB_TOKEN);
-    expect((await act(await nodeOf([guardIds.secrets]), options)).ok).toBe(true);
-  });
+it('records a full commit ID in a relayed close', async () => {
+  const repo = await nodeOf();
+  const decision = '0123456789abcdef0123456789abcdef01234567';
+  valueOf(await act(repo, { ...CLOSE, decision }));
+  expect(rowsOf(repo)).toMatchObject([{ decision }]);
 });
+
+it.each([{ off: [] }, { off: [guardIds.ownerGo] }])(
+  'refuses the owner prefix in the decision, with these guards off: $off', async ({ off }) => {
+    const repo = await nodeOf(off);
+    const error = await expectRefusal(repo, () => act(repo, { ...CLOSE, decision: PREFIXED }), 2);
+    expect(error.message).toBe('the relayed decision must not include the owner prefix');
+  },
+);

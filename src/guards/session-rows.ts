@@ -264,7 +264,7 @@ const sessionCheckRows: readonly GuardRow[] = [
     id: 'coordinator-decision-caller',
     guard: guardIds.sessionChecks,
     name: `A relay or a free that records the ${coordinator} as its decider needs the ${coordinator} pane`,
-    applies: `${commandLines.requestClose}, ${commandLines.requestLog} and ${commands.dismiss} ${flagText(flags.closed)}`,
+    applies: `${commandLines.requestClose} and ${commands.dismiss} ${flagText(flags.closed)}`,
     harm: true,
     sites: at('src/workers/panes.ts', 'checkCoordinatorCaller'),
   }),

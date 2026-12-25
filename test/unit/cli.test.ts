@@ -1377,9 +1377,9 @@ describe('the item and track commands in the command line', () => {
     expect(asked.out).toContain('factory request update ID [--title TEXT] [--question TEXT] [--kind KIND] [--now | --later] [--option KEY=TEXT]... [--recommend KEY] [--why KEY=TEXT]... [--field LABEL=TEXT]... [--home DIR]');
     expect(asked.out).toContain('factory request rank ID --after ID|--first|--last [--home DIR]');
     expect(asked.out).toContain('factory request log --title TEXT --made-by WHO --decision TEXT [--home DIR]');
-    expect(asked.out).toContain('factory request log --relayed [--relayed-by NAME] --title TEXT --decision TEXT [--home DIR]');
+    expect(asked.out).not.toContain('factory request log --relayed');
     expect(asked.out).toMatch(/--relayed-by NAME\s+With --relayed: /);
-    expect(asked.out).toMatch(/--relayed\s+With close and log: /);
+    expect(asked.out).toMatch(/--relayed\s+With close: /);
     expect(asked.out.replace(/\s+/g, ' ')).toContain(relayedMarker);
     expect(asked.out.toLowerCase()).not.toContain('decide');
   });
