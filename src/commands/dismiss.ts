@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine, printable, tableLines, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
@@ -213,7 +214,7 @@ const dryRunLines = (entry: WorkerStatus, inspected: Inspected, ignored: Ignored
   ];
 };
 
-const freedLines = (inspected: Inspected, freed: FreedWorker, ignored: IgnoredList, inbox: InboxList = NO_IGNORED): readonly OutLine[] => {
+const freedLines = (inspected: Inspected, freed: FreedWorker, ignored: IgnoredList, inbox: InboxList): readonly OutLine[] => {
   const { plan, work } = inspected;
   const { stopped } = freed;
   return [
@@ -256,13 +257,38 @@ const factsOf = async (
   return ok({ home, config, session, panes: panes.value, entries: read.value.entries, warnings: read.value.warnings });
 };
 
-/**
- * The check right before the removal, under the state lock: the board and the work copy, read again. It passes only when the head is
- * the head that the first check judged, no stop came, and there is no reason for consent that the first check did not show. It does
- * not fetch: it judges the copies of the remote branches that the first check read. A change stops the free with a failure (exit 1)
- * that says that the worker was not freed.
- */
-const recheck = async (deps: Deps, workItems: WorkItemPort, home: string, first: Inspected): Promise<CliResult<void>> => {
+/** The exact work copy and the file lists that the command saw before it ended the pane. */
+interface Removal {
+  readonly inspected: Inspected;
+  readonly lineSession: string | null;
+  readonly ignored: IgnoredList;
+  readonly inbox: InboxList;
+}
+
+/** Check the target again under the lock. The worker can resume or change projects while the command waits. */
+const checkTarget = async (deps: Deps, { home, config }: Facts, removal: Removal): Promise<CliResult<void>> => {
+  const { plan } = removal.inspected;
+  const record = await requireRecord(deps, home, plan.id, commandText(commands.dismiss));
+  if (!record.ok) return record;
+  if (record.value.project !== plan.project) return failure('the project of the worker changed');
+  const session = await lineSessionOf(deps, home, plan.id);
+  if (!session.ok) return session;
+  if (session.value !== removal.lineSession) return failure('the session of the worker changed');
+  const current = await planDismiss(deps, home, config, record.value);
+  if (!current.ok) return current;
+  if (current.value.workCopy !== plan.workCopy || current.value.gitDir !== plan.gitDir) return failure('the work copy changed');
+  const ignored = await ignoredIn(deps, plan);
+  if (!ignored.ok) return ignored;
+  if (!isDeepStrictEqual(ignored.value, removal.ignored)) return failure('the list of ignored files changed');
+  const inbox = await inboxFilesIn(deps, home, plan.id);
+  if (!inbox.ok) return inbox;
+  return isDeepStrictEqual(inbox.value, removal.inbox) ? ok(undefined) : failure('the list of inbox files changed');
+};
+
+/** Check the board and the work copy again under the lock. Use the remote branches of the first fetch. */
+const recheck = async (deps: Deps, workItems: WorkItemPort, facts: Facts, removal: Removal): Promise<CliResult<void>> => {
+  const { home } = facts;
+  const first = removal.inspected;
   const { plan, remoteFault } = first;
   const stopped = (reason: string): CliResult<never> =>
     failure(`${reason}, so the ${roles.worker} ${plan.id} was not freed`, `Check the cause. Then run "${commandText(dismissLine(plan.id))}" again.`);
@@ -274,6 +300,8 @@ const recheck = async (deps: Deps, workItems: WorkItemPort, home: string, first:
   const shown = openItemsOf(first.work);
   const added = openItemsOf(work).filter((item) => !shown.includes(item));
   if (added.length > 0) return stopped(`the ${roles.worker} ${plan.id} has new open work: ${added.join(', ')}`);
+  const target = await checkTarget(deps, facts, removal);
+  if (!target.ok) return target.error.kind === 'safety' ? target : stopped(target.error.message);
   const now = await checkPushed(deps, plan, { acceptedHeads: mergedHeadsOf(work), remoteFault });
   if (!now.ok) return stopped(now.error.message);
   const { head, stops, unpushed } = now.value;
@@ -281,18 +309,17 @@ const recheck = async (deps: Deps, workItems: WorkItemPort, home: string, first:
     return stopped(`the head of the work copy moved from ${first.check.head ?? dismissWords.noCommit} to ${head ?? dismissWords.noCommit} after the first check`);
   }
   const reasons = [...stops.map(({ reason }) => reason), ...(unpushed === null || first.check.unpushed !== null ? [] : [unpushed])];
-  return reasons.length === 0 ? ok(undefined) : stopped(reasons.join('; '));
+  if (reasons.length > 0) return stopped(reasons.join('; '));
+  // Two branches can have the same head. Never give the delete command for a branch that the work copy left.
+  return now.value.branch === first.check.branch ? ok(undefined) : stopped('the branch of the work copy changed');
 };
 
 /** The free of a worker that passed every check, with the check again right before the removal. */
-const free = (
-  deps: Deps,
-  workItems: WorkItemPort,
-  { home, session, panes }: Facts,
-  inspected: Inspected,
-  lineSession: string | null,
-): Promise<CliResult<FreedWorker>> =>
-  freeWorker(deps, { home, session, plan: inspected.plan, panes, lineSession, beforeRemoval: () => recheck(deps, workItems, home, inspected) });
+const free = (deps: Deps, workItems: WorkItemPort, facts: Facts, removal: Removal): Promise<CliResult<FreedWorker>> =>
+  freeWorker(deps, {
+    home: facts.home, session: facts.session, panes: facts.panes, plan: removal.inspected.plan, lineSession: removal.lineSession,
+    beforeRemoval: () => recheck(deps, workItems, facts, removal),
+  });
 
 /** Asks one question for every reason that needs consent. The default answer is no. */
 const askConsent = async (deps: Deps, id: string, consents: readonly string[]): Promise<CliResult<boolean>> => {
@@ -364,7 +391,8 @@ const dismissOne = async (deps: Deps, options: DismissOptions, registry: RecipeR
   // The panes are read again: the worker can have a new pane after the wait for the answer.
   const panes = await readPanes(deps, facts.session, home, commandText(again));
   if (!panes.ok) return panes;
-  const freed = await free(deps, workItems, { ...facts, panes: panes.value }, inspected, lineSession.value);
+  const removal = { inspected, lineSession: lineSession.value, ignored: ignored.value, inbox: inbox.value };
+  const freed = await free(deps, workItems, { ...facts, panes: panes.value }, removal);
   if (!freed.ok) return freed;
   return ok(outputOf(freedLines(inspected, freed.value, ignored.value, inbox.value), true, { ended: freed.value.stopped.kind !== 'no-pane', ...deleted }));
 };
@@ -424,20 +452,25 @@ const requirePick = (deps: Deps, id: string, listed: readonly WorkerStatus[], pa
 const idsOf = (answer: string): readonly string[] => [...new Set(answer.split(/[\s,]+/).filter((word) => word !== ''))];
 
 /** A worker that the user picked, with what it needs for the free: all of it read before the first change. */
-interface PickedWorker {
+interface PickedWorker extends Removal {
   readonly entry: WorkerStatus;
-  readonly inspected: Inspected;
-  readonly lineSession: string | null;
-  /** The ignored files that the free deletes. The list is empty for a worker with work that is not pushed. */
-  readonly ignored: IgnoredList;
 }
 
-const prepare = async (deps: Deps, home: string, entry: WorkerStatus, inspected: CliResult<Inspected>): Promise<CliResult<PickedWorker>> => {
+const prepare = async (
+  deps: Deps, home: string, entry: WorkerStatus, inspected: CliResult<Inspected>, shown: IgnoredList | undefined,
+): Promise<CliResult<PickedWorker>> => {
   if (!inspected.ok) return inspected;
   const lineSession = await lineSessionOf(deps, home, entry.id);
   if (!lineSession.ok) return lineSession;
-  const ignored = isPushed(inspected.value.check) ? await ignoredIn(deps, inspected.value.plan) : ok(NO_IGNORED);
-  return ignored.ok ? ok({ entry, inspected: inspected.value, lineSession: lineSession.value, ignored: ignored.value }) : ignored;
+  const worker = { entry, inspected: inspected.value, lineSession: lineSession.value };
+  if (!isPushed(inspected.value.check)) return ok({ ...worker, ignored: NO_IGNORED, inbox: NO_IGNORED });
+  const ignored = await ignoredIn(deps, inspected.value.plan);
+  if (!ignored.ok) return ignored;
+  if (shown !== undefined && !isDeepStrictEqual(shown, ignored.value)) {
+    return failure(`the list of ignored files of the ${roles.worker} ${entry.id} changed`, `Run "${commandText(IDLE_LINE)}" again.`);
+  }
+  const inbox = await inboxFilesIn(deps, home, entry.id);
+  return inbox.ok ? ok({ ...worker, ignored: ignored.value, inbox: inbox.value }) : inbox;
 };
 
 /** What the free of the picked workers did: the lines, the ids freed and stuck, and the ignored files that each free deleted. */
@@ -454,7 +487,8 @@ const freePicks = async (deps: Deps, workItems: WorkItemPort, facts: Facts, pick
   const freed: string[] = [];
   const stuck: string[] = [];
   const ignoredBy = new Map<string, readonly string[]>();
-  for (const { entry, inspected, lineSession, ignored } of picks) {
+  for (const pick of picks) {
+    const { entry, inspected, ignored, inbox } = pick;
     const { stops } = inspected.check;
     const consents = consentsOf(inspected);
     if (stops.length > 0 || consents.length > 0) {
@@ -462,12 +496,12 @@ const freePicks = async (deps: Deps, workItems: WorkItemPort, facts: Facts, pick
       stuck.push(entry.id);
       continue;
     }
-    const done = await free(deps, workItems, facts, inspected, lineSession);
+    const done = await free(deps, workItems, facts, pick);
     if (!done.ok) {
       const before = freed.length === 0 ? '' : `. Freed before this fault: ${freed.join(', ')}`;
       return err({ ...done.error, message: `${done.error.message}${before}` });
     }
-    lines.push(...freedLines(inspected, done.value, ignored));
+    lines.push(...freedLines(inspected, done.value, ignored, inbox));
     freed.push(entry.id);
     ignoredBy.set(entry.id, ignored.paths);
   }
@@ -495,6 +529,7 @@ interface ListedWorker {
 
 /** What the list step of `dismiss --idle` gives the pick step: the table, the idle workers and the JSON of the list. */
 interface Listed {
+  readonly ignored: ReadonlyMap<string, IgnoredList>;
   readonly table: readonly OutLine[];
   readonly workers: readonly ListedWorker[];
   readonly json: JsonDoc;
@@ -541,7 +576,7 @@ const pickAndFree = async (deps: Deps, workItems: WorkItemPort, facts: Facts, li
   for (const id of ids) {
     const entry = requirePick(deps, id, idleNow, now.value.panes ?? []);
     if (!entry.ok) return entry;
-    const pick = await prepare(deps, now.value.home, entry.value, await inspect(entry.value));
+    const pick = await prepare(deps, now.value.home, entry.value, await inspect(entry.value), listed.ignored.get(id));
     if (!pick.ok) return pick;
     picks.push(pick.value);
   }
@@ -596,7 +631,7 @@ const dismissIdle = async (deps: Deps, options: DismissOptions, registry: Recipe
       [id, project, state, pushed ? dismissWords.pushed.yes : dismissWords.pushed.no, countOf(ignored.get(id) ?? null)].map((cell) => displayLine(cell)),
     ),
   );
-  return pickAndFree(deps, workItems, facts.value, { table, workers, json }, options.json);
+  return pickAndFree(deps, workItems, facts.value, { table, workers, json, ignored }, options.json);
 };
 
 /**

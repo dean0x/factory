@@ -1244,6 +1244,19 @@ describe('dismiss --idle', () => {
     const FILES = ['cache/run.log', 'dist/'];
     const MANY = Array.from({ length: dismissWords.maxIgnoredShown + 4 }, (_, index) => `cache/file-${String(index).padStart(2, '0')}.log`);
 
+    it('keeps both panes when an ignored file changes while the user picks', async () => {
+      const files = ['first.log'];
+      const made = await idleFleet({
+        git: { ignoredFiles: { [copyOf('beta')]: files } },
+        terminal: { answer: 'alpha beta' },
+        atPrompt: () => { files[0] = 'second.log'; },
+      });
+      const error = await errorOf(made, { idle: true }, portOf(items));
+      expect(error.message).toContain('the list of ignored files of the worker beta changed');
+      expect(error.hint).toContain('dismiss --idle');
+      await expectNothingChanged(made, ['alpha', 'beta']);
+    });
+
     it('shows the count of the ignored files that the free of each worker deletes', async () => {
       const made = await idleFleet({ git: { ignoredFiles: { [copyOf('alpha')]: FILES } } });
       const output = await outputOf(made, { idle: true }, portOf(items));
@@ -1858,6 +1871,48 @@ describe('dismiss ID --yes: the check right before the removal', () => {
       };
       await expectStopped(await world({ git: { status } }), late, 'late.ts', { force });
     }
+  });
+
+  it('keeps the work copy if the branch changes at the same head, also with --force', async () => {
+    const headBranches: Record<string, string> = { [alpha]: 'worker/alpha' };
+    const change = (): void => {
+      headBranches[alpha] = 'other';
+    };
+    await expectStopped(await world({ git: { headBranches } }), change, 'the branch of the work copy changed', { force: true });
+  });
+
+  it('keeps a record that now names a worker in another project', async () => {
+    const file = workerPathsOf(HOME, 'alpha').recordFile;
+    await expectStopped(await world(), ({ deps }) => {
+      deps.seed(file, (deps.files.get(file) ?? '').replace(alpha, copyOf('alpha', 'api')).replace('"web"', '"api"'));
+    }, 'the project of the worker changed');
+  });
+
+  it('keeps the record when the session pointer changes after the pane ends', async () => {
+    await expectStopped(await world(), ({ deps }) => {
+      deps.seed(workerPathsOf(HOME, 'alpha').lastSessionFile, `${sessionOf(1)}\n`);
+    }, 'the session of the worker changed');
+  });
+
+  it('keeps an inbox file that arrived after the first check', async () => {
+    const made = await world();
+    const file = `${workerPathsOf(HOME, 'alpha').inboxDir}/late.md`;
+    await expectStopped(made, ({ deps }) => deps.seed(file, 'notes'), 'the list of inbox files changed', { force: true });
+    expect(made.deps.files.get(file)).toBe('notes');
+  });
+
+  it('keeps a new ignored file that the first check did not list', async () => {
+    const files: string[] = [];
+    const made = await world({ git: { ignoredFiles: { [alpha]: files } } });
+    await expectStopped(made, () => files.push('late.log'), 'the list of ignored files changed');
+  });
+
+  it('keeps the work copy if its git folder changes with a valid back link', async () => {
+    const other = adminOf('beta');
+    await expectStopped(await world(), ({ deps }) => {
+      deps.seed(`${alpha}/.git`, `gitdir: ${other}\n`);
+      deps.seed(`${other}/gitdir`, `${alpha}/.git\n`);
+    }, 'the work copy changed');
   });
 
   it('stops when HEAD leaves its branch for a commit on no branch after the first check', async () => {
