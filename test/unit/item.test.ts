@@ -16,7 +16,7 @@ import { softwareBoard } from '../../src/recipes/software/board.js';
 import { mergeCheck } from '../../src/recipes/software/github-pr.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
-import { APPROVAL_LINK, approvalRequest } from '../helpers/approval-go.js';
+import { REQUEST_LINK, linkedRequest } from '../helpers/linked-request.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
 import { BOARD_PATH, LAYOUT, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
@@ -1392,8 +1392,8 @@ describe('item with a hosted tracker kind', () => {
 const MERGE_SHA = 'a'.repeat(40);
 const HEAD_SHA = 'b'.repeat(40);
 const WORKER = 'alpha';
-const MERGE_LINK = { ...APPROVAL_LINK, ref: '12', head: HEAD_SHA };
-const waitingOf = (...items: ReturnType<typeof approvalRequest>[]): string => JSON.stringify({ intro: '', groups: [], items });
+const MERGE_LINK = { ...REQUEST_LINK, ref: '12', head: HEAD_SHA };
+const waitingOf = (...items: ReturnType<typeof linkedRequest>[]): string => JSON.stringify({ intro: '', groups: [], items });
 
 /** What `gh pr view --json` gives for a merged PR 12 of the sample project. */
 const goodPr = (change: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -1585,7 +1585,7 @@ describe.each(FOLDER_ORIGINS)('item record: the checks of the PR in %s', (_folde
 
   it('records in the session of a worker with no terminal, with an open request on the board', async () => {
     const world = await originWorld(answering(goodPr()));
-    const waiting = waitingOf(approvalRequest('D-2', MERGE_LINK));
+    const waiting = waitingOf(linkedRequest('D-2', MERGE_LINK));
     world.repo.deps.seed(WAITING_PATH, waiting);
     const deps = { ...world.gh.deps, stdinIsTTY: false, stdoutIsTTY: false,
       env: { ...world.gh.deps.env, [env.session]: `worker-${WORKER}`, [env.tmuxPane]: '%1' } };

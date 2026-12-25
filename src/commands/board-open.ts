@@ -12,8 +12,6 @@ import { commands, type CommandName } from '../names.js';
 import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import { layoutOf } from '../state/layout.js';
 
-export { recordApprovalMode } from '../board/record-flow.js';
-
 interface OpenNodeConfig {
   readonly home: string;
   readonly config: FactoryConfig;
@@ -52,7 +50,6 @@ export const localBoardOf = (
     requestLinkRules: requestLinkRulesOf(config),
     docFolders: config.core.doc_folders,
     projects: config.recipe.projects.map((project) => project.id),
-    owner: config.core.owner,
     afterTaskCommit,
   });
 };

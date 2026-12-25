@@ -1,13 +1,10 @@
 import { readFile, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { runInTerminal, scriptGate } from './fake-terminal.js';
-import { DIST, tmuxSocketOf } from './harness.js';
+import { tmuxSocketOf } from './harness.js';
 import { hasTmux, LIFECYCLE_CASE_MS, SESSIONS, useLab } from './lifecycle-lab.js';
 
-const gate = scriptGate();
 if (!hasTmux) console.warn('relay.test.ts is skipped: tmux 3.0 or newer is not installed.');
-if (gate === 'skip') console.warn('relay.test.ts is skipped: the program script is not installed.');
 
 const lab = useLab();
 const board = ['board:', '  states: [open, doing, done]', '  in_progress: doing', '  closed: done', ''].join('\n');
@@ -35,16 +32,10 @@ const prepareRequest = async () => {
 const relayArgs = ['relay', 'alpha', '--decision', 'D-1'] as const;
 
 describe.skipIf(!hasTmux)('factory worker relay (built binary, separate tmux server)', () => {
-  it.runIf(gate === 'fail')('needs the program script in CI', () => {
-    throw new Error('the program script is not installed, and the tests run with CI set');
-  });
-
-  it.skipIf(gate !== 'run')('replaces the draft with one exact line in the target worker only', async () => {
+  it('replaces the draft with one exact line in the target worker only', async () => {
     const caller = await prepareRequest();
-    const answered = await runInTerminal(lab.box, [process.execPath, DIST, 'decide', 'D-1', 'a', '--home', lab.box.node], {
-      exchanges: [{ prompt: /Record the answer a for D-1\? \[y\/N\] $/, answer: 'y' }],
-    });
-    expect(answered.code, answered.screen).toBe(0);
+    const answered = await lab.factory('decide', ['D-1', 'a'], caller);
+    expect(answered.code, answered.stderr).toBe(0);
     // Use an idle event after startup, outside the whole-second resolution of the process age.
     const idle = await lab.event('alpha', 'Stop');
     expect(idle.code, idle.stderr).toBe(0);
@@ -71,7 +62,7 @@ describe.skipIf(!hasTmux)('factory worker relay (built binary, separate tmux ser
     await expect(readFile(typed('beta'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   }, LIFECYCLE_CASE_MS);
 
-  it.skipIf(gate !== 'run')('refuses an open request and sends no line to the target worker', async () => {
+  it('refuses an open request and sends no line to the target worker', async () => {
     const caller = await prepareRequest();
     await writeFile(typed('alpha'), '');
     const relayed = await lab.factory('worker', relayArgs, caller);

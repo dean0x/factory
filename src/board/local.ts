@@ -1,11 +1,10 @@
 import { join } from 'node:path';
-import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
+import { failure, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import { displayLine } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
-import { decisionIdsOf, decisionPlaceOf, readDecisionProof, readDecisionStore, type DecisionPlace, type DecisionWrite } from '../core/owner-record.js';
-import { err, ok, type Err, type Result } from '../core/result.js';
+import { ok, type Result } from '../core/result.js';
 import { LINK_REMEDY, maxPathParts, requireNoLinks } from '../core/root-paths.js';
 import { allOn, guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
@@ -15,7 +14,6 @@ import {
   commandText,
   decisionKeys,
   dirs,
-  env,
   epicLimits,
   files,
   flags,
@@ -35,19 +33,16 @@ import {
   type CommandText,
 } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
-import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { checkFileTokens } from '../safety/secrets.js';
 import { addEpicIn, checkEpicInput, epicOf, findEpic, listEpicsIn, removeEpicIn, updateEpicIn } from './epics.js';
 import { shown, visibleLineIssue } from './text.js';
 import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts } from '../state/board-commit.js';
-import { requireGuardOn } from '../state/guard.js';
 import { stateRel, type Layout } from '../state/layout.js';
 import type {
   BoardItem,
   BoardTrack,
   ChangesRead,
   DecisionRecordCall,
-  DecisionRequestRead,
   DocLinked,
   EpicInput,
   ItemMoved,
@@ -60,8 +55,7 @@ import type {
   QueueRowSet,
 } from './contract.js';
 import {
-  addNewRemedy, decideLogRow, proofOf, recheckRequest, requestStateOf,
-  requireLogRoom, requireOpen, strictRequestOf, type RequestState,
+  decideLogRow, decisionViewOf, recheckRequest, requestStateOf, requireLogRoom, requireOpen, strictRequestOf,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
 import { checkDocEntryTokens, type LinkEntry } from './doc-entry.js';
@@ -153,13 +147,11 @@ export interface LocalBoardOptions {
   readonly command: CommandName;
   /** The tracker kind of the setup: `tracker.kind` of the config. Every kind but `local` refuses each write. */
   readonly tracker: string;
-  /** The id of the node: `core.node.id` of the config. The owner decision file keeps the node id of each answer. */
+  /** The id of the node: `core.node.id` of the config. The profile record of a decision names it. */
   readonly node: string;
   readonly requestLinkRules?: RequestLinkRules | undefined;
   readonly docFolders?: Readonly<Record<string, string>> | undefined;
   readonly projects?: readonly string[];
-  readonly owner?: { readonly prefix: string; readonly display: string };
-
   readonly afterTaskCommit?: (() => Promise<void>) | undefined;
 }
 
@@ -192,12 +184,6 @@ const decisionFiles = [...requestFiles, files.board] as const;
 
 /** The date of a row of the decision log is the first 10 characters of an ISO time: `2030-01-02`. */
 const DATE_CHARS = 10;
-
-/**
- * The request text of a read of the owner decision file when no text of the request is known. No text of a request hashes to a stored
- * hash, so a stored record gives `mismatch`, which still gives the stored option and time.
- */
-const NO_REQUEST_TEXT = '';
 
 /** The text of one touched file, else a failure that names the file. */
 const textIn = (texts: BoardTexts, file: string): CliResult<string> => {
@@ -449,34 +435,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return checkedBoard.ok ? requestDocsOf(texts) : checkedBoard;
   };
 
-  const noPlace = (): Err<CliError> =>
-    failure(
-      `there is no place for the ${roles.owner} store: no variable names a state folder`,
-      `Set ${env.stateHome} or ${env.userHome}, then run "${commandText(options.command)}" again.`,
-    );
-
-  /**
-   * The D-n of the owner decision file for this node id and this real root. One read of at most 1 MiB, with no lock of the decision
-   * file, so it runs under the state lock. A file that cannot be read is exit 1 and names the file and the reason.
-   */
-  const storedIdsOf = async (place: DecisionPlace): Promise<CliResult<readonly string[]>> => {
-    const ids = await decisionIdsOf(deps, place);
-    return ids.ok ? ids : failure(ids.error);
-  };
-
-  /**
-   * The shared owner check of each change of an open request. It runs under the lock. An owner record covers one text of the request, so
-   * a change would take the answer away. A store with no place gives an empty id list, so it stops here and not as "no answer".
-   */
-  const requireNoAnswer = async (place: DecisionPlace, id: string): Promise<CliResult<void>> => {
-    if (place.path === null) return noPlace();
-    const stored = await storedIdsOf(place);
-    if (!stored.ok) return stored;
-    return stored.value.includes(id)
-      ? usageError(`${requestWords.request} ${shown(id)} was answered by the ${roles.owner}, so it cannot change`)
-      : ok(undefined);
-  };
-
   /** The new text of the waiting file after an edit, or no text for an edit that changes nothing. */
   const waitingChange = <T>(edited: CliResult<Edit<T>>): CliResult<Applied<T>> => {
     if (!edited.ok) return edited;
@@ -486,75 +444,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   };
 
   /** One change of the text of an open request, in one commit. */
-  const changeRequest = async <T>(id: string, message: string, edit: (waiting: WaitingDoc) => CliResult<Edit<T>>): Promise<CliResult<T>> => {
-    const place = await decisionPlaceOf(deps, layout.home, options.node);
-    if (!place.ok) return place;
-    return commit<T>(decisionFiles, message, async (texts) => {
+  const changeRequest = <T>(message: string, edit: (waiting: WaitingDoc) => CliResult<Edit<T>>): Promise<CliResult<T>> =>
+    commit<T>(decisionFiles, message, (texts) => {
       const read = decisionDocsOf(texts);
-      if (!read.ok) return read;
-      const open = await requireNoAnswer(place.value, id);
-      if (!open.ok) return open;
-      return waitingChange(edit(read.value.waiting));
+      return read.ok ? waitingChange(edit(read.value.waiting)) : read;
     });
-  };
-
-  /** A close of a request that has a record in the owner decision file. The close could remove the board copy path of the answer. */
-  const answeredCannotClose = (id: string): Err<CliError> =>
-    failure(
-      `${requestWords.request} ${shown(id)} was answered by the ${roles.owner}, so ${program} does not close it`,
-      `To finish the board copy of the answer, run "${commandText(commands.decide)} ${id} <option>" again with the same option.`,
-    );
-
-  /** The refusal of a state that decide does not accept. The state is not open, so `requireOpen` gives the error. */
-  const refused = (state: RequestState, id: string): Err<CliError> => {
-    const open = requireOpen(state, id);
-    return open.ok ? failure(`${requestWords.request} ${shown(id)} is not open`) : open;
-  };
-
-  /** A number that the waiting file and the log do not hold. The owner decision file can hold it (exit 1). Else it is unknown (exit 2). */
-  const unknownRequest = async (place: DecisionPlace, state: RequestState, id: string): Promise<Err<CliError>> => {
-    if (place.path === null) return refused(state, id);
-    const proof = await readDecisionProof(deps, place, id, NO_REQUEST_TEXT);
-    if (proof.kind === 'error') return failure(proof.message);
-    if (proof.kind === 'none') return refused(state, id);
-    return failure(
-      `${files.waiting} has no ${requestWords.request} ${shown(id)}, but the ${roles.owner} decision file holds an answer from ${shown(proof.at)}`,
-      addNewRemedy,
-    );
-  };
-
-  /**
-   * A row of the log with a `by` key. The row is a display copy. Only the record in the owner decision file for the request text of
-   * the row proves the answer, and a record never lets the number start again, so this is always exit 1.
-   */
-  const answeredRequest = async (place: DecisionPlace, id: string, requestText: string | null): Promise<Err<CliError>> => {
-    const proof = await readDecisionProof(deps, place, id, requestText ?? NO_REQUEST_TEXT);
-    if (proof.kind === 'error') return failure(proof.message);
-    if (proof.kind === 'record') {
-      return failure(
-        `${requestWords.request} ${shown(id)} was answered by the ${roles.owner} on ${shown(proof.at.slice(0, DATE_CHARS))}`,
-        addNewRemedy,
-      );
-    }
-    return failure(
-      `${files.decisionLog}: the row of ${requestWords.request} ${shown(id)} has no ${roles.owner} record, so it is not an ${roles.owner} answer`,
-      addNewRemedy,
-    );
-  };
-
-  /** An open request: the strict read, and the record that the owner decision file holds for its canonical text. */
-  const openRequest = async (waiting: WaitingDoc, id: string): Promise<CliResult<DecisionRequestRead>> => {
-    const request = strictRequestOf(waiting, id);
-    if (!request.ok) return request;
-    if (hasNoInformationOptions(request.value.kind, request.value.options)) {
-      return usageError(`${requestWords.request} ${id} has nothing to decide`);
-    }
-    const place = await decisionPlaceOf(deps, layout.home, options.node);
-    if (!place.ok) return place;
-    if (place.value.path === null) return noPlace();
-    const proof = await readDecisionProof(deps, place.value, id, request.value.canonical);
-    return proof.kind === 'error' ? failure(proof.message) : ok({ request: request.value, stored: proof, place: place.value });
-  };
 
   /** The folder must be a folder and not a link, as `lstat` sees it. A link is a security stop (exit 4). */
   const requireFolder = async (path: string, what: string): Promise<CliResult<void>> => {
@@ -565,7 +459,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   };
 
   /**
-   * Make the folder of the profile records. It runs under the state lock, after every check and before the owner record is written.
+   * Make the folder of the profile records. It runs under the state lock, after every check and before the first file write.
    * It looks at the state folder and at the profile folder, makes the one folder `decisions` (its parent is there), and looks at the
    * new folder again, because a path can change after a check.
    */
@@ -590,15 +484,15 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       : ok(undefined);
 
   /**
-   * The change of an owner answer, under the state lock. It asks nothing and makes no folder. The request is read again and its hash
-   * must be the hash that the owner saw. The new texts are the waiting file without the
+   * The change of an answer, under the state lock. It asks nothing and makes no folder. The request is read again, and it must still be
+   * open with the same text. The new texts are the waiting file without the
    * request, the log with the row, the profile record and `log.md`. The value is the path of the profile record.
    */
   const answerChange = (texts: BoardTexts, input: DecisionRecordCall, recordPath: string): CliResult<Applied<string>> => {
     const read = decisionDocsOf(texts);
     if (!read.ok) return read;
-    const { id, hash } = input.request;
-    const request = recheckRequest(read.value.waiting, read.value.log, id, hash);
+    const { id } = input.request;
+    const request = recheckRequest(read.value.waiting, read.value.log, input.request);
     if (!request.ok) return request;
     if ((texts.get(recordPath) ?? null) !== null) {
       return failure(
@@ -606,7 +500,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         `Rename that file, then run "${commandText(options.command)}" again.`,
       );
     }
-    const row = decideLogRow(request.value, input.option, input.at.slice(0, DATE_CHARS));
+    const row = decideLogRow(request.value, input);
     if (!row.ok) return row;
     const settled = settleRequestIn(read.value.waiting, read.value.log, id, row.value);
     const waiting = newText(files.waiting, settled.waiting, parseWaiting);
@@ -620,6 +514,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       request: request.value,
       option: input.option,
       at: input.at,
+      givenBy: input.givenBy,
       note: input.note,
       log: texts.get(stateRel.profileLog) ?? null,
     });
@@ -635,13 +530,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       ]),
       value: built.value.path,
     });
-  };
-
-  /** The owner record stays after a failed save. Only a full undo asks for the same command. */
-  const afterStoreWrite = (error: BoardCommitError, warning: string | null): CliError => {
-    const saved = `The answer is saved in the ${roles.owner} store.`;
-    const again = error.commitOutcome === 'restored' ? 'The next run finishes the board copy.' : null;
-    return { ...error, hint: [error.hint, saved, again, warning].filter(Boolean).join(' ') };
   };
 
   const itemIn = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
@@ -664,10 +552,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   const checkBoardText = (what: string, text: string, guards: GuardValues, command: CommandText): CliResult<void> => {
     const issue = visibleLineIssue(text);
     if (issue !== null) return usageError(`the ${what} ${issue}`);
-    const owner = options.owner;
-    if (owner !== undefined && hasOwnerPrefixInText(text, owner.prefix, owner.display)) {
-      return usageError(`the ${what} must not include the ${roles.owner} prefix`);
-    }
     return checkItemTokens(text, guards, commandText(command), `the ${what} looks like a token`);
   };
 
@@ -863,7 +747,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       });
     },
 
-    // A rank has no caller rule, as `updateItem` has none: it is not a decision, so it records no decider.
     async rankItem(id, place) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
@@ -1013,14 +896,10 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, text, guards, commandLines.requestAdd);
         if (!link.ok) return link;
       }
-      const place = await decisionPlaceOf(deps, layout.home, options.node);
-      if (!place.ok) return place;
-      return commit(decisionFiles, commitMessages.askDecision, async (texts) => {
+      return commit(decisionFiles, commitMessages.askDecision, (texts) => {
         const read = decisionDocsOf(texts);
         if (!read.ok) return read;
-        const stored = await storedIdsOf(place.value);
-        if (!stored.ok) return stored;
-        const edited = askIn(read.value.waiting, read.value.log, checked.value, stored.value, deps.now().toISOString());
+        const edited = askIn(read.value.waiting, read.value.log, checked.value, deps.now().toISOString());
         if (!edited.ok) return edited;
         const written = newText(files.waiting, edited.value.top, parseWaiting);
         if (!written.ok) return written;
@@ -1034,12 +913,12 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const valid = checkRequestId(input.id);
       if (!valid.ok) return valid;
       if (input.remove) {
-        return changeRequest(input.id, commitMessages.removeRequestDoc(input.id), (waiting) =>
+        return changeRequest(commitMessages.removeRequestDoc(input.id), (waiting) =>
           removeRequestDocIn(waiting, input.id, input.path, deps.now().toISOString()));
       }
       const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, input.path, await nodeGuards(), commandLines.requestDoc);
       if (!link.ok) return link;
-      return changeRequest(input.id, commitMessages.linkRequestDoc(input.id), (waiting) =>
+      return changeRequest(commitMessages.linkRequestDoc(input.id), (waiting) =>
         linkRequestDocIn(waiting, input.id, input.path, deps.now().toISOString()));
     },
 
@@ -1062,7 +941,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       }
       const checked = checkRequestPatch(patch);
       if (!checked.ok) return checked;
-      return changeRequest(id, commitMessages.updateRequest(id), (waiting) =>
+      return changeRequest(commitMessages.updateRequest(id), (waiting) =>
         updateRequestIn(waiting, id, checked.value, deps.now().toISOString(), options.requestLinkRules, setup.config));
     },
 
@@ -1073,7 +952,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       const checked = checkRequestPlace(id, place);
       if (!checked.ok) return checked;
-      return commit(decisionFiles, commitMessages.rankRequest(id), async (texts) => {
+      return commit(decisionFiles, commitMessages.rankRequest(id), (texts) => {
         const read = decisionDocsOf(texts);
         return read.ok ? waitingChange(rankRequestIn(read.value.waiting, id, checked.value)) : read;
       });
@@ -1084,15 +963,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkLogEntry(input);
       if (!checked.ok) return checked;
-      const place = await decisionPlaceOf(deps, layout.home, options.node);
-      if (!place.ok) return place;
-      return commit(decisionFiles, commitMessages.logDecision, async (texts) => {
+      return commit(decisionFiles, commitMessages.logDecision, (texts) => {
         const read = decisionDocsOf(texts);
         if (!read.ok) return read;
-        const stored = await storedIdsOf(place.value);
-        if (!stored.ok) return stored;
         const date = deps.now().toISOString().slice(0, DATE_CHARS);
-        const edited = logDecisionIn(read.value.waiting, read.value.log, checked.value.settlement, checked.value.title, date, stored.value);
+        const edited = logDecisionIn(read.value.waiting, read.value.log, checked.value.settlement, checked.value.title, date);
         if (!edited.ok) return edited;
         const log = newText(files.decisionLog, edited.value.top, parseDecisionLog);
         if (!log.ok) return log;
@@ -1107,25 +982,19 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       return waiting.ok ? ok(requestsOf(waiting.value)) : waiting;
     },
 
-    async closeRequest(id, settlement, relayScope = []) {
+    async closeRequest(id, settlement) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
       const valid = checkRequestId(id);
       if (!valid.ok) return valid;
       const settled = checkSettlement(settlement);
       if (!settled.ok) return settled;
-      const place = await decisionPlaceOf(deps, layout.home, options.node);
-      if (!place.ok) return place;
-      return commit(decisionFiles, commitMessages.closeDecision(id), async (texts) => {
+      return commit(decisionFiles, commitMessages.closeDecision(id), (texts) => {
         const read = decisionDocsOf(texts);
         if (!read.ok) return read;
-        const stored = await storedIdsOf(place.value);
-        if (!stored.ok) return stored;
         const { waiting: currentWaiting, log: currentLog } = read.value;
-        const checked = checkRequestClose(currentWaiting, currentLog, id, settled.value, relayScope, options.requestLinkRules);
+        const checked = checkRequestClose(currentWaiting, currentLog, id, settled.value, options.requestLinkRules);
         if (!checked.ok) return checked;
-        if (checked.value.link !== null && checked.value.settlement?.relayed && place.value.path === null) return noPlace();
-        if (stored.value.includes(id)) return answeredCannotClose(id);
         const edited = closeRequestIn(currentWaiting, currentLog, checked.value, deps.now().toISOString().slice(0, DATE_CHARS));
         const waiting = newText(files.waiting, edited.waiting, parseWaiting);
         if (!waiting.ok) return waiting;
@@ -1196,30 +1065,23 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async decisionRequest(id) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
-      const guarded = await requireGuardOn(deps, layout.stateDir);
-      if (!guarded.ok) return guarded;
       const read = await readBoardFiles(deps, layout, decisionFiles);
       if (!read.ok) return read;
       const docs = decisionDocsOf(read.value);
       if (!docs.ok) return docs;
-      const state = requestStateOf(docs.value.waiting, docs.value.log, id);
+      const { waiting, log } = docs.value;
+      const state = requestStateOf(waiting, log, id);
       if (!state.ok) return state;
-      const current = state.value;
-      if (current.kind === 'closed') return refused(current, id);
-      if (current.kind === 'open') return openRequest(docs.value.waiting, id);
-      const place = await decisionPlaceOf(deps, layout.home, options.node);
-      if (!place.ok) return place;
-      if (place.value.path === null && current.kind !== 'unknown') return noPlace();
-      switch (current.kind) {
-        case 'unknown':
-          return unknownRequest(place.value, current, id);
-        case 'answered':
-          return answeredRequest(place.value, id, current.request);
-        default: {
-          const unreachable: never = current;
-          return unreachable;
-        }
-      }
+      const open = requireOpen(state.value, id);
+      if (!open.ok) return open;
+      const request = strictRequestOf(waiting, id);
+      if (!request.ok) return request;
+      return hasNoInformationOptions(request.value.kind, request.value.options)
+        ? usageError(
+            `${requestWords.request} ${id} has nothing to decide`,
+            `Run "${commandText(commandLines.requestClose)} ${id}" to close it.`,
+          )
+        : request;
     },
 
     async decisionRead(id) {
@@ -1227,15 +1089,10 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkRequestId(id);
       if (!valid.ok) return valid;
-      const guarded = await requireGuardOn(deps, layout.stateDir);
-      if (!guarded.ok) return guarded;
-      const place = await decisionPlaceOf(deps, layout.home, options.node);
-      if (!place.ok) return place;
-      const read = await readBoardFiles(deps, layout, decisionFiles);
-      if (!read.ok && read.error.kind === 'safety') return read;
-      const docs = read.ok ? decisionDocsOf(read.value) : read;
-      const stored = await readDecisionStore(deps, place.value, id);
-      return ok({ node: place.value.node, root: place.value.root, proof: proofOf(id, docs, stored, options.requestLinkRules) });
+      const read = await readBoardFiles(deps, layout, requestFiles);
+      if (!read.ok) return read;
+      const docs = requestDocsOf(read.value);
+      return docs.ok ? decisionViewOf(docs.value.waiting, docs.value.log, id, options.requestLinkRules) : docs;
     },
 
     async requestState(id) {
@@ -1249,31 +1106,20 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       return docs.ok ? requestStateOf(docs.value.waiting, docs.value.log, id) : docs;
     },
 
-    async recordDecision(input, writeProof) {
+    async recordDecision(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
       const { request } = input;
       const path = decisionRecordPath({ id: request.id, title: request.title, at: input.at });
       if (!path.ok) return path;
-      const written: { current: DecisionWrite | undefined } = { current: undefined };
       const done = await commit(
         [...decisionFiles, path.value, stateRel.profileLog],
         commitMessages.recordDecision(request.id),
         (texts) => answerChange(texts, input, path.value),
-        async () => {
-          const folder = await prepareDecisionsFolder();
-          if (!folder.ok) return folder;
-          // Lock order (M9): the state lock is held by the helper. The writer takes the store lock inside it and frees it first.
-          const proof = await writeProof({ id: request.id, option: input.option, hash: request.hash, at: input.at });
-          if (!proof.ok) return proof;
-          written.current = proof.value;
-          return ok(undefined);
-        },
+        prepareDecisionsFolder,
         `${commands.decide} ${request.id} ${input.option}`,
       );
-      if (!done.ok) return written.current === undefined ? done : err(afterStoreWrite(done.error, written.current.warning));
-      if (written.current === undefined) return failure(`the board change did not write the ${roles.owner} record`);
-      return ok({ id: request.id, option: input.option, path: done.value, outcome: written.current.outcome, warning: written.current.warning });
+      return done.ok ? ok({ id: request.id, option: input.option, path: done.value }) : done;
     },
 
     async readChanges(): Promise<CliResult<ChangesRead>> {

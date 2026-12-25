@@ -11,7 +11,7 @@ import { docEntryOf } from './edit.js';
 type Folders = Readonly<Record<string, string>>;
 
 /** Where one folder link of a request leads on this machine. Show it as text only, never in JSON, on the board or in a hash. */
-export interface DocPlace {
+interface DocPlace {
   readonly text: string;
   /** The real file name, or the reason why there is none. */
   readonly place: string;

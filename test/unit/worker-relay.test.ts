@@ -8,13 +8,13 @@ import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-s
 import { ok } from '../../src/core/result.js';
 import { launchArgv } from '../../src/launch/argv.js';
 import { paneBindArgs } from '../../src/launch/tmux.js';
-import { env, files, guardIds, relayedMarker, type HookEvent } from '../../src/names.js';
+import { env, files, guardIds, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { relayOutput, relayWorker } from '../../src/workers/relay.js';
 import { summonWorker } from '../../src/workers/slot.js';
-import { APPROVAL_ID, approvalRequest } from '../helpers/approval-go.js';
+import { LINKED_ID, linkedRequest } from '../helpers/linked-request.js';
 import { boardText } from '../helpers/board-node.js';
 import { withChecksOff } from '../helpers/checks-off.js';
 import { FOLDER_ORIGINS, createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
@@ -39,8 +39,8 @@ const LAST_SEEN = `${LAYOUT.heartbeatDir}/${SESSION}`;
 const NOW = Date.parse('2030-01-03T00:00:00Z');
 const IDLE_AT = NOW - 60_000;
 const EXPECTED_LINE = 'The request D-1 is closed. Read the answer: factory decide read D-1';
-const { title } = approvalRequest();
-const ANSWERED: RequestState = { kind: 'answered', date: '2030-01-02', request: null };
+const { title } = linkedRequest();
+const CLOSED_STATE: RequestState = { kind: 'closed', date: '2030-01-02' };
 
 const valueOf = <T>(result: CliResult<T>): T => {
   if (!result.ok) throw new Error(`${result.error.message} ${result.error.hint ?? ''}`);
@@ -104,8 +104,8 @@ const validRelay = async (setup: Setup = {}) => {
   await deps.sleep(60_000);
   deps.sleeps.length = 0;
   order.length = 0;
-  const readState = vi.fn<(id: string) => Promise<CliResult<RequestState>>>().mockResolvedValue(ok(ANSWERED));
-  const run = (using = deps, id = APPROVAL_ID) => relayWorker(using, { home: HOME, config, workerId: WORKER, id }, readState);
+  const readState = vi.fn<(id: string) => Promise<CliResult<RequestState>>>().mockResolvedValue(ok(CLOSED_STATE));
+  const run = (using = deps, id = LINKED_ID) => relayWorker(using, { home: HOME, config, workerId: WORKER, id }, readState);
   return { deps, tmux: server.log, config, order, readState, run };
 };
 
@@ -134,14 +134,15 @@ const confirms = (world: World, using = world.deps, event: HookEvent = 'UserProm
 type Origin = (typeof FOLDER_ORIGINS)[number][1];
 const LOG = `${LAYOUT.stateDir}/${files.decisionLog}`;
 const WAITING = `${LAYOUT.stateDir}/${files.waiting}`;
-const CLOSED = { item: `${APPROVAL_ID}: ${title}`, date: '2030-01-02', decision: 'Use the plan' };
+const CLOSED = { item: `${LINKED_ID}: ${title}`, date: '2030-01-02', decision: 'Use the plan' };
 const PASSED_ON = 'owner answer, passed on, caller not checked, no owner proof';
 const CLOSED_ROWS = [
-  { name: 'an answer of the owner', row: { ...CLOSED, by: 'owner', request: 'Private request text' } },
-  { name: 'a relayed close', row: { ...CLOSED, decider: 'coordinator', relayed: relayedMarker } },
-  { name: 'a plain close of the coordinator', row: { ...CLOSED, decider: 'coordinator' } },
-  { name: 'a close with no decider', row: CLOSED },
-  { name: 'a passed-on answer', row: { ...CLOSED, passed_on: PASSED_ON, relayed_by: 'session-2' } },
+  { name: 'an answer', row: { ...CLOSED, at: '2030-01-02T03:04:05.678Z', given_by: 'ada', request: 'Private request text' } },
+  { name: 'a close with a name', row: { ...CLOSED, given_by: 'ada' } },
+  { name: 'a close with no name', row: CLOSED },
+  { name: 'an answer of an earlier version', row: { ...CLOSED, by: 'owner', request: 'Private request text' } },
+  { name: 'a relayed close of an earlier version', row: { ...CLOSED, decider: 'coordinator', relayed: 'marker', relayed_by: 'session-2' } },
+  { name: 'a passed-on answer of an earlier version', row: { ...CLOSED, passed_on: PASSED_ON, by: 'owner' } },
 ] as const;
 
 const seedLog = (deps: FakeDeps, ...rows: readonly Record<string, unknown>[]) => deps.seed(LOG, JSON.stringify({ rows }));
@@ -158,7 +159,7 @@ const validCommandRelay = async (origin: Origin, setup?: Setup) => {
   return world;
 };
 
-const relayOptions = { words: ['relay', WORKER], home: HOME, project: undefined, duration: undefined, yes: false, decision: APPROVAL_ID };
+const relayOptions = { words: ['relay', WORKER], home: HOME, project: undefined, duration: undefined, yes: false, decision: LINKED_ID };
 type Change = (world: World) => FakeDeps | void | Promise<FakeDeps | void>;
 interface CommandRefusal {
   readonly name: string;
@@ -180,9 +181,9 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
     seedLog(world.deps, row);
     const sink = captureSink();
     const deps = pastKeys(world, writesLine('UserPromptSubmit'));
-    const code = await runCli(['worker', 'relay', WORKER, '--decision', APPROVAL_ID, '--home', HOME, '--json'], deps, sink);
+    const code = await runCli(['worker', 'relay', WORKER, '--decision', LINKED_ID, '--home', HOME, '--json'], deps, sink);
     expect(code, sink.errors.join('')).toBe(0);
-    expect(JSON.parse(sink.out.join(''))).toEqual({ schema: 'factory.worker-relay/v1', id: WORKER, decision: APPROVAL_ID, pane: PANE, confirmed: true });
+    expect(JSON.parse(sink.out.join(''))).toEqual({ schema: 'factory.worker-relay/v1', id: WORKER, decision: LINKED_ID, pane: PANE, confirmed: true });
     expect(world.tmux.typed().find(({ literal }) => literal)?.text).toBe(EXPECTED_LINE);
   });
 
@@ -193,10 +194,7 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
     }),
     refusal('an unknown id', 2, 'there is no request D-2', 'factory request list', { options: { decision: 'D-2' } }),
     refusal('an open request', 1, 'request D-1 is still open', 'factory decide D-1 <option>', {
-      change: ({ deps }) => { seedWaiting(deps, approvalRequest()); seedLog(deps); },
-    }),
-    refusal('an answer that also holds the passed-on key', 1, 'holds the key passed_on and also the key by', 'factory request add', {
-      change: ({ deps }) => seedLog(deps, { ...CLOSED_ROWS[0].row, passed_on: PASSED_ON }),
+      change: ({ deps }) => { seedWaiting(deps, linkedRequest()); seedLog(deps); },
     }),
     refusal('a damaged decision log', 1, files.decisionLog, undefined, { change: ({ deps }) => deps.seed(LOG, '{') }),
     refusal('an unbound pane', 4, 'did not start it for that worker', 'clear its mark', { setup: { pane: { command: ['sh'] } } }),

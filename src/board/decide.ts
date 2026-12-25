@@ -1,8 +1,7 @@
 import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { visibleLine, wrapText } from '../cli/output.js';
-import type { DecisionRecord } from '../core/owner-record.js';
-import { canonicalRequestText, requestHashOf } from '../core/request-hash.js';
-import { ok, type Err, type Result } from '../core/result.js';
+import { canonicalRequestText } from '../core/request-text.js';
+import { ok, type Err } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
   boardIds,
@@ -11,48 +10,39 @@ import {
   commandLines,
   commands,
   commandText,
-  decideDocContext,
-  decideDocPlaces,
-  decideProof,
-  type decideProofKinds,
+  decideWords,
   decisionKeys,
   decisionLogKeys,
   files,
-  maxDisplayWidth,
   maxFileBytes,
   optionKeys,
-  passedOnMarker,
-  relayedMarker,
   requestFieldKeys,
   requestGroups,
   requestKinds,
+  requestStates,
   requestWords,
-  roles,
   waitingKeys,
 } from '../names.js';
-import type { RequestDecider, RequestField, RequestGroup, RequestKind, RequestLink } from './contract.js';
-import type { DocPlace } from './doc-place.js';
-import { checkStoredDoc, isDecider, isRelayerName } from './edit.js';
-import { jsonText, type DecisionRecordOption, type DecisionRecordRequest } from './decision-record.js';
+import type { DecisionAnswer, RequestField, RequestGroup, RequestKind, RequestLink } from './contract.js';
+import { checkStoredDoc } from './edit.js';
+import type { DecisionRecordOption, DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
-import { hasNoInformationOptions, linkOfFields, requestEntryRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
+import { answeredRequestOf, hasNoInformationOptions, requestEntryRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { storedTimeOf } from './stored-time.js';
 import { shown, visibleLineIssue } from './text.js';
 
 /**
  * The pure steps of `decide` (design 4.10). Each step reads texts that the caller
- * has read and gives a result: none reads a file, a clock or the owner store. The caller runs them before the prompt and again
- * under the lock.
+ * has read and gives a result: none reads a file or a clock.
  *
- * `decide` shows exactly the text that the request hash covers. So the strict read refuses a text that the display changes, and
- * it never trims a text: the hash covers the stored strings. A message names a file and a part of the request and repeats no
- * stored text, except through the echo rule (`shown`).
+ * The strict read refuses a text that the display changes, and it never trims a text. A message names a file and a part of the
+ * request and repeats no stored text, except through the echo rule (`shown`).
  */
 
 type Stored = Readonly<Record<string, unknown>>;
 
 /**
- * A request that passed the strict read, with its canonical text and the hash of that text. Missing context stays absent: the
+ * A request that passed the strict read, with its canonical text. Missing context stays absent: the
  * open time, change time, group, kind and fields are null, and docs is an empty list. The canonical text keeps the stored form.
  */
 export interface DecideRequest extends DecisionRecordRequest {
@@ -62,28 +52,17 @@ export interface DecideRequest extends DecisionRecordRequest {
   readonly changedAt: string | null;
   /** The group of the request, or null for a row with no such key. */
   readonly group: RequestGroup | null;
-  /** The checked doc texts: factory paths, folder links and web links. The hash covers these texts, and not a file, a folder place or a page. */
+  /** The checked doc texts: factory paths, folder links and web links. */
   readonly docs: readonly string[];
-  /** The canonical request text. The log row keeps it as it is, and the owner record hash covers it. */
+  /** The canonical request text. The log row keeps it as it is. */
   readonly canonical: string;
-  /** The request hash: SHA-256 of the canonical text, as lowercase hex. */
-  readonly hash: string;
 }
 
-/**
- * Where a `D-n` stands in the waiting file and in the decision log. An `answered` row is a candidate only: a row names who
- * answered, but only a record in the owner store proves it, so the state is final after the store read. A row that holds
- * no `by` key is a close with no answer. A close with a decision of the coordinator or a delegate carries its `decider`, a value of
- * `requestDeciders`; any other stored value is dropped. A row with the `relayed` key (any value) is a close that the coordinator made
- * to pass on an answer of the owner: it is `relayed`, and it is no owner proof. A row with the `passed_on` key (any value) holds an answer
- * that a caller with no check passed on: it is `passedOn`, with no decider and no proof. The state holds no option: the option comes only from
- * the store record.
- */
+/** Where a `D-n` stands in the waiting file and in the decision log. */
 export type RequestState =
-  | { readonly kind: 'open' }
-  | { readonly kind: 'answered'; readonly date: string | null; readonly request: string | null }
-  | { readonly kind: 'closed'; readonly date: string | null; readonly decider?: RequestDecider; readonly relayed?: true; readonly passedOn?: true }
-  | { readonly kind: 'unknown' };
+  | { readonly kind: typeof requestStates.open }
+  | { readonly kind: typeof requestStates.closed; readonly date: string | null }
+  | { readonly kind: typeof requestStates.unknown };
 
 const REQUEST_KEYS: readonly string[] = [
   waitingKeys.id,
@@ -225,7 +204,7 @@ const docsOf = (id: string, record: Stored): CliResult<readonly string[]> => {
  * the write caps, with no hidden character; distinct option keys, field labels and doc paths; and an exact stored time and known
  * group and kind when present. Only an information request can have no options. The byte cap applies only to request edits.
  * Each fault is exit 1 with the restore, close and add remedy. No text is trimmed. The canonical text covers
- * the whole entry, so entries of four or six keys keep their text and hash. Doc text is not part of the entry or the hash.
+ * the whole entry. Doc text is not part of the entry.
  */
 export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<DecideRequest> => {
   const found = waiting.items.find((item) => item.id === id);
@@ -267,177 +246,43 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
     fields: fields.value,
     docs: docs.value,
     canonical: canonical.value,
-    hash: requestHashOf(canonical.value),
   });
 };
 
+/** The date of a row is the first 10 characters of its time: `2030-01-02`. */
+const DATE_CHARS = 10;
+
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
-/** The key `passed_on` in each letter case and with each separator. A key in another form is the same mark, and never an absent one. */
-const PASSED_ON_KEY = /^passed[\s_-]*on$/iu;
-
-/** The keys that say who answered or decided. A passed-on row holds none of them. */
-const ANSWER_MARKS = [decisionLogKeys.by, decisionLogKeys.decider, decisionLogKeys.relayed] as const;
-
-/**
- * Where the `D-n` stands. A number in both files is exit 1 that names both files. A row with a `by` key is a candidate
- * answer, whatever its value, and any other row is a close. A close whose row has the `relayed` key is marked relayed, whatever the
- * value. A row with the `passed_on` key is a close with no decider, and it is a fault when it also names who answered or decided. So no
- * later step reads such a row as an answer. The row gives its date and its request text and nothing else.
- */
+/** Where the `D-n` stands. A number in both files is exit 1 that names both files. Any row of the log closes its request. */
 export const requestStateOf = (waiting: WaitingDoc, log: DecisionLogDoc, id: string): CliResult<RequestState> => {
   const waits = waiting.items.some((item) => item.id === id);
   const row = log.rows.find((entry) => entry.id === id);
-  if (row === undefined) return ok(waits ? { kind: 'open' } : { kind: 'unknown' });
+  if (row === undefined) return ok({ kind: waits ? requestStates.open : requestStates.unknown });
   if (waits) {
     return failure(`${requestWords.request} ${id} is in ${files.waiting} and in ${files.decisionLog}; restore the files from the last commit`);
   }
-  const date = textOrNull(row.record[decisionLogKeys.date]);
-  if (Object.keys(row.record).some((key) => PASSED_ON_KEY.test(key))) {
-    const mark = ANSWER_MARKS.find((key) => Object.hasOwn(row.record, key));
-    return mark === undefined
-      ? ok({ kind: 'closed', date, passedOn: true })
-      : failure(`${files.decisionLog}: ${id} holds the key ${decisionLogKeys.passedOn} and also the key ${mark}, so it is no answer`, addNewRemedy);
-  }
-  const decider = row.record[decisionLogKeys.decider];
-  return ok(
-    Object.hasOwn(row.record, decisionLogKeys.by)
-      ? { kind: 'answered', date, request: textOrNull(row.record[decisionLogKeys.request]) }
-      : {
-          kind: 'closed',
-          date,
-          ...(isDecider(decider) ? { decider } : {}),
-          ...(Object.hasOwn(row.record, decisionLogKeys.relayed) ? { relayed: true as const } : {}),
-        },
+  return ok({ kind: requestStates.closed, date: textOrNull(row.record[decisionLogKeys.date]) });
+};
+
+const unknownRequest = (id: string): Err<CliError> =>
+  usageError(
+    `${files.waiting} has no ${requestWords.request} ${shown(id)}`,
+    `Run "${commandText(commandLines.requestList)}" to see the open ${requestWords.requests}.`,
   );
-};
 
-interface ProofContext {
-  readonly at: string | null;
-  readonly link: RequestLink | null;
-  readonly title: string | null;
-  readonly question: string | null;
-  readonly decision: string | null;
-  readonly decider: RequestDecider | null;
-  /** The row holds an answer that a caller with no check passed on. */
-  readonly passedOn?: true;
-  /** The name of the person or session that passed on the answer. It changes no proof. */
-  readonly relayedBy?: string;
-}
-
-export type RequestProof = ProofContext & (
-  | {
-      readonly kind: typeof decideProof.record;
-      readonly option: string;
-      readonly at: string;
-      readonly optionText: string | null;
-      readonly requestKind: RequestKind | null;
-    }
-  | { readonly kind: typeof decideProof.relayed; readonly option: null; readonly settled: boolean }
-  | { readonly kind: Exclude<(typeof decideProofKinds)[number], typeof decideProof.record | typeof decideProof.relayed>; readonly option: null }
-);
-
-const emptyProofContext: ProofContext = { at: null, link: null, title: null, question: null, decision: null, decider: null };
-
-type DecisionDocs = { readonly waiting: WaitingDoc; readonly log: DecisionLogDoc };
-type StoredDecision = Result<{ readonly record: Readonly<DecisionRecord> | null }, string>;
-
-/** Classify the board state against the scoped store record. A row is never proof on its own. */
-export const proofOf = (
-  id: string,
-  docs: CliResult<DecisionDocs>,
-  stored: StoredDecision,
-  rules: RequestLinkRules | undefined,
-): RequestProof => {
-  const fault: RequestProof = { ...emptyProofContext, kind: decideProof.error, option: null };
-  if (!docs.ok || !stored.ok) return fault;
-  const { waiting, log } = docs.value;
-  const parsed = requestStateOf(waiting, log, id);
-  if (!parsed.ok) return fault;
-  const state = parsed.value;
-  const row = log.rows.find((entry) => entry.id === id)?.record ?? {};
-  const rowLink = storedLinkOf('log', { id, record: row }, rules);
-  if (!rowLink.ok) return fault;
-  const rowTitle = textOrNull(row[decisionLogKeys.item])?.slice(id.length).replace(/^:?\s*/u, '') ?? null;
-  const relayed = Object.hasOwn(row, decisionLogKeys.relayed);
-  const storedDecider = row[decisionLogKeys.decider];
-  const decider = isDecider(storedDecider) ? storedDecider : null;
-  if (Object.hasOwn(row, decisionLogKeys.decider) && decider === null) return fault;
-  if (relayed && decider !== null && decider !== roles.coordinator) return fault;
-  if (state.kind === 'closed' || relayed || decider !== null) {
-    const passedOn = state.kind === 'closed' && state.passedOn === true;
-    const relayedBy = row[decisionLogKeys.relayedBy];
-    return {
-      ...emptyProofContext,
-      option: null, link: rowLink.value.link,
-      at: textOrNull(row[decisionLogKeys.date]), title: rowTitle, decision: textOrNull(row[decisionLogKeys.decision]),
-      ...(relayed ? {
-        kind: decideProof.relayed, decider: roles.coordinator,
-        // A marked row can appear in a read. Only a complete close can settle an approval request.
-        settled: state.kind === 'closed' && decider === roles.coordinator && row[decisionLogKeys.relayed] === relayedMarker,
-      } : { kind: decideProof.closed, decider }),
-      ...(passedOn ? { passedOn } : {}),
-      // A stored name in a wrong form is not shown as a name. It changes no proof.
-      ...((relayed || passedOn) && isRelayerName(relayedBy) ? { relayedBy } : {}),
-    };
-  }
-
-  const open = state.kind === 'open' ? strictRequestOf(waiting, id) : ok(null);
-  if (!open.ok) return fault;
-  const requestText = open.value?.canonical ?? (state.kind === 'answered' ? state.request : null);
-  const answered = rowLink.value.request;
-  const link = open.value === null ? ok(rowLink.value.link) : linkOfFields(open.value.fields, rules);
-  if (!link.ok) return fault;
-  const context: ProofContext = {
-    ...emptyProofContext,
-    link: link.value,
-    title: open.value?.title ?? textOrNull(answered?.[decisionKeys.title]) ?? rowTitle,
-    question: open.value?.question ?? textOrNull(answered?.[decisionKeys.question]),
-    at: open.value?.openedAt ?? (state.kind === 'answered' ? state.date : null),
-  };
-  const record = stored.value.record;
-  if (record === null) return { ...context, kind: state.kind === 'open' ? decideProof.open : decideProof.none, option: null };
-  if (requestText === null || record.hash !== requestHashOf(requestText)) return { ...context, kind: decideProof.mismatch, option: null };
-  const options = answered === undefined ? ok(open.value?.options ?? []) : optionsOf(id, answered[decisionKeys.options]);
-  const kind = answered === undefined ? ok(open.value?.kind ?? null) : kindOf(id, answered);
-  const optionText = options.ok && kind.ok ? options.value.find((option) => option.key === record.option)?.text ?? null : null;
-  return {
-    ...context, kind: decideProof.record, option: record.option, at: record.at,
-    optionText, requestKind: optionText !== null && kind.ok ? kind.value : null,
-  };
-};
-
-export const addNewRemedy = `Add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`;
-
-/** Who closed a request, as the end of a refusal: the words of a passed-on answer or of a relay, the decider and its lack of authority, or nothing for a close with no answer. */
-const closedBy = (state: Extract<RequestState, { readonly kind: 'closed' }>): string => {
-  if (state.passedOn === true) return `, ${passedOnMarker}`;
-  if (state.relayed === true) return `, ${relayedMarker}`;
-  return state.decider === undefined ? '' : `, decided by the ${shown(state.decider)}, no ${roles.owner} authority`;
-};
-
-/**
- * The state that lets decide go on. An unknown number is exit 2 and a closed number is exit 1; a closed number with a decider names
- * the decider and says that the decider has no owner authority, and a relayed close says that it is an owner answer that the
- * coordinator relayed, with no owner proof. An answered row is never a pass: the
- * caller reads the owner store first and handles that state itself, so a call with it fails closed.
- */
+/** The state that lets an answer go on. An id that is not open is a usage error (exit 2) that names the state. */
 export const requireOpen = (state: RequestState, id: string): CliResult<void> => {
-  const name = `${requestWords.request} ${shown(id)}`;
   switch (state.kind) {
-    case 'open':
+    case requestStates.open:
       return ok(undefined);
-    case 'unknown':
+    case requestStates.unknown:
+      return unknownRequest(id);
+    case requestStates.closed:
       return usageError(
-        `${files.waiting} has no ${name}`,
-        `Run "${commandText(commandLines.requestList)}" to see the open ${requestWords.requests}.`,
+        `${requestWords.request} ${shown(id)} is closed${state.date === null ? '' : ` (${shown(state.date)})`}`,
+        `Read the answer with "${commandText(`${commands.decide} ${decideWords.read}`)} ${id}". For a new answer, add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`,
       );
-    case 'closed': {
-      const date = state.date === null ? '' : ` (${shown(state.date)})`;
-      return failure(`${name} is closed${date}${closedBy(state)}`, addNewRemedy);
-    }
-    case 'answered':
-      return failure(`${name} has an answer row in ${files.decisionLog}`, addNewRemedy);
     default: {
       const unreachable: never = state;
       return unreachable;
@@ -445,7 +290,75 @@ export const requireOpen = (state: RequestState, id: string): CliResult<void> =>
   }
 };
 
-/** The option that the owner chose. An option that the request does not have is exit 2. */
+/** One request as a reader sees it. A part that the board files do not hold is null, and never a guess. */
+export interface DecisionView {
+  readonly id: string;
+  readonly state: typeof requestStates.open | typeof requestStates.closed;
+  readonly title: string | null;
+  readonly question: string | null;
+  readonly kind: RequestKind | null;
+  readonly options: readonly DecisionRecordOption[];
+  /** The stored decision: the key of an option, or free text. Null for an open request. */
+  readonly decision: string | null;
+  /** The option that the decision names, or null. */
+  readonly option: DecisionRecordOption | null;
+  /** The name as the row holds it, or null when the row states none. */
+  readonly givenBy: string | null;
+  readonly date: string | null;
+  readonly at: string | null;
+  readonly note: string | null;
+  readonly link: RequestLink | null;
+}
+
+const openViewOf = (request: DecideRequest, link: RequestLink | null): DecisionView => ({
+  id: request.id, state: requestStates.open, title: request.title, question: request.question, kind: request.kind, options: request.options,
+  decision: null, option: null, givenBy: null, date: null, at: null, note: null, link,
+});
+
+/** The row of a closed request. A part of the request text that can not be read stays out, so an old row always shows. */
+const closedViewOf = (id: string, row: Stored, link: RequestLink | null): DecisionView => {
+  const text = textOrNull(row[decisionLogKeys.request]);
+  const read = text === null ? null : answeredRequestOf(text);
+  const request = read?.ok === true ? read.value : {};
+  const kind = kindOf(id, request);
+  const options = optionsOf(id, request[decisionKeys.options], kind.ok ? kind.value : null);
+  const decision = textOrNull(row[decisionLogKeys.decision]);
+  const given = [decisionLogKeys.givenBy, decisionLogKeys.by, decisionLogKeys.decider].map((key) => textOrNull(row[key]));
+  return {
+    id,
+    state: requestStates.closed,
+    title: textOrNull(request[decisionKeys.title]) ?? textOrNull(row[decisionLogKeys.item])?.slice(id.length).replace(/^:?\s*/u, '') ?? null,
+    question: textOrNull(request[decisionKeys.question]),
+    kind: kind.ok ? kind.value : null,
+    options: options.ok ? options.value : [],
+    decision,
+    option: (options.ok ? options.value.find(({ key }) => key === decision) : undefined) ?? null,
+    givenBy: given.find((name) => name !== null) ?? null,
+    date: textOrNull(row[decisionLogKeys.date]),
+    at: textOrNull(row[decisionLogKeys.at]),
+    note: textOrNull(row[decisionLogKeys.note]),
+    link,
+  };
+};
+
+/** The view of one request. An id that no file holds is a usage error, and an open entry must pass the strict read. */
+export const decisionViewOf = (waiting: WaitingDoc, log: DecisionLogDoc, id: string, rules: RequestLinkRules | undefined): CliResult<DecisionView> => {
+  const state = requestStateOf(waiting, log, id);
+  if (!state.ok) return state;
+  const row = log.rows.find((entry) => entry.id === id);
+  if (row !== undefined) {
+    const link = storedLinkOf('log', row, rules);
+    return ok(closedViewOf(id, row.record, link.ok ? link.value : null));
+  }
+  const entry = waiting.items.find((item) => item.id === id);
+  if (entry === undefined) return unknownRequest(id);
+  const request = strictRequestOf(waiting, id);
+  if (!request.ok) return request;
+  const link = storedLinkOf('waiting', entry, rules);
+  return ok(openViewOf(request.value, link.ok ? link.value : null));
+};
+
+/** The option of an answer. An option that the request does not have is exit 2. */
 export const chosenOptionOf = (request: DecideRequest, key: string): CliResult<DecisionRecordOption> => {
   const found = request.options.find((option) => option.key === key);
   return found === undefined
@@ -453,20 +366,21 @@ export const chosenOptionOf = (request: DecideRequest, key: string): CliResult<D
     : ok(found);
 };
 
-const CHANGED = `the ${requestWords.request} changed after the prompt`;
-const DECIDE_AGAIN = `Run "${commandText(commands.decide)}" again to see the ${requestWords.request} as it is now.`;
-
 /**
- * The recheck under the lock: the state is open, the strict read passes again, and the hash is the hash that the owner saw.
- * A changed request is not the one that the owner answered. Leave it open and write no answer.
+ * The check under the lock: the request is still open, and its text is the text that the caller read. A request that changed stays
+ * open and gets no answer.
  */
-export const recheckRequest = (waiting: WaitingDoc, log: DecisionLogDoc, id: string, hash: string): CliResult<DecideRequest> => {
+export const recheckRequest = (waiting: WaitingDoc, log: DecisionLogDoc, { id, canonical }: DecideRequest): CliResult<DecideRequest> => {
   const state = requestStateOf(waiting, log, id);
   if (!state.ok) return state;
-  if (state.value.kind !== 'open') return failure(`${CHANGED}: ${requestWords.request} ${id} is not open now`, DECIDE_AGAIN);
+  const open = requireOpen(state.value, id);
+  if (!open.ok) return open;
   const request = strictRequestOf(waiting, id);
-  if (!request.ok) return request;
-  return request.value.hash === hash ? request : failure(CHANGED, DECIDE_AGAIN);
+  if (!request.ok || request.value.canonical === canonical) return request;
+  return failure(
+    `${requestWords.request} ${id} changed while this command ran`,
+    `Run "${commandText(`${commands.decide} ${decideWords.read}`)} ${id}" to see the ${requestWords.request} as it is now.`,
+  );
 };
 
 const LOG_ROOM_REMEDY = `Do not remove rows from ${files.decisionLog}: the log gives the next D-n and the state of each ${requestWords.request}. "${commandText(commands.doctor)}" shows how full the board files are.`;
@@ -477,55 +391,34 @@ export const requireLogRoom = (logText: string): CliResult<void> =>
     ? failure(`${files.decisionLog} would be larger than the cap of ${maxFileBytes} bytes`, LOG_ROOM_REMEDY)
     : ok(undefined);
 
-/** The note of the owner: one line of 1 to 500 characters that the display shows as it is. A bad note is exit 2. The note is not trimmed. */
+/** The note of an answer: one line of 1 to 500 characters that the display shows as it is. A bad note is exit 2. The note is not trimmed. */
 export const checkNote = (text: string): CliResult<string> => {
   const issue = textIssue(text, boardTextLimits.maxNoteChars);
   return issue === null ? ok(text) : usageError(`the note ${issue}`);
 };
 
-const DATE_FORM = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
-
 /**
- * The row of the decision log for an owner answer: `item`, `decision` (the option key), `date`, `by` and `request`.
- * `request` is the canonical text as it is, so a consumer hashes the stored text with no other step. The row is a display copy: the
- * owner record is the proof. The option must be one of the request, and the date is `yyyy-mm-dd`.
+ * The row of the decision log for an answer: `item`, `decision` (the option key), `date`, `at`, `given_by` when the user stated a
+ * name, `request` (the canonical text as it is) and `note` when there is one. The option must be one of the request.
  */
-export const decideLogRow = (request: DecideRequest, option: string, date: string): CliResult<Stored> => {
+export const decideLogRow = (request: DecideRequest, { option, givenBy, note, at }: DecisionAnswer): CliResult<Stored> => {
   if (!request.options.some((entry) => entry.key === option)) {
     return failure(`${files.decisionLog}: the option of the row is not an option of ${request.id}`);
   }
-  if (!DATE_FORM.test(date)) return failure(`${files.decisionLog}: the date of the row is not of the form yyyy-mm-dd`);
+  if (storedTimeOf(at) === null) return failure(`${files.decisionLog}: the time of the row is not an exact ISO time in UTC`);
   return ok({
     [decisionLogKeys.item]: `${request.id}: ${request.title.trim()}`,
     [decisionLogKeys.decision]: option,
-    [decisionLogKeys.date]: date,
-    [decisionLogKeys.by]: roles.owner,
+    [decisionLogKeys.date]: at.slice(0, DATE_CHARS),
+    [decisionLogKeys.at]: at,
+    ...(givenBy === null ? {} : { [decisionLogKeys.givenBy]: givenBy }),
     [decisionLogKeys.request]: request.canonical,
+    ...(note === null ? {} : { [decisionLogKeys.note]: note }),
   });
 };
 
-const LABEL_TITLE = 'Title:    ';
-const LABEL_QUESTION = 'Question: ';
-const LABEL_OPENED = 'Opened:   ';
-const LABEL_CHANGED = 'Changed:  ';
-const LABEL_GROUP = 'Group:    ';
-const LABEL_KIND = 'Kind:     ';
-const LABEL_FIELD = 'Field:    ';
-const LABEL_DOC = 'Doc:      ';
-const LABEL_PLACE = 'Place:    ';
-const LABEL_NOTE = 'Note:     ';
-
-/**
- * The mark at the start of each line of the request block. A terminal narrower than the block breaks a long line, and the rest of
- * that line has no mark. So no text of the request can look like an option line or a mark of the block.
- */
-export const BLOCK_MARK = '> ';
-
-/** The text after a label, wrapped to the width of a line with no character dropped. A line that goes on is indented as the label is wide. */
-const labeled = (label: string, text: string): readonly string[] =>
-  wrapText(text, maxDisplayWidth - BLOCK_MARK.length - label.length).map(
-    (line, index) => `${index === 0 ? label : ' '.repeat(label.length)}${line}`,
-  );
+/** The mark at the start of each line of a stored decision text, so that no line of the text can look like a label of the output. */
+const BLOCK_MARK = '> ';
 
 const terminalColumns = (character: string): number => character.charCodeAt(0) <= 0x7f ? 1 : 2;
 
@@ -540,39 +433,3 @@ export const decisionBlockLines = (label: string, text: string, columns: number)
   return [...labelRows, ...body.map((line, index) => `${fitsLabel && index === 0 ? prefix : indent}${line}`)]
     .map((line) => `${BLOCK_MARK}${line}`);
 };
-
-const optionLabel = (option: DecisionRecordOption, chosen: string): string =>
-  `  ${option.key}${option.rec === true ? ' (recommended)' : ''}${option.key === chosen ? ' (chosen)' : ''}: `;
-
-/**
- * Show the request and option keys that the hash covers, plus the owner note. A view can supply a question for the selected
- * option without a change to the stored request. Context labels start before the option column. The option reason is indented
- * below its option. A field label uses the record escape to keep its separator distinct from the field text. Long text wraps
- * with no cut. Each line starts with `BLOCK_MARK`. The doc notice states that the proof does not cover the text of the docs.
- */
-export const requestBlockLines = (request: DecideRequest, chosen: string, note: string | null, question = request.question): readonly string[] =>
-  [
-    `Decision ${request.id}`,
-    ...labeled(LABEL_TITLE, request.title),
-    ...labeled(LABEL_QUESTION, question),
-    ...(request.openedAt === null ? [] : labeled(LABEL_OPENED, request.openedAt)),
-    ...(request.changedAt === null ? [] : labeled(LABEL_CHANGED, request.changedAt)),
-    ...(request.group === null ? [] : labeled(LABEL_GROUP, request.group)),
-    ...(request.kind === null ? [] : labeled(LABEL_KIND, request.kind)),
-    ...(request.fields ?? []).flatMap((field) => labeled(LABEL_FIELD, `${jsonText(field.label)}: ${field.text}`)),
-    ...request.docs.flatMap((path) => labeled(LABEL_DOC, path)),
-    ...(request.docs.length === 0 ? [] : [decideDocContext]),
-    'Options:',
-    ...request.options.flatMap((option) => [
-      ...labeled(optionLabel(option, chosen), option.text),
-      ...(option.why === undefined ? [] : labeled(`    Why (${option.key}): `, option.why)),
-    ]),
-    ...(note === null ? [] : labeled(LABEL_NOTE, note)),
-  ].map((line) => `${BLOCK_MARK}${line}`);
-
-/** The lines after the request block that show where each folder link leads on this machine. The hash covers none of them. */
-export const docPlaceLines = (places: readonly DocPlace[]): readonly string[] =>
-  places.length === 0 ? [] : [
-    decideDocPlaces,
-    ...places.flatMap(({ text, place }) => [...labeled(LABEL_DOC, text), ...labeled(LABEL_PLACE, place)]),
-  ].map((line) => `${BLOCK_MARK}${line}`);

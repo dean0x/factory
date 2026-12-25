@@ -160,7 +160,7 @@ export const epicCommands = { add: 'add', update: 'update', list: 'list', remove
 
 /**
  * The subcommands of `request`. `log` records a decision that no request asked for. `doc` adds a path and `update`
- * corrects the other parts, both before the owner answers. `rank` changes only the order of the open requests.
+ * corrects the other parts, both while the request is open. `rank` changes only the order of the open requests.
  */
 export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc', update: 'update', rank: 'rank' } as const;
 
@@ -180,6 +180,8 @@ export const stateRepair = {
   maxRecords: 10_000,
   maxChanged: 100,
   maxTotalBytes: 16 * 1024 * 1024,
+  /** The most answers that a repair names. It counts the rest. */
+  maxShownAnswers: 20,
   list: 'list',
   undo: 'undo',
 } as const;
@@ -267,8 +269,6 @@ export const flags = {
   decision: 'decision',
   ref: 'ref',
   head: 'head',
-  relayed: 'relayed',
-  relayedBy: 'relayed-by',
   file: 'file',
   field: 'field',
   title: 'title',
@@ -796,57 +796,31 @@ export const boardKeys = {
 /** The keys of the waiting file: the top keys, and the id of a waiting item. */
 export const waitingKeys = { intro: 'intro', groups: 'groups', items: 'items', id: 'id' } as const;
 
-/** The fixed option keys of a linked approval request. */
-export const approvalOptions = { go: 'approve', stop: 'stop' } as const;
-
 /** These link labels and their decision log keys are a stored format. Never change their values. */
-export const approvalLinkLabels = { point: 'link point', item: 'link item', ref: 'link reference', head: 'link head' } as const;
+export const requestLinkLabels = { point: 'link point', item: 'link item', ref: 'link reference', head: 'link head' } as const;
 
 /**
  * The keys of the decision log: the list of rows, and the keys of a row. The `item` text of a row starts with the id of a decision.
- * A row that a close of a request writes holds `item`, `decision` and `date`, and `decider` when the coordinator or a delegate made
- * the decision. It never holds `by`, so it is never an owner answer. A row that `decide` writes holds `by` too, and `request`, the
- * canonical text that the hash of the owner record covers. A row is a display copy: only the owner record proves an answer.
+ * Each row holds `item`, `decision` and `date`, and `given_by` only when the user named who gave the answer. A row that `decide`
+ * writes holds also `at`, `request` (the canonical text of the request) and an optional `note`. A row of an earlier version can name
+ * the person in `by` or in `decider`. No command writes these two keys.
  */
 export const decisionLogKeys = {
   rows: 'rows',
   item: 'item',
   decision: 'decision',
   date: 'date',
-  by: 'by',
+  at: 'at',
+  givenBy: 'given_by',
   request: 'request',
-  /** Who decided a request that `request close --made-by` closed: a value of `requestDeciders`. Never the owner, never `by`. */
+  note: 'note',
+  by: 'by',
   decider: 'decider',
-  /**
-   * The mark of a row that `request close --relayed` writes: the coordinator passed on an answer of the owner. The value is
-   * `relayedMarker`. A row with this key holds no `by` key, so it is never an owner answer.
-   */
-  relayed: 'relayed',
-  /** The person or session that passed on the answer of the owner. It is a name for a reader and changes no proof. */
-  relayedBy: 'relayed_by',
-  /**
-   * The mark of an answer of the owner that a caller with no check passed on. A row with this key holds no `by`, `decider` or
-   * `relayed`. It is no proof and settles no approval.
-   */
-  passedOn: 'passed_on',
   point: 'point',
   boardItem: 'board_item',
   ref: 'ref',
   head: 'head',
 } as const;
-
-/** The fixed value of the `relayed` key of a row of the decision log. Only the owner record proves an answer of the owner. */
-export const relayedMarker = 'owner answer, relayed by the coordinator, no owner proof';
-
-/** The fixed text of a row with the key `passed_on`. A read shows this text and not the stored value. */
-export const passedOnMarker = 'owner answer, passed on, caller not checked, no owner proof';
-
-/**
- * The deciders of a request that is not an approval point and that the owner did not answer: the coordinator itself, or a delegate,
- * for example another session that decides for the owner with no owner authority. The owner answers with `decide`, so `owner` is
- * not a value. A row with a decider is a display copy: it is never an owner answer.
- */
-export const requestDeciders = { coordinator: roles.coordinator, delegate: 'delegate' } as const;
 
 /**
  * The forms of the ids. An item id is `B-` and a number. A waiting item and a decision have an id of `D-` and a number. A row of the
@@ -965,21 +939,19 @@ export const requestWords = {
   maxOptionsChars: 30,
 } as const;
 
-/** The words of `decide`: `read` reads one request for owner proof and never records an answer. */
+/** The words of `decide`: `read` shows one request and its answer, and never records an answer. */
 export const decideWords = { read: 'read' } as const;
 
-/** The closed set of proof kinds. Only a matching owner store record proves an answer. */
-export const decideProof = {
-  record: 'record', relayed: 'relayed', closed: 'closed', open: 'open', none: 'none', mismatch: 'mismatch', error: 'error',
-} as const;
-export const decideProofKinds = Object.freeze(Object.values(decideProof));
+/** Where a request stands. */
+export const requestStates = { open: 'open', closed: 'closed', unknown: 'unknown' } as const;
+
+/** What an output says when no one named who gave the answer. */
+export const notStated = 'not stated';
 
 /** The text labels of a decision read. The JSON keys stay independent of these labels. */
 export const decideReadLabels = {
-  id: 'Id', node: 'Node', folder: 'Factory folder', option: 'Option', at: 'At', point: 'Point', item: 'Board item',
-  ref: 'Reference', head: 'Head', decider: 'Decider', title: 'Title', question: 'Question', decision: 'Decision',
-  relayedText: 'Relayed text (not proof)', optionText: 'Option text', requestKind: 'Decision kind',
-  passedOn: 'Passed on', relayedBy: 'Passed on by',
+  title: 'Title', kind: 'Kind', question: 'Question', option: 'Option', answer: 'Answer', givenBy: 'Given by', date: 'Date', note: 'Note',
+  point: 'Point', item: 'Board item', ref: 'Reference', head: 'Head',
 } as const;
 
 export const relayWords = {
@@ -988,22 +960,6 @@ export const relayWords = {
     `The ${requestWords.request} ${id} is closed. Read the answer: ${commandText(`${commands.decide} ${decideWords.read}`)} ${id}`,
   useDecisionId: () => `Use an id of the form D-1 with "${commandText(commandLines.workerRelay)}".`,
 } as const;
-
-/** Fixed verdict reasons. Request text cannot supply a verdict or claim owner proof. */
-export const decideProofReasons: Readonly<Record<(typeof decideProofKinds)[number], string>> = {
-  record: `${roles.owner} store record matches the ${requestWords.request} text`,
-  relayed: `answer relayed by the ${roles.coordinator}; no ${roles.owner} proof; this read grants no approval`,
-  closed: `${requestWords.request} closed; no ${roles.owner} proof`,
-  open: `${requestWords.request} is open; no ${roles.owner} proof`,
-  none: `no ${roles.owner} store record; no ${roles.owner} proof`,
-  mismatch: `${roles.owner} store record does not match the ${requestWords.request} text; no ${roles.owner} proof`,
-  error: `${requestWords.request} proof could not be read; no ${roles.owner} proof`,
-};
-
-/** The request holds the text of each doc entry. It holds no file, no folder place and no page, so the proof covers none of them. */
-export const decideDocContext =
-  `A doc is context. No file text, folder place or web page is part of the ${commands.request} or of the ${roles.owner} proof.`;
-export const decideDocPlaces = `Doc folders on this machine, not part of the ${commands.request} or of the ${roles.owner} proof:`;
 
 /** The words of the output of `queue`. The columns of the owner fields of a row come between the items and the note. */
 export const queueWords = {
@@ -1169,7 +1125,7 @@ export const optionKeys = { key: 'key', text: 'text', rec: 'rec', why: 'why' } a
 
 export const requestFieldKeys = { label: 'label', text: 'text' } as const;
 
-/** A request kind is display data. Every kind needs the same options and owner answer. */
+/** A request kind is display data. */
 export const requestKinds = { decision: 'decision', command: 'command', information: 'information' } as const;
 
 /** The groups of a request. A new request is in `now`, and the asker puts it in `later` with the `later` flag. An update takes both. */
@@ -1177,7 +1133,7 @@ export const requestGroups = { now: 'now', later: 'later' } as const;
 
 /**
  * The limits of the text of a board write. A title, a text, a question and the text of an option are one line each, with at most
- * this many characters. A decision has at most `maxOptions` options. An owner answer note, an item note and a close reason
+ * this many characters. A decision has at most `maxOptions` options. The note of an answer, an item note and a close reason
  * each have one line of at most `maxNoteChars` characters. A link to a file is a relative path of at most `maxDocPathChars` characters.
  */
 export const boardTextLimits = {
@@ -1205,6 +1161,8 @@ export const boardTextLimits = {
   maxWhyChars: 500,
   maxDecisionChars: 2000,
   maxDecisionLines: 40,
+  /** The most characters of the name of the person or session that gave an answer. */
+  maxGivenByChars: 100,
 } as const;
 
 /**
@@ -1222,8 +1180,8 @@ export const hostedBoardLine = (kind: string): string =>
 
 /**
  * The names that an owner field can not take: the keys that an item, a queue row, a track or a decision record already
- * holds, and the track and stage keys. A field never replaces a key that the core owns, and never replaces a key that is
- * part of the proof of a decision.
+ * holds, and the track and stage keys. A field never replaces a key that the core owns, and never replaces a key that
+ * a decision holds.
  */
 export const reservedFieldNames: readonly string[] = [
   boardKeys.id,
@@ -1332,37 +1290,11 @@ export const ownerRecords = {
   maxTextChars: 200,
 } as const;
 
-/**
- * The owner decisions of the user: the number of the schema, the keys of the file and of a record, and the bounds. One record
- * stands for one decision of one node and one real root. The file has its own lock and its own bounds, apart from the approval
- * records.
- */
-export const ownerDecisions = {
-  schema: 1,
-  keys: {
-    schema: 'schema',
-    records: 'records',
-    node: 'node',
-    root: 'root',
-    id: 'id',
-    option: 'option',
-    hash: 'hash',
-    at: 'at',
-  },
-  /** The file holds at most this many records, and a reader refuses a file over this many bytes. */
-  maxRecords: 1000,
-  maxBytes: maxFileBytes,
-} as const;
-
-/**
- * The hash of a decision request. The canonical text is the JSON of the wrapper `{ tag, version, request }`, with the
- * whole waiting entry in `request`. The hash is SHA-256 of that text as lowercase hex, and `pattern` is its form.
- */
-export const requestHash = {
+/** The wrapper of the canonical text of a request: the JSON of `{ tag, version, request }`, with the whole waiting entry in `request`. */
+export const requestText = {
   tag: 'factory.decision-request',
   version: 1,
   keys: { tag: 'tag', version: 'version', request: 'request' },
-  pattern: /^[0-9a-f]{64}$/,
 } as const;
 
 /**

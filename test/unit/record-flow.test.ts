@@ -5,18 +5,18 @@ import { findWorkItem, recordWork, type WorkItemQuery } from '../../src/board/re
 import type { CliResult } from '../../src/cli/errors.js';
 import { localBoardOf } from '../../src/commands/board-open.js';
 import { ok } from '../../src/core/result.js';
-import { approvalLinkLabels, boardKeys, commands } from '../../src/names.js';
+import { requestLinkLabels, boardKeys, commands } from '../../src/names.js';
 import type { CheckedRecord } from '../../src/recipes/entry.js';
 import { softwareRecipe } from '../../src/recipes/software/entry.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { branchOf } from '../../src/workers/registry.js';
-import { APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
+import { REQUEST_LINK, answeredLinkRow, closedLinkRow, linkedRequest } from '../helpers/linked-request.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 type Row = Readonly<Record<string, unknown>>;
-const { point, ref, head, item } = APPROVAL_LINK;
+const { point, ref, head, item } = REQUEST_LINK;
 const check = softwareRecipe.recordCheck;
 if (check === undefined) throw new Error('the recipe has no record check');
 const rules = { points: [point], parseRef: check.parseRef, parseHead: check.parseHead };
@@ -58,7 +58,7 @@ describe('work item lookup', () => {
   it('refuses a single link when two items match the branch at the pin', () => {
     const closed = { ...target, status: 'done', [boardKeys.mergedPrHead]: head };
     const open = itemRecord('B-4', { lane: 'beta' });
-    const linked = [approvalRelay()];
+    const linked = [closedLinkRow()];
     expect(find([decoys[0], closed, open, decoys[1]], [], linked)).toMatchObject(found(item));
     expect(find([decoys[0], closed, { ...open, lane: 'alpha' }, decoys[1]], [], linked))
       .toEqual(refused('several items match the head branch'));
@@ -76,9 +76,11 @@ describe('work item lookup', () => {
   });
 
   it.each([
-    { name: 'open request', waiting: [approvalRequest()], log: [] },
-    { name: 'settled close', waiting: [], log: [approvalRelay()] },
-    { name: 'settled answer', waiting: [], log: [approvalAnswer().row] },
+    { name: 'open request', waiting: [linkedRequest()], log: [] },
+    { name: 'settled close', waiting: [], log: [closedLinkRow()] },
+    { name: 'settled answer', waiting: [], log: [answeredLinkRow()] },
+    { name: 'close of an earlier version', waiting: [], log: [{ ...closedLinkRow(), decider: 'coordinator', relayed: 'marker', relayed_by: 'ada' }] },
+    { name: 'answer of an earlier version', waiting: [], log: [{ ...answeredLinkRow(), by: 'owner' }] },
   ])('requires the pinned head for a closed item from a link in a $name', ({ waiting, log }) => {
     const closed = { ...target, status: 'done', lane: 'beta' };
     expect(find([decoys[0], { ...closed, [boardKeys.mergedPrHead]: head }, decoys[1]], waiting, log)).toMatchObject(found(item));
@@ -86,36 +88,36 @@ describe('work item lookup', () => {
   });
 
   it('ignores the display link on an answer when its request has no link', () => {
-    const answer = approvalAnswer({ ...approvalRequest(), fields: [] });
-    expect(find([target, ...decoys], [], [{ ...approvalRelay(), ...answer.row, board_item: 'B-2' }])).toMatchObject(found(item));
+    const answer = answeredLinkRow({ ...linkedRequest(), fields: [] });
+    expect(find([target, ...decoys], [], [{ ...closedLinkRow(), ...answer, board_item: 'B-2' }])).toMatchObject(found(item));
   });
 
   it('finds the same item when the branch and several requests name it', () => {
-    expect(find([decoys[0], target, decoys[1]], [approvalRequest('D-2')], [approvalRelay()])).toMatchObject(found(item));
+    expect(find([decoys[0], target, decoys[1]], [linkedRequest('D-2')], [closedLinkRow()])).toMatchObject(found(item));
   });
 
   it('reports several items when an open request and a settled request link different items', () => {
-    const other = approvalRelay('D-2', undefined, { ...APPROVAL_LINK, item: 'B-2' });
-    expect(find([decoys[0], target, decoys[1]], [approvalRequest()], [other])).toEqual(refused('several items link to the reference'));
+    const other = closedLinkRow('D-2', { ...REQUEST_LINK, item: 'B-2' });
+    expect(find([decoys[0], target, decoys[1]], [linkedRequest()], [other])).toEqual(refused('several items link to the reference'));
   });
 
   it('reports a conflict when the branch and link match different items', () => {
-    const request = approvalRequest('D-1', { ...APPROVAL_LINK, item: 'B-2' });
+    const request = linkedRequest('D-1', { ...REQUEST_LINK, item: 'B-2' });
     expect(find([decoys[0], target, decoys[1]], [request])).toEqual(refused('the linked item and the head branch match different items'));
   });
 
   it('refuses an open link if the item id differs only in letter case, even with a branch match', () => {
-    const request = approvalRequest('D-1', { ...APPROVAL_LINK, item: item.toLowerCase() });
+    const request = linkedRequest('D-1', { ...REQUEST_LINK, item: item.toLowerCase() });
     expect(find([decoys[0], target, decoys[1]], [request])).toMatchObject(linkFault('D-1'));
   });
 
   it('refuses a settled link if the item id differs only in letter case, even with a branch match', () => {
-    const row = approvalRelay('D-1', undefined, { ...APPROVAL_LINK, item: item.toLowerCase() });
+    const row = closedLinkRow('D-1', { ...REQUEST_LINK, item: item.toLowerCase() });
     expect(find([decoys[0], target, decoys[1]], [], [row])).toMatchObject(linkFault('D-1'));
   });
 
   it('refuses a link to a missing item, even with a branch match', () => {
-    const request = approvalRequest('D-1', { ...APPROVAL_LINK, item: 'B-9' });
+    const request = linkedRequest('D-1', { ...REQUEST_LINK, item: 'B-9' });
     expect(find([target, ...decoys], [request])).toMatchObject({
       ok: false, error: { kind: 'failure', message: 'a linked request names an item that is not on the board', hint: expect.stringContaining('factory doctor') },
     });
@@ -123,7 +125,7 @@ describe('work item lookup', () => {
 
   it('compares references in the form that the recipe parser returns', () => {
     const normalized = { ...rules, parseRef: (text: string) => rules.parseRef(text.replace(/^ref:/u, '')) };
-    const request = approvalRequest('D-1', { ...APPROVAL_LINK, ref: `ref:${ref}` });
+    const request = linkedRequest('D-1', { ...REQUEST_LINK, ref: `ref:${ref}` });
     expect(findWorkItem(itemsOf({ ...target, lane: 'beta' }), waitingOf(request), valueOf(parseDecisionLog(logText())), normalized, query))
       .toMatchObject(found(item));
   });
@@ -139,41 +141,41 @@ describe('stored links in work lookup', () => {
   const rows = [decoys[0], { ...target, lane: 'beta' }, decoys[1]];
 
   it('uses the wrapped link even if an answer has only part of a display link', () => {
-    expect(find(rows, [], [{ ...approvalAnswer().row, board_item: 'B-2' }])).toMatchObject(found(item));
+    expect(find(rows, [], [{ ...answeredLinkRow(), board_item: 'B-2' }])).toMatchObject(found(item));
   });
 
   it('refuses a wrapped request id that differs from the row id', () => {
-    const answer = approvalAnswer(approvalRequest('D-2'));
-    const relay = approvalRelay();
-    expect(find(rows, [], [answer.row, relay])).toMatchObject(found(item));
-    expect(find(rows, [], [{ ...answer.row, item: 'D-3: Private title' }, relay])).toMatchObject(linkFault('D-3'));
+    const answer = answeredLinkRow(linkedRequest('D-2'));
+    const close = closedLinkRow();
+    expect(find(rows, [], [answer, close])).toMatchObject(found(item));
+    expect(find(rows, [], [{ ...answer, item: 'D-3: Private title' }, close])).toMatchObject(linkFault('D-3'));
   });
 
   it('reads a request that only names an item as a request with no link', () => {
-    const request = approvalRequest('D-2');
-    const mention = { ...request, fields: request.fields.filter(({ label }) => label === approvalLinkLabels.item) };
+    const request = linkedRequest('D-2');
+    const mention = { ...request, fields: request.fields.filter(({ label }) => label === requestLinkLabels.item) };
     expect(find(rows, [mention])).toEqual(refused('no item matches the reference or head branch'));
     expect(find([target, ...decoys], [mention])).toMatchObject(found(item));
   });
 
   it('reads a stored request that has more fields than a new request can have', () => {
-    const request = approvalRequest('D-2');
+    const request = linkedRequest('D-2');
     const extra = Array.from({ length: 12 }, (_, index) => ({ label: `Context ${index}`, text: 'OK' }));
-    const mention = request.fields.filter(({ label }) => label === approvalLinkLabels.item);
+    const mention = request.fields.filter(({ label }) => label === requestLinkLabels.item);
     expect(find(rows, [{ ...request, fields: [...request.fields, ...extra] }])).toMatchObject(found(item));
     expect(find([target, ...decoys], [{ ...request, fields: [...mention, ...extra] }])).toMatchObject(found(item));
   });
 
   it('does not treat a link without its item as an unrelated request', () => {
-    const request = approvalRequest('D-2');
-    const incomplete = { ...request, fields: request.fields.filter(({ label }) => label !== approvalLinkLabels.item) };
+    const request = linkedRequest('D-2');
+    const incomplete = { ...request, fields: request.fields.filter(({ label }) => label !== requestLinkLabels.item) };
     expect(find([decoys[0], target, decoys[1]], [incomplete])).toMatchObject(linkFault('D-2'));
-    expect(find([decoys[0], target, decoys[1]], [], [approvalAnswer(incomplete).row])).toMatchObject(linkFault('D-2'));
+    expect(find([decoys[0], target, decoys[1]], [], [answeredLinkRow(incomplete)])).toMatchObject(linkFault('D-2'));
   });
 
   it('refuses an invalid link even after a valid request matches', () => {
-    const broken = approvalRequest('D-2', { ...APPROVAL_LINK, head: 'not-a-head' });
-    expect(find([target, ...decoys], [approvalRequest(), broken])).toMatchObject(linkFault('D-2'));
+    const broken = linkedRequest('D-2', { ...REQUEST_LINK, head: 'not-a-head' });
+    expect(find([target, ...decoys], [linkedRequest(), broken])).toMatchObject(linkFault('D-2'));
   });
 });
 

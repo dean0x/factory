@@ -3,15 +3,12 @@ import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, readdir, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { repairAnswerCheck } from '../../src/board/repair-answers.js';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
 import { pruneKeptTexts } from '../../src/state/kept-texts.js';
-import { layoutOf } from '../../src/state/layout.js';
-import { undoRepair } from '../../src/state/repair.js';
 import { captureSink } from '../helpers/sink.js';
 import { DIST, makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
@@ -112,10 +109,10 @@ it('hashes the existing repair paths in one Git call without line feeds in path 
   const listed = await repair(false, target);
   expect(listed.code, listed.err).toBe(0);
   expect(JSON.parse(listed.out)).toMatchObject({ changed: [RECORD, `${PROFILE}/decisions/2026-02-01-d-2.md`], other: [unrelated] });
-  // The two owner files are also hashed as text, a fixed number of calls. The records are not.
+  // The waiting file and the decision log are hashed as text too, a fixed number of calls. The records are not.
   const fileHashes = hashes.filter(({ args }) => args.includes('--no-filters'));
   expect(fileHashes).toEqual([{ args: expect.arrayContaining(['--stdin-paths']), input: expect.any(String) }]);
-  expect(hashes.filter(({ args }) => !args.includes('--no-filters'))).toHaveLength(4);
+  expect(hashes.filter(({ args }) => !args.includes('--no-filters'))).toHaveLength(2);
   const paths = fileHashes[0]?.input?.trimEnd().split('\n');
   expect(paths).toEqual(expect.arrayContaining([BOARD, RECORD, `${PROFILE}/decisions/2026-02-01-d-2.md`]));
   expect(paths).not.toContain('not');
@@ -532,15 +529,10 @@ const ask = async () => {
   const result = await call(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Yes', '--option', 'b=No', '--home', box.node]);
   expect(result.code, result.err).toBe(0);
 };
-const ownerFile = () => join(box.env['HOME'] ?? '', '.local/state/factory/owner-decisions.json');
-const decide = (target = deps, id = 'D-1') => call(['decide', id, 'a', '--home', box.node], {
-  ...target, stdinIsTTY: true, stdoutIsTTY: true, stdoutIsTerminal: () => true, promptTerminal: () => ({ columns: 90 }),
-  writeStdout: async () => ok(undefined), prompt: async () => ok('yes'),
-});
-const cutDecision = async (boundary: 'before waiting' | 'waiting' | 'log' | 'record' | 'profile log' | 'index', id = 'D-1') => {
+const decide = (target = deps) => call(['decide', 'D-1', 'a', '--home', box.node], target);
+const cutDecision = async (boundary: 'waiting' | 'log' | 'record' | 'profile log' | 'index') => {
   const target: Deps = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args) => {
     const name = args[0];
-    if (boundary === 'before waiting' && name === path(WAITING)) throw new Stop();
     const result = await deps.fs.writeTextAtomic(...args);
     if (boundary === 'waiting' && name === path(WAITING) || boundary === 'log' && name === path(LOG) ||
       boundary === 'record' && name.startsWith(`${path(`${PROFILE}/decisions`)}/`) ||
@@ -551,7 +543,7 @@ const cutDecision = async (boundary: 'before waiting' | 'waiting' | 'log' | 'rec
     if (boundary === 'index' && args.includes('--index-info') && options?.stateRepo?.indexFile === undefined) throw new Stop();
     return result;
   } };
-  await expect(decide(target, id)).rejects.toBeInstanceOf(Stop);
+  await expect(decide(target)).rejects.toBeInstanceOf(Stop);
 };
 
 const BROKEN_JSON = Buffer.from('{"unterminated":\r\n');
@@ -566,7 +558,6 @@ it.each([WAITING, LOG])('restores broken %s when the last commit holds the compl
   await answerFirst();
   const original = await readFile(path(name));
   const head = await git('rev-parse', 'HEAD');
-  const proof = await readFile(ownerFile());
   await put(name, BROKEN_JSON);
 
   const result = await repair(true);
@@ -580,146 +571,46 @@ it.each([WAITING, LOG])('restores broken %s when the last commit holds the compl
   expect(await readFile(copy)).toEqual(BROKEN_JSON);
   expect((await stat(copy)).mode & 0o777).toBe(0o600);
   expect(await git('rev-parse', 'HEAD')).toBe(head);
-  expect(await readFile(ownerFile())).toEqual(proof);
 });
 
-it('refuses broken waiting JSON when the last commit lacks an answered request', async () => {
-  await answerFirst();
-  const head = (await git('rev-parse', 'HEAD')).trim();
+const LOST = /Answers that the last commit does not hold:\n.*D-1: Pick.*: a\n/;
+
+it.each(['waiting', 'log', 'record', 'profile log', 'index'] as const)('puts the open request back after a stopped decide at %s, names a lost answer and permits a retry', async (boundary) => {
   await ask();
-  await cutDecision('before waiting', 'D-2');
-  await git('reset', '--mixed', head);
-  await put(WAITING, BROKEN_JSON);
-  const before = await snapshot();
-  const proof = await readFile(ownerFile());
-
-  const result = await repair(true);
-
-  expect(result).toMatchObject({
-    code: 1,
-    err: expect.stringContaining('cannot undo D-2: the last commit does not hold the request or complete owner answer for the saved choice. ' +
-      'The saved record can be older than this edit. Keep the board files as they are. ' +
-      'Look for the request in waiting.json and decision-log.json in the last commit.'),
-  });
-  expect(await snapshot()).toEqual(before);
-  expect(await readFile(ownerFile())).toEqual(proof);
+  const waiting = await text(WAITING);
+  const head = await git('rev-parse', 'HEAD');
+  await cutDecision(boundary);
+  const listed = await call(['state', 'repair', '--home', box.node]);
+  const result = await call(['state', 'repair', '--undo', '--home', box.node]);
+  for (const { code, out, err } of [listed, result]) {
+    expect(code, err).toBe(0);
+    if (boundary === 'waiting') expect(out).not.toContain('Answers');
+    else expect(out).toMatch(LOST);
+  }
+  expect(await text(WAITING)).toBe(waiting);
+  expect(await git('rev-parse', 'HEAD')).toBe(head);
+  expect(await decide()).toMatchObject({ code: 0, out: expect.stringContaining('D-1') });
+  expect(JSON.parse(await text(LOG))).toMatchObject({ rows: [{ item: 'D-1: Pick', decision: 'a' }] });
 });
 
-it('refuses when the owner store can not be read', async () => {
-  await ask();
-  await cutDecision('waiting');
-  await writeFile(ownerFile(), '{');
-  const before = await snapshot();
-  const proof = await readFile(ownerFile());
-
-  const result = await repair(true);
-
-  expect(result).toMatchObject({ code: 1, err: expect.stringContaining('cannot read the owner store for D-1:') });
-  expect(await snapshot()).toEqual(before);
-  expect(await readFile(ownerFile())).toEqual(proof);
-});
-
-it('refuses when the last commit holds broken waiting JSON and the store holds an answer', async () => {
-  await answerFirst();
-  const original = await readFile(path(WAITING));
-  await put(WAITING, BROKEN_JSON);
-  await stage(WAITING);
-  await commit();
-  await put(WAITING, original);
-  const before = await snapshot();
-  const proof = await readFile(ownerFile());
-
-  const result = await repair(true);
-
-  expect(result).toMatchObject({
-    code: 1,
-    err: expect.stringContaining('cannot check the changed requests for owner answers in waiting.json or decision-log.json'),
-  });
-  expect(await snapshot()).toEqual(before);
-  expect(await readFile(ownerFile())).toEqual(proof);
-});
-
-it('refuses when the last commit holds another option than the store', async () => {
+it('names an answer whose row differs from the last commit, and restores the committed row', async () => {
   await answerFirst();
   const original = await text(LOG);
   const other = original.replace(/("decision"\s*:\s*)"a"/, '$1"b"');
   expect(other).not.toBe(original);
   await put(LOG, other);
-  await stage(LOG);
-  await commit();
-  await put(LOG, original);
-  const before = await snapshot();
-  const proof = await readFile(ownerFile());
-
-  const result = await repair(true);
-
-  expect(result).toMatchObject({
-    code: 1,
-    err: expect.stringContaining('cannot undo D-1: the last commit does not hold the request or complete owner answer for the saved choice.'),
-  });
-  expect(await snapshot()).toEqual(before);
-  expect(await readFile(ownerFile())).toEqual(proof);
-});
-
-it.each(['waiting', 'log', 'record', 'profile log', 'index'] as const)('keeps the answer after a stopped decide at %s and permits a retry', async (boundary) => {
-  await ask();
-  const waiting = await text(WAITING);
-  const head = await git('rev-parse', 'HEAD');
-  await cutDecision(boundary);
-  const proof = await readFile(ownerFile(), 'utf8');
   const result = await call(['state', 'repair', '--undo', '--home', box.node]);
   expect(result.code, result.err).toBe(0);
-  expect(result.out).toContain('An owner answer stays saved. Run `decide` again with the same option.');
-  expect(await text(WAITING)).toBe(waiting);
-  expect(await git('rev-parse', 'HEAD')).toBe(head);
-  expect(await readFile(ownerFile(), 'utf8')).toBe(proof);
-  expect(await decide()).toMatchObject({ code: 0, out: expect.stringContaining('Finished the board copy of the answer a for D-1') });
-  expect(await readFile(ownerFile(), 'utf8')).toBe(proof);
+  expect(result.out).toMatch(/D-1: Pick.*: b\n/);
+  expect(await text(LOG)).toBe(original);
 });
 
-it.each(['before waiting', 'waiting'] as const)('does not undo a request for a different answer hash after a stop at %s', async (boundary) => {
-  await ask();
-  const original = (await git('rev-parse', 'HEAD')).trim();
-  await put(WAITING, (await text(WAITING)).replace('Which?', 'Which new option?'));
-  await stage(WAITING);
-  await commit();
-  await cutDecision(boundary);
-  await git('reset', '--mixed', original);
-  const before = await snapshot();
-  const proof = await readFile(ownerFile(), 'utf8');
-  const result = await repair(true);
-  expect(result).toMatchObject({ code: 1, err: expect.stringMatching(/owner answer.*D-1|D-1.*owner answer/) });
-  expect(await snapshot()).toEqual(before);
-  expect(await readFile(ownerFile(), 'utf8')).toBe(proof);
-});
-
-it('refuses a request change when there is no place for the owner store', async () => {
-  await ask();
-  await cutDecision('waiting');
-  const before = await snapshot();
-  const { HOME: _home, XDG_STATE_HOME: _state, ...env } = deps.env;
-  const target = { ...deps, env };
-  const result = await undoRepair(target, layoutOf(box.node), repairAnswerCheck(target, box.node, 'demo', undefined));
-  expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringMatching(/owner.*store.*no place.*D-1/) } });
-  expect(await snapshot()).toEqual(before);
-});
-
-it('names an owner record that had no request before repair and gives no advice to answer it', async () => {
-  const noRequests = await text(WAITING);
-  await ask();
-  await cutDecision('before waiting');
-  await put(WAITING, noRequests);
-  await stage(WAITING);
-  await commit();
-  const proof = await readFile(ownerFile(), 'utf8');
-  await put(BOARD, BOARD_EDIT);
-  for (const args of [[], ['--undo']]) {
-    const result = await call(['state', 'repair', '--home', box.node, ...args]);
-    expect(result.code, result.err).toBe(0);
-    expect(result.out).toContain('Saved owner answer with no request: D-1');
-    expect(result.out).not.toContain('decide');
-    expect(await readFile(ownerFile(), 'utf8')).toBe(proof);
-  }
+it('says that it can not list the answers of a decision log that it can not read', async () => {
+  await answerFirst();
+  await put(LOG, BROKEN_JSON);
+  const result = await call(['state', 'repair', '--home', box.node]);
+  expect(result.code, result.err).toBe(0);
+  expect(result.out).toContain('decision-log.json can not be read, so its answers are not in this list.');
 });
 
 it('refuses a valid hosted tracker before it makes a copy', async () => {

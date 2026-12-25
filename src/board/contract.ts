@@ -1,16 +1,16 @@
 import type { CliResult } from '../cli/errors.js';
-import type { epicLimits, flags, requestDeciders, requestGroups, requestKinds } from '../names.js';
+import type { epicLimits, flags, requestGroups, requestKinds } from '../names.js';
 import type { CheckedRecord } from '../recipes/entry.js';
-import type { DecideRequest, RequestProof, RequestState } from './decide.js';
+import type { DecideRequest, DecisionView, RequestState } from './decide.js';
 
 /**
  * The board connector contract (design 4.10). Every board connector gives these operations, and the contract suite
  * (`test/contract/board-contract.ts`) runs against each one. The `local` connector keeps the board in the files of the state folder.
  * A hosted tracker kind has no connector in this version: the local connector reads the local files for it and refuses every write.
  *
- * The shared contract holds no decision proof read or answer writer. The local connector has both operations.
+ * The shared contract holds no read and no write of an answer. The local connector has both operations.
  *
- * A stage and an owner field are display data and never proof. A connector keeps every stored key that it does not own.
+ * A connector keeps every stored key that it does not own.
  */
 
 /** The value of an owner field as the contract carries it: text for a `values` or `token` field, a boolean for a `flag` field. */
@@ -164,7 +164,7 @@ export interface RequestField {
   readonly text: string;
 }
 
-/** A request link binds an approval point to one board item, reference and head. It grants no owner authority. */
+/** A request link names a point of the recipe, one board item, a reference and a head. */
 export interface RequestLink {
   readonly point: string;
   readonly item: string;
@@ -172,7 +172,7 @@ export interface RequestLink {
   readonly head: string;
 }
 
-/** A request kind is display data, not authority. Only information can have no options. */
+/** A request kind is display data. Only information can have no options. */
 export type RequestKind = (typeof requestKinds)[keyof typeof requestKinds];
 
 /**
@@ -187,7 +187,7 @@ export interface DecisionAskInput {
   /** The write checks this word and defaults to the decision kind. */
   readonly kind?: string;
   readonly fields?: readonly RequestField[];
-  /** The checked approval link. Its four fields count against the request field limit. */
+  /** The checked link. Its four fields count against the request field limit. */
   readonly link?: RequestLink;
   /** Factory paths, folder links and web links. The request holds no file content. */
   readonly docs?: readonly string[];
@@ -248,7 +248,7 @@ export interface RequestPatch {
   readonly kind?: string;
   readonly group?: RequestGroup;
   readonly options?: readonly DecisionOption[];
-  /** The free fields only. The fields of an approval link always stay. */
+  /** The free fields only. The fields of a link always stay. */
   readonly fields?: readonly RequestField[];
 }
 
@@ -266,37 +266,25 @@ export interface RequestUpdated {
 export interface RequestClosed {
   readonly id: string;
   readonly title: string | null;
-  /** Who decided the request, or null for a close with no answer. */
-  readonly decider: RequestDecider | null;
 }
-
-/** Who decided a request that the owner did not answer: a value of `requestDeciders`. The owner answers with `decide`. */
-export type RequestDecider = (typeof requestDeciders)[keyof typeof requestDeciders];
 
 /** The group of a request, set by the asker: a value of `requestGroups`. */
 export type RequestGroup = (typeof requestGroups)[keyof typeof requestGroups];
 
-/**
- * The decision text of a close and its decider. A relayed settlement always names the coordinator.
- * It can record an answer the owner gave to the coordinator, but it is never owner proof. `since` is the time of the request text
- * that the owner answered: the stored change time, or the open time of a request that never changed.
- * `relayedBy` names the person or session that passed on the answer. It is a name for a reader and changes no proof.
- */
-export type RequestSettlement =
-  | { readonly decider: RequestDecider; readonly decision: string; readonly relayed?: undefined; readonly relayedBy?: undefined; readonly since?: undefined }
-  | {
-      readonly decider: typeof requestDeciders.coordinator;
-      readonly decision: string;
-      readonly relayed: true;
-      readonly relayedBy?: string;
-      readonly since?: string;
-    };
+/** The decision of a close. */
+export interface RequestSettlement {
+  readonly decision: string;
+  /** Who gave the answer, as the user stated it. Without it, the row makes no claim. */
+  readonly givenBy?: string;
+  /** The pin of the caller: the close stops when the request changed after this time. */
+  readonly since?: string;
+}
 
-/** The input of `logDecision`: a one-line title, and the decision with its decider. The decider is never the owner. */
+/** The input of `logDecision`: a one-line title, the decision, and who made it when the user stated a name. */
 export interface DecisionLogInput {
   readonly title: string;
-  readonly decider: RequestDecider;
   readonly decision: string;
+  readonly givenBy?: string;
 }
 
 /** What `recordChecked` did: the item after the write, and whether the board changed. A record that was made already changes nothing. */
@@ -311,7 +299,7 @@ export interface ItemUnassigned {
   readonly worker: string;
 }
 
-/** One note of an item. A note grants no authority. */
+/** One note of an item. */
 export interface ItemNote {
   readonly text: string;
   readonly at: string;
@@ -372,17 +360,13 @@ export interface BoardConnector {
   moveItem(id: string, move: ItemMove): Promise<CliResult<ItemMoved>>;
   /**
    * Move one open item to a new place in the board order. Only that item moves: every other item keeps its order and every record
-   * stays as it is. A rank is not a decision, so it records no decider.
+   * stays as it is.
    */
   rankItem(id: string, place: ItemPlace): Promise<CliResult<ItemRanked>>;
-  /**
-   * Append a note to an open or closed item.
-   * With any guard value, the caller must refuse input that contains the configured owner prefix in the original, untrimmed text.
-   */
+  /** Append a note to an open or closed item. */
   noteItem(id: string, text: string): Promise<CliResult<ItemNoted>>;
   /**
    * Set the closed state. With a reason, refuse a closed item and add the note in the same commit.
-   * With any guard value, the caller must refuse the configured owner prefix in the reason and all result parts.
    * A result can also update a closed item. Parts not supplied stay as they are.
    */
   closeItem(id: string, reason?: string, result?: ItemResultPatch): Promise<CliResult<BoardItem>>;
@@ -397,73 +381,23 @@ export interface BoardConnector {
   readChanges(cursor: string | null): Promise<CliResult<ChangesRead>>;
 }
 
-/**
- * What the owner decision file holds for an open request: no record, the record of this request text, or a record of another text of
- * the request (`mismatch`). A decision file that cannot be read is no value of this type: the read stops with an error.
- */
-export type DecisionStored =
-  | {
-      readonly kind: 'record';
-      readonly node: string;
-      readonly root: string;
-      readonly id: string;
-      readonly option: string;
-      readonly at: string;
-    }
-  | { readonly kind: 'none' }
-  | { readonly kind: 'mismatch'; readonly option: string; readonly at: string };
-
-/** The node id, the real root and the decision file of one factory folder. A null path: no variable names a state folder. */
-export interface DecisionPlace {
-  readonly node: string;
-  readonly root: string;
-  readonly path: string | null;
-}
-
-/** What the command of decide gives the writer of the owner record: the D-n, the chosen option, the request hash and the time. */
-export interface DecisionInput {
-  readonly id: string;
-  readonly option: string;
-  readonly hash: string;
-  readonly at: string;
-}
-
-/** The result of the writer. `existing`: the owner decision file already holds this answer. A warning names a lock file that stays. */
-export interface DecisionWrite {
-  readonly outcome: 'stored' | 'existing';
-  readonly warning: string | null;
-}
-
-/** An open request as `decisionRequest` reads it, before the prompt. */
-export interface DecisionRequestRead {
-  /** The request, read strictly, with its canonical text and its hash. */
-  readonly request: DecideRequest;
-  /** The record of the owner decision file for this request. Its option is the only source of a chosen option. */
-  readonly stored: DecisionStored;
-  /** The node id, the real root and the decision file. */
-  readonly place: DecisionPlace;
-}
-
-export interface DecisionRead {
-  readonly node: string;
-  readonly root: string;
-  readonly proof: RequestProof;
-}
-
-/** The input of `recordDecision`: the request that the owner saw, the option, the note, and the time of the answer. */
-export interface DecisionRecordCall {
-  /** The request as `decisionRequest` gave it. Its hash is checked again under the lock. */
-  readonly request: DecideRequest;
+/** An answer to a request: the option, who gave the answer, the note, and the time. */
+export interface DecisionAnswer {
   /** The key of the chosen option. */
   readonly option: string;
-  /** The reason of the owner, checked by the caller, or null for none. */
+  /** Who gave the answer, as the user stated it, or null for no statement. */
+  readonly givenBy: string | null;
+  /** The reason for the answer, or null for none. */
   readonly note: string | null;
-  /** The time of the answer: an ISO time in UTC, read once after the owner said yes. */
+  /** The time of the answer: an ISO time in UTC. */
   readonly at: string;
 }
 
-/** The writer of the owner record. The command of decide gives it. The connector never names the owner decision file. */
-export type DecisionProofWriter = (input: DecisionInput) => Promise<CliResult<DecisionWrite>>;
+/** The input of `recordDecision`: the answer, and the request that the caller read. */
+export interface DecisionRecordCall extends DecisionAnswer {
+  /** The request as `decisionRequest` gave it. Its text is compared again under the lock. */
+  readonly request: DecideRequest;
+}
 
 /** What `recordDecision` did. */
 export interface DecisionRecorded {
@@ -471,16 +405,12 @@ export interface DecisionRecorded {
   readonly option: string;
   /** The profile record file, relative to the state folder. */
   readonly path: string;
-  /** `stored`: a new record. `existing`: the owner decision file held this answer already. */
-  readonly outcome: DecisionWrite['outcome'];
-  /** A line for the person when the owner record is saved and a lock file stays, else null. */
-  readonly warning: string | null;
 }
 
 /**
- * The local board: the contract, and the operations of the owner's board for the local files only: the requests, the queue and the
- * answer of the owner. A hosted board maps a request and a queue to the provider (FAC-M3), so these operations are not in the contract
- * suite. Each write of them, and the read of a request for the owner, refuses a hosted tracker kind first, as a write of the contract
+ * The local board: the contract, and the operations for the local files only: the requests, the queue and the decisions. A hosted
+ * board maps a request and a queue to the provider (FAC-M3), so these operations are not in the contract
+ * suite. Each write of them, and each read of one request, refuses a hosted tracker kind first, as a write of the contract
  * does.
  */
 export interface LocalBoard extends BoardConnector {
@@ -494,32 +424,25 @@ export interface LocalBoard extends BoardConnector {
   /** The requests of the waiting file, in file order. */
   listRequests(): Promise<CliResult<readonly BoardRequest[]>>;
   /**
-   * Add or remove a doc before the owner answers. True means a change; false means no change and no commit. A new link has the checks
+   * Add or remove a doc of an open request. True means a change; false means no change and no commit. A new link has the checks
    * of an item doc. A remove needs no file and no folder, and it checks no limit.
    */
   linkRequestDoc(input: DocEditInput): Promise<CliResult<boolean>>;
   /**
-   * Correct an open request before the owner answers. The number stays, and a real change sets the change time. A request that has a
-   * record in the owner decision file is refused, and so is a decision file that has no place or can not be read. The options and the
-   * kind of a linked approval request stay, and so do its link fields.
+   * Correct an open request. The number stays, and a real change sets the change time. The link fields stay as they are stored.
    */
   updateRequest(id: string, patch: RequestPatch): Promise<CliResult<RequestUpdated>>;
-  /** Move one open request to a new place in the file order. No entry changes, so each hash and each change time stays. */
+  /** Move one open request to a new place in the file order. No entry changes, so each change time stays. */
   rankRequest(id: string, place: ItemPlace): Promise<CliResult<ItemRanked>>;
   /**
-   * Take a request off the waiting file and add a row for it to the decision log, in one commit. The row names no owner who answered,
-   * so it is no owner answer, and the number of the request is never given again. With a settlement, the row holds the decision text
-   * and the decider (the coordinator or a delegate). Without one, it says that the request closed with no answer. A request that has a
-   * record in the owner decision file is refused, and so is a decision file that can not be read. A relayed settlement adds the fixed
-   * relayed marker to the row: the row names the coordinator as its decider and is no owner answer. A linked close copies the stored
-   * link. A linked relay needs a stored option key and a point in `relayScope`. The default scope is empty.
-   * A relay of a request that changed needs `since`, and a `since` that is not the stored time stops the relay.
+   * Take a request off the waiting file and add a row for it to the decision log, in one commit. The number of the request is never
+   * given again. With a settlement, the row holds the decision text, and who gave it when the user stated a name. Without one, it says
+   * that the request closed with no answer. A linked close copies the stored link. A `since` before the time of the request stops the close.
    */
-  closeRequest(id: string, settlement?: RequestSettlement, relayScope?: readonly string[]): Promise<CliResult<RequestClosed>>;
+  closeRequest(id: string, settlement?: RequestSettlement): Promise<CliResult<RequestClosed>>;
   /**
-   * Add one row to the decision log, with the next decision number, and no waiting entry. The row names its decider, who is never the
-   * owner. A relayed answer has the relayed marker, as a relayed close has. The value is the new number. It writes no owner record and
-   * no profile record.
+   * Add one row to the decision log, with the next decision number, and no waiting entry. The value is the new number. It writes no
+   * profile record.
    */
   logDecision(input: DecisionLogInput): Promise<CliResult<string>>;
   /**
@@ -538,19 +461,17 @@ export interface LocalBoard extends BoardConnector {
   /** Add a row to the queue, change a row, or move it. */
   setQueueRow(input: QueueRowInput): Promise<CliResult<QueueRowSet>>;
   /**
-   * Read an open request for the owner, before the prompt and with no lock. A hosted tracker kind, a guard that is off, a number that
-   * is unknown or closed or answered, a request that fails the strict read and an owner decision file that cannot be read each stop
-   * with an error. A row of the log with an owner key is no answer unless the owner decision file holds the record of its request text.
+   * Read an open request for its answer, with no lock. A hosted tracker kind, a number that is unknown or closed, a request that fails
+   * the strict read and a request with no option each stop with an error.
    */
-  decisionRequest(id: string): Promise<CliResult<DecisionRequestRead>>;
-  /** Read the proof status of one request without a lock or write. */
-  decisionRead(id: string): Promise<CliResult<DecisionRead>>;
+  decisionRequest(id: string): Promise<CliResult<DecideRequest>>;
+  /** Read one request, open or closed, with no lock and no write. */
+  decisionRead(id: string): Promise<CliResult<DecisionView>>;
   /** Tell where a request stands in the waiting file and the decision log: open, closed, or not there. */
   requestState(id: string): Promise<CliResult<RequestState>>;
   /**
-   * Record the owner answer: the owner record first, then the board copies in one commit. The state lock holds the checks, the
-   * folder of the records, the call of `writeProof` and the commit. A failure after `writeProof` says in its remedy line whether the
-   * answer is saved, so the same command finishes the copies. The caller gives the time once, after the owner said yes.
+   * Record an answer in one commit: the request leaves the waiting file, the log gets its row, and the profile gets its record. Under the
+   * lock, the request must still be open with the text that the caller read.
    */
-  recordDecision(input: DecisionRecordCall, writeProof: DecisionProofWriter): Promise<CliResult<DecisionRecorded>>;
+  recordDecision(input: DecisionRecordCall): Promise<CliResult<DecisionRecorded>>;
 }

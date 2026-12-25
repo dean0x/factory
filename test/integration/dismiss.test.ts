@@ -2,10 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { shellWord } from '../../src/core/shell-word.js';
 import { files } from '../../src/names.js';
-import { runInTerminal, scriptGate } from './fake-terminal.js';
-import { DIST } from './harness.js';
 import { hasTmux, isAlive, LIFECYCLE_CASE_MS, SESSIONS, useLab, waitUntilEnded, type Marker } from './lifecycle-lab.js';
 import { loadNote } from './load.js';
 
@@ -316,12 +313,11 @@ describe.skipIf(!hasTmux)('factory dismiss --closed frees a finished worker for 
     expect(existsSync(lineOf('alpha'))).toBe(false);
     const log = await logText();
     expect(log).toContain('D-1: Free the worker alpha');
-    expect(log).toContain('"decider": "coordinator"');
     expect(log.match(/Free the worker/g)).toHaveLength(2);
     await expectIntact('beta');
   }, LIFECYCLE_CASE_MS);
 
-  it.skipIf(scriptGate() !== 'run')('keeps the request open until the owner frees the worker and records the answer', async () => {
+  it('keeps the request open until the owner frees the worker and records the answer', async () => {
     await nodeWithClosedItem();
     await push('alpha');
     const coordinator = inPaneOf(await lab.coordinatorPane());
@@ -347,13 +343,9 @@ describe.skipIf(!hasTmux)('factory dismiss --closed frees a finished worker for 
     expect(await waitingText()).toBe(waiting);
     expect(await logText()).toBe(logBefore);
 
-    const answer = await runInTerminal(lab.box, [process.execPath, DIST, 'decide', 'D-1', 'done', '--home', home], {
-      exchanges: [{ prompt: /Record the answer done for D-1\? \[y\/N\] $/, answer: 'y' }],
-    });
-    expect(answer.code, answer.screen).toBe(0);
-    const command = `factory dismiss alpha --home ${shellWord(home)}`;
-    expect(answer.screen.split('\n')).toEqual(expect.arrayContaining([command, `${command} --yes`]));
-    expect(answer.screen).toContain('Recorded the answer done for D-1: Free the worker alpha');
+    const answer = await lab.factory('decide', ['D-1', 'done', '--made-by', 'Ada'], coordinator);
+    expect(answer.code, answer.stderr).toBe(0);
+    expect(answer.stdout).toContain('Recorded the answer done for D-1: Free the worker alpha');
 
     const status = await lab.factory('status');
     expect(status.code, status.stderr).toBe(0);
@@ -361,6 +353,6 @@ describe.skipIf(!hasTmux)('factory dismiss --closed frees a finished worker for 
     expect(status.stdout).toMatch(/\bbeta\b/);
     expect(await waitingText()).not.toContain('D-1');
     const log: unknown = JSON.parse(await logText());
-    expect(log).toMatchObject({ rows: [{ item: 'D-1: Free the worker alpha', decision: 'done', by: 'owner' }] });
+    expect(log).toMatchObject({ rows: [{ item: 'D-1: Free the worker alpha', decision: 'done', given_by: 'Ada' }] });
   }, LIFECYCLE_CASE_MS);
 });

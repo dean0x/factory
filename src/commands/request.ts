@@ -6,7 +6,6 @@ import type {
   ItemPlace,
   ItemRanked,
   RequestClosed,
-  RequestDecider,
   RequestField,
   RequestLink,
   RequestPatch,
@@ -14,24 +13,22 @@ import type {
   RequestUpdated,
 } from '../board/contract.js';
 import { docPlacesOf } from '../board/doc-place.js';
-import { checkItemId, checkRelayerName, checkRequestId } from '../board/edit.js';
-import { isReservedFreeForm } from '../board/free-request.js';
+import { checkItemId, checkRequestId } from '../board/edit.js';
 import { requestView } from '../board/list-view.js';
-import { usageError, type CliResult } from '../cli/errors.js';
+import type { CliResult } from '../cli/errors.js';
 import { displayLine, visibleLine, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import {
-  approvalOptions,
-  commandLines,
   commands,
   commandText,
+  decideReadLabels,
+  decisionLogKeys,
   files,
   flags,
   flagText,
-  relayedMarker,
+  notStated,
   requestCommands,
-  requestDeciders,
   requestGroups,
   requestKinds,
   requestRowKeys,
@@ -40,9 +37,7 @@ import {
   schemaIds,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
-import { checkCoordinatorCaller, requireCoordinatorCaller } from '../workers/panes.js';
-import { openBoard, recordApprovalMode, type OpenBoard } from './board-open.js';
+import { openBoard, type OpenBoard } from './board-open.js';
 import { shown, usageFor } from './board-words.js';
 
 export interface RequestOptions {
@@ -61,19 +56,15 @@ export interface RequestOptions {
   readonly options: readonly string[];
   /** The key of the option that the asker recommends. */
   readonly recommend: string | undefined;
-  /** With close and log: who decided, when it is not the owner. It goes with `decision`. A relay takes none. */
-  readonly decider: string | undefined;
-  /** With close and log: the decision text. It goes with `decider` or `relayed`. */
+  /** With close and log: who gave the answer. A close needs `decision` with it. */
+  readonly madeBy: string | undefined;
+  /** With close and log: the decision text. */
   readonly decision: string | undefined;
-  /** With close: the coordinator passes on an answer of the owner. It needs `decision` and takes no `decider`. */
-  readonly relayed: boolean;
-  /** With a relay: the person or session that passed on the answer. An empty value counts as given. */
-  readonly relayedBy?: string | undefined;
   /** With add and update: put the request in the group `later`. An add without it uses the group `now`. */
   readonly later: boolean;
   /** With update: move the request to the group `now`. */
   readonly now?: boolean | undefined;
-  /** With a relayed close: the time of the request text that the owner answered. An empty value counts as given. */
+  /** With a close that has a decision: the time of the request text that the answer is for. An empty value counts as given. */
   readonly since?: string | undefined;
   /** With rank: the id of the request that the ranked request goes directly after. An empty value counts as given. */
   readonly after?: string | undefined;
@@ -114,7 +105,7 @@ const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
     flags.item, flags.ref, flags.head,
   ],
   [requestCommands.list]: [],
-  [requestCommands.close]: [flags.madeBy, flags.decision, flags.relayed, flags.relayedBy, flags.since],
+  [requestCommands.close]: [flags.madeBy, flags.decision, flags.since],
   [requestCommands.log]: [flags.title, flags.madeBy, flags.decision],
   [requestCommands.doc]: [flags.remove],
   [requestCommands.update]: [
@@ -133,10 +124,8 @@ const refuseStrayFlags = (subcommand: Subcommand, options: RequestOptions): CliR
     [flags.question, options.question !== undefined],
     [flags.option, options.options.length > 0],
     [flags.recommend, options.recommend !== undefined],
-    [flags.madeBy, options.decider !== undefined],
+    [flags.madeBy, options.madeBy !== undefined],
     [flags.decision, options.decision !== undefined],
-    [flags.relayed, options.relayed],
-    [flags.relayedBy, options.relayedBy !== undefined],
     [flags.later, options.later],
     [flags.now, options.now === true],
     [flags.since, options.since !== undefined],
@@ -196,69 +185,23 @@ const parseOptions = (words: readonly string[], recommend: string | undefined, w
   }));
 };
 
-const parseLinkFlags = (options: RequestOptions, choices: readonly DecisionOption[]): CliResult<LinkFlags | undefined> => {
+const parseLinkFlags = (options: RequestOptions): CliResult<LinkFlags | undefined> => {
   const { item, ref, head } = options;
   if (item === undefined && ref === undefined && head === undefined) return ok(undefined);
   if (item === undefined || ref === undefined || head === undefined) {
     return needsUsage(`${flagText(flags.item)}, ${flagText(flags.ref)} and ${flagText(flags.head)} go together`);
   }
   const valid = checkItemId(item);
-  if (!valid.ok) return valid;
-  const { go, stop } = approvalOptions;
-  if (choices.length !== 2 || !choices.some(({ key }) => key === go) || !choices.some(({ key }) => key === stop)) {
-    return needsUsage(`a linked ${requestWords.request} needs exactly the option keys ${go} and ${stop}`);
-  }
-  return ok({ item: valid.value, ref, head });
+  return valid.ok ? ok({ item: valid.value, ref, head }) : valid;
 };
 
-const DECIDERS: readonly RequestDecider[] = Object.values(requestDeciders);
-
-const isDecider = (word: string): word is RequestDecider => DECIDERS.some((decider) => decider === word);
-
-/**
- * The settlement of a close: both flags or neither. The decider is the coordinator or a delegate. The owner is no decider here: an
- * answer of the owner goes through `decide`, so the remedy names it.
- */
-const parseSettlement = (options: RequestOptions): CliResult<RequestSettlement | undefined> => {
-  const { decider, decision } = options;
-  if (decider === undefined && decision === undefined) return ok(undefined);
-  if (decider === undefined || decision === undefined) {
-    return needsUsage(`${flagText(flags.madeBy)} and ${flagText(flags.decision)} go together`);
+/** The settlement of a close: a decision with its optional name and pin, or none for a close with no answer. */
+const parseSettlement = ({ madeBy, decision, since }: RequestOptions): CliResult<RequestSettlement | undefined> => {
+  if (decision === undefined) {
+    if (madeBy !== undefined) return needsUsage(`${flagText(flags.madeBy)} needs ${flagText(flags.decision)} TEXT`);
+    return since === undefined ? ok(undefined) : needsUsage(`${flagText(flags.since)} needs ${flagText(flags.decision)} TEXT`);
   }
-  if (!isDecider(decider)) {
-    return usageError(
-      `${flagText(flags.madeBy)} takes ${DECIDERS.join(' or ')}, not ${shown(decider)}`,
-      `For an answer of the ${roles.owner}, the ${roles.owner} runs "${commandText(commands.decide)}" in a terminal window.`,
-    );
-  }
-  return ok({ decider, decision });
-};
-
-/**
- * The settlement of a relay: the coordinator passes on an answer of the owner, so the decider is the coordinator. The caller rule
- * checks that the coordinator runs the command. `--made-by` is a usage error. `--relayed-by` names who passed on the answer. It is a
- * name for a reader, and it changes no rule and no proof.
- */
-const parseRelay = (options: RequestOptions): CliResult<RequestSettlement> => {
-  if (options.decider !== undefined) {
-    return needsUsage(`${flagText(flags.relayed)} takes no ${flagText(flags.madeBy)}: only the ${requestDeciders.coordinator} relays an answer`);
-  }
-  if (options.decision === undefined) return needsUsage(`${flagText(flags.relayed)} needs ${flagText(flags.decision)} TEXT`);
-  if (options.relayedBy !== undefined) {
-    const named = checkRelayerName(options.relayedBy);
-    if (!named.ok) return needsUsage(named.error.message);
-  }
-  return ok({
-    decider: requestDeciders.coordinator, decision: options.decision, relayed: true,
-    ...(options.relayedBy === undefined ? {} : { relayedBy: options.relayedBy }),
-    ...(options.since === undefined ? {} : { since: options.since }),
-  });
-};
-
-/** The settlement of a close: a relay, a decision with its decider, or none. */
-const settlementOf = (options: RequestOptions): CliResult<RequestSettlement | undefined> => {
-  if (options.relayed) return parseRelay(options);
-  return options.relayedBy === undefined ? parseSettlement(options) : needsUsage(`${flagText(flags.relayedBy)} needs ${flagText(flags.relayed)}`);
+  return ok({ decision, ...(madeBy === undefined ? {} : { givenBy: madeBy }), ...(since === undefined ? {} : { since }) });
 };
 
 const UPDATE_FLAGS = [flags.title, flags.question, flags.kind, flags.now, flags.later, flags.option, flags.field].map(flagText).join(', ');
@@ -314,14 +257,10 @@ const parseAction = (options: RequestOptions): CliResult<Action> => {
       }
       const parsed = parseOptions(options.options, options.recommend, options.whys);
       if (!parsed.ok) return parsed;
-      const link = parseLinkFlags(options, parsed.value);
+      const link = parseLinkFlags(options);
       if (!link.ok) return link;
       const fields = parseLabelled(options.fields);
       if (!fields.ok) return fields;
-      if (isReservedFreeForm(options.title, fields.value)) {
-        return usageError(`the title or field label is reserved for a ${roles.worker} free ${requestWords.request}`,
-          `The ${flagText(flags.askOwner)} form of ${commands.dismiss} opens this ${requestWords.request}.`);
-      }
       const group = options.later ? requestGroups.later : requestGroups.now;
       return ok({ kind: subcommand, link: link.value, input: {
         title: options.title, question: options.question, options: parsed.value, group,
@@ -335,20 +274,15 @@ const parseAction = (options: RequestOptions): CliResult<Action> => {
     case requestCommands.close: {
       const [id, ...rest] = args;
       if (id === undefined || rest.length > 0) return needsUsage(`${subcommand} takes one argument: the id of a ${requestWords.request}`);
-      if (options.since !== undefined && !options.relayed) return needsUsage(`${flagText(flags.since)} needs ${flagText(flags.relayed)}`);
-      const settlement = settlementOf(options);
+      const settlement = parseSettlement(options);
       return settlement.ok ? ok({ kind: subcommand, id, settlement: settlement.value }) : settlement;
     }
     case requestCommands.log: {
       if (args.length > 0) return needsUsage(`${subcommand} takes no argument: the board gives the number`);
       if (options.title === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.title)} TEXT`);
-      const settlement = parseSettlement(options);
-      if (!settlement.ok) return settlement;
-      if (settlement.value === undefined) {
-        return needsUsage(`${subcommand} needs ${flagText(flags.madeBy)} WHO and ${flagText(flags.decision)} TEXT`);
-      }
-      const { decider, decision } = settlement.value;
-      return ok({ kind: subcommand, input: { title: options.title, decider, decision } });
+      const { title, madeBy, decision } = options;
+      if (decision === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.decision)} TEXT`);
+      return ok({ kind: subcommand, input: { title, decision, ...(madeBy === undefined ? {} : { givenBy: madeBy }) } });
     }
     case requestCommands.doc: {
       const [id, path, ...rest] = args;
@@ -396,39 +330,19 @@ const docRemovedAnswer = (id: string, changed: boolean): CommandOutput =>
     schema: schemaIds.request, action: requestCommands.doc, id, [flags.remove]: true, changed,
   });
 
-/** The words that tell who decided: the decider, and that the decider has no authority of the owner. */
-const decidedBy = (decider: RequestDecider): string => `decided by the ${decider}, no ${roles.owner} authority`;
+/** The end of the line of a recorded decision: who gave it, or that no one stated it. */
+const givenByNote = (givenBy: string | undefined): string => ` (${decideReadLabels.givenBy}: ${givenBy === undefined ? notStated : displayLine(givenBy.trim())})`;
 
-/** The end of the line of a close: the relay words, who decided, or nothing for a close with no answer. */
-const settledNote = (settlement: RequestSettlement | undefined): string => {
-  if (settlement === undefined) return '';
-  if (settlement.relayed !== true) return ` (${decidedBy(settlement.decider)})`;
-  const by = settlement.relayedBy === undefined ? '' : `; passed on by ${settlement.relayedBy}`;
-  return ` (${relayedMarker}${by})`;
-};
+const givenByResultOf = (givenBy: string | undefined) => ({ [decisionLogKeys.givenBy]: givenBy?.trim() ?? null });
 
-/** The keys of a relay in the result, as the row of the log holds them. */
-const relayResultOf = (settlement: RequestSettlement | undefined) => settlement?.relayed === true
-  ? { relayed: true, ...(settlement.relayedBy === undefined ? {} : { relayedBy: settlement.relayedBy }) }
-  : {};
-
-const closeAnswer = (closed: RequestClosed, settlement: RequestSettlement | undefined): CommandOutput =>
-  answer(`Closed ${withTitle(closed.id, closed.title)}${settledNote(settlement)}`, {
-    schema: schemaIds.request,
-    action: requestCommands.close,
-    id: closed.id,
-    title: closed.title,
-    decider: closed.decider,
-    ...relayResultOf(settlement),
+const closeAnswer = ({ id, title }: RequestClosed, settlement: RequestSettlement | undefined): CommandOutput =>
+  answer(`Closed ${withTitle(id, title)}${settlement === undefined ? '' : givenByNote(settlement.givenBy)}`, {
+    schema: schemaIds.request, action: requestCommands.close, id, title, ...givenByResultOf(settlement?.givenBy),
   });
 
-const logAnswer = (id: string, input: DecisionLogInput): CommandOutput =>
-  answer(`Logged ${withTitle(id, input.title.trim())} (${decidedBy(input.decider)})`, {
-    schema: schemaIds.request,
-    action: requestCommands.log,
-    id,
-    title: input.title.trim(),
-    decider: input.decider,
+const logAnswer = (id: string, { title, givenBy }: DecisionLogInput): CommandOutput =>
+  answer(`Logged ${withTitle(id, title.trim())}${givenByNote(givenBy)}`, {
+    schema: schemaIds.request, action: requestCommands.log, id, title: title.trim(), ...givenByResultOf(givenBy),
   });
 
 const updateAnswer = ({ id, title, changedAt, changed }: RequestUpdated): CommandOutput =>
@@ -467,31 +381,6 @@ const listAnswer = (requests: readonly BoardRequest[]): CommandOutput => ({
   failed: false,
 });
 
-/**
- * The rules of a relay: only the pane of the coordinator passes on an answer of the owner, and no text of it holds the owner prefix. The
- * caller rule guards against a mistake and it is no proof. The line that it prints holds the words `TEXT`, `NAME` and `STAMP`, and never
- * the text that was typed.
- */
-const requireRelayer = async (
-  deps: Deps, board: OpenBoard, id: string, settlement: Extract<RequestSettlement, { readonly relayed: true }>,
-): Promise<CliResult<void>> => {
-  const by = settlement.relayedBy === undefined ? '' : ` ${flagText(flags.relayedBy)} NAME`;
-  const pin = settlement.since === undefined ? '' : ` ${flagText(flags.since)} STAMP`;
-  const again = `${commandLines.requestClose} ${id} ${flagText(flags.relayed)}${by}${pin} ${flagText(flags.decision)} TEXT`;
-  const caller = await checkCoordinatorCaller(deps, board.home, board.config, again);
-  if (!caller.ok) return caller;
-  const { prefix, display } = board.config.core.owner;
-  return hasOwnerPrefixInText(settlement.decision, prefix, display)
-    ? needsUsage(`the relayed decision must not include the ${roles.owner} prefix`)
-    : ok(undefined);
-};
-
-const relayScopeOf = async (deps: Deps, board: OpenBoard): Promise<readonly string[]> => {
-  const point = board.config.entry.recordCheck?.point;
-  if (point === undefined) return [];
-  return (await recordApprovalMode(deps, board, point)) === roles.owner ? [point] : [];
-};
-
 /** Use the recipe rules and the current open items before the connector takes the write lock. */
 const resolveLink = async (board: OpenBoard, link: LinkFlags): Promise<CliResult<RequestLink>> => {
   const check = board.config.entry.recordCheck;
@@ -521,17 +410,8 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
       return requests.ok ? ok(listAnswer(requests.value)) : requests;
     }
     case requestCommands.close: {
-      const { settlement } = action;
-      const relayed = settlement?.relayed === true;
-      if (relayed) {
-        const valid = checkRequestId(action.id);
-        if (!valid.ok) return valid;
-        const relayer = await requireRelayer(deps, board, action.id, settlement);
-        if (!relayer.ok) return relayer;
-      }
-      const relayScope = relayed ? await relayScopeOf(deps, board) : [];
-      const closed = await connector.closeRequest(action.id, settlement, relayScope);
-      return closed.ok ? ok(closeAnswer(closed.value, settlement)) : closed;
+      const closed = await connector.closeRequest(action.id, action.settlement);
+      return closed.ok ? ok(closeAnswer(closed.value, action.settlement)) : closed;
     }
     case requestCommands.log: {
       const { input } = action;
@@ -541,8 +421,6 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
     case requestCommands.doc: {
       const valid = checkRequestId(action.id);
       if (!valid.ok) return valid;
-      const caller = await requireCoordinatorCaller(deps, board.home, board.config, `${commandLines.requestDoc} ${action.id} ${action.remove ? `TEXT ${flagText(flags.remove)}` : 'PATH'}`);
-      if (!caller.ok) return caller;
       const done = await connector.linkRequestDoc({ id: action.id, path: action.path, remove: action.remove });
       if (!done.ok) return done;
       if (action.remove) return ok(docRemovedAnswer(action.id, done.value));
@@ -567,15 +445,14 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
 };
 
 /**
- * `request`: add a request for the owner, list the open requests, close one with no answer or with a decision, or log a decision that
+ * `request`: add a request, list the open requests, close one with no answer or with a decision, or log a decision that
  * no request asked for. The doc action adds a doc to an open request or removes one, the update action corrects its other parts, and the rank
  * action changes only the order. The words and flags are checked first (exit 2).
- * Then the node is found and the connector runs the action. A relayed close passes on an answer of the owner.
- * A relay and a doc edit run only in the pane of the coordinator, after the id check and before the connector.
+ * Then the node is found and the connector runs the action.
  * Each write is one state commit through the connector. A repeated doc link, a remove of a doc that is not there, an update with the stored values and a rank to the same
  * place make none. The connector refuses hosted tracker writes.
- * The number of a new request or of a logged decision is one more than the highest number in the waiting file,
- * in the decision log and in the owner store, found under the lock.
+ * The number of a new request or of a logged decision is one more than the highest number in the waiting file
+ * and in the decision log, found under the lock.
  */
 export const runRequest = async (deps: Deps, options: RequestOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const action = parseAction(options);

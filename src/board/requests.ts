@@ -1,8 +1,7 @@
-import { failure, type CliResult } from '../cli/errors.js';
+import { failure, usageError, type CliResult } from '../cli/errors.js';
 import { ok } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
-  approvalLinkLabels,
   boardIds,
   boardLimits,
   boardTextLimits,
@@ -12,12 +11,15 @@ import {
   decisionKeys,
   decisionLogKeys,
   files,
+  flags,
+  flagText,
   keys,
   optionKeys,
   requestFieldKeys,
   requestGroups,
-  requestHash,
   requestKinds,
+  requestLinkLabels,
+  requestText,
   requestWords,
   waitingKeys,
 } from '../names.js';
@@ -26,6 +28,7 @@ import type { BoardRequest, RequestGroup, RequestKind, RequestLink } from './con
 import { docTextCap } from './doc-entry.js';
 import type { DecisionRow, WaitingDoc, WaitingItem } from './files.js';
 import { storedTimeOf } from './stored-time.js';
+import { shown } from './text.js';
 
 /**
  * The requests of the waiting file as the commands show them. The reader of the file checks the id of an entry and nothing else, so
@@ -39,7 +42,7 @@ export const requestTitleOf = (item: WaitingItem): string | null => {
 };
 
 /** The keys of the options of a waiting entry, in order. An option with no text key is left out. */
-export const optionKeysOf = (item: WaitingItem): readonly string[] => {
+const optionKeysOf = (item: WaitingItem): readonly string[] => {
   const options = item.record[decisionKeys.options];
   if (!Array.isArray(options)) return [];
   return options.flatMap((option): string[] => {
@@ -118,6 +121,26 @@ export const requestVersionOf = (id: string, record: Readonly<Record<string, unk
   return ok(current === undefined ? null : storedTimeOf(record[current]));
 };
 
+/** The form of a pin: an exact time, as a stored request holds it. */
+export const checkSince = (since: string): CliResult<void> =>
+  storedTimeOf(since) === null
+    ? usageError(`${flagText(flags.since)} takes an exact time of the form 2030-01-02T10:11:12.345Z, not ${shown(since)}`)
+    : ok(undefined);
+
+/**
+ * The pin of an answer: stop when the request changed after `since`, the time of the text that the caller read. `version` is the time
+ * of the stored text, or null for an old entry with no time, which never changed. `again` is the command line with the new time.
+ */
+export const checkUnchangedSince = (
+  id: string, version: string | null, since: string | undefined, again: (since: string) => string,
+): CliResult<void> =>
+  since === undefined || version === null || Date.parse(version) <= Date.parse(since)
+    ? ok(undefined)
+    : failure(
+        `${requestWords.request} ${id} changed at ${version}, after ${since}`,
+        `Run "${commandText(commandLines.requestList)}" and read the ${requestWords.request} again. For the same answer, run "${again(version)}".`,
+      );
+
 /** Only a stored information request with an empty list has nothing to decide. */
 export const hasNoInformationOptions = (kind: unknown, options: unknown): boolean =>
   kind === requestKinds.information && Array.isArray(options) && options.length === 0;
@@ -134,25 +157,25 @@ export const requestsOf = (waiting: WaitingDoc): readonly BoardRequest[] =>
     changedAt: storedTimeOf(item.record[decisionKeys.changedAt]),
   }));
 
-/** The recipe supplies its approval point ids and its reference and head parsers. */
+/** The recipe supplies its point ids and its reference and head parsers. */
 export interface RequestLinkRules {
   readonly points: readonly string[];
   readonly parseRef: (text: string) => CliResult<string>;
   readonly parseHead: (text: string) => CliResult<string>;
 }
 
-const LINK_LABELS: ReadonlySet<string> = new Set(Object.values(approvalLinkLabels));
+const LINK_LABELS: ReadonlySet<string> = new Set(Object.values(requestLinkLabels));
 const LOG_LINK_KEYS = [decisionLogKeys.point, decisionLogKeys.boardItem, decisionLogKeys.ref, decisionLogKeys.head];
 
 type LinkParts = Readonly<Record<keyof RequestLink, unknown>>;
 const linkFault = (reason: string) => failure(`the ${requestWords.request} link ${reason}`);
 
-export const approvalLinkRemedy = `Run "${commandText(commands.doctor)}" to check the board files. Check the ${keys.root.recipe} link rules. If necessary, restore a valid state from trusted history. A new ${requestWords.request} does not clear the invalid row.`;
+export const requestLinkRemedy = `Run "${commandText(commands.doctor)}" to check the board files. Check the ${keys.root.recipe} link rules. If necessary, restore a valid state from trusted history. A new ${requestWords.request} does not clear the invalid row.`;
 
 /** Stored faults are failures, never usage errors. No stored value supplies the error text. */
 const linkOfParts = (parts: LinkParts, rules: RequestLinkRules | undefined): CliResult<RequestLink> => {
-  if (rules === undefined) return linkFault('has no approval link rules');
-  if (typeof parts.point !== 'string' || !rules.points.includes(parts.point)) return linkFault('has an invalid approval point');
+  if (rules === undefined) return linkFault('has no link rules');
+  if (typeof parts.point !== 'string' || !rules.points.includes(parts.point)) return linkFault('has an invalid point');
   if (typeof parts.item !== 'string' || !boardIds.item.test(parts.item)) return linkFault('has an invalid board item');
   if (typeof parts.ref !== 'string') return linkFault('has no reference text');
   const ref = rules.parseRef(parts.ref);
@@ -168,7 +191,7 @@ export const linkOfFields = (fields: unknown, rules: RequestLinkRules | undefine
   if (fields === undefined || fields === null) return ok(null);
   if (!Array.isArray(fields)) return linkFault('needs a list of fields');
   const list: readonly unknown[] = fields;
-  if (!list.some((field) => isRecord(field) && field[requestFieldKeys.label] === approvalLinkLabels.item)) return ok(null);
+  if (!list.some((field) => isRecord(field) && field[requestFieldKeys.label] === requestLinkLabels.item)) return ok(null);
   const values = new Map<string, unknown>();
   for (const field of list) {
     if (!isRecord(field)) continue;
@@ -178,12 +201,12 @@ export const linkOfFields = (fields: unknown, rules: RequestLinkRules | undefine
     values.set(label, field[requestFieldKeys.text]);
   }
   return linkOfParts({
-    point: values.get(approvalLinkLabels.point), item: values.get(approvalLinkLabels.item),
-    ref: values.get(approvalLinkLabels.ref), head: values.get(approvalLinkLabels.head),
+    point: values.get(requestLinkLabels.point), item: values.get(requestLinkLabels.item),
+    ref: values.get(requestLinkLabels.ref), head: values.get(requestLinkLabels.head),
   }, rules);
 };
 
-/** Old rows have no link keys. Any partial link is a fault, not an old row. The row remains a display copy. */
+/** Old rows have no link keys. Any partial link is a fault, not an old row. */
 export const linkOfRow = (row: Readonly<Record<string, unknown>>, rules: RequestLinkRules | undefined): CliResult<RequestLink | null> => {
   if (!LOG_LINK_KEYS.some((key) => Object.hasOwn(row, key))) return ok(null);
   if (!LOG_LINK_KEYS.every((key) => Object.hasOwn(row, key))) return linkFault('lacks one or more keys in the decision log');
@@ -195,33 +218,28 @@ export const linkOfRow = (row: Readonly<Record<string, unknown>>, rules: Request
   }, rules);
 };
 
-/** Read only the request inside the hash wrapper. */
-export const answeredRequestOf = (requestText: string): CliResult<Readonly<Record<string, unknown>>> => {
-  const parsed = parseJsonText(requestText);
+/** The request inside the wrapper of the canonical text. */
+export const answeredRequestOf = (text: string): CliResult<Readonly<Record<string, unknown>>> => {
+  const parsed = parseJsonText(text);
   if (!parsed.ok) return failure(parsed.error);
   const wrapper = parsed.value;
   if (
-    !isRecord(wrapper) || Object.keys(wrapper).length !== Object.keys(requestHash.keys).length ||
-    wrapper[requestHash.keys.tag] !== requestHash.tag || wrapper[requestHash.keys.version] !== requestHash.version
+    !isRecord(wrapper) || Object.keys(wrapper).length !== Object.keys(requestText.keys).length ||
+    wrapper[requestText.keys.tag] !== requestText.tag || wrapper[requestText.keys.version] !== requestText.version
   ) {
-    return failure(`the answered ${requestWords.request} text has an invalid hash wrapper`);
+    return failure(`the answered ${requestWords.request} text has an invalid wrapper`);
   }
-  const request = wrapper[requestHash.keys.request];
-  if (!isRecord(request)) return failure(`the hash wrapper has no ${requestWords.request} object`);
+  const request = wrapper[requestText.keys.request];
+  if (!isRecord(request)) return failure(`the wrapper has no ${requestWords.request} object`);
   return ok(request);
 };
 
-const approvalLinkFault = (id: string | null) => failure(
-  id === null ? `a linked approval row has no ${requestWords.request} id` : `the link of ${requestWords.request} ${JSON.stringify(id)} is invalid`,
-  approvalLinkRemedy,
+const storedLinkFault = (id: string | null) => failure(
+  id === null ? `a linked row has no ${requestWords.request} id` : `the link of ${requestWords.request} ${JSON.stringify(id)} is invalid`,
+  requestLinkRemedy,
 );
 
-interface StoredLink {
-  readonly link: RequestLink | null;
-  readonly request?: Readonly<Record<string, unknown>>;
-}
-
-const unlinked = ok({ link: null });
+const unlinked = ok(null);
 
 const reservedField = (field: unknown): field is Readonly<Record<string, unknown>> => {
   if (!isRecord(field)) return false;
@@ -230,38 +248,36 @@ const reservedField = (field: unknown): field is Readonly<Record<string, unknown
 };
 
 const storedFieldsLink = (
-  fields: unknown, id: string | null, rules: RequestLinkRules | undefined, allowMention: boolean,
-): CliResult<StoredLink> => {
+  fields: unknown, id: string | null, rules: RequestLinkRules | undefined,
+): CliResult<RequestLink | null> => {
   const link = linkOfFields(fields, rules);
-  if (link.ok && link.value !== null && id !== null) return ok({ link: link.value });
+  if (link.ok && link.value !== null && id !== null) return link;
   if (link.ok && link.value === null && (!Array.isArray(fields) || !fields.some(reservedField))) return unlinked;
   // A request can name an item with no link to a reference.
-  if (allowMention && Array.isArray(fields)) {
+  if (Array.isArray(fields)) {
     const [first, ...rest] = fields.filter(reservedField);
     const item = first?.[requestFieldKeys.text];
-    if (rest.length === 0 && first?.[requestFieldKeys.label] === approvalLinkLabels.item && typeof item === 'string' && boardIds.item.test(item)) {
+    if (rest.length === 0 && first?.[requestFieldKeys.label] === requestLinkLabels.item && typeof item === 'string' && boardIds.item.test(item)) {
       return unlinked;
     }
   }
-  return approvalLinkFault(id);
+  return storedLinkFault(id);
 };
 
-/** Read the link of one stored row. */
+/** The link of one stored row. The row of an answer holds it in the text of the request, and any other row holds it in its own keys. */
 export const storedLinkOf = (
   source: 'waiting' | 'log', { id, record }: DecisionRow, rules: RequestLinkRules | undefined,
-): CliResult<StoredLink> => {
-  if (source === 'waiting') return storedFieldsLink(record[decisionKeys.fields], id, rules, true);
+): CliResult<RequestLink | null> => {
+  if (source === 'waiting') return storedFieldsLink(record[decisionKeys.fields], id, rules);
 
-  if (!Object.hasOwn(record, decisionLogKeys.by)) {
+  if (!Object.hasOwn(record, decisionLogKeys.request)) {
     const link = linkOfRow(record, rules);
-    return !link.ok || (link.value !== null && id === null) ? approvalLinkFault(id) : ok({ link: link.value });
+    return !link.ok || (link.value !== null && id === null) ? storedLinkFault(id) : link;
   }
 
   const text = record[decisionLogKeys.request];
-  if (typeof text !== 'string') return approvalLinkFault(id);
+  if (typeof text !== 'string') return storedLinkFault(id);
   const request = answeredRequestOf(text);
-  if (!request.ok) return approvalLinkFault(id);
-  if (id === null || request.value[waitingKeys.id] !== id) return approvalLinkFault(id);
-  const link = storedFieldsLink(request.value[decisionKeys.fields], id, rules, false);
-  return link.ok ? ok({ link: link.value.link, request: request.value }) : link;
+  if (!request.ok || id === null || request.value[waitingKeys.id] !== id) return storedLinkFault(id);
+  return storedFieldsLink(request.value[decisionKeys.fields], id, rules);
 };

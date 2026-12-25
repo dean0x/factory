@@ -11,30 +11,6 @@ import { captureSink } from '../helpers/sink.js';
 
 const BOARD = boardText([itemRecord('B-1')]);
 
-const withOwner = async () => {
-  const repo = await boardNode({ board: BOARD });
-  const sample = sampleConfigWithBoard();
-  const owner = { ...sample.core.owner, display: 'Ada', prefix: '[From {owner}, by {node}, at {date}] ' };
-  seedListedNode(repo.deps, HOME, { config: { ...sample, core: { ...sample.core, owner } } });
-  return repo;
-};
-
-describe('the owner prefix in item text', () => {
-  it.each([
-    ['note', ['note', 'B-1']],
-    ['reason', ['close', 'B-1', '--reason']],
-  ])('refuses the prefix with extra spaces in the %s', async (what, args) => {
-    const repo = await withOwner();
-    const sink = captureSink();
-    const text = '[From  Ada, by worker, at 2030-01-02] Work can continue';
-    const code = await runCli(['item', '--home', HOME, ...args, text], repo.deps, sink);
-    expect(sink.errors.join('')).toContain(`the ${what} must not include the owner prefix`);
-    expect(code).toBe(2);
-    expect(repo.textOf('board.json')).toBe(BOARD);
-    expect(repo.commits).toEqual([]);
-  });
-});
-
 describe('track name changes', () => {
   const board = boardText([], [{ id: 'core', name: 'Core', roadmap: false }]);
   const token = `ghp_${'a'.repeat(36)}`;
@@ -42,7 +18,6 @@ describe('track name changes', () => {
   it.each([
     ['Core\u200b', 2, 'screen does not show'],
     [token, 4, 'the track name looks like a token\nRemove the token from the text. Then run "factory track update" again.'],
-    ['[From Test Owner, typed by demo at the owner\'s explicit instruction, 2030-01-01] Name', 2, 'must not include the owner prefix'],
   ] as const)('refuses unsafe track names without a write', async (name, code, reason) => {
     const repo = await boardNode({ board });
     const sink = captureSink();
@@ -61,7 +36,6 @@ describe('queue row removal', () => {
     ['a zero-width joiner', 'Docs\u200d', 'Docs'],
     ['a zero-width space', 'Docs\u200b', 'Docs'],
     ['a hex run', 'a1b2c3d4e5'.repeat(4), '<key>'],
-    ['the owner prefix', "[From Test Owner, typed by demo at the owner's explicit instruction, 2030-01-01] Docs", '[From Test Owner'],
   ])('removes the exact row with %s', async (_case, name, shown) => {
     const keep = { name: 'Docs', items: [] };
     const repo = await boardNode({ board: boardText([], [], [keep, { name, items: [] }]) });
@@ -103,13 +77,8 @@ describe('parent IDs', () => {
     for (const [text, code, reason] of [
       ['B-2\u200b', 2, 'screen does not show'],
       [`ghp_${'a'.repeat(36)}`, 4, 'parent ID looks like a token'],
-      ['B-2', 2, 'must not include the owner prefix'],
     ] as const) {
       const repo = await boardNode({ board, config });
-      if (text === 'B-2') {
-        const owner = { ...config.core.owner, display: 'B-2', prefix: '{owner}' };
-        seedListedNode(repo.deps, HOME, { config: { ...config, core: { ...config.core, owner } } });
-      }
       const sink = captureSink();
       expect(await runCli(['item', action, ...words, flag, flag === '--field' ? `part-of=${text}` : text, '--home', HOME], repo.deps, sink)).toBe(code);
       expect(sink.errors.join('')).toContain(reason);
@@ -124,14 +93,8 @@ describe('chosen item ID text', () => {
   it.each([
     ['B-2\u200b', 2, 'screen does not show'],
     [`ghp_${'a'.repeat(36)}`, 4, 'item ID looks like a token'],
-    ['B-2', 2, 'must not include the owner prefix'],
   ] as const)('refuses an unsafe ID without a write', async (text, code, reason) => {
     const repo = await boardNode({ board: BOARD });
-    if (text === 'B-2') {
-      const config = sampleConfigWithBoard();
-      const owner = { ...config.core.owner, display: 'B-2', prefix: '{owner}' };
-      seedListedNode(repo.deps, HOME, { config: { ...config, core: { ...config.core, owner } } });
-    }
     const sink = captureSink();
     expect(await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--id', text, '--home', HOME], repo.deps, sink)).toBe(code);
     expect(sink.errors.join('')).toContain(reason);
@@ -151,14 +114,8 @@ describe('text in an atomic item edit', () => {
     for (const [text, code, reason] of [
       [`${valid}\u200b`, 2, 'screen does not show'],
       [`ghp_${'a'.repeat(36)}`, 4, 'looks like a token'],
-      [valid, 2, 'must not include the owner prefix'],
     ] as const) {
       const repo = await boardNode({ board: BOARD });
-      if (text === valid) {
-        const config = sampleConfigWithBoard();
-        const owner = { ...config.core.owner, display: valid, prefix: '{owner}' };
-        seedListedNode(repo.deps, HOME, { config: { ...config, core: { ...config.core, owner } } });
-      }
       const sink = captureSink();
       expect(await runCli(['item', ...args, `--${flag}`, text, '--home', HOME], repo.deps, sink)).toBe(code);
       expect(sink.errors.join('')).toContain(reason);
@@ -176,13 +133,8 @@ describe('item list parent filter text', () => {
   it.each([
     ['a hidden character', 'B-1\u200b', 2, 'screen does not show'],
     ['a token-like value', `ghp_${'a'.repeat(36)}`, 4, 'looks like a token'],
-    ['the owner prefix', 'B-1', 2, 'must not include the owner prefix'],
   ] as const)('refuses a parent filter with %s', async (_case, text, code, reason) => {
     const repo = await boardNode({ board: BOARD, config });
-    if (text === 'B-1') {
-      const owner = { ...config.core.owner, display: 'B-1', prefix: '{owner}' };
-      seedListedNode(repo.deps, HOME, { config: { ...config, core: { ...config.core, owner } } });
-    }
     const sink = captureSink();
     expect(await runCli(['item', 'list', '--parent', text, '--home', HOME], repo.deps, sink)).toBe(code);
     expect(sink.errors.join('')).toContain(reason);
@@ -213,18 +165,6 @@ describe('new issue text', () => {
       expect(repo.commits).toEqual([]);
     }
   });
-
-  it.each([['issue', update], ['remove-issue', update], ['issue', add]])('refuses the owner prefix in --%s with %j', async (flag, words) => {
-    const repo = await boardNode({ board: BOARD });
-    const sample = sampleConfigWithBoard();
-    const owner = { ...sample.core.owner, display: 'Ada', prefix: '{owner}/' };
-    seedListedNode(repo.deps, HOME, { config: { ...sample, core: { ...sample.core, owner } } });
-    const sink = captureSink();
-    expect(await runCli(['item', '--home', HOME, ...words, `--${flag}`, `Ada/${ordinary}`], repo.deps, sink)).toBe(2);
-    expect(sink.errors.join('')).toContain('the issue reference must not include the owner prefix');
-    expect(repo.textOf('board.json')).toBe(BOARD);
-    expect(repo.commits).toEqual([]);
-  });
 });
 
 describe('result text', () => {
@@ -247,31 +187,16 @@ describe('result text', () => {
       expect(repo.commits).toEqual([]);
     }
   });
-
-  it.each(['result', 'ref', 'result-version', 'at', 'text'])('refuses the owner prefix in --%s', async (flag) => {
-    const repo = await boardNode({ board: BOARD });
-    const sample = sampleConfigWithBoard();
-    const owner = { ...sample.core.owner, display: '2030', prefix: '{owner}' };
-    seedListedNode(repo.deps, HOME, { config: { ...sample, core: { ...sample.core, owner } } });
-    const sink = captureSink();
-    const args = flag === 'result' ? [] : ['--result', 'shipped'];
-    const text = flag === 'at' ? '2030-01-01T00:00:00Z' : '2030-shipped';
-    expect(await runCli(['item', '--home', HOME, 'close', 'B-1', ...args, `--${flag}`, text], repo.deps, sink)).toBe(2);
-    expect(sink.errors.join('')).toContain('must not include the owner prefix');
-    expect(repo.textOf('board.json')).toBe(BOARD);
-    expect(repo.commits).toEqual([]);
-  });
 });
 
 describe('doc links', () => {
   const hex = 'a1b2c3d4e5'.repeat(4);
   const page = 'https://example.test';
   const random = 'k7Qz2Lm9Xw4Rt8Vb3Nc6Hj1Pf5Gd0Ys7Ua2Ke9Wq4Zx1';
-  const withFolder = async (withPrefix = false) => {
+  const withFolder = async () => {
     const repo = await boardNode({ board: BOARD, env: { PATH: '/bin', HOME: '/person', XDG_STATE_HOME: '/local/state' } });
     const sample = sampleConfigWithBoard();
-    const owner = { ...sample.core.owner, display: 'guides', prefix: '{owner}:' };
-    const core = { ...sample.core, doc_folders: { guides: '/exports/guides' }, ...(withPrefix ? { owner } : {}) };
+    const core = { ...sample.core, doc_folders: { guides: '/exports/guides' } };
     seedListedNode(repo.deps, HOME, { config: { ...sample, core } });
     return repo;
   };
@@ -307,12 +232,11 @@ describe('doc links', () => {
   });
 
   it.each([
-    [`${hex}.md`, false, 4, 'the doc entry looks like a token'],
-    [`${random}.md`, false, 4, 'the doc entry looks like a token'],
-    ['plan\u200b.md', false, 2, 'the doc folder path must use one visible line'],
-    ['plan.md', true, 2, 'the doc entry must not include the owner prefix'],
-  ] as const)('refuses the folder path %j without echoing it', async (path, withPrefix, expected, message) => {
-    const repo = await withFolder(withPrefix);
+    [`${hex}.md`, 4, 'the doc entry looks like a token'],
+    [`${random}.md`, 4, 'the doc entry looks like a token'],
+    ['plan\u200b.md', 2, 'the doc folder path must use one visible line'],
+  ] as const)('refuses the folder path %j without echoing it', async (path, expected, message) => {
+    const repo = await withFolder();
     repo.deps.seed(`/exports/guides/${path}`, '# Plan');
     const sink = captureSink();
     expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `guides:${path}`, '--json'], repo.deps, sink)).toBe(expected);
@@ -358,19 +282,6 @@ describe('doc links', () => {
     expect(await runCli(args, repo.deps, captureSink())).toBe(0);
     expect(repo.textOf('board.json')).toBe(stored);
     expect(repo.commits).toHaveLength(1);
-  });
-
-  it('refuses the owner prefix in a web link', async () => {
-    const repo = await boardNode({ board: BOARD });
-    const sample = sampleConfigWithBoard();
-    const owner = { ...sample.core.owner, display: 'example.test', prefix: 'https://{owner}/' };
-    seedListedNode(repo.deps, HOME, { config: { ...sample, core: { ...sample.core, owner } } });
-    const sink = captureSink();
-    expect(await runCli(['item', '--home', HOME, 'doc', 'B-1', `${page}/guide`], repo.deps, sink)).toBe(2);
-    expect(sink.errors.join('')).toContain('the doc entry must not include the owner prefix');
-    expect(sink.errors.join('')).not.toContain(`${page}/guide`);
-    expect(repo.textOf('board.json')).toBe(BOARD);
-    expect(repo.commits).toEqual([]);
   });
 
   it('checks the content of a file with a picture name', async () => {

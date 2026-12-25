@@ -3,20 +3,19 @@ import { displayLine } from '../cli/output.js';
 import { isSlug } from '../config/primitives.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { ok } from '../core/result.js';
 import { guardValuesFor } from '../guards/effective.js';
 import {
   boardKeys, commandLines, commands, commandText, files, flags, flagText,
   itemCommands, requestWords, roles, workLookupReasons,
 } from '../names.js';
-import type { ApprovalMode, CheckedRecord, RecordCheck, RecordCheckInput } from '../recipes/entry.js';
+import type { CheckedRecord, RecordCheck, RecordCheckInput } from '../recipes/entry.js';
 import { branchOf, readWorkerRecord, type WorkerRecord } from '../workers/registry.js';
 import type { BoardItem, ItemRecorded, LocalBoard } from './contract.js';
 import { checkItemId, formerWorkersOf } from './edit.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
 import { requireLocalKind } from './local.js';
-import { approvalLinkRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
+import { requestLinkRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { shown } from './text.js';
 
 export interface BranchRemedy {
@@ -47,13 +46,13 @@ const linkedIdsOf = (
   for (const row of waiting.items) {
     const read = storedLinkOf('waiting', row, rules);
     if (!read.ok) return read;
-    const { link } = read.value;
+    const link = read.value;
     if (link?.point === point && link.ref === ref) ids.add(link.item);
   }
   for (const row of log.rows) {
     const read = storedLinkOf('log', row, rules);
     if (!read.ok) return read;
-    const { link } = read.value;
+    const link = read.value;
     if (link?.point === point && link.ref === ref) ids.add(link.item);
   }
   return ok(ids);
@@ -101,7 +100,7 @@ export const findWorkItem = (
   if (!ids.ok) return ids;
   // Match ids exactly. Do not fall back to the branch if a link names no exact item.
   const linked = items.filter((item) => ids.value.has(item.id));
-  if (linked.length < ids.value.size) return failure(`a linked ${requestWords.request} names an item that is not on the board`, approvalLinkRemedy);
+  if (linked.length < ids.value.size) return failure(`a linked ${requestWords.request} names an item that is not on the board`, requestLinkRemedy);
   if (linked.length > 1) return lookupRefusal(workLookupReasons.severalLinks);
 
   const branches = branchItemsOf(items, query);
@@ -141,12 +140,6 @@ interface RecordContext {
 export interface RecordBoard extends RecordContext {
   readonly connector: Pick<LocalBoard, 'listItems' | 'recordChecked'>;
 }
-
-/** The mode of the record point. */
-export const recordApprovalMode = async (deps: Deps, { home, config }: RecordContext, point: string): Promise<ApprovalMode | undefined> => {
-  const modes = await effectiveModes(deps, home, config);
-  return modes[point];
-};
 
 /**
  * The worker that an item names in the worker field of the setup, or null for none. A value that is not text names no branch and no

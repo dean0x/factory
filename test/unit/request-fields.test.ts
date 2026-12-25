@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { requestBlockLines, strictRequestOf } from '../../src/board/decide.js';
+import { strictRequestOf } from '../../src/board/decide.js';
 import { checkRequestFields } from '../../src/board/fields.js';
 import { parseWaiting } from '../../src/board/files.js';
 import { freeRequestOf } from '../../src/board/free-request.js';
@@ -41,7 +41,7 @@ const nodeWith = (config = OWNED, entry: Entry = ENTRY): Promise<BoardRepo> => b
 
 const BASE: RequestOptions = {
   home: HOME, words: ['add'], title: 'New', question: 'Go?', kind: undefined, fields: [], whys: [], docs: [], options: ['a=Yes'],
-  recommend: undefined, decider: undefined, decision: undefined, relayed: false, later: false,
+  recommend: undefined, madeBy: undefined, decision: undefined, later: false,
 };
 
 type Act = (repo: BoardRepo, fields: readonly string[]) => Promise<CliResult<CommandOutput>>;
@@ -150,13 +150,7 @@ describe('the own fields of a request', () => {
     expect(checkRequestFields(board, [{ label: 'risk', text: 'low' }, { label: 'remark', text: 'end' }]).ok).toBe(true);
   });
 
-  it('refuses the owner prefix in a text field of a new request', async () => {
-    const owner = { ...OWNED.core.owner, display: 'Ada', prefix: '[From {owner}, by {node}, {date}]' };
-    const repo = await nodeWith({ ...OWNED, core: { ...OWNED.core, owner } });
-    await expectRefusal(repo, () => add(repo, ['risk=low', 'remark=[From  Ada, by any, today] yes']), 2, 'must not include the owner prefix');
-  });
-
-  it('keeps the top keys of a request when a field has the name options or kind, and the hash and the view hold its text', async () => {
+  it('keeps the top keys of a request when a field has the name options or kind, and the canonical text holds its text', async () => {
     const repo = await nodeWith();
     valueOf(await add(repo, ['risk=low', 'options=None left', 'kind=Rare']));
     const written = writtenOf(repo);
@@ -164,7 +158,6 @@ describe('the own fields of a request', () => {
     expect(Object.keys(written)).toEqual(['id', 'title', 'question', 'options', 'opened_at', 'group', 'kind', 'fields']);
     const request = valueOf(strictRequestOf(valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? '')), 'D-2'));
     expect(request.canonical).toContain('"fields":[{"label":"risk","text":"low"},{"label":"options","text":"None left"},{"label":"kind","text":"Rare"}]');
-    expect(requestBlockLines(request, 'a', null)).toEqual(expect.arrayContaining(['> Kind:     decision', '> Field:    "options": None left', '> Field:    "kind": Rare']));
   });
 });
 

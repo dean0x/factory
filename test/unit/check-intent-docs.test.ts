@@ -4,7 +4,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkIds, decideProofKinds } from '../../src/names.js';
+import { checkIds } from '../../src/names.js';
 
 const ROOT = join(__dirname, '..', '..');
 const SCRIPT = join(ROOT, 'scripts', 'check-intent-docs.sh');
@@ -1282,9 +1282,8 @@ describe('docs of the owner store record and decide', () => {
   it.each([
     ['README', part(readme, '### Read a decision', '\n### ')],
     ['design', part(design, '**Read a decision.**', '\n\n**Board accounts.**')],
-  ])('%s documents the read form, its proof kinds and its exit codes', (_file, section) => {
+  ])('%s documents the read form and its exit codes', (_file, section) => {
     expect(section).toContain('`factory decide read <D-n> [--json] [--home DIR]`');
-    for (const kind of decideProofKinds) expect(section).toContain(`\`${kind}\``);
     for (const code of [0, 1, 2, 4]) expect(section).toContain(`exit code ${code}`);
     expect(section).toContain('no owner proof');
   });

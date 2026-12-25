@@ -2,7 +2,7 @@ import type { DecisionLogInput } from '../board/contract.js';
 import { strictRequestOf, type DecideRequest } from '../board/decide.js';
 import { checkDecision } from '../board/edit.js';
 import type { WaitingDoc } from '../board/files.js';
-import { closedItemsText, freeAnswerLine, freeRequestOf, freeTitleOf, freeWorkerOf, homeIssue, isReservedFreeForm, namedItems } from '../board/free-request.js';
+import { closedItemsText, freeAnswerLine, freeCommandLines, freeRequestOf, freeTitleOf, freeWorkerOf, homeIssue, isReservedFreeForm, namedItems } from '../board/free-request.js';
 import { requireLocalKind } from '../board/local.js';
 import { failure, safetyRefusal, usageError, type CliError, type CliResult } from '../cli/errors.js';
 import { err, ok, type Result } from '../core/result.js';
@@ -27,7 +27,6 @@ import {
   guardIds,
   lastSeen,
   places,
-  requestDeciders,
   requestWords,
   roles,
   schemaIds,
@@ -533,9 +532,10 @@ const askOutput = (
   return {
     lines: [
       ...lines,
-      text(`The ${roles.owner} opens the ${requestWords.request} with "${freeAnswerLine(request, requestWords.freeDone.key, home)}" in their own terminal window.`),
-      text(`Confirm only if the ${roles.worker} is free.`),
-      text(`If the ${roles.worker} stays, decline the prompt. Record that result with "${freeAnswerLine(request, requestWords.freeKept.key, home)}".`),
+      text(`To free the ${roles.worker}, the ${roles.owner} runs the dry run first. If the checks pass, the ${roles.owner} runs the second command.`),
+      ...freeCommandLines(id, home).map((line) => text(`  ${line}`)),
+      text(`Then record the result with "${freeAnswerLine(request, requestWords.freeDone.key, home)}".`),
+      text(`If the ${roles.worker} stays, record that result with "${freeAnswerLine(request, requestWords.freeKept.key, home)}".`),
     ],
     json: { schema: schemaIds.dismiss, closed: true, askOwner: true, freed: false, request, reused },
     warnings: [],
@@ -619,7 +619,6 @@ const dismissAskOwner = async (
 /** The decision row of a free: the worker, the closed items, the pushed head and the counts of the files that the removal deletes. */
 const freeDecisionOf = (plan: DismissPlan, closed: readonly string[], head: string, ignored: IgnoredList, inbox: InboxList): DecisionLogInput => ({
   title: freeTitleOf(plan.id),
-  decider: requestDeciders.coordinator,
   decision:
     `${freeTitleOf(plan.id)}. Closed items: ${namedItems(closed)}. Pushed head: ${head}. ` +
     `Ignored files: ${countOf(ignored)}. Inbox files: ${countOf(inbox)}.`,

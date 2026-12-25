@@ -12,7 +12,6 @@ import { recipes } from '../../src/recipes/index.js';
 import { boardNode } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { withChecksOff } from '../helpers/checks-off.js';
-import { inPane } from '../helpers/coordinator-pane.js';
 import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { HOME } from '../helpers/guard-fixture.js';
@@ -37,7 +36,7 @@ const waitingText = (...items: readonly Entry[]): string => `${JSON.stringify({ 
 
 const BASE: RequestOptions = {
   home: HOME, words: [], title: undefined, question: undefined, kind: undefined, fields: [], whys: [], docs: [], options: [],
-  recommend: undefined, decider: undefined, decision: undefined, relayed: false, later: false,
+  recommend: undefined, madeBy: undefined, decision: undefined, later: false,
 };
 
 interface Setup {
@@ -71,9 +70,9 @@ type Act = (repo: BoardRepo, text: string, deps?: FakeDeps) => Promise<CliResult
 
 const add: Act = (repo, text, deps = repo.deps) =>
   runRequest(deps, { ...BASE, words: ['add'], title: 'New', question: 'Go?', options: ['a=Yes'], docs: [text] }, recipes);
-const link: Act = (repo, text, deps = repo.deps) => runRequest(inPane(deps, '%0'), { ...BASE, words: ['doc', 'D-1', text] }, recipes);
+const link: Act = (repo, text, deps = repo.deps) => runRequest(deps, { ...BASE, words: ['doc', 'D-1', text] }, recipes);
 const remove: Act = (repo, text, deps = repo.deps) =>
-  runRequest(inPane(deps, '%0'), { ...BASE, words: ['doc', 'D-1', text], remove: true }, recipes);
+  runRequest(deps, { ...BASE, words: ['doc', 'D-1', text], remove: true }, recipes);
 const ACTS: readonly (readonly [string, Act, string])[] = [
   ['request add', add, 'factory request add --doc'], ['request doc', link, 'factory request doc ID'],
 ];
@@ -113,7 +112,7 @@ describe('the new docs of a request', () => {
     }
   });
 
-  it('gives a request with each form a hash that the strict read accepts, and an update keeps the docs', async () => {
+  it('gives a request with each form a text that the strict read accepts, and an update keeps the docs', async () => {
     const repo = await nodeWith();
     for (const text of ['guides:plan.md', PAGE]) valueOf(await link(repo, text));
     valueOf(await runRequest(repo.deps, { ...BASE, words: ['update', 'D-1'], title: 'Pick one plan' }, recipes));
@@ -231,13 +230,12 @@ describe('a stored doc of version 0.7.0', () => {
     docs: ['guide:plan.md', 'guide:.private/x.md', 'https:/old/plan.md', 'docs/plan.md'],
   };
 
-  it('keeps its form, its canonical text and its hash, with a config or without one', () => {
+  it('keeps its form and its canonical text', () => {
     const request = valueOf(strictRequestOf(valueOf(parseWaiting(waitingText(OLD))), 'D-1'));
     expect(request.docs).toEqual(OLD.docs);
     expect(request.canonical).toBe(
       '{"request":{"docs":["guide:plan.md","guide:.private/x.md","https:/old/plan.md","docs/plan.md"],"id":"D-1","options":[{"key":"a","text":"Plan A"}],"question":"Which plan do we build?","title":"Pick a plan"},"tag":"factory.decision-request","version":1}',
     );
-    expect(request.hash).toBe('6870b34a6233cf083d0b7e051ff2a6b274951255860bf5e1d669d6ce34ece251');
   });
 
   it('stays next to a new link and after an update of the title', async () => {
@@ -268,7 +266,7 @@ describe('request doc --remove', () => {
   it('runs from the command line, and deletes the key with the last doc', async () => {
     const repo = await nodeWith();
     const sink = captureSink();
-    expect(await runCli(['request', 'doc', 'D-1', 'docs/plan.md', '--remove', '--home', HOME], inPane(repo.deps, '%0'), sink), sink.errors.join('')).toBe(0);
+    expect(await runCli(['request', 'doc', 'D-1', 'docs/plan.md', '--remove', '--home', HOME], repo.deps, sink), sink.errors.join('')).toBe(0);
     expect(entriesOf(repo)).toEqual([{ ...ENTRY, changed_at: NOW }]);
   });
 
@@ -308,13 +306,6 @@ describe('request doc --remove', () => {
   it('stops for a list that is not text and keeps it', async () => {
     const repo = await nodeWith({ entry: { ...ENTRY, docs: ['docs/plan.md', 7] } });
     await expectRefusal(repo, () => remove(repo, 'docs/plan.md'), 1, 'the "docs" of D-1 is not a list of text');
-  });
-
-  it('keeps the caller rule of the doc link', async () => {
-    const repo = await nodeWith();
-    const act = () => runRequest(repo.deps, { ...BASE, words: ['doc', 'D-1', 'docs/plan.md'], remove: true }, recipes);
-    const error = await expectRefusal(repo, act, 2, '');
-    expect(error.hint).toContain('factory request doc D-1 TEXT --remove');
   });
 
   it('is no flag of another action', async () => {

@@ -4,7 +4,6 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   address,
-  approvalOptions,
   blockNames,
   retiredBlockNames,
   boardKeys,
@@ -16,7 +15,6 @@ import {
   commands,
   coordinatorTemplateValues,
   decisionKeys,
-  decisionLogKeys,
   dirs,
   env,
   files,
@@ -55,10 +53,9 @@ import {
   refreshRunPath,
   refreshText,
   refreshWait,
-  relayedMarker,
   requestCommands,
   requestGroups,
-  requestHash,
+  requestText,
   requestFieldKeys,
   requestKinds,
   requestWords,
@@ -911,7 +908,7 @@ describe('the old words and the jargon words in the text of the source', () => {
         (literal) =>
           literal !== 'display-message' &&
           literal !== '--no-sparse-checkout' &&
-          !(path === NAMES_FILE && (literal === 'request' || literal === requestHash.tag || literal === messageHeader.notice)),
+          !(path === NAMES_FILE && (literal === 'request' || literal === requestText.tag || literal === messageHeader.notice)),
       )
       .map((literal) => literal.replace(/pull requests?/gi, ' ').replace(/messages between sessions/gi, ' '))
       .filter((literal) => path !== GLOSSARY_FILE && /(?<![A-Za-z0-9_])(?:requests?|messages?|checkouts?)(?![A-Za-z0-9_])/i.test(literal))
@@ -1202,9 +1199,8 @@ describe('the writers of the approval record and of the setup acceptance', () =>
     expect(rel(withText(/\bownerRecords\b/))).toEqual(['core/claude-settings.ts', 'core/owner-record.ts']);
   });
 
-  it('limits the decision store name to its writer and own file rules', () => {
-    expect(rel(withText(/\bownerDecisions\b/))).toEqual(['core/claude-settings.ts', 'core/owner-record.ts']);
-    expect(rel(withText(/\bfiles\.ownerDecisions\b/))).toEqual(['core/claude-settings.ts', 'core/owner-record.ts']);
+  it('limits the name of the old decision file to the own file rules', () => {
+    expect(rel(withText(/\bownerDecisions\b/))).toEqual(['core/claude-settings.ts']);
   });
 
   const writerHits = (source: string, path: string, pattern: RegExp, owners: readonly string[]): readonly string[] =>
@@ -1254,8 +1250,7 @@ describe('the writers of the approval record and of the setup acceptance', () =>
       'commands/decide.ts',
       'board/decide.ts',
       'board/decision-record.ts',
-      'core/owner-record.ts',
-      'core/request-hash.ts',
+      'core/request-text.ts',
       'board/local.ts',
     ];
     for (const path of decideSources) {
@@ -1790,26 +1785,12 @@ describe('the names of the board records', () => {
     expect(flags).toMatchObject({ item: 'item', ref: 'ref', head: 'head' });
   });
 
-  it('names the flag of the relayed close', () => {
-    expect(flags.relayed).toBe('relayed');
-  });
-
-  it('fixes the option keys of a linked approval request', () => {
-    expect(approvalOptions).toEqual({ go: 'approve', stop: 'stop' });
-  });
-
   it('reserves the two item keys, so that no owner field can take their name', () => {
     expect(boardKeys.mergedPrHead).toBe('merged_pr_head');
     expect(boardKeys.unassignedFrom).toBe('unassigned_from');
     expect(reservedFieldNames).toContain(boardKeys.mergedPrHead);
     expect(reservedFieldNames).toContain(boardKeys.unassignedFrom);
     expect(duplicatesOf(reservedFieldNames)).toEqual([]);
-  });
-
-  it('keeps the key and the fixed marker of a relayed close apart from the owner proof keys', () => {
-    expect(decisionLogKeys.relayed).toBe('relayed');
-    expect(decisionLogKeys.relayed).not.toBe(decisionLogKeys.by);
-    expect(relayedMarker).toBe('owner answer, relayed by the coordinator, no owner proof');
   });
 
   it('caps the list of former workers of an item at 30', () => {

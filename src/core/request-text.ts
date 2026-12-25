@@ -1,14 +1,10 @@
-import { sha256Hex } from '../blocks/managed.js';
-import { requestHash } from '../names.js';
+import { requestText } from '../names.js';
 import { err, ok, type Result } from './result.js';
 
 /**
- * The hash of a decision request. This module owns the canonical text and the hash, so the core, the workers and the
- * board use one rule. The canonical text of a request is the JSON of the wrapper `{ tag, version, request }`, where `request`
+ * The canonical text of a decision request. The decision log keeps it as plain data. It is the JSON of the wrapper `{ tag, version, request }`, where `request`
  * is the whole waiting entry. The keys are sorted at every level, the order of an array stays, and the text has no white space
  * between tokens. The text uses the stored strings: nothing is trimmed or cleaned.
- *
- * A consumer hashes the stored text with `requestHashOf` and no other step.
  */
 
 /** The deepest nesting of a value. A waiting entry has three levels, so a deeper value is not a request. */
@@ -55,12 +51,9 @@ const canonicalValue = (value: unknown, depth: number): Result<string, string> =
 export const canonicalRequestText = (entry: Readonly<Record<string, unknown>>): Result<string, string> =>
   canonicalValue(
     {
-      [requestHash.keys.tag]: requestHash.tag,
-      [requestHash.keys.version]: requestHash.version,
-      [requestHash.keys.request]: entry,
+      [requestText.keys.tag]: requestText.tag,
+      [requestText.keys.version]: requestText.version,
+      [requestText.keys.request]: entry,
     },
     0,
   );
-
-/** The request hash: SHA-256 of the UTF-8 bytes of the canonical request text, as lowercase hex. */
-export const requestHashOf = (canonicalText: string): string => sha256Hex(canonicalText);

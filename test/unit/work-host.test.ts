@@ -16,14 +16,14 @@ import { installGuard } from '../../src/state/guard.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
-import { APPROVAL_ID, APPROVAL_LINK, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
+import { LINKED_ID, REQUEST_LINK, closedLinkRow, linkedRequest } from '../helpers/linked-request.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { createFakeDeps, exited, type RunHandler } from '../helpers/fake-deps.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { fakeWorkHost } from '../helpers/work-host.js';
 
-const { item, point, ref, head } = APPROVAL_LINK;
+const { item, point, ref, head } = REQUEST_LINK;
 const worker = 'alpha';
 const query = { point, ref, branch: branchOf(worker) };
 const target = { item, ref, head };
@@ -115,11 +115,11 @@ describe('the work host on a local board', () => {
 
   it('does not fall back to a branch when the linked id differs only by case', async () => {
     const world = await setup();
-    await world.writeWaiting(approvalRequest());
+    await world.writeWaiting(linkedRequest());
     const work = await world.open();
     expect(valueOf(await work.find(query))).toMatchObject({ kind: 'found', item: { id: item } });
-    await world.writeWaiting(approvalRequest(APPROVAL_ID, { ...APPROVAL_LINK, item: item.toLowerCase() }));
-    expectRefusal(await work.find(query), 1, `the link of request "${APPROVAL_ID}" is invalid`, 'factory doctor');
+    await world.writeWaiting(linkedRequest(LINKED_ID, { ...REQUEST_LINK, item: item.toLowerCase() }));
+    expectRefusal(await work.find(query), 1, `the link of request "${LINKED_ID}" is invalid`, 'factory doctor');
   });
 
   it('gives the worker project and the head conflict of the item, and ignores the same head on another item', async () => {
@@ -264,7 +264,7 @@ describe('pr merge through the local work host', () => {
     const world = await mergeFixture({ view: { state }, realGit: true });
     const board = boardText([decoys[0], { ...withoutHead, ...fields }, decoys[1]]);
     await world.writeState(files.board, board);
-    await world.writeLog(approvalRelay());
+    await world.writeLog(closedLinkRow());
     await world.commitBase();
     expect(await world.run()).toEqual({ code: 1, out: `NOT READY\n${closedHeadReason}\n${closedHeadRemedy}\n`, err: '' });
     expect(world.gh().filter(({ args }) => args[1] === 'merge')).toEqual([]);

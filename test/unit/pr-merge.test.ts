@@ -13,7 +13,7 @@ import { mergeCheck } from '../../src/recipes/software/github-pr.js';
 import type { ReadinessPr } from '../../src/recipes/software/merge-ready.js';
 import { prCommandFor } from '../../src/recipes/software/pr-command.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
-import { APPROVAL_LINK } from '../helpers/approval-go.js';
+import { REQUEST_LINK } from '../helpers/linked-request.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { LAYOUT } from '../helpers/board-repo.js';
 import { createFakeDeps, exited, missingProgram, type RunHandler } from '../helpers/fake-deps.js';
@@ -24,7 +24,7 @@ import { budgetRow, tokensOf } from '../helpers/token-budget.js';
 import { meterTag, withUsageMeter } from '../helpers/usage-meter.js';
 import { fakeWorkHost } from '../helpers/work-host.js';
 
-const { item, ref, head } = APPROVAL_LINK;
+const { item, ref, head } = REQUEST_LINK;
 const pr = Number(ref);
 const moved = 'b'.repeat(40);
 const mergeCommit = 'c'.repeat(40);

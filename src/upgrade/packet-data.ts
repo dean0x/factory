@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { sha256Hex } from '../blocks/managed.js';
 import type { DiffLine } from '../blocks/merge-text.js';
 import type { FactoryConfig } from '../config/schema.js';
-import { canonicalRequestText } from '../core/request-hash.js';
+import { canonicalRequestText } from '../core/request-text.js';
 import { ok, type Result } from '../core/result.js';
 import { commandText, dirs, files, mergeBlockNames, mergeLimits, packetApplyOf } from '../names.js';
 import type { ApprovalModes } from '../recipes/index.js';

@@ -36,7 +36,7 @@ export interface RelayOutcome {
 
 /** Where the request stands on the board of the node. */
 interface RequestStand {
-  readonly kind: 'answered' | 'closed' | 'open' | 'unknown';
+  readonly kind: 'closed' | 'open' | 'unknown';
 }
 
 type ReadState = (id: string) => Promise<CliResult<RequestStand>>;
@@ -46,7 +46,6 @@ const requireClosedRequest = async (readState: ReadState, id: string): Promise<C
   if (!read.ok) return read;
   const { kind } = read.value;
   switch (kind) {
-    case 'answered':
     case 'closed':
       return ok(undefined);
     case 'open':

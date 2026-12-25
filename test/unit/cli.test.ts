@@ -20,7 +20,6 @@ import {
   flags,
   itemCommands,
   queueCommands,
-  relayedMarker,
   requestCommands,
   selfCommands,
   trackCommands,
@@ -1199,7 +1198,7 @@ describe('the item and track commands in the command line', () => {
     expect(asked.code).toBe(0);
     expect(asked.out).toContain('factory request add --title TEXT --question TEXT [--option KEY=TEXT]... [--recommend KEY] [--kind KIND] [--field LABEL=TEXT]... [--why KEY=TEXT]... [--doc DOC]... [--later] [--item ID --ref REF --head HEAD] [--home DIR]');
     expect(asked.out).toMatch(/An information request can have no options\./);
-    expect(asked.out).toContain('factory request close ID [--made-by WHO --decision TEXT] [--home DIR]');
+    expect(asked.out).toContain('factory request close ID [--decision TEXT [--made-by NAME] [--since TIME]] [--home DIR]');
     expect(asked.out).toMatch(/--option KEY=TEXT\s+With add and update: one answer that the owner can give/);
     const queue = await run(['queue', '--help']);
     expect(queue.code).toBe(0);
@@ -1214,36 +1213,40 @@ describe('the item and track commands in the command line', () => {
     }
   });
 
-  it('lists decide in the help and shows its usage and its two flags in its own help', async () => {
+  it('lists decide in the help and shows its usage and its flags in its own help', async () => {
     expect((await run(['help'])).out).toMatch(/\n {2}decide {2,}\S/);
     const asked = await run(['decide', '--help']);
     expect(asked.code).toBe(0);
-    expect(asked.out).toContain('factory decide ID OPTION [--note TEXT] [--home DIR]');
+    expect(asked.out).toContain('factory decide ID OPTION [--made-by NAME] [--note TEXT] [--since TIME] [--home DIR]');
     expect(asked.out).toContain('factory decide read ID [--json] [--home DIR]');
-    expect(asked.out).toContain('Read exit codes: 0 for a matching record, 1 for no owner proof, 2 for usage, 4 for a stop.');
+    expect(asked.out).toContain('Read exit codes: 0 for a closed request, 1 for an open one, 2 for usage or an unknown id.');
     expect(asked.out).toMatch(/--note TEXT\s+The reason for the answer/);
   });
 
-  it('gives the decide command no flag that skips the question: only home and note, and the flags of every command', () => {
+  it('gives the decide command only the flags of an answer and the home', () => {
     const decide = commandTable.find((command) => command.name === commands.decide);
-    expect(Object.keys(decide?.options ?? {}).sort()).toEqual([flags.home, flags.note].sort());
+    expect(Object.keys(decide?.options ?? {}).sort()).toEqual(['home', 'made-by', 'note', 'since']);
   });
 
-  it('routes read before the answer checks and keeps the answer form unchanged', async () => {
+  it('records an answer in a session with no terminal, and reads it back', async () => {
     const repo = await boardNode({ board: boardText([], []) });
+    repo.deps.seedDir(`${BOARD_HOME}/.factory/decision-profile`);
+    const deps = { ...repo.deps, stdinIsTTY: false, stdoutIsTTY: false, env: { ...repo.deps.env, CLAUDECODE: '1' } };
     const runBoard = async (argv: readonly string[]) => {
       const sink = captureSink();
-      const code = await runCli([...argv, '--home', BOARD_HOME], repo.deps, sink);
+      const code = await runCli([...argv, '--home', BOARD_HOME], deps, sink);
       return { code, out: sink.out.join(''), err: sink.errors.join('') };
     };
+    expect((await runBoard(['decide', 'read', 'D-1'])).code).toBe(2);
+    await runBoard(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Plan A']);
+    expect((await runBoard(['decide', 'read', 'D-1'])).code).toBe(1);
+    expect((await runBoard(['decide', 'read', 'D-1', '--note', 'x'])).err).toContain('does not take --note');
+    const answered = await runBoard(['decide', 'D-1', 'a', '--made-by', 'Ada', '--note', 'It is small.']);
+    expect(answered.code, answered.err).toBe(0);
     const read = await runBoard(['decide', 'read', 'D-1']);
-    expect(read.code).toBe(1);
-    expect(read.out).toContain('no owner proof');
-    expect((await runBoard(['decide', 'D-1', 'a', '--json'])).code).toBe(2);
-    const noTerminal = await runBoard(['decide', 'D-1', 'a']);
-    expect(noTerminal.code).toBe(4);
-    expect(noTerminal.err).toContain('terminal window');
-    expect(repo.commits).toEqual([]);
+    expect(read.code).toBe(0);
+    expect(read.out).toContain('Given by: Ada');
+    expect(repo.commits).toHaveLength(2);
   });
 
   it('runs request add, request list, request close, queue set and queue show from the command line, with the flags in any place', async () => {
@@ -1297,7 +1300,7 @@ describe('the item and track commands in the command line', () => {
     expect(help.out).toMatch(/--now\s+With update: /);
   });
 
-  it('closes a request with --made-by and --decision from the command line, and the output line names the decider', async () => {
+  it('closes a request with --made-by and --decision from the command line, and the output line shows the name', async () => {
     const repo = await boardNode({ board: boardText([], []) });
     const runBoard = async (argv: readonly string[]) => {
       const sink = captureSink();
@@ -1307,42 +1310,33 @@ describe('the item and track commands in the command line', () => {
     await runBoard(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Plan A']);
     const closed = await runBoard(['request', 'close', 'D-1', '--made-by', 'coordinator', '--decision', 'Use plan A']);
     expect(closed.code).toBe(0);
-    expect(closed.out).toBe('Closed D-1: Pick (decided by the coordinator, no owner authority)\n');
+    expect(closed.out).toBe('Closed D-1: Pick (Given by: coordinator)\n');
   });
 
-  it('shows the relayed close and the log of a decision in the help of request, with their flags, and no word of the decide command', async () => {
+  it('shows the close and the log of a decision in the help of request, with their flags', async () => {
     const asked = await run(['request', '--help']);
     expect(asked.code).toBe(0);
-    expect(asked.out).toContain('factory request close ID --relayed [--relayed-by NAME] --decision TEXT [--since STAMP] [--home DIR]');
+    expect(asked.out).toContain('factory request close ID [--decision TEXT [--made-by NAME] [--since TIME]] [--home DIR]');
     expect(asked.out).toContain('factory request update ID [--title TEXT] [--question TEXT] [--kind KIND] [--now | --later] [--option KEY=TEXT]... [--recommend KEY] [--why KEY=TEXT]... [--field LABEL=TEXT]... [--home DIR]');
     expect(asked.out).toContain('factory request rank ID --after ID|--first|--last [--home DIR]');
     expect(asked.out).toContain('factory request doc ID PATH|NAME:PATH|https://... [--home DIR]');
     expect(asked.out).toContain('factory request doc ID TEXT --remove [--home DIR]');
     expect(asked.out.replace(/\s+/g, ' ')).toContain('Each log call adds a new row.');
-    expect(asked.out).toContain('factory request log --title TEXT --made-by WHO --decision TEXT [--home DIR]');
-    expect(asked.out).not.toContain('factory request log --relayed');
-    expect(asked.out).toMatch(/--relayed-by NAME\s+With --relayed: /);
-    expect(asked.out).toMatch(/--relayed\s+With close: /);
-    expect(asked.out.replace(/\s+/g, ' ')).toContain(relayedMarker);
-    expect(asked.out.toLowerCase()).not.toContain('decide');
+    expect(asked.out).toContain('factory request log --title TEXT --decision TEXT [--made-by NAME] [--home DIR]');
+    expect(asked.out).not.toContain('--relayed');
   });
 
-  it('passes the relayed flag and the title of a log to the command from the command line', async () => {
+  it('passes the title and the name of a log to the command from the command line', async () => {
     const repo = await boardNode({ board: boardText([], []) });
     const runBoard = async (argv: readonly string[]) => {
       const sink = captureSink();
       const code = await runCli([...argv, '--home', BOARD_HOME], repo.deps, sink);
       return { code, out: sink.out.join(''), err: sink.errors.join('') };
     };
-    await runBoard(['request', 'add', '--title', 'Pick', '--question', 'Which?', '--option', 'a=Plan A']);
-    const relayed = await runBoard(['request', 'close', 'D-1', '--relayed', '--decision', 'Use plan A']);
-    expect(relayed.code).toBe(2);
-    expect(relayed.err).toContain('TMUX_PANE');
-    expect(relayed.err).not.toContain('Use plan A');
     const logged = await runBoard(['request', 'log', '--title', 'Naming', '--made-by', 'delegate', '--decision', 'Use short names']);
     expect(logged.code).toBe(0);
-    expect(logged.out).toBe('Logged D-2: Naming (decided by the delegate, no owner authority)\n');
-    expect(repo.commits).toHaveLength(2);
+    expect(logged.out).toBe('Logged D-1: Naming (Given by: delegate)\n');
+    expect(repo.commits).toHaveLength(1);
   });
 
   it('prints the document of request add and of queue set for the JSON flag', async () => {

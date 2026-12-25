@@ -6,14 +6,14 @@ import type { ReadinessPr } from '../../src/recipes/software/merge-ready.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { branchOf } from '../../src/workers/registry.js';
-import { APPROVAL_LINK, approvalAnswer, approvalRequest } from '../helpers/approval-go.js';
+import { REQUEST_LINK, answeredLinkRow, linkedRequest } from '../helpers/linked-request.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { exited, type RunHandler } from '../helpers/fake-deps.js';
 import { LISTED_HOME, listedNode } from '../helpers/listed-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
-const { head, item, ref } = APPROVAL_LINK;
+const { head, item, ref } = REQUEST_LINK;
 const target = itemRecord(item, { lane: 'alpha' });
 const decoys = [itemRecord('B-2', { lane: 'beta' }), itemRecord('B-3', { lane: 'beta' })] as const;
 const workItems = [decoys[0], target, decoys[1]];
@@ -74,16 +74,16 @@ describe('check', () => {
 
   it('gives READY with an open linked request and with an answered one', async () => {
     const { run, waiting, log } = setup();
-    waiting(approvalRequest());
+    waiting(linkedRequest());
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
     waiting();
-    log(approvalAnswer().row);
+    log(answeredLinkRow());
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
   it('reports an unreadable board when a request link does not parse', async () => {
     const { run, waiting } = setup();
-    waiting(approvalRequest('D-1', { ...APPROVAL_LINK, head: rawText }));
+    waiting(linkedRequest('D-1', { ...REQUEST_LINK, head: rawText }));
     expect(await run()).toEqual({ code: 1, out: `UNREADABLE\ncould not read the work item or its requests\n${inspectBoard}\n`, err: '' });
   });
 
@@ -119,7 +119,7 @@ describe('check', () => {
 
   it('gives READY for a linked item whose worker has another branch', async () => {
     const { run, log } = setup({ items: [decoys[0], { ...target, lane: 'beta' }, decoys[1]] });
-    log(approvalAnswer().row);
+    log(answeredLinkRow());
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 

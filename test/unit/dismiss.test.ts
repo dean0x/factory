@@ -13,7 +13,7 @@ import { runDismiss, type DismissOptions } from '../../src/commands/dismiss.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
-import { boardKeys, boardTextLimits, dismissWords, files, guardIds, hookNames, requestDeciders, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
+import { boardKeys, boardTextLimits, dismissWords, files, guardIds, hookNames, schemaIds, stateLock, type HookEvent } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { installGuard } from '../../src/state/guard.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
@@ -1724,9 +1724,9 @@ describe('dismiss ID --closed: the in-session free of a finished worker', () => 
       if (result.ok) {
         expect(textOf(result.value)).toContain('D-8');
         expect(textOf(result.value)).toContain(`"factory decide D-8 done --home ${HOME}"`);
-        expect(textOf(result.value)).toContain('Confirm only if the worker is free.');
         expect(textOf(result.value)).toContain(`"factory decide D-8 kept --home ${HOME}"`);
-        checkText(textOf(result.value));
+        expect(textOf(result.value)).toContain(`  factory dismiss alpha --home ${HOME}\n`);
+        expect(textOf(result.value)).toContain(`  factory dismiss alpha --home ${HOME} --yes\n`);
       }
       expect(writes).toEqual([freeRequestOf({ id: 'alpha', project: 'web', closed: ['B-1'], head: HEAD, checkedAt: given.made.deps.now().toISOString() })]);
       expect(given.made.deps.files).toEqual(before);
@@ -1923,7 +1923,7 @@ describe('dismiss ID --closed: the in-session free of a finished worker', () => 
     });
   });
 
-  it('writes one decision row that the coordinator decides, and then frees the worker', async () => {
+  it('writes one decision row, and then frees the worker', async () => {
     const given = await world({ git: { ignoredFiles: { [alpha]: ['cache/a.log'] } } });
     given.made.deps.seed(`${inbox}/review.md`, 'Looks fine.\n');
     const review = `${layoutOf(HOME).reviewsDir}/B-1.md`;
@@ -1935,7 +1935,6 @@ describe('dismiss ID --closed: the in-session free of a finished worker', () => 
         eventsBefore: [],
         input: {
           title: 'Free the worker alpha',
-          decider: requestDeciders.coordinator,
           decision: `Free the worker alpha. Closed items: B-1. Pushed head: ${HEAD}. Ignored files: 1. Inbox files: 1.`,
         },
       },

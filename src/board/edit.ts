@@ -7,11 +7,11 @@ import { isPlainPath } from '../core/git.js';
 import { dotRuleReason, localConfigReason, type NameCompare, type PlaceRule } from '../core/place-rule.js';
 import { projectFolderKey } from '../core/project-path.js';
 import { ok, type Err } from '../core/result.js';
+import { shellWord } from '../core/shell-word.js';
 import { allOn, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
-  approvalLinkLabels,
   boardIds,
   boardKeys,
   boardLimits,
@@ -31,12 +31,10 @@ import {
   optionKeys,
   places,
   queueLimits,
-  relayedMarker,
-  requestDeciders,
   requestGroups,
   requestFieldKeys,
   requestKinds,
-  requestRowKeys,
+  requestLinkLabels,
   requestWords,
   roles,
   trackLimits,
@@ -61,7 +59,6 @@ import type {
   QueueRowInput,
   QueueRowSet,
   RequestClosed,
-  RequestDecider,
   RequestGroup,
   RequestKind,
   RequestField,
@@ -75,11 +72,10 @@ import { checkRequestFields, declaredFields, itemTarget, parentFieldOf, parentId
 import { linkEntryOf, type DocEntry } from './doc-entry.js';
 import type { DocCommand } from './doc-folders.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
-import { isReservedFreeForm } from './free-request.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { boardJsonText } from './json.js';
-import { approvalLinkRemedy, hasNoInformationOptions, linkOfFields, optionKeysOf, requestEntryRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
+import { checkSince, checkUnchangedSince, linkOfFields, requestEntryRemedy, requestLinkRemedy, requestPartLimitIssue, requestTitleOf, requestVersionOf, type RequestLinkRules } from './requests.js';
 import { checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
 import { storedTimeOf } from './stored-time.js';
@@ -401,14 +397,14 @@ const requestKindOf = (value: string | undefined): CliResult<RequestKind> => {
   }
 };
 
-const LINK_LABELS: ReadonlySet<string> = new Set(Object.values(approvalLinkLabels));
+const LINK_LABELS: ReadonlySet<string> = new Set(Object.values(requestLinkLabels));
 
 const requestFieldsOf = (input: readonly RequestField[], link: RequestLink | undefined): CliResult<readonly RequestField[]> => {
   const linkFields: readonly RequestField[] = link === undefined ? [] : [
-    { label: approvalLinkLabels.point, text: link.point },
-    { label: approvalLinkLabels.item, text: link.item },
-    { label: approvalLinkLabels.ref, text: link.ref },
-    { label: approvalLinkLabels.head, text: link.head },
+    { label: requestLinkLabels.point, text: link.point },
+    { label: requestLinkLabels.item, text: link.item },
+    { label: requestLinkLabels.ref, text: link.ref },
+    { label: requestLinkLabels.head, text: link.head },
   ];
   if (input.length + linkFields.length > boardTextLimits.maxRequestFields) {
     return usageError(`a ${requestWords.request} holds at most ${boardTextLimits.maxRequestFields} fields`);
@@ -1155,18 +1151,17 @@ export const removeTrackIn = (doc: BoardDoc, id: string, closed: string | undefi
 };
 
 /**
- * Add a decision to the waiting file. Its id is the number after the highest `D-n` of the waiting file, of the decision log and of
- * the decision records of the owner (`storeIds`), counted on the texts that were read under the lock. The row holds the time of the
+ * Add a decision to the waiting file. Its id is the number after the highest `D-n` of the waiting file and of the decision log,
+ * counted on the texts that were read under the lock. The row holds the time of the
  * add (`at`, an exact `toISOString()` time) and the group. The value is the id.
  */
 export const askIn = (
   waiting: WaitingDoc,
   log: DecisionLogDoc,
   decision: CheckedDecision,
-  storeIds: readonly string[],
   at: string,
 ): CliResult<Edit<string> & { readonly top: Stored }> => {
-  const id = nextId('D-', [...waiting.items.map((entry) => entry.id), ...log.rows.map((row) => row.id), ...storeIds]);
+  const id = nextId('D-', [...waiting.items.map((entry) => entry.id), ...log.rows.map((row) => row.id)]);
   if (!id.ok) return id;
   const stored = {
     [waitingKeys.id]: id.value,
@@ -1307,22 +1302,11 @@ const requestIssueOf = (record: Stored, link: RequestLink | null): string | null
 const ownFieldsIssue = (record: Stored, config: BoardConfig | undefined): CliResult<void> =>
   checkRequestFields(config, (record[decisionKeys.fields] ?? []) as readonly RequestField[]);
 
-/** True for the form that only `dismiss` opens. The view of the owner builds commands from it, so no update makes or changes one. */
-const holdsReservedForm = (record: Stored): boolean => {
-  const title = record[decisionKeys.title];
-  const fields = record[decisionKeys.fields];
-  const labels = Array.isArray(fields) ? fields.flatMap((field: unknown) => {
-    const label = isRecord(field) ? field[requestFieldKeys.label] : undefined;
-    return typeof label === 'string' ? [{ label, text: '' }] : [];
-  }) : [];
-  return isReservedFreeForm(typeof title === 'string' ? title : '', labels);
-};
-
 /**
  * Correct an open request. Each given part replaces the stored part, and every other key keeps its value and its place. The whole new
  * entry must pass the rules of a new request, and the setup rules (`config`) of its own fields. A fault of a part that was not given is a
  * failure (exit 1) that names the part.
- * A linked approval request keeps its kind, its options and its link fields as they are stored. Equal content gives no top object.
+ * A linked request keeps its link fields as they are stored. Equal content gives no top object.
  */
 export const updateRequestIn = (
   waiting: WaitingDoc, id: string, patch: CheckedRequestPatch, at: string, rules: RequestLinkRules | undefined, config: BoardConfig | undefined,
@@ -1330,15 +1314,8 @@ export const updateRequestIn = (
   const found = requestAt(waiting, id);
   if (!found.ok) return found;
   const { record } = found.value;
-  if (holdsReservedForm(record)) return usageError(`${requestWords.request} ${id} is a ${roles.worker} free ${requestWords.request}, so it does not change`);
   const link = linkOfFields(record[decisionKeys.fields], rules);
-  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, approvalLinkRemedy);
-  if (link.value !== null && (patch.options !== undefined || patch.kind !== undefined)) {
-    return usageError(
-      `${requestWords.request} ${id} is linked to an approval, so its options and its ${requestWords.kind} do not change`,
-      `Close it with "${commandText(commandLines.requestClose)} ${id}" and add a new linked ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`,
-    );
-  }
+  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, requestLinkRemedy);
   const storedFields = record[decisionKeys.fields];
   const linkFields: readonly unknown[] = link.value !== null && Array.isArray(storedFields) ? storedFields.filter(isLinkField) : [];
   if (patch.fields !== undefined && linkFields.length + patch.fields.length > boardTextLimits.maxRequestFields) {
@@ -1354,9 +1331,6 @@ export const updateRequestIn = (
   const given: Stored = { ...patch, ...(patch.fields === undefined ? {} : { [decisionKeys.fields]: [...linkFields, ...patch.fields] }) };
   const edits = Object.entries(given).filter(([key, value]) => !isDeepStrictEqual(record[key], value));
   const next = withKeys(record, edits).record;
-  if (holdsReservedForm(next)) {
-    return usageError(`the title or field label is reserved for a ${roles.worker} free ${requestWords.request}`);
-  }
   const formIssue = requestIssueOf(next, link.value);
   const own = formIssue === null ? ownFieldsIssue(next, config) : ok(undefined);
   if (!own.ok && patch.fields !== undefined) return own;
@@ -1390,7 +1364,7 @@ export interface RequestCloseEdit {
 
 /**
  * The new top objects of the waiting file and of the decision log when a request leaves the waiting file and a row takes its place at
- * the end of the log. Every other entry of both files stays as it is. A close and an answer of the owner both use it.
+ * the end of the log. Every other entry of both files stays as it is. A close and an answer both use it.
  */
 export const settleRequestIn = (
   waiting: WaitingDoc,
@@ -1404,34 +1378,13 @@ export const settleRequestIn = (
 
 declare const checkedSettlementMark: unique symbol;
 
-/** A settlement with a known decider and bounded decision text. */
+/** A settlement with a checked name and bounded decision text. */
 export type CheckedSettlement = RequestSettlement & { readonly [checkedSettlementMark]: true };
 
-const DECIDERS: readonly string[] = Object.values(requestDeciders);
+/** The name of who gave an answer: one visible line. A fault is a usage error (exit 2). */
+export const checkGivenBy = (name: string): CliResult<string> => shownLineOf(`name of ${flagText(flags.madeBy)}`, name, boardTextLimits.maxGivenByChars);
 
-/** True for a value that is a decider of `requestDeciders`. Any other value is not a decider. */
-export const isDecider = (value: unknown): value is RequestDecider => typeof value === 'string' && DECIDERS.includes(value);
-
-const NOT_RELAYERS: readonly string[] = [roles.owner, ...DECIDERS];
-
-/**
- * True for a name that a relay can store: a token that is not the owner or a decider in any letter case. The name tells a reader who
- * passed on the answer. It is no check of that person and changes no proof.
- */
-export const isRelayerName = (value: unknown): value is string =>
-  typeof value === 'string' && boardLimits.tokenPattern.test(value) && !NOT_RELAYERS.includes(value.toLowerCase());
-
-/** Check the name of a new relay. The refusal never repeats the typed name. */
-export const checkRelayerName = (name: string): CliResult<void> =>
-  isRelayerName(name)
-    ? ok(undefined)
-    : usageError(`${flagText(flags.relayedBy)} takes a token of at most ${boardLimits.maxTokenChars} letters, digits, dots, hyphens and underscores, and not ${NOT_RELAYERS.slice(0, -1).join(', ')} or ${NOT_RELAYERS.at(-1) ?? ''}`);
-
-/**
- * The checked form of a settlement: the decider is a value of `requestDeciders`, so the owner is never one, and the decision text is
- * limited separately from item text and owner notes. A relayed settlement has the coordinator as its decider, and its text stays
- * exact for a later comparison to an option key. A fault is a usage error (exit 2).
- */
+/** Why a decision text can not be stored, or null. The limit is not the limit of an item text or of a note. */
 const decisionTextIssue = (text: string): string | null => {
   const { maxDecisionChars, maxDecisionLines } = boardTextLimits;
   if (text.length > maxDecisionChars) return `is longer than ${maxDecisionChars} characters`;
@@ -1440,25 +1393,18 @@ const decisionTextIssue = (text: string): string | null => {
   return text.trim() === '' ? 'is empty' : null;
 };
 
-const settle = (settlement: RequestSettlement): CliResult<CheckedSettlement> => {
-  if (!isDecider(settlement.decider)) return usageError(`the decider must be ${DECIDERS.join(' or ')}`);
-  if (settlement.relayed === true && settlement.decider !== requestDeciders.coordinator) {
-    return usageError(`a relayed answer names the ${requestDeciders.coordinator} as its decider`);
-  }
-  if (settlement.relayedBy !== undefined) {
-    const named = checkRelayerName(settlement.relayedBy);
-    if (!named.ok) return named;
-  }
-  const issue = decisionTextIssue(settlement.decision);
+/** The checked form of a settlement. A fault is a usage error (exit 2). */
+const settle = ({ decision, givenBy, since }: RequestSettlement): CliResult<CheckedSettlement> => {
+  const name = givenBy === undefined ? ok(undefined) : checkGivenBy(givenBy);
+  if (!name.ok) return name;
+  const issue = decisionTextIssue(decision);
   if (issue !== null) return usageError(`the ${decisionLogKeys.decision} ${issue}`);
+  const pin = since === undefined ? ok(undefined) : checkSince(since);
+  if (!pin.ok) return pin;
   return ok({
-    decider: settlement.decider,
-    decision: settlement.decision,
-    ...(settlement.relayed === true ? {
-      relayed: true,
-      ...(settlement.relayedBy === undefined ? {} : { relayedBy: settlement.relayedBy }),
-      ...(settlement.since === undefined ? {} : { since: settlement.since }),
-    } : {}),
+    decision,
+    ...(name.value === undefined ? {} : { givenBy: name.value }),
+    ...(since === undefined ? {} : { since }),
   } as CheckedSettlement);
 };
 
@@ -1472,13 +1418,12 @@ export interface CheckedLogEntry {
   readonly settlement: CheckedSettlement;
 }
 
-/**
- * A logged decision: a one-line title, and a decision with a decider that is never the owner. A fault is a usage error (exit 2).
- */
+/** A logged decision: a one-line title and a decision. A fault is a usage error (exit 2). */
 export const checkLogEntry = (input: DecisionLogInput): CliResult<CheckedLogEntry> => {
   const title = lineOf('title', input.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
-  const settlement = settle({ decider: input.decider, decision: input.decision });
+  const { decision, givenBy } = input;
+  const settlement = settle({ decision, ...(givenBy === undefined ? {} : { givenBy }) });
   return settlement.ok ? ok({ title: title.value, settlement: settlement.value }) : settlement;
 };
 
@@ -1488,29 +1433,20 @@ interface CheckedClose {
   readonly settlement: CheckedSettlement | undefined;
 }
 
-const READ_AGAIN = `Run "${commandText(commandLines.requestList)} ${flagText(flags.json)}" and read the ${requestWords.request} again. ` +
-  `If the ${roles.owner} answered this text, give its "${requestRowKeys.changedAt}" to ${flagText(flags.since)}, or its "${requestRowKeys.openedAt}" if it never changed.`;
+/** The command that closes the request with the same decision and a new pin. A text of more than one line stands as the word `TEXT`. */
+const closeAgainLine = (id: string, { decision, givenBy }: CheckedSettlement, since: string): string => [
+  commandText(commandLines.requestClose), id,
+  flagText(flags.decision), decision.includes('\n') ? 'TEXT' : shellWord(decision),
+  ...(givenBy === undefined ? [] : [flagText(flags.madeBy), shellWord(givenBy)]),
+  flagText(flags.since), since,
+].join(' ');
 
-/**
- * A relay passes on an answer to one version of the request. `since` must be the stored time of the text that the owner answered. A
- * request that never changed has one version, so its relay needs no time. Compare the stored text, not a row of the list.
- */
-const relayVersionFault = (id: string, record: Stored, since: string | undefined): Err<CliError> | null => {
-  if (since === undefined && !Object.hasOwn(record, decisionKeys.changedAt)) return null;
-  const version = requestVersionOf(id, record);
-  if (!version.ok) return version;
-  if (since === undefined) return usageError(`${requestWords.request} ${id} changed after it was added, so a relay needs ${flagText(flags.since)} STAMP`, READ_AGAIN);
-  if (version.value === null) return failure(`${requestWords.request} ${id} holds no time`, `Run "${commandText(commandLines.requestClose)} ${id} ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT" with no ${flagText(flags.since)}.`);
-  return version.value === since ? null : failure(`${requestWords.request} ${id} is not the version of ${flagText(flags.since)} ${shown(since)}`, READ_AGAIN);
-};
-
-/** Check the stored request under the lock. Only a linked relay needs a point in scope and a stored option key. */
+/** Check the stored request under the lock. */
 export const checkRequestClose = (
   waiting: WaitingDoc,
   log: DecisionLogDoc,
   id: string,
   settlement: CheckedSettlement | undefined,
-  relayScope: readonly string[],
   rules: RequestLinkRules | undefined,
 ): CliResult<CheckedClose> => {
   const found = waiting.items.find((entry) => entry.id === id);
@@ -1519,18 +1455,15 @@ export const checkRequestClose = (
   if (settlement !== undefined) {
     const issue = requestPartLimitIssue(found.record);
     if (issue !== null) return usageError(`${requestWords.request} ${id}: ${issue}`);
-    if (settlement.relayed === true && hasNoInformationOptions(found.record[decisionKeys.kind], found.record[decisionKeys.options])) {
-      return usageError(`${requestWords.request} ${id} has nothing to decide`);
+    if (settlement.since !== undefined) {
+      const version = requestVersionOf(id, found.record);
+      if (!version.ok) return version;
+      const same = checkUnchangedSince(id, version.value, settlement.since, (since) => closeAgainLine(id, settlement, since));
+      if (!same.ok) return same;
     }
-    const versionFault = settlement.relayed === true ? relayVersionFault(id, found.record, settlement.since) : null;
-    if (versionFault !== null) return versionFault;
   }
   const link = linkOfFields(found.record[decisionKeys.fields], rules);
-  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, approvalLinkRemedy);
-  if (link.value !== null && settlement?.relayed === true) {
-    if (!relayScope.includes(link.value.point)) return usageError(`the approval point of ${id} does not allow a relay`);
-    if (!optionKeysOf(found).includes(settlement.decision)) return usageError(`the relayed decision for ${id} must be an option key of the ${requestWords.request}`);
-  }
+  if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, requestLinkRemedy);
   return ok({ entry: found, link: link.value, settlement });
 };
 
@@ -1556,16 +1489,11 @@ export const rankRequestIn = (waiting: WaitingDoc, id: string, place: ItemPlace)
   });
 };
 
-/** The keys of a relay in a row of the log: the fixed marker, and the name of who passed on the answer when it is given. */
-const relayKeysOf = (settlement: CheckedSettlement | undefined): Stored =>
-  settlement?.relayed === true
-    ? {
-        [decisionLogKeys.relayed]: relayedMarker,
-        ...(settlement.relayedBy === undefined ? {} : { [decisionLogKeys.relayedBy]: settlement.relayedBy }),
-      }
-    : {};
+/** The key that says who gave an answer. A row with no statement has no such key. */
+const givenByKeyOf = (settlement: CheckedSettlement | undefined): Stored =>
+  settlement?.givenBy === undefined ? {} : { [decisionLogKeys.givenBy]: settlement.givenBy };
 
-/** Move the checked request to the log. Copy its link, if present. The row never holds the owner key `by`. */
+/** Move the checked request to the log. Copy its link, if present. */
 export const closeRequestIn = (
   waiting: WaitingDoc,
   log: DecisionLogDoc,
@@ -1578,8 +1506,7 @@ export const closeRequestIn = (
     [decisionLogKeys.item]: title === null ? id : `${id}: ${title.trim()}`,
     [decisionLogKeys.decision]: settlement?.decision ?? requestWords.closedDecision,
     [decisionLogKeys.date]: date,
-    ...(settlement === undefined ? {} : { [decisionLogKeys.decider]: settlement.decider }),
-    ...relayKeysOf(settlement),
+    ...givenByKeyOf(settlement),
     ...(link === null ? {} : {
       [decisionLogKeys.point]: link.point,
       [decisionLogKeys.boardItem]: link.item,
@@ -1587,14 +1514,13 @@ export const closeRequestIn = (
       [decisionLogKeys.head]: link.head,
     }),
   };
-  return { ...settleRequestIn(waiting, log, id, row), closed: { id, title, decider: settlement?.decider ?? null } };
+  return { ...settleRequestIn(waiting, log, id, row), closed: { id, title } };
 };
 
 /**
  * Add a row to the decision log for a decision that no request asked for. The id is the number after the highest `D-n` of the waiting
- * file, of the decision log and of the decision records of the owner (`storeIds`), as `askIn` counts. The row holds the id and the
- * title in its `item` text, the decision, the date and the decider. It holds no owner key, and the waiting file gets no entry.
- * The value is the new id.
+ * file and of the decision log, as `askIn` counts. The row holds the id and the title in its `item` text, the decision, the date, and
+ * who made it when the user stated a name. The waiting file gets no entry. The value is the new id.
  */
 export const logDecisionIn = (
   waiting: WaitingDoc,
@@ -1602,15 +1528,14 @@ export const logDecisionIn = (
   settlement: CheckedSettlement,
   title: string,
   date: string,
-  storeIds: readonly string[],
 ): CliResult<Edit<string> & { readonly top: Stored }> => {
-  const id = nextId('D-', [...waiting.items.map((entry) => entry.id), ...log.rows.map((row) => row.id), ...storeIds]);
+  const id = nextId('D-', [...waiting.items.map((entry) => entry.id), ...log.rows.map((row) => row.id)]);
   if (!id.ok) return id;
   const row = {
     [decisionLogKeys.item]: `${id.value}: ${title}`,
     [decisionLogKeys.decision]: settlement.decision,
     [decisionLogKeys.date]: date,
-    [decisionLogKeys.decider]: settlement.decider,
+    ...givenByKeyOf(settlement),
   };
   return ok({ top: { ...log.top, [decisionLogKeys.rows]: [...listAt(log.top, decisionLogKeys.rows), row] }, value: id.value });
 };

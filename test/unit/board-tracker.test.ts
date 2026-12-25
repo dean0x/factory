@@ -1,11 +1,9 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { DecisionAskInput, DecisionProofWriter, DecisionRecordCall, LocalBoard } from '../../src/board/contract.js';
+import type { DecisionAskInput, DecisionRecordCall, LocalBoard } from '../../src/board/contract.js';
 import { createLocalBoard } from '../../src/board/local.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { Deps } from '../../src/core/deps.js';
-import type { DecisionInput } from '../../src/core/owner-record.js';
-import { ok } from '../../src/core/result.js';
 import { commands, commandText, files as fileNames, flags, stateLock, values, type CommandName } from '../../src/names.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
 import { boardRepo, LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
@@ -69,18 +67,13 @@ const connectorOf = (deps: Deps, tracker: string, command: CommandName = PASSED_
     node: 'demo',
   });
 
-/** The input of a decision record, from a request of the waiting file. The writer is never called by a refused write. */
+/** The input of a decision record, from a request of the waiting file. */
 const RECORD_CALL: DecisionRecordCall = {
-  request: { id: 'D-1', title: 'Open', question: 'Why?', options: [{ key: 'a', text: 'Yes' }], openedAt: null, changedAt: null, group: null, kind: null, fields: null, docs: [], canonical: '{}', hash: 'f'.repeat(64) },
+  request: { id: 'D-1', title: 'Open', question: 'Why?', options: [{ key: 'a', text: 'Yes' }], openedAt: null, changedAt: null, group: null, kind: null, fields: null, docs: [], canonical: '{}' },
   option: 'a',
+  givenBy: null,
   note: null,
   at: '2030-01-02T03:04:05.678Z',
-};
-
-const writerCalls: DecisionInput[] = [];
-const WRITER: DecisionProofWriter = async (input) => {
-  writerCalls.push(input);
-  return ok({ outcome: 'stored', warning: null });
 };
 
 type Write = (connector: LocalBoard) => Promise<CliResult<unknown>>;
@@ -139,13 +132,13 @@ const BAD_WRITES: readonly (readonly [string, Write])[] = [
   ['queue set', (c) => c.setQueueRow({ name: ' ' })],
   ['queue set with a release group', (c) => c.setQueueRow({ name: 'Docs', releaseGroup: 'two\nlines' })],
   ['decision request', (c) => c.decisionRequest('nope')],
-  ['decision record', (c) => c.recordDecision({ ...RECORD_CALL, at: 'yesterday' }, WRITER)],
+  ['decision record', (c) => c.recordDecision({ ...RECORD_CALL, at: 'yesterday' })],
 ];
 
 /** The decision operations of the local board. A hosted kind refuses both. */
 const DECISION_OPS: readonly (readonly [string, Write])[] = [
   ['decision request', (c) => c.decisionRequest('D-1')],
-  ['decision record', (c) => c.recordDecision(RECORD_CALL, WRITER)],
+  ['decision record', (c) => c.recordDecision(RECORD_CALL)],
 ];
 
 const FILES = [fileNames.board, fileNames.waiting, fileNames.decisionLog];
@@ -257,12 +250,11 @@ describe('a hosted tracker kind: a refused write changes nothing', () => {
 describe('a hosted tracker kind: the decision operations refuse before any read', () => {
   const CASES = values.trackerHosted.flatMap((kind) => DECISION_OPS.map(([name, op]) => [kind, name, op] as const));
 
-  it.each(CASES)('%s: %s exits 4 with the hosted line, reads and writes no file, runs no git and never calls the writer', async (kind, _name, op) => {
+  it.each(CASES)('%s: %s exits 4 with the hosted line, reads and writes no file, and runs no git', async (kind, _name, op) => {
     const repo = await repoWith();
     const before = new Map(repo.deps.files);
     const touched: string[] = [];
     const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
-    writerCalls.length = 0;
     const error = errorOf(await op(connectorOf(watched, kind)));
     expect(exitCodeOf[error.kind]).toBe(4);
     expect(error.message).toContain(kind);
@@ -270,7 +262,6 @@ describe('a hosted tracker kind: the decision operations refuse before any read'
     expect(error.hint).toContain(commandText(PASSED_COMMAND));
     expect(touched).toEqual([]);
     expect(repo.gitCommands()).toEqual([]);
-    expect(writerCalls).toEqual([]);
     expect(repo.commits).toEqual([]);
     expect(repo.deps.files).toEqual(before);
   });
