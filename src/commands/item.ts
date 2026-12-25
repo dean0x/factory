@@ -37,14 +37,11 @@ import {
   files,
   flags,
   flagText,
-  guardIds,
   itemCommands,
   itemWords,
-  requestWords,
   roles,
   schemaIds,
 } from '../names.js';
-import type { RecordGuard } from '../recipes/entry.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { hideTokenKey } from '../safety/secrets.js';
@@ -448,15 +445,10 @@ const listAnswer = async (
 /** The output of a follow that has ended: the frames went to stdout as they were drawn, so nothing is left to print. */
 const followed = (): CommandOutput => ({ lines: [], json: { schema: schemaIds.itemList }, warnings: [], failed: false });
 
-/** The line of a record while the owner-go guard is off: no check of the linked approval requests ran. */
-const UNAPPROVED_LINE = textLine(
-  `The guard ${guardIds.ownerGo} is off, so this record did not check the linked approval ${requestWords.requests} of the item.`,
-);
-
-const recordedAnswer = ({ checked, recorded, offGuards }: RecordedWork, guard: RecordGuard | undefined): CommandOutput => {
+const recordedAnswer = ({ checked, recorded }: RecordedWork): CommandOutput => {
   const id = displayLine(recorded.item.id);
   const summary = displayLine(checked.summary);
-  const done = answer(recorded.changed ? `Recorded ${id}: ${summary}` : `${id}: ${summary} already recorded`, {
+  return answer(recorded.changed ? `Recorded ${id}: ${summary}` : `${id}: ${summary} already recorded`, {
     schema: schemaIds.item,
     action: itemCommands.record,
     id: recorded.item.id,
@@ -466,15 +458,11 @@ const recordedAnswer = ({ checked, recorded, offGuards }: RecordedWork, guard: R
     summary: checked.summary,
     changed: recorded.changed,
   });
-  const lines: OutLine[] = [];
-  if (guard !== undefined && offGuards.includes(guard.id)) lines.push(textLine(guard.offLine));
-  if (offGuards.includes(guardIds.ownerGo)) lines.push(UNAPPROVED_LINE);
-  return lines.length === 0 ? done : { ...done, lines: [...done.lines, ...lines] };
 };
 
 const recordChecked = async (deps: Deps, board: OpenBoard, action: RecordWorkInput): Promise<CliResult<CommandOutput>> => {
   const result = await recordWork(deps, board, action);
-  return result.ok ? ok(recordedAnswer(result.value, board.config.entry.recordCheck?.guard)) : result;
+  return result.ok ? ok(recordedAnswer(result.value)) : result;
 };
 
 /**

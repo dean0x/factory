@@ -186,7 +186,7 @@ describe('readRoleText: the text of an accepted setup file', () => {
   });
 
   it('matches the measured size of the package worker text', () => {
-    expect(PACKAGE_ONLY.length).toBe(1_110);
+    expect(PACKAGE_ONLY.length).toBe(1_118);
   });
 
   it('accepts 2500 setup characters with the longest node id', async () => {

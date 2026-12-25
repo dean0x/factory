@@ -130,17 +130,21 @@ describe('the typing builder makes one tmux run', () => {
   });
 });
 
-describe('the relay types the recorded option', () => {
-  const parts = {
-    template: '[{owner} at {node} on {date}]', display: 'Ada', node: 'demo',
-    at: '2030-01-02T23:10:00-02:00', id: 'D-3', option: 'go.a-1',
-  };
-  const line = '[Ada at demo on 2030-01-03] Decision D-3: go.a-1. Read it: factory decide read D-3';
+describe('the relay types the line that points to a closed request', () => {
+  const built = relayLineOf('D-3');
+  if (!built.ok) throw new Error(built.error.message);
+  const line = built.value;
   const bound = async () => ({ ok: true, value: undefined }) as const;
-  const off = { [guardIds.paneSafety]: guardValues.off };
 
-  it('builds the exact pointer line with the UTC date of the recorded time', () => {
-    expect(relayLineOf(parts)).toEqual({ ok: true, value: line });
+  it('builds the exact pointer line', () => {
+    expect(line).toBe('The request D-3 is closed. Read the answer: factory decide read D-3');
+  });
+
+  it.each(['d-3', 'D-03', 'D-0', '', 'D-3\n', 'D-3; ls'])('builds no line for the id %j', (id) => {
+    const error = errorOf(relayLineOf(id));
+    expect(exitCodeOf[error.kind]).toBe(2);
+    expect(error.message).toContain('canonical decision id');
+    expect(error.hint).toContain('D-1');
   });
 
   it('types one literal line in one run and dates it after the final bind', async () => {
@@ -156,7 +160,7 @@ describe('the relay types the recorded option', () => {
       deps.advance(10);
       return bound();
     };
-    const result = await typeRelayLine({ ...deps, now: () => { order.push('clock'); return deps.now(); } }, PANE, parts, AGAIN, rebind);
+    const result = await typeRelayLine({ ...deps, now: () => { order.push('clock'); return deps.now(); } }, PANE, line, AGAIN, rebind);
     expect(result).toEqual({ ok: true, value: afterBind });
     expect(order).toEqual(['#{pane_in_mode}', 'capture-pane', '#{pane_synchronized}', 'bind', 'clock', 'send-keys']);
     expect(log.typed()).toEqual([KEY_CLEAR, text(line), KEY_ENTER]);
@@ -167,57 +171,23 @@ describe('the relay types the recorded option', () => {
     ]);
   });
 
-  it('accepts a printable relay line of exactly 300 signs', () => {
-    const padding = 'x'.repeat(typing.maxChars - line.length);
-    expect(relayLineOf({ ...parts, template: padding + parts.template }))
-      .toEqual({ ok: true, value: padding + line });
-  });
-
-  it.each([
-    [{ template: 'x'.repeat(typing.maxChars - line.length + 1) + parts.template }, 1, 'more than 300 signs', 'owner.prefix'],
-    [{ display: 'Adé' }, 1, 'not a printable ASCII sign', 'owner.display'],
-    [{ display: 'Ada\n' }, 1, 'not a printable ASCII sign', 'owner.display'],
-    [{ template: ' ' + parts.template }, 4, 'must not start with a space', 'owner.prefix'],
-    [{ template: '\t' + parts.template }, 1, 'not a printable ASCII sign', 'owner.prefix'],
-    [{ template: '\u001b' + parts.template }, 1, 'not a printable ASCII sign', 'owner.prefix'],
-    [{ template: '\u007f' + parts.template }, 1, 'not a printable ASCII sign', 'owner.prefix'],
-    [{ template: '\u0001' + parts.template }, 1, 'not a printable ASCII sign', 'owner.prefix'],
-    [{ template: '!' + parts.template }, 4, 'must not start', 'owner.prefix'],
-    [{ template: '/' + parts.template }, 4, 'must not start', 'owner.prefix'],
-    [{ template: '@' + parts.template }, 4, 'must not start', 'owner.prefix'],
-    [{ display: 'A@da' }, 4, 'must not contain', 'owner.display'],
-    [{ id: 'd-3' }, 2, 'decision id', 'D-1'],
-    [{ id: 'D-03' }, 2, 'decision id', 'D-1'],
-    [{ option: 'go;' }, 4, 'option key', 'factory doctor'],
-    [{ at: '2030-02-30T00:00:00Z' }, 4, 'time', 'factory doctor'],
-  ] as const)('refuses relay parts %j with exit %i before any pane call', async (change, code, reason, remedy) => {
-    const { deps } = setup();
-    const result = await typeRelayLine(deps, PANE, { ...parts, ...change }, AGAIN, bound, off);
-    expect(result.ok).toBe(false);
-    const error = errorOf(result);
-    expect(exitCodeOf[error.kind]).toBe(code);
-    expect(error.message).toContain(reason);
-    expect(error.hint).toContain(remedy);
-    expect(deps.calls).toEqual([]);
-  });
-
   it('refuses a target that is not a pane id before any tmux call', async () => {
     const { deps } = setup();
-    const error = errorOf(await typeRelayLine(deps, 'demo', parts, AGAIN, bound));
+    const error = errorOf(await typeRelayLine(deps, 'demo', line, AGAIN, bound));
     expect(error).toMatchObject({ kind: 'failure', message: 'the target of the typed line is not a pane id' });
     expect(deps.calls).toEqual([]);
   });
 
-  it('refuses the pane mode before it reads the screen while pane safety is on', async () => {
+  it('refuses the pane mode before it reads the screen', async () => {
     const { deps } = setup(undefined, undefined, true);
-    const error = errorOf(await typeRelayLine(deps, PANE, parts, AGAIN, bound));
+    const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
     expect(error).toMatchObject({ kind: 'not-ready', message: expect.stringContaining('mode of tmux'), hint: expect.stringContaining(AGAIN) });
     expect(deps.calls.map((call) => call.args[0])).toEqual(['display-message']);
   });
 
-  it('checks for a choice list even when pane safety lets the mode pass', async () => {
-    const { deps, sent } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n', undefined, true);
-    const error = errorOf(await typeRelayLine(deps, PANE, parts, AGAIN, bound, off));
+  it('refuses a choice list', async () => {
+    const { deps, sent } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n');
+    const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
     expect(error).toMatchObject({ kind: 'not-ready', message: expect.stringContaining('numbered list of choices'), hint: expect.stringContaining(AGAIN) });
     expect(sent()).toEqual([]);
   });
@@ -225,11 +195,11 @@ describe('the relay types the recorded option', () => {
   it.each([
     ['on', exited(0, '1\n')], ['absent', exited(0, '')], ['unknown', exited(0, 'unknown')],
     ['failed', exited(1, '0\n')], ['unavailable', failure('cannot read the flag')],
-  ] as const)('sends no keys with pane safety off when the single-pane check is %s', async (_case, result) => {
+  ] as const)('sends no keys when the single-pane check is %s', async (_case, result) => {
     const { deps, sent } = setup(undefined, (handler) => (call) =>
       call.args.includes('#{pane_synchronized}') ? result : handler(call),
     );
-    const error = errorOf(await typeRelayLine(deps, PANE, parts, AGAIN, bound, off));
+    const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
     expect(error).toMatchObject({ kind: 'safety', message: expect.stringContaining('single-pane input'), hint: expect.stringContaining('synchronize-panes is off') });
     expect(sent()).toEqual([]);
   });
@@ -238,9 +208,8 @@ describe('the relay types the recorded option', () => {
     const { deps, log, sent } = setup(undefined, (handler) => (call) =>
       call.args.includes(line) ? exited(1, '', `cannot type: ${line}`) : handler(call),
     );
-    const error = errorOf(await typeRelayLine(deps, PANE, parts, AGAIN, bound));
+    const error = errorOf(await typeRelayLine(deps, PANE, line, AGAIN, bound));
     expect(error).toMatchObject({ kind: 'failure', message: expect.stringContaining('send-keys') });
-    expect(error.message).not.toContain(parts.display);
     expect(sent()).toHaveLength(2);
     expect(log.typed()).toEqual([KEY_CLEAR]);
   });

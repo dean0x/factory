@@ -474,7 +474,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.worker,
-    summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Relay recorded decisions to them.`,
+    summary: `Make, run, reset, watch and mark the ${roles.worker}s of the ${roles.node}. Point them to a closed ${requestWords.request}.`,
     usage: [
       `${commandText(commandLines.workerNew)} ID ${flagText(flags.project)} PROJECT [${flagText(flags.assignment)} FILE] [${flagText(flags.home)} DIR] [${flagText(flags.yes)}]`,
       `${commandText(commandLines.workerList)} [${flagText(flags.home)} DIR]`,
@@ -547,7 +547,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.decision]: {
         type: 'string',
         placeholder: 'D-n',
-        description: `With ${workerCommands.relay}: relay a recorded decision of the ${roles.owner}.`,
+        description: `With ${workerCommands.relay}: the closed ${requestWords.request} that the ${roles.worker} must read.`,
       },
     },
     run: (given, deps) =>
@@ -663,18 +663,19 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.packet,
     summary: 'Review and apply the draft of a packet.',
-    usage: `${commandText(packetApplyOf('<block>'))} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}]`,
+    usage: `${commandText(packetApplyOf('<block>'))} [${flagText(flags.home)} DIR] [${flagText(flags.dryRun)}] [${flagText(flags.yes)}]`,
     positionals: true,
     options: {
       [flags.home]: foundHomeOption,
       [flags.dryRun]: { type: 'boolean', description: 'Show what would change. Change no file.' },
+      [flags.yes]: { type: 'boolean', description: 'Apply the draft with no question. A run with no terminal window needs it.' },
     },
     run: async (given, deps) => {
       const [action, block, extra] = given.positionals();
       if (action !== packetCommands.apply || block === undefined || extra !== undefined) {
         return usageError(`expected ${commandText(packetApplyOf('<block>'))}`);
       }
-      return runPacketApply(deps, { block, home: given.string(flags.home), dryRun: given.bool(flags.dryRun), json: given.bool(flags.json) }, registry);
+      return runPacketApply(deps, { block, home: given.string(flags.home), dryRun: given.bool(flags.dryRun), yes: given.bool(flags.yes), json: given.bool(flags.json) }, registry);
     },
   },
   {

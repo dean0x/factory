@@ -674,7 +674,7 @@ describe('the reset, watch and self commands in the command line', () => {
     const result = await run(['worker', '--help']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('factory worker relay ID --decision D-n [--home DIR]');
-    expect(result.out).toMatch(/--decision D-n\s+With relay: relay a recorded decision of the owner/);
+    expect(result.out).toMatch(/--decision D-n\s+With relay: the closed request that the worker must read/);
   });
 
   it.each([

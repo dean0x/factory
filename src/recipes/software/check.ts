@@ -4,13 +4,11 @@ import type { CommandOutput } from '../../cli/output.js';
 import type { Command, Given } from '../../cli/table.js';
 import type { Deps } from '../../core/deps.js';
 import { ok } from '../../core/result.js';
-import { isGuardOn } from '../../guards/effective.js';
 import { commandLines, commands, commandText, flags, flagText, workLookupReasons } from '../../names.js';
 import type { RecipeHost } from '../entry.js';
 import { mergeCheck, parsePrNumber } from './github-pr.js';
-import { softwareGuardIds } from './guard-parts.js';
 import { readinessFor, type Readiness } from './merge-ready.js';
-import { checkPrRulesOff, checkReasons, checkRemedies, checkRollupReason, checkSchemaId, checkWords, readinessKinds } from './words.js';
+import { checkReasons, checkRemedies, checkRollupReason, checkSchemaId, checkWords, readinessKinds } from './words.js';
 
 const CHECK_LINE = `${commandText(commands.check)} PR`;
 const USAGE_HINT = `Run "${commandText(commands.check)} ${flagText(flags.help)}".`;
@@ -45,7 +43,6 @@ export const checkOutcomeOf = (read: Readiness): CheckOutcome => {
       return { result: read.kind, exitCode: 0, reasons: [], remedy: null, head: read.pr.headRefOid };
     case readinessKinds.notReady: {
       const reasons = read.reasons.map((reason) => fixedReasons.has(reason) ? reason : checkReasons.headConflict);
-      if (reasons.includes(checkReasons.openRequest)) return notReady(reasons, checkRemedies.request);
       if (reasons.includes(checkReasons.headConflict)) return notReady(reasons, checkRemedies.board);
       return notReady(reasons, checkRemedies.again);
     }
@@ -54,33 +51,29 @@ export const checkOutcomeOf = (read: Readiness): CheckOutcome => {
       return notReady([lookupReasons.has(read.cause) ? read.cause : checkReasons.boardUnreadable], checkRemedies.board);
     case readinessKinds.headMoved:
       return { ...notReady([checkReasons.headMoved], checkRemedies.head, read.head), result: read.kind };
-    case readinessKinds.mergedAtPin:
-      return notReady([checkReasons.merged], checkRemedies.again, read.pr.headRefOid);
     case readinessKinds.unreadable:
       if (read.cause === checkReasons.viewUnreadable || read.cause === checkReasons.compareUnreadable || read.cause === checkReasons.noMergeTime) {
         return unreadable(read.cause, checkRemedies.github, read.safety);
       }
-      if (read.cause === checkReasons.unsupportedRepo || read.cause === checkReasons.noDefaultBranch) {
-        return unreadable(read.cause, checkRemedies.node, read.safety);
-      }
+      if (read.cause === checkReasons.unsupportedRepo) return unreadable(read.cause, checkRemedies.node, read.safety);
       return unreadable(checkReasons.boardUnreadable, checkRemedies.board, read.safety);
     default: return read satisfies never;
   }
 };
 
-const outputOf = ({ result, exitCode, reasons, remedy, head }: CheckOutcome, pr: number, prRulesOff = false): CommandOutput => {
-  const shown = reasons.slice(0, MAX_LINES - 1 - Number(remedy !== null) - Number(prRulesOff));
-  const lines = [checkWords[result], ...shown, ...(remedy === null ? [] : [remedy]), ...(prRulesOff ? [checkPrRulesOff] : [])];
+const outputOf = ({ result, exitCode, reasons, remedy, head }: CheckOutcome, pr: number): CommandOutput => {
+  const shown = reasons.slice(0, MAX_LINES - 1 - Number(remedy !== null));
+  const lines = [checkWords[result], ...shown, ...(remedy === null ? [] : [remedy])];
   return {
     lines: lines.map((text) => ({ level: 'text', text })),
-    json: { schema: checkSchemaId, result, pr, head: head ?? null, reasons: shown, remedy, offGuards: prRulesOff ? [softwareGuardIds.prRules] : [] },
+    json: { schema: checkSchemaId, result, pr, head: head ?? null, reasons: shown, remedy },
     warnings: [],
     failed: exitCode !== 0,
     exitCode,
   };
 };
 
-/** Check the argument form before any host read. The command runs no caller check and writes nothing. */
+/** Check the argument form before any host read. The command writes nothing. */
 const run = async (host: RecipeHost, given: Given, deps: Deps): Promise<CliResult<CommandOutput>> => {
   const [text, extra] = given.positionals();
   if (text === undefined || extra !== undefined) return usageError(`${commandText(commands.check)} needs exactly one PR number`, USAGE_HINT);
@@ -90,21 +83,20 @@ const run = async (host: RecipeHost, given: Given, deps: Deps): Promise<CliResul
   if (head !== undefined && !mergeCheck.shaPattern.test(head)) {
     return usageError(`${flagText(flags.head)}: must be a full commit id of 40 lowercase hex digits`, USAGE_HINT);
   }
-  const nodeFault = (error: CliError, prRulesOff = false) =>
-    ok(outputOf(unreadable(checkReasons.nodeUnreadable, checkRemedies.node, error.kind === 'safety'), number.value, prRulesOff));
+  const nodeFault = (error: CliError) =>
+    ok(outputOf(unreadable(checkReasons.nodeUnreadable, checkRemedies.node, error.kind === 'safety'), number.value));
   const work = await host.openWork(deps, given.string(flags.home), commands.check);
   if (!work.ok) return work.error.kind === 'usage' ? work : nodeFault(work.error);
-  const prRulesOff = !isGuardOn(work.value.guards, softwareGuardIds.prRules);
   const project = work.value.project(given.string(flags.project));
-  if (!project.ok) return project.error.kind === 'usage' ? project : nodeFault(project.error, prRulesOff);
+  if (!project.ok) return project.error.kind === 'usage' ? project : nodeFault(project.error);
   const read = await readinessFor(deps, work.value, { pr: number.value, head, project: project.value });
-  return ok(outputOf(checkOutcomeOf(read), number.value, prRulesOff));
+  return ok(outputOf(checkOutcomeOf(read), number.value));
 };
 
 /** The top-level check row of the software recipe. */
 export const checkCommandFor = (host: RecipeHost): Command => ({
   name: commands.check,
-  summary: 'Check if a pull request is ready. The result is no approval.',
+  summary: 'Check if a pull request is ready to merge.',
   usage: `${CHECK_LINE} [${flagText(flags.head)} SHA] [${flagText(flags.project)} ID] [${flagText(flags.home)} DIR] [${flagText(flags.json)}]`,
   positionals: true,
   options: {

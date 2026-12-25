@@ -7,15 +7,14 @@ import { loadConfig, readNodeIdentity } from '../config/load.js';
 import { prepareApplyRecord, removeApplyRecord, saveApplyRecord, type PreparedApplyRecord } from '../core/apply-record.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { requireStateRepoCommit } from '../core/git.js';
-import { inFactorySession } from '../core/factory-session.js';
 import { locateHomeFolder } from '../core/home.js';
 import { effectiveModes } from '../core/owner-record.js';
 import { err, ok } from '../core/result.js';
 import { requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
 import { blockRenamesOf } from '../migrate/files.js';
-import { blockMergeActions, commandText, commands, dirs, files, maxDisplayWidth, maxFileBytes, mergeBlockNames,
-  packetApplyOf, places, roles, schemaIds, stateSaveWords, type PacketApplyCommand } from '../names.js';
+import { blockMergeActions, commandText, commands, dirs, files, flags, flagText, maxDisplayWidth, maxFileBytes, mergeBlockNames,
+  packetApplyOf, roles, schemaIds, stateSaveWords, type PacketApplyCommand } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, type SaveJournal, type UndoInput } from '../state/save.js';
@@ -35,6 +34,8 @@ interface PacketApplyOptions {
   readonly block: string;
   readonly home: string | undefined;
   readonly dryRun: boolean;
+  /** Apply with no question. */
+  readonly yes: boolean;
   readonly json: boolean;
 }
 
@@ -48,15 +49,8 @@ const withRetry = (error: CliError, command: PacketApplyCommand): CliError => {
   return { ...error, hint: [error.hint, retry(command)].filter(Boolean).join(' ') };
 };
 
-const terminalRefusal = (command: PacketApplyCommand) => safetyRefusal('apply needs a terminal window',
-  `Run "${commandText(command)}" in a terminal window with no redirect.`);
-
-export const requireApplyChannel = (deps: Deps, command: PacketApplyCommand, dryRun: boolean): CliResult<void> => {
-  if (inFactorySession(deps)) return safetyRefusal(`a ${places.session} cannot apply a packet`,
-    `Run "${commandText(command)}" in a terminal window outside a ${places.session}.`);
-  if (!dryRun && (!deps.stdinIsTTY || !deps.stdoutIsTTY || deps.promptTerminal() === null)) return terminalRefusal(command);
-  return ok(undefined);
-};
+const needsYes = (command: PacketApplyCommand) => usageError('apply has no terminal window to ask in',
+  `Run "${commandText(command)} ${flagText(flags.yes)}" to apply the draft with no question.`);
 
 interface ApplyRequest {
   readonly layout: Layout;
@@ -274,10 +268,10 @@ const applyLocked = async (
 };
 
 export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
-  const { block, home, dryRun, json } = options;
+  const { block, home, dryRun, yes, json } = options;
+  const asks = !dryRun && !yes;
   const command = packetApplyOf(mergeBlockNames.includes(block) ? block : '<block>');
-  const channel = requireApplyChannel(deps, command, dryRun);
-  if (!channel.ok) return channel;
+  if (asks && deps.promptTerminal() === null) return needsYes(command);
   if (!mergeBlockNames.includes(block)) return usageError('this block is not a packet target', `The packet targets are: ${mergeBlockNames.join(', ')}. ${retry(command)}`);
   const located = await locateHomeFolder(deps, home, (base, dir) => readNodeIdentity(base, dir, registry), command);
   if (!located.ok) return err(withRetry(located.error, command));
@@ -302,7 +296,7 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   });
   if (record !== null && !record.ok) return err(withRetry(record.error, command));
   const terminal = deps.promptTerminal();
-  if (!dryRun && terminal === null) return terminalRefusal(command);
+  if (asks && terminal === null) return needsYes(command);
   const review = packetReviewOf(draft.value, {
     block: owner, prefix: original.slice(0, owner.start), incoming: plan.template.body, body,
   }, command, terminal?.columns ?? maxDisplayWidth);
@@ -317,9 +311,11 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
     { level: 'text', text: `Would apply the draft to block ${block}.` },
     ...(deps.stdoutIsTTY && !json ? review.value.lines : review.value.counts).map((text) => ({ level: 'text' as const, text })),
   ]);
-  const answer = await deps.prompt([...review.value.lines, '', `Apply this draft to block ${block}? [y/N] `].join('\n'));
-  if (!answer.ok) return err(withRetry(answer.error, command));
-  if (!ACCEPT_ANSWER.test(answer.value.trim())) return output('declined', [{ level: 'text', text: 'Nothing changed.' }]);
+  if (asks) {
+    const answer = await deps.prompt([...review.value.lines, '', `Apply this draft to block ${block}? [y/N] `].join('\n'));
+    if (!answer.ok) return err(withRetry(answer.error, command));
+    if (!ACCEPT_ANSWER.test(answer.value.trim())) return output('declined', [{ level: 'text', text: 'Nothing changed.' }]);
+  }
   const applied = await withStateLock(deps, layout, (check) => applyLocked(deps, request, body, record.value, check), command);
   if (!applied.ok) return err(withRetry(applied.error, command));
   if (applied.value.kind === 'commit-unknown') return err(applied.value.error);
@@ -327,6 +323,7 @@ export const runPacketApply = async (deps: Deps, options: PacketApplyOptions, re
   if (json) for (const note of notes) deps.warn(note);
   return output('applied', [
     { level: 'ok', text: `Applied the draft to block ${block}. The backup is in ${backup}.` },
+    ...(asks ? [] : review.value.counts.map((text) => ({ level: 'text' as const, text }))),
     { level: 'text', text: applyCheckLine(checks.ran) },
     ...notes.map((text) => ({ level: 'warn' as const, text })),
   ], { backup, checks });

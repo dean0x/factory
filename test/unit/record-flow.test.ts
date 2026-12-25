@@ -1,21 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { approvalProof, linkedApprovalsOf } from '../../src/board/decide.js';
-import { headConflictIn } from '../../src/board/edit.js';
+import { headConflictOf } from '../../src/board/edit.js';
 import { parseBoard, parseDecisionLog, parseWaiting } from '../../src/board/files.js';
-import { branchesOf, findWorkItem, openRequestsOf, recordWork, type WorkItemQuery } from '../../src/board/record-flow.js';
+import { findWorkItem, recordWork, type WorkItemQuery } from '../../src/board/record-flow.js';
 import type { CliResult } from '../../src/cli/errors.js';
 import { localBoardOf } from '../../src/commands/board-open.js';
 import { ok } from '../../src/core/result.js';
-import { approvalLinkLabels, boardKeys, commands, guardIds } from '../../src/names.js';
+import { approvalLinkLabels, boardKeys, commands } from '../../src/names.js';
 import type { CheckedRecord } from '../../src/recipes/entry.js';
 import { softwareRecipe } from '../../src/recipes/software/entry.js';
-import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { branchOf } from '../../src/workers/registry.js';
 import { APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 type Row = Readonly<Record<string, unknown>>;
@@ -132,65 +129,31 @@ describe('work item lookup', () => {
   });
 
   it('gives the lookup command in the remedy for an invalid former worker list', () => {
-    const [row] = itemsOf(itemRecord(item, { unassigned_from: 'alpha' }));
-    if (row === undefined) throw new Error('the fixture has no item');
-    expect(branchesOf(row, null, query.remedy)).toMatchObject({
+    expect(find([itemRecord(item, { unassigned_from: 'alpha' })])).toMatchObject({
       ok: false, error: { kind: 'failure', message: expect.stringContaining('is not a list of text'), hint: `Check the item in board.json, then run "factory pr merge ${ref}" again.` },
     });
   });
 });
 
-describe('stored links in work lookup and approval proof', () => {
+describe('stored links in work lookup', () => {
   const rows = [decoys[0], { ...target, lane: 'beta' }, decoys[1]];
-  const proof = (log: readonly Row[], waiting = waitingOf(), stored = [approvalAnswer().record]) => {
-    const docs = { waiting, log: valueOf(parseDecisionLog(logText(...log))) };
-    const linked = linkedApprovalsOf(docs.waiting, docs.log, item, point, rules);
-    return approvalProof({ docs, linked, stored: ok(stored), rules, ref, head });
-  };
 
   it('uses the wrapped link even if an answer has only part of a display link', () => {
-    const answer = { ...approvalAnswer().row, board_item: 'B-2' };
-    expect(find(rows, [], [answer])).toMatchObject(found(item));
-    expect(proof([answer])).toEqual(ok({ kind: 'record', id: 'D-1', decider: 'owner' }));
+    expect(find(rows, [], [{ ...approvalAnswer().row, board_item: 'B-2' }])).toMatchObject(found(item));
   });
 
-  it('refuses a wrapped request id that differs from the row id, even before a newer approval', () => {
+  it('refuses a wrapped request id that differs from the row id', () => {
     const answer = approvalAnswer(approvalRequest('D-2'));
     const relay = approvalRelay();
-    const stored = [answer.record];
     expect(find(rows, [], [answer.row, relay])).toMatchObject(found(item));
-    expect(proof([answer.row, relay], waitingOf(), stored)).toEqual(ok({ kind: 'relayed', id: 'D-1', decider: 'coordinator' }));
-    const broken = { ...answer.row, item: 'D-3: Private title' };
-    expect(find(rows, [], [broken, relay])).toMatchObject(linkFault('D-3'));
-    expect(proof([broken, relay], waitingOf(), stored)).toMatchObject(linkFault('D-3'));
+    expect(find(rows, [], [{ ...answer.row, item: 'D-3: Private title' }, relay])).toMatchObject(linkFault('D-3'));
   });
 
-  it('limits proof to the named item but reads all rows for work lookup', () => {
-    const relay = approvalRelay();
-    const other = approvalAnswer(approvalRequest('D-2', { ...APPROVAL_LINK, item: 'B-2', ref: '43' }));
-    expect(find(rows, [], [relay, other.row])).toMatchObject(found(item));
-    const broken = { ...other.row, item: 'D-3: Private title' };
-    expect(find(rows, [], [relay, broken])).toMatchObject(linkFault('D-3'));
-    expect(proof([relay, broken], waitingOf(), [])).toEqual(ok({ kind: 'relayed', id: 'D-1', decider: 'coordinator' }));
-  });
-
-  it('keeps an item-only waiting mention out of link lookup and blocks approval', () => {
+  it('reads a request that only names an item as a request with no link', () => {
     const request = approvalRequest('D-2');
     const mention = { ...request, fields: request.fields.filter(({ label }) => label === approvalLinkLabels.item) };
-    const waiting = waitingOf(mention);
     expect(find(rows, [mention])).toEqual(refused('no item matches the reference or head branch'));
-    expect(openRequestsOf(waiting, rules, { item, ref })).toEqual(ok(['D-2']));
-    expect(proof([approvalRelay()], waiting)).toMatchObject(linkFault('D-2'));
-  });
-});
-
-describe('open requests for work', () => {
-  it('lists open requests that name the item or link the reference', () => {
-    const unrelated = (id: string) => approvalRequest(id, { ...APPROVAL_LINK, item: 'B-2', ref: '43' });
-    const sameItem = approvalRequest('D-2', { ...APPROVAL_LINK, ref: '43' });
-    const sameRef = approvalRequest('D-3', { ...APPROVAL_LINK, item: 'B-2' });
-    expect(openRequestsOf(waitingOf(unrelated('D-1'), sameItem, sameRef, unrelated('D-4')), rules, { item, ref }))
-      .toEqual(ok(['D-2', 'D-3']));
+    expect(find([target, ...decoys], [mention])).toMatchObject(found(item));
   });
 
   it('does not treat a link without its item as an unrelated request', () => {
@@ -202,36 +165,32 @@ describe('open requests for work', () => {
 
   it('refuses an invalid link even after a valid request matches', () => {
     const broken = approvalRequest('D-2', { ...APPROVAL_LINK, head: 'not-a-head' });
-    expect(openRequestsOf(waitingOf(approvalRequest(), broken), rules, { item, ref })).toMatchObject(linkFault('D-2'));
+    expect(find([target, ...decoys], [approvalRequest(), broken])).toMatchObject(linkFault('D-2'));
   });
 });
 
 describe('head conflicts', () => {
-  const rows = itemsOf(decoys[0], target, { ...decoys[1], [boardKeys.mergedPrHead]: head });
-
-  it('names another item that records the head', () => {
-    expect(headConflictIn(rows, item, head)).toBe('the item B-3 records the head of this check already');
-  });
+  const [row] = itemsOf({ ...target, [boardKeys.mergedPrHead]: head });
+  if (row === undefined) throw new Error('the fixture has no item');
 
   it('refuses a different head on the same item', () => {
-    expect(headConflictIn(itemsOf({ ...target, [boardKeys.mergedPrHead]: 'b'.repeat(40) }), item, head)).toBe(`${item} records another head already`);
+    expect(headConflictOf(row, 'b'.repeat(40))).toBe(`${item} records another head already`);
   });
 
-  it('permits a rerun for the same head even when another item holds it', () => {
-    expect(headConflictIn(itemsOf({ ...target, [boardKeys.mergedPrHead]: head }, { ...decoys[1], [boardKeys.mergedPrHead]: head }), item, head)).toBeNull();
+  it('permits a rerun for the same head', () => {
+    expect(headConflictOf(row, head)).toBeNull();
   });
 });
 
-it.each([{ off: [] }, { off: [softwareGuardIds.prRules, guardIds.ownerGo] }])('returns record data and off guard ids: $off', async ({ off }) => {
-  const checked = { head, ref, stage: check.stage, summary: 'work complete' } as CheckedRecord;
+it('records checked work once, with no request and no answer on the board', async () => {
+  const checked = { head, ref, stage: 'merged', summary: 'work complete' } as CheckedRecord;
   const sample = sampleConfigWithBoard();
   const config = { ...sample, entry: { ...softwareRecipe, recordCheck: { ...check, check: async () => ok(checked) } } };
-  const repo = await boardNode({ config, board: boardText([target]), decisionLog: logText(approvalRelay()) });
-  const deps = withChecksOff(repo.deps, off);
-  const board = { home: HOME, config, connector: localBoardOf(deps, HOME, config, commands.item) };
-  const record = () => recordWork(deps, board, { id: item, ref, project: 'web' });
+  const repo = await boardNode({ config, board: boardText([target]), decisionLog: logText() });
+  const board = { home: HOME, config, connector: localBoardOf(repo.deps, HOME, config, commands.item) };
+  const record = () => recordWork(repo.deps, board, { id: item, ref, project: 'web' });
 
-  expect(await recordWork(deps, board, { id: item, ref, project: 'web', head: 'b'.repeat(40) })).toMatchObject({
+  expect(await recordWork(repo.deps, board, { id: item, ref, project: 'web', head: 'b'.repeat(40) })).toMatchObject({
     ok: false, error: {
       message: 'the head of the record does not match the confirmed head',
       hint: 'Check the reference and its current head. Run "factory item record --help" to see the options.',
@@ -240,10 +199,9 @@ it.each([{ off: [] }, { off: [softwareGuardIds.prRules, guardIds.ownerGo] }])('r
   expect(repo.commits).toHaveLength(0);
   expect(await record()).toMatchObject({ ok: true, value: {
     checked, recorded: { changed: true, item: { id: item, record: { result: { kind: 'merged', ref: '42', at: '2030-01-02T03:04:05.678Z' } } } },
-    offGuards: off,
   } });
   const written = repo.textOf('board.json');
-  expect(await record()).toMatchObject({ ok: true, value: { checked, recorded: { changed: false }, offGuards: off } });
+  expect(await record()).toMatchObject({ ok: true, value: { checked, recorded: { changed: false } } });
   expect(repo.textOf('board.json')).toBe(written);
   expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
 });

@@ -13,7 +13,7 @@ Rules:
 
 | # | Job (design §3) | Command | Built in | After (design §3) | Budget | Measured |
 |---|---|---|---|---|---|---|
-| 1 | Merge check and merge | `factory check <pr>`, `factory pr merge <pr> --head SHA` | This version | 2 calls, 3–6k | 6000 | 16 |
+| 1 | Merge check and merge | `factory check <pr>`, `factory pr merge <pr>` | This version | 2 calls, 3–6k | 6000 | 24 |
 | 2 | Status round | `factory status` | FAC-M4 | 1–2 calls, 3–5k | 5000 | 42 |
 | 3 | Restart of all workers | `factory reboot` | FAC-M4 | 2 calls, 3–5k | 5000 | 37 |
 | 4 | Worker creation | `factory worker new` | FAC-M4 | 1 call, 1–2k | 2000 | 77 |
@@ -24,7 +24,7 @@ Rules:
 | 9 | Issue audit and labels | `factory issues audit` | FAC-M5 | 1 call plus the new issues only (no figure) | 1000 | - |
 | 10 | Decision record and profile update | `factory decide <D-n> <option>` | FAC-M5 | 1 call, 1–2k | 2000 | - |
 | 11 | Work copy cleanup | `factory copies clean` | FAC-M5b | 1 call, 1k | 1000 | - |
-| 12 | Typed owner-authority input | `factory worker relay` | FAC-M5 | 1 call, <1k | 1000 | 29 |
+| 12 | Typed owner-authority input | `factory worker relay` | FAC-M5 | 1 call, <1k | 1000 | 27 |
 | 13 | CI watch | `factory pr watch` | FAC-M5 | 1 call, <1k | 1000 | 28 |
 | 14 | Stopped-worker watch and limit recovery | `factory worker watch`, `factory worker recover` | FAC-M4 (watch), FAC-M5 (recover) | <1k plus (no figure) | 1000 | 33 |
 | 15 | Move of an outside session into tmux | `factory worker adopt` | FAC-M7 | 1 call, <1k | 1000 | - |
@@ -33,6 +33,6 @@ Rules:
 
 ## Worker role text
 
-The sample software worker block (version 9) uses 209 tokens with no setup text.
-With the source line and context rules, the full sample uses 278 tokens.
+The sample software worker block (version 9) uses 211 tokens with no setup text.
+With the source line and context rules, the full sample uses 280 tokens.
 These estimates use the same rule as the table: divide the character count by 4 and round up.

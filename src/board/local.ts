@@ -4,7 +4,7 @@ import { displayLine } from '../cli/output.js';
 import type { BoardConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
-import { decisionIdsOf, decisionPlaceOf, readDecisionProof, readDecisionStore, readScopedDecisions, type DecisionPlace, type DecisionWrite } from '../core/owner-record.js';
+import { decisionIdsOf, decisionPlaceOf, readDecisionProof, readDecisionStore, type DecisionPlace, type DecisionWrite } from '../core/owner-record.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
 import { LINK_REMEDY, maxPathParts, requireNoLinks } from '../core/root-paths.js';
 import { allOn, guardValuesFor, isGuardOn } from '../guards/effective.js';
@@ -53,14 +53,14 @@ import type {
   ItemNote,
   ItemNoted,
   ItemRanked,
+  ItemRecorded,
   ItemUnassigned,
   LocalBoard,
   QueueRowSet,
-  RecordApproval,
 } from './contract.js';
 import {
-  addNewRemedy, approvalProof, approvalVerdict, decideLogRow, linkedApprovalsOf, proofOf, recheckRequest, requestStateOf,
-  requireLogRoom, requireOpen, strictRequestOf, type ApprovalCheck, type RequestState,
+  addNewRemedy, decideLogRow, proofOf, recheckRequest, requestStateOf,
+  requireLogRoom, requireOpen, strictRequestOf, type RequestState,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
 import { checkDocEntryTokens, docEntryOf, type DocEntry } from './doc-entry.js';
@@ -84,7 +84,6 @@ import {
   checkPatch,
   checkQueueRow,
   checkRankPlace,
-  checkRecorded,
   checkTrackName,
   checkRequestId,
   checkRequestClose,
@@ -176,9 +175,10 @@ const commitMessages = {
   setQueueRow: 'chore: change the queue',
 } as const;
 
-const approvalFiles = [files.waiting, files.decisionLog] as const;
+/** The files that tell where a request stands. */
+const requestFiles = [files.waiting, files.decisionLog] as const;
 /** The files of a write of a decision. The board is among them, so the check of its queue key runs under the lock. */
-const decisionFiles = [...approvalFiles, files.board] as const;
+const decisionFiles = [...requestFiles, files.board] as const;
 
 /** The date of a row of the decision log is the first 10 characters of an ISO time: `2030-01-02`. */
 const DATE_CHARS = 10;
@@ -229,9 +229,6 @@ export const requireLocalKind = (kind: string, command: CommandName, guards: Gua
         hostedBoardLine(displayLine(kind, maxEchoChars)),
         `Set the tracker kind to ${values.trackerLocal} in the config, then run "${commandText(command)}" again.`,
       );
-
-/** True while a record of an item needs its approval check: the owner-go guard is on in `guards`. */
-const recordNeedsApproval = (guards: GuardValues): boolean => isGuardOn(guards, guardIds.ownerGo);
 
 /** The errors of the file calls hold the path of the machine. A link refusal names only a path below the root, so it stays. */
 const withoutMachinePath = <T>(result: CliResult<T>, path: string): CliResult<T> =>
@@ -399,7 +396,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return done.ok ? spec.resultOf(done.value.doc, done.value.value) : done;
   };
 
-  const approvalDocsOf = (texts: BoardTexts): CliResult<{ readonly waiting: WaitingDoc; readonly log: DecisionLogDoc }> => {
+  const requestDocsOf = (texts: BoardTexts): CliResult<{ readonly waiting: WaitingDoc; readonly log: DecisionLogDoc }> => {
     const waitingText = textIn(texts, files.waiting);
     if (!waitingText.ok) return waitingText;
     const waiting = parseWaiting(waitingText.value);
@@ -411,44 +408,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   };
 
   /** A decision write checks the board as well as the waiting file and the log. */
-  const decisionDocsOf = (texts: BoardTexts): ReturnType<typeof approvalDocsOf> => {
+  const decisionDocsOf = (texts: BoardTexts): ReturnType<typeof requestDocsOf> => {
     const board = textIn(texts, files.board);
     if (!board.ok) return board;
     const checkedBoard = parseBoard(board.value, queueKey);
-    return checkedBoard.ok ? approvalDocsOf(texts) : checkedBoard;
-  };
-
-  const approvalPlaceOf = async (approval: RecordApproval): Promise<CliResult<DecisionPlace | null>> =>
-    approval.mode === roles.owner ? decisionPlaceOf(deps, layout.home, options.node) : ok(null);
-
-  const approvalCheckOf = async (
-    texts: BoardTexts, id: string, approval: RecordApproval, place: DecisionPlace | null, ref: string, head: string | null,
-  ): Promise<CliResult<ApprovalCheck>> => {
-    const docs = approvalDocsOf(texts);
-    if (!docs.ok) {
-      return failure(
-        `cannot check approval: check ${files.waiting} and ${files.decisionLog}`,
-        `Run "${commandText(commands.doctor)}" to check the board files.`,
-      );
-    }
-    const rules = options.requestLinkRules;
-    const linked = linkedApprovalsOf(docs.value.waiting, docs.value.log, id, approval.point, rules);
-    let stored: ApprovalCheck['stored'] = ok([]);
-    if (approval.mode === roles.owner && linked.settled.ok && linked.settled.value.length > 0) {
-      stored = place === null || place.path === null
-        ? err(`the ${roles.owner} store has no path`)
-        : await readScopedDecisions(deps, place);
-    }
-    return ok({ docs: docs.value, linked, stored, rules, mode: approval.mode, ref, head });
-  };
-
-  /** The record check follows the owner-go guard. The proof read does not use this check. */
-  const approvalOf = async (
-    texts: BoardTexts, id: string, approval: RecordApproval, place: DecisionPlace | null, ref: string, head: string | null,
-  ): Promise<CliResult<void>> => {
-    if (!recordNeedsApproval(await nodeGuards())) return ok(undefined);
-    const check = await approvalCheckOf(texts, id, approval, place, ref, head);
-    return check.ok ? approvalVerdict(check.value) : check;
+    return checkedBoard.ok ? requestDocsOf(texts) : checkedBoard;
   };
 
   const noPlace = (): Err<CliError> =>
@@ -752,47 +716,20 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         (doc) => changeItemIn(doc, id, changes.value, setup, deps.now().toISOString(), guards), taskChange);
     },
 
-    async checkApproval(id, approval, ref) {
+    async recordChecked(id, checked, worker) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
-      const place = await approvalPlaceOf(approval);
-      if (!place.ok) return place;
-      const texts = await readBoardFiles(deps, layout, approvalFiles);
-      return texts.ok ? approvalOf(texts.value, id, approval, place.value, ref, null) : texts;
-    },
-
-    async proveApproval(id, point, ref, head) {
-      const local = await requireLocalTracker();
-      if (!local.ok) return local;
-      const valid = checkItemId(id);
-      if (!valid.ok) return valid;
-      const place = await decisionPlaceOf(deps, layout.home, options.node);
-      if (!place.ok) return place;
-      const texts = await readBoardFiles(deps, layout, approvalFiles);
-      if (!texts.ok) return texts;
-      const check = await approvalCheckOf(texts.value, id, { point, mode: roles.owner }, place.value, ref, head);
-      return check.ok ? approvalProof(check.value) : check;
-    },
-
-    async recordChecked(id, checked, worker, approval) {
-      const local = await requireLocalTracker();
-      if (!local.ok) return local;
-      const valid = checkItemId(id);
-      if (!valid.ok) return valid;
-      const ready = checkRecorded(setup, checked);
-      if (!ready.ok) return ready;
-      const place = await approvalPlaceOf(approval);
-      if (!place.ok) return place;
-      const edit = boardChange((doc) => recordCheckedIn(doc, setup, id, checked, worker, deps.now().toISOString()), 'task-edit');
-      const done = await commit(decisionFiles, recordMessage(id, checked), async (texts) => {
-        const approved = await approvalOf(texts, id, approval, place.value, checked.ref, checked.head);
-        return approved.ok ? edit(texts) : approved;
+      return boardWrite<boolean, ItemRecorded>({
+        message: recordMessage(id, checked),
+        taskChange: 'task-edit',
+        edit: (doc) => recordCheckedIn(doc, setup, id, checked, worker, deps.now().toISOString()),
+        resultOf: (doc, changed) => {
+          const found = itemIn(doc, id);
+          return found.ok ? ok({ item: found.value, changed }) : found;
+        },
       });
-      if (!done.ok) return done;
-      const found = itemIn(done.value.doc, id);
-      return found.ok ? ok({ item: found.value, changed: done.value.value }) : found;
     },
 
     async unassignItem(id) {
@@ -1187,6 +1124,17 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const docs = read.ok ? decisionDocsOf(read.value) : read;
       const stored = await readDecisionStore(deps, place.value, id);
       return ok({ node: place.value.node, root: place.value.root, proof: proofOf(id, docs, stored, options.requestLinkRules) });
+    },
+
+    async requestState(id) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const valid = checkRequestId(id);
+      if (!valid.ok) return valid;
+      const read = await readBoardFiles(deps, layout, requestFiles);
+      if (!read.ok) return read;
+      const docs = requestDocsOf(read.value);
+      return docs.ok ? requestStateOf(docs.value.waiting, docs.value.log, id) : docs;
     },
 
     async recordDecision(input, writeProof) {

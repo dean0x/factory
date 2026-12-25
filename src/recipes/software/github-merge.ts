@@ -1,4 +1,5 @@
 import { failure, usageError, type CliResult } from '../../cli/errors.js';
+import { displayLine } from '../../cli/output.js';
 import type { Deps } from '../../core/deps.js';
 import { parseGithubRepo } from '../../core/git.js';
 import { ok } from '../../core/result.js';
@@ -11,7 +12,7 @@ import { mergeMethod, prMergeCommand, prMergeLimits, type mergeMethods } from '.
 const GH_MERGE = 'pr merge'.split(' ');
 
 export interface MergeTarget {
-  /** The owner and repo name from the readiness read. */
+  /** The owner and repo name from the read before the merge. */
   readonly repo: string;
   readonly number: number;
   readonly head: string;
@@ -75,16 +76,19 @@ export const mergeArgv = (request: MergeRequest): CliResult<readonly string[]> =
   ]);
 };
 
-/** Start at most one write. The exit code describes the call, not the PR state. */
+const MAX_ERROR_CHARS = 1024;
+
+/** Start at most one write. The exit code describes the call, not the PR state. A failure repeats the error text of gh in one clean line. */
 export const runMerge = async (deps: Pick<Deps, 'run'>, request: MergeRequest): Promise<CliResult<void>> => {
   const argv = mergeArgv(request);
   if (!argv.ok) return argv;
   const run = await deps.run(toolNames.gh, argv.value, { timeoutMs: prMergeLimits.mergeTimeoutMs });
-  return run.ok && run.value.exitCode === 0 ? ok(undefined)
-    : failure(
-      'gh could not complete the merge call.',
-      `Run "${commandText(commands.check)} ${request.number}" to check the PR state before a new merge call.`,
-    );
+  if (run.ok && run.value.exitCode === 0) return ok(undefined);
+  const reason = displayLine((run.ok ? run.value.stderr : run.error.message).trim(), MAX_ERROR_CHARS);
+  return failure(
+    reason === '' ? 'gh could not complete the merge call.' : `gh could not complete the merge call: ${reason}`,
+    `Run "${commandText(commands.check)} ${request.number}" to check the PR state before a new merge call.`,
+  );
 };
 
 const confirmationSchema = readinessPrSchema.pick({ state: true, mergedAt: true, headRefOid: true, mergeCommit: true });

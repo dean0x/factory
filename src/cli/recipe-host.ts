@@ -1,7 +1,7 @@
-import { checkClose, headConflictIn } from '../board/edit.js';
+import { checkClose, headConflictOf } from '../board/edit.js';
 import { readDecisionLog, readWaiting } from '../board/files.js';
 import { requireLocalKind } from '../board/local.js';
-import { branchesOf, checkInputOf, findWorkItem, openRequestsOf, recordWork, workerOf } from '../board/record-flow.js';
+import { checkInputOf, findWorkItem, recordWork, workerOf } from '../board/record-flow.js';
 import type { RequestLinkRules } from '../board/requests.js';
 import { shown } from '../board/text.js';
 import { localBoardOf, openNodeConfig, requestLinkRulesOf, type OpenBoard } from '../commands/board-open.js';
@@ -9,17 +9,14 @@ import { syncUsageAfterChange } from '../commands/usage-trigger.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { guardValuesFor } from '../guards/effective.js';
 import { ok } from '../core/result.js';
-import type { GuardValues } from '../guards/types.js';
 import { commandText, files, flags, flagText, roles, type CommandName } from '../names.js';
 import type { RecipeHost, RecipeProject, RecipeRegistry, WorkHost } from '../recipes/index.js';
 import { writeEventFile } from '../report/event-file.js';
 import { layoutOf } from '../state/layout.js';
-import { requireNodeCaller } from '../workers/panes.js';
 import { resolveUsageTarget } from '../workers/usage-target.js';
-import { failure, safetyRefusal, usageError, type CliResult } from './errors.js';
+import { failure, usageError, type CliResult } from './errors.js';
 
 const listedIds = (projects: readonly RecipeProject[]): string => projects.map((project) => project.id).join(', ');
 
@@ -63,43 +60,23 @@ const findOf = (deps: Deps, { home, config, connector }: OpenBoard, rules: Reque
     });
   };
 
-const factsOf = (deps: Deps, board: OpenBoard, rules: RequestLinkRules, command: CommandName): WorkHost['facts'] =>
+const factsOf = (deps: Deps, board: OpenBoard): WorkHost['facts'] =>
   async (target) => {
-    const { home, config, connector } = board;
-    const items = await connector.listItems({ all: true });
+    const items = await board.connector.listItems({ all: true });
     if (!items.ok) return items;
     const item = items.value.find((candidate) => candidate.id === target.item);
     if (item === undefined) return failure(`${files.board} has no item ${shown(target.item)}`, `Check the item in ${files.board}.`);
-    if (!rules.points.includes(target.point)) return usageError(`the approval point is not listed in the ${roles.recipe}`);
-    const waiting = await readWaiting(deps, layoutOf(home));
-    if (!waiting.ok) return waiting;
-    const open = openRequestsOf(waiting.value, rules, target);
-    if (!open.ok) return open;
-    const worker = workerOf(item, config.core.board?.worker_field);
+    const worker = workerOf(item, board.config.core.board?.worker_field);
     if (!worker.ok) return worker;
-    const branches = branchesOf(item, worker.value, { command, rest: '' });
-    if (!branches.ok) return branches;
-    const input = await checkInputOf(deps, board, { id: item.id, ref: target.ref, project: target.project }, target.ref, worker.value, branches.value);
+    const input = await checkInputOf(deps, board, { id: item.id, ref: target.ref, project: target.project }, target.ref, worker.value);
     if (!input.ok) return input;
-    const modes = await effectiveModes(deps, home, config);
-    const { project, cloneDir } = input.value;
-    return ok({
-      openRequests: open.value, headConflict: headConflictIn(items.value, item.id, target.head),
-      mode: modes[target.point] ?? roles.owner, project, cloneDir, branches: branches.value,
-    });
+    return ok({ headConflict: headConflictOf(item, target.head), project: input.value.project });
   };
 
-/** The caller check and the approval proof are mistake guards, not proof of identity. */
-const workHostOf = (deps: Deps, board: OpenBoard, rules: RequestLinkRules, guards: GuardValues, command: CommandName): WorkHost => ({
-  guards,
-  caller: () => requireNodeCaller(deps, board.home, board.config, command),
+const workHostOf = (deps: Deps, board: OpenBoard, rules: RequestLinkRules, command: CommandName): WorkHost => ({
   project: (id) => projectOf(board.config.recipe.projects, id, command),
   find: findOf(deps, board, rules, command),
-  facts: factsOf(deps, board, rules, command),
-  approval: async ({ item, point, ref, head }) => {
-    const proof = await board.connector.proveApproval(item, point, ref, head);
-    return !proof.ok && proof.error.reason === 'hash-mismatch' ? safetyRefusal(proof.error.message, proof.error.hint) : proof;
-  },
+  facts: factsOf(deps, board),
   record: ({ item, ref, head, project }) => recordWork(deps, board, { id: item, ref, head, project }),
   writeEvent: (event) => writeEventFile(deps, board.home, event),
 });
@@ -123,9 +100,8 @@ export const recipeHostFor = (registry: RecipeRegistry): RecipeHost => {
       const { home, config } = opened.value;
       const rules = requestLinkRulesOf(config);
       if (rules === undefined) return usageError(`the ${roles.recipe} ${config.entry.id} has no work check`);
-      const guards = await guardValuesFor(deps);
       if (access === 'record') {
-        const local = requireLocalKind(config.core.tracker.kind, command, guards);
+        const local = requireLocalKind(config.core.tracker.kind, command, await guardValuesFor(deps));
         if (!local.ok) return local;
         const closed = checkClose({ recipe: config.entry.board, config: config.core.board });
         if (!closed.ok) return closed;
@@ -133,7 +109,7 @@ export const recipeHostFor = (registry: RecipeRegistry): RecipeHost => {
       const target = access === 'record' ? resolveUsageTarget() : undefined;
       const afterTaskCommit = target?.ok ? () => syncUsageAfterChange(deps, home, config, target.value) : undefined;
       const board = { home, config, connector: localBoardOf(deps, home, config, command, afterTaskCommit) };
-      return ok(workHostOf(deps, board, rules, guards, command));
+      return ok(workHostOf(deps, board, rules, command));
     },
   };
 };

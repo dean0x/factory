@@ -335,7 +335,7 @@ export const confirmRelay = async (deps: Deps, request: RelayConfirmRequest): Pr
     reason = seen.error;
   }
   return notReady(
-    `decision ${id} typed, not confirmed: no later event from the same session within ${RESET_SECONDS} seconds (${reason})`,
-    `${look} Do this before you run "${commandText(again)}" again. A second run types the ${roles.owner} line again.`,
+    `the line for ${id} was typed, not confirmed: no later event from the same session within ${RESET_SECONDS} seconds (${reason})`,
+    `${look} Do this before you run "${commandText(again)}" again. A second run types the line again.`,
   );
 };

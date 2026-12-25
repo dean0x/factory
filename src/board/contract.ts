@@ -1,7 +1,7 @@
 import type { CliResult } from '../cli/errors.js';
 import type { epicLimits, flags, requestDeciders, requestGroups, requestKinds } from '../names.js';
-import type { ApprovalMode, CheckedRecord } from '../recipes/entry.js';
-import type { ApprovalProofResult, DecideRequest, RequestProof } from './decide.js';
+import type { CheckedRecord } from '../recipes/entry.js';
+import type { DecideRequest, RequestProof, RequestState } from './decide.js';
 
 /**
  * The board connector contract (design 4.10). Every board connector gives these operations, and the contract suite
@@ -271,11 +271,6 @@ export interface DecisionLogInput {
   readonly decision: string;
 }
 
-export interface RecordApproval {
-  readonly point: string;
-  readonly mode: ApprovalMode;
-}
-
 /** What `recordChecked` did: the item after the write, and whether the board changed. A record that was made already changes nothing. */
 export interface ItemRecorded {
   readonly item: BoardItem;
@@ -486,16 +481,12 @@ export interface LocalBoard extends BoardConnector {
    * owner. The value is the new number. It writes no owner record and no profile record.
    */
   logDecision(input: DecisionLogInput): Promise<CliResult<string>>;
-  checkApproval(id: string, approval: RecordApproval, ref: string): Promise<CliResult<void>>;
-  /** Read a settled go for this reference and head. Use the owner store even when the record check can skip approval. */
-  proveApproval(id: string, point: string, ref: string, head: string): Promise<ApprovalProofResult>;
   /**
-   * Check approval again under the state lock with the reference and head from the recipe check.
-   * The check runs even if the board has the same record. The item must still name the worker, or name none if `worker` is null.
+   * Record a passed check of the recipe. The item must still name the worker, or name none if `worker` is null.
    * On success, commit only the board file with the new stage, closed state and head. Remove the item from each queue row.
    * The same record makes no change. A different head on the item gives exit 1 and makes no change.
    */
-  recordChecked(id: string, checked: CheckedRecord, worker: string | null, approval: RecordApproval): Promise<CliResult<ItemRecorded>>;
+  recordChecked(id: string, checked: CheckedRecord, worker: string | null): Promise<CliResult<ItemRecorded>>;
   /**
    * Take the worker off an item: delete the worker key, keep the state and the stage, and add the former worker to the list of
    * former workers of the item. This is the only way to remove a worker from an item.
@@ -513,6 +504,8 @@ export interface LocalBoard extends BoardConnector {
   decisionRequest(id: string): Promise<CliResult<DecisionRequestRead>>;
   /** Read the proof status of one request without a lock or write. */
   decisionRead(id: string): Promise<CliResult<DecisionRead>>;
+  /** Tell where a request stands in the waiting file and the decision log: open, closed, or not there. */
+  requestState(id: string): Promise<CliResult<RequestState>>;
   /**
    * Record the owner answer: the owner record first, then the board copies in one commit. The state lock holds the checks, the
    * folder of the records, the call of `writeProof` and the commit. A failure after `writeProof` says in its remedy line whether the

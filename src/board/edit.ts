@@ -71,7 +71,7 @@ import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { approvalLinkRemedy, linkOfFields, optionKeysOf, requestTitleOf, type RequestLinkRules } from './requests.js';
-import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
+import { checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
 import { holdsBreak, lineIssue, shown, visibleLineIssue } from './text.js';
 import { trackIdIssue, trackNameIssue } from './tracks.js';
@@ -886,7 +886,7 @@ export const closeItemIn = (doc: BoardDoc, id: string, close: {
  * The stage and the closed state that a record sets: the stage of the record check must be in the recipe (also one that only a flow
  * sets), and the setup must name a closed state.
  */
-export const checkRecordSetup = (
+const checkRecordSetup = (
   setup: BoardSetup,
   recordStage: string,
 ): CliResult<{ readonly stage: string; readonly closed: string }> => {
@@ -894,12 +894,6 @@ export const checkRecordSetup = (
   if (!stage.ok) return stage;
   const closed = checkClose(setup);
   return closed.ok ? ok({ stage: stage.value, closed: closed.value }) : closed;
-};
-
-/** The setup check for a record that passed, before the lock: the stage of the record must be in the recipe, and the setup must name a closed state. */
-export const checkRecorded = (setup: BoardSetup, checked: CheckedRecord): CliResult<void> => {
-  const target = checkRecordSetup(setup, checked.stage);
-  return target.ok ? ok(undefined) : target;
 };
 
 /** The message of the commit that records a passed check: the item, the stage and the summary of the check. */
@@ -929,16 +923,9 @@ const queueWithout = (doc: BoardDoc, id: string): { readonly rows: readonly Stor
   return { rows, changed };
 };
 
-/** Give the reason for a head conflict, or null. If the item already has this head, do not check other items. */
-export const headConflictIn = (items: readonly Pick<BoardItem, typeof boardKeys.id | 'record'>[], id: string, head: string): string | null => {
-  const record = items.find((item) => item.id === id)?.record;
-  if (record !== undefined) {
-    if (record[boardKeys.mergedPrHead] === head) return null;
-    if (Object.hasOwn(record, boardKeys.mergedPrHead)) return `${id} records another head already`;
-  }
-  const holder = items.find((other) => other.id !== id && other.record[boardKeys.mergedPrHead] === head);
-  return holder === undefined ? null : `the item ${holder.id} records the head of this check already`;
-};
+/** The reason that the item can not record the head, or null: an item keeps the first head that it records. */
+export const headConflictOf = ({ id, record }: Pick<BoardItem, typeof boardKeys.id | 'record'>, head: string): string | null =>
+  Object.hasOwn(record, boardKeys.mergedPrHead) && record[boardKeys.mergedPrHead] !== head ? `${id} records another head already` : null;
 
 /**
  * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage, also
@@ -947,10 +934,8 @@ export const headConflictIn = (items: readonly Pick<BoardItem, typeof boardKeys.
  *
  * `workerName` is the worker that the check bound to the item (null for none). The item must still hold exactly that worker in the
  * worker field, else the check read another item than the one that is on the board now: exit 1, nothing changes. An item that
- * records another head is exit 1 too, and so is an item whose check gives a head that another item records already: a later guard
- * trusts the recorded head, so one head belongs to one item. This test reads the board under the lock, so it holds against a race.
+ * records another head is exit 1 too. Two items can record the same head, because one change can end the work of both.
  * An item that holds the stage, the state and the head already, and that no queue row lists, is a rerun: the edit gives no top object.
- * A rerun of an item that records the head is not tested against the other items, so it stays a success.
  *
  * The item gets `at`, the exact time of the record, as the time of its stage (`boardKeys.stageAt`) only when the stored stage differs
  * from the stage of the check. An item that holds the stage already keeps its stored time, so a rerun changes nothing.
@@ -967,9 +952,7 @@ export const recordCheckedIn = (
   if (!target.ok) return target;
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const { record, stage } = found.value;
-  const gate = checkGateHeld(setup.recipe, stage);
-  if (!gate.ok) return gate;
+  const { record } = found.value;
   const workerField = setup.config?.worker_field;
   const holds = workerField !== undefined && Object.hasOwn(record, workerField) ? record[workerField] : null;
   if (holds !== workerName) {
@@ -978,14 +961,8 @@ export const recordCheckedIn = (
       `Run "${commandText(commandLines.itemRecord)} ${id} ${flagText(flags.ref)} ${displayLine(checked.ref, maxEchoChars)}" again.`,
     );
   }
-  const conflict = headConflictIn(doc.items, id, checked.head);
-  if (conflict !== null) {
-    if (Object.hasOwn(record, boardKeys.mergedPrHead)) return failure(conflict);
-    return failure(
-      conflict,
-      `Check the item and the reference, then run "${commandText(commandLines.itemRecord)} ${id} ${flagText(flags.ref)} ${displayLine(checked.ref, maxEchoChars)}" again.`,
-    );
-  }
+  const conflict = headConflictOf({ id, record }, checked.head);
+  if (conflict !== null) return failure(conflict);
   const entries: (readonly [string, unknown])[] = [
     [boardKeys.status, target.value.closed],
     [boardKeys.stage, target.value.stage],

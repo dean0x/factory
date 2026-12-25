@@ -1,19 +1,5 @@
 import { prefixPlaceholders } from '../names.js';
 
-interface PrefixValues {
-  readonly owner: string;
-  readonly node: string;
-  readonly date: string;
-}
-
-/** Fill the slots once. Text in a value stays literal. */
-export const fillOwnerPrefix = (template: string, { owner, node, date }: PrefixValues): string =>
-  template.replace(/\{owner\}|\{node\}|\{date\}/g, (slot) => {
-    if (slot === prefixPlaceholders.owner) return owner;
-    if (slot === prefixPlaceholders.node) return node;
-    return date;
-  });
-
 /** The literal parts of the template, with the owner filled in. Only the node and date slots vary. */
 const literalParts = (prefix: string, display: string): readonly string[] =>
   prefix
@@ -37,7 +23,7 @@ export const hasOwnerPrefix = (decision: string, prefix: string, display: string
   holdsInOrder(decision, literalParts(prefix, display));
 
 /**
- * Refuse the owner prefix in new text even when the white space differs. Do not use this to accept a relay.
+ * Refuse the owner prefix in new text even when the white space differs.
  * The parts have no space at their ends, so this check finds each line that the exact check finds, also with an empty slot.
  */
 export const hasOwnerPrefixInText = (text: string, prefix: string, display: string): boolean => {

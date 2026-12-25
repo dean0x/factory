@@ -91,8 +91,8 @@ describe('decide read', () => {
     expect(docOf(result.out)).toMatchObject({ proof: 'record', option: 'b', option_text: null, request_kind: null });
   });
 
-  it('points to the decision read by id and option key', () => {
-    expect(relayWords.pointer(ID, RECORD.option)).toBe('Decision D-1: a. Read it: factory decide read D-1');
+  it('points to the decision read by id', () => {
+    expect(relayWords.pointer(ID)).toBe('The request D-1 is closed. Read the answer: factory decide read D-1');
   });
 
   it('reads the store once in a non-owner session without a lock, write or prompt', async () => {

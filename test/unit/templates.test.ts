@@ -39,15 +39,15 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 14, 'claudeFile', '76e7ea74c0366a2af8b0fd4ca6ee8f6c8412f50300d73a3af4e3b5823f77491c'],
+      ['coordinator', 14, 'claudeFile', '6d598a3db988c4bed47bf876501b135dffa1aa577cce450ccc0a406add1e01e5'],
       ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
-      ['worker', 9, 'workerFile', 'efae62f2b35f2c18de7926de88738706e1fae27d09f028466f97318082973890'],
+      ['worker', 9, 'workerFile', 'd4986022d9b4511ff28d75c526642f22d6cf92fe907f8604b45b9bbebd827b8f'],
       ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
     ],
     [
       ['manager', 6, 'claudeFile', '5ad3715d6fcae7c9648632239ea06e3a6438dd42e768a2f9653eaade50beadaf'],
       ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
-      ['worker', 9, 'workerFile', '91e83f77e950821a47b305129ec612adafec644c5c031066be4f8599ba3addd4'],
+      ['worker', 9, 'workerFile', '7daee641085af8d65f4dc4e7e4acb847c8784b3c652969d9631ef7cea364b793'],
       ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
     ],
   ]);

@@ -987,14 +987,13 @@ describe('request close: approval links', () => {
     ...BASE, words: ['close', 'D-1'], relayed: true, decision: 'approve', ...change,
   }, recipes);
 
-  it.each(FOLDER_ORIGINS)('keeps a relay in the coordinator pane, also without the caller and owner checks, in %s', async (_folder, origin) => {
-    const off = [guardIds.sessionChecks, guardIds.ownerGo];
+  it.each(FOLDER_ORIGINS)('keeps a relay in the coordinator pane, also without the caller check, in %s', async (_folder, origin) => {
     const config = sampleConfigWithBoard();
     const repo = await boardNode({ config, waiting: waitingText([linkedEntry()]) });
     registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
     const before = filesOf(repo);
     const sink = captureSink();
-    const code = await runCli(['request', 'close', 'D-1', '--relayed', '--decision', 'approve', '--home', HOME], inPane(withChecksOff(repo.deps, off), '%1'), sink);
+    const code = await runCli(['request', 'close', 'D-1', '--relayed', '--decision', 'approve', '--home', HOME], inPane(withChecksOff(repo.deps, [guardIds.sessionChecks]), '%1'), sink);
     expect(code).toBe(2);
     expect(sink.errors.join('')).toContain('the caller is in the pane %1');
     expect(filesOf(repo)).toEqual(before);
@@ -1100,12 +1099,12 @@ describe('request close: approval links', () => {
     expect(repo.commits).toEqual([]);
   });
 
-  describe('without the owner go check', () => {
-    /** A node without the owner go check, with the waiting entries and the owner decision file. */
-    const ownerGoOff = async (waiting: string, store?: string): Promise<BoardRepo> => {
+  describe('from the command line', () => {
+    /** A node with the waiting entries and the owner decision file. */
+    const nodeOf = async (waiting: string, store?: string): Promise<BoardRepo> => {
       const repo = await boardNode({ waiting });
       if (store !== undefined) repo.deps.seed(STORE_PATH, store);
-      return { ...repo, deps: withChecksOff(repo.deps, [guardIds.ownerGo]) };
+      return repo;
     };
 
     /** One run of `request close` with the words, from the pane of the coordinator. */
@@ -1115,8 +1114,8 @@ describe('request close: approval links', () => {
       return { code, err: sink.errors.join('') };
     };
 
-    it('still refuses a relay for a point outside the relay scope with exit 2, and changes no file', async () => {
-      const repo = await ownerGoOff(waitingText([linkedEntry({ point: 'release' })]));
+    it('refuses a relay for a point outside the relay scope with exit 2, and changes no file', async () => {
+      const repo = await nodeOf(waitingText([linkedEntry({ point: 'release' })]));
       const before = filesOf(repo);
       const result = await closeLine(repo, ['D-1', '--relayed', '--decision', 'approve']);
       expect(result.code, result.err).toBe(2);
@@ -1125,8 +1124,8 @@ describe('request close: approval links', () => {
       expect(repo.commits).toEqual([]);
     });
 
-    it('still refuses to close a request that the owner answered with exit 1, and changes no file', async () => {
-      const repo = await ownerGoOff(waitingText([entry('D-1'), entry('D-2')]), storeText([storedRecord({ id: 'D-2' })]));
+    it('refuses to close a request that the owner answered with exit 1, and changes no file', async () => {
+      const repo = await nodeOf(waitingText([entry('D-1'), entry('D-2')]), storeText([storedRecord({ id: 'D-2' })]));
       const before = filesOf(repo);
       const result = await closeLine(repo, ['D-2']);
       expect(result.code, result.err).toBe(1);

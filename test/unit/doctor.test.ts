@@ -3209,7 +3209,7 @@ describe('doctor: the packets of kept edits', () => {
   const LABEL = `.factory/merge/packets/${NAME}.json`;
   const OWNER_LINE = 'A note of this owner.';
   const OLD_TEXT = 'Earlier package text.';
-  const APPLY = `Write the draft that the packet names, then run "factory packet apply ${NAME}" in a terminal window outside a factory session.`;
+  const APPLY = `Write the draft that the packet names, then run "factory packet apply ${NAME}".`;
   const UPGRADE = 'Run "factory upgrade".';
   /** A guard whose value changes no line of the coordinator block. */
 

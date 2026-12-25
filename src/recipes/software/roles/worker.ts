@@ -6,7 +6,7 @@ export const WORKER_LINES: readonly string[] = [
   '## Reports and questions',
   '',
   '- The {{coordinator}} session has the name `{{nodeId}}`. Send your report and your questions to that session with `SendMessage`.',
-  `- A line \`${relayWords.pointer('D-n', '<option>')}\` in your session points to a recorded decision. \`{{decideCommand}} ${decideWords.read} D-n {{jsonFlag}}\` shows it.`,
+  `- A line \`${relayWords.pointer('D-n')}\` in your session points to a closed {{requestWord}}. \`{{decideCommand}} ${decideWords.read} D-n {{jsonFlag}}\` shows it.`,
   '',
   '## Assignments',
   '',

@@ -83,7 +83,7 @@ export interface WorkerOptions extends UsageTargetOptions {
   readonly clear?: boolean;
   /** True when the person gave the compact flag. Only a reset reads it. Absent: false. */
   readonly compact?: boolean;
-  /** The exact id of a recorded decision. Only `relay` reads it. */
+  /** The exact id of a closed request. Only `relay` reads it. */
   readonly decision?: string | undefined;
   /** The path of the assignment file of a new worker. Only `new` reads it. Absent: the worker has no assignment. */
   readonly assignment?: string | undefined;
@@ -722,7 +722,7 @@ const runReset = async (
   return reset.ok ? ok(resetOutput(reset.value)) : reset;
 };
 
-/** Check the relay words before any read. Use the local board of the target node for the decision proof. */
+/** Check the relay words before any read. The local board of the target node tells if the request is closed. */
 const runRelay = async (
   deps: Deps,
   options: WorkerOptions,
@@ -744,7 +744,7 @@ const runRelay = async (
   if (!loaded.ok) return loaded;
   const config = loaded.value;
   const connector = localBoardOf(deps, home, config, commands.worker);
-  const relayed = await relayWorker(deps, { home, config, workerId, id }, (decision) => connector.decisionRead(decision));
+  const relayed = await relayWorker(deps, { home, config, workerId, id }, (request) => connector.requestState(request));
   return relayed.ok ? ok(relayOutput(relayed.value)) : relayed;
 };
 

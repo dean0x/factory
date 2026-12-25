@@ -79,7 +79,7 @@ export const COORDINATOR_LINES: readonly string[] = [
   `- \`{{decideCommand}} ${decideWords.read} D-n\` shows the answer, who gave it, the date and the note.`,
   '- `{{requestCloseCommand}}` closes a {{requestWord}} with a decision in your own words.',
   '- To log a decision that no question asked for, run `{{requestLogCommand}}`. It adds one row with the next decision id.',
-  `- \`${commandText(commandLines.workerRelay)} <{{worker}}> ${flagText(flags.decision)} D-n\` types a pointer to a recorded decision in the pane of an idle {{worker}}.`,
+  `- \`${commandText(commandLines.workerRelay)} <{{worker}}> ${flagText(flags.decision)} D-n\` types a pointer to a closed {{requestWord}} in the pane of an idle {{worker}}.`,
   '',
   '## After an upgrade',
   '',

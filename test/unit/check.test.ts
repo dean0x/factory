@@ -1,32 +1,24 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { recipeHostFor } from '../../src/cli/recipe-host.js';
 import { runCli } from '../../src/cli/run.js';
-import { ok } from '../../src/core/result.js';
-import { approvalLinkLabels, boardKeys, env, files } from '../../src/names.js';
-import { recipes } from '../../src/recipes/index.js';
-import { checkCommandFor } from '../../src/recipes/software/check.js';
-import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
+import { boardKeys, env, files } from '../../src/names.js';
 import type { ReadinessPr } from '../../src/recipes/software/merge-ready.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 import { branchOf } from '../../src/workers/registry.js';
 import { APPROVAL_LINK, approvalAnswer, approvalRequest } from '../helpers/approval-go.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { exited, type RunHandler } from '../helpers/fake-deps.js';
 import { LISTED_HOME, listedNode } from '../helpers/listed-node.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
-import { fakeWorkHost } from '../helpers/work-host.js';
 
 const { head, item, ref } = APPROVAL_LINK;
 const target = itemRecord(item, { lane: 'alpha' });
 const decoys = [itemRecord('B-2', { lane: 'beta' }), itemRecord('B-3', { lane: 'beta' })] as const;
 const workItems = [decoys[0], target, decoys[1]];
 const goodPr: ReadinessPr = {
-  number: Number(ref), url: `https://github.com/acme/web/pull/${ref}`, state: 'OPEN', isDraft: false,
-  headRefOid: head, headRefName: branchOf('alpha'), baseRefName: 'main', isCrossRepository: false,
+  state: 'OPEN', isDraft: false, headRefOid: head, headRefName: branchOf('alpha'), baseRefName: 'main',
   mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', mergedAt: null, mergeCommit: null,
   statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' }],
 };
@@ -37,17 +29,13 @@ interface Setup {
   readonly view?: Partial<ReadinessPr>;
   readonly compare?: RunHandler;
   readonly items?: readonly Record<string, unknown>[];
-  readonly off?: readonly string[];
 }
 
-const setup = ({ view, compare = () => exited(0, '{"behind_by":0}'), items = workItems, off = [] }: Setup = {}) => {
-  const deps = withChecksOff(listedNode({
+const setup = ({ view, compare = () => exited(0, '{"behind_by":0}'), items = workItems }: Setup = {}) => {
+  const deps = listedNode({
     env: { [env.home]: LISTED_HOME, [env.session]: 'worker-alpha', [env.tmuxPane]: '%1' },
-    run: (call) => {
-      if (call.command === 'git' && call.args.includes('refs/remotes/origin/HEAD')) return exited(1);
-      return call.args[0] === 'pr' ? exited(0, JSON.stringify({ ...goodPr, ...view })) : compare(call);
-    },
-  }, { config: sampleConfigWithBoard() }), off);
+    run: (call) => call.args[0] === 'pr' ? exited(0, JSON.stringify({ ...goodPr, ...view })) : compare(call),
+  }, { config: sampleConfigWithBoard() });
   const seed = (name: string, value: string) => deps.seed(join(layout.stateDir, name), value);
   const waiting = (...rows: readonly unknown[]) => seed(files.waiting, JSON.stringify({ intro: '', groups: [], items: rows }));
   const log = (...rows: readonly unknown[]) => seed(files.decisionLog, JSON.stringify({ rows }));
@@ -63,16 +51,12 @@ const setup = ({ view, compare = () => exited(0, '{"behind_by":0}'), items = wor
   return { run, waiting, log, seed, deps, ghCalls: () => deps.calls.filter((call) => call.command === 'gh') };
 };
 
-const openRequestReason = 'the item or PR has an open request';
-const closeRequestRemedy = 'Settle the open request. Run check again.';
 const refusal = (reason: string, remedy: string) => ({ code: 3, out: `NOT READY\n${reason}\n${remedy}\n`, err: '' });
 const inspectBoard = 'Check the board and its request links. Run check again.';
 const runAgain = 'Check the reasons. Run check again.';
 
-const otherRequest = (id: string, otherItem: string) => approvalRequest(id, { ...APPROVAL_LINK, item: otherItem, ref: '43' });
-
 describe('check', () => {
-  it('reports READY after two reads without a caller check', async () => {
+  it('reports READY after two reads in the session of a worker', async () => {
     const { run, ghCalls } = setup();
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
     expect(ghCalls().map(({ args }) => args.slice(0, 2))).toEqual([['pr', 'view'], ['api', '--hostname']]);
@@ -88,42 +72,12 @@ describe('check', () => {
     expect(ghCalls()).toEqual([]);
   });
 
-  it('reports an unreadable result when neither the project nor the clone names a default branch', async () => {
-    const { deps } = setup();
-    const project = { id: 'web', path: 'web', url: 'https://github.com/acme/web.git' };
-    const { work } = fakeWorkHost({
-      project: () => ok(project),
-      find: async () => ok({ kind: 'found', item: { id: item, title: 'Work', status: 'open', track: null, stage: null, record: {} } }),
-      facts: async () => ok({ project, cloneDir: join(LISTED_HOME, project.path), mode: 'owner',
-        openRequests: [], headConflict: null, branches: [goodPr.headRefName] }),
-    });
-    const command = checkCommandFor({ ...recipeHostFor(recipes), openWork: async () => ok(work) });
-    const result = await command.run({ positionals: () => [ref], afterTerminator: () => [],
-      bool: () => false, string: () => undefined, strings: () => [] }, deps);
-    expect(result).toMatchObject({ ok: true, value: { exitCode: 1, lines: [
-      { text: 'UNREADABLE' },
-      { text: 'the project has no default branch' },
-      { text: 'Check the node and project with factory doctor. Run check again.' },
-    ] } });
-  });
-
-  it('blocks on an open linked request and accepts the work after an answer', async () => {
+  it('gives READY with an open linked request and with an answered one', async () => {
     const { run, waiting, log } = setup();
     waiting(approvalRequest());
-    expect(await run()).toEqual(refusal(openRequestReason, closeRequestRemedy));
+    expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
     waiting();
     log(approvalAnswer().row);
-    expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
-  });
-
-  it('blocks on a request that only names the item, not on requests of other items', async () => {
-    const { run, waiting } = setup();
-    const first = otherRequest('D-2', 'B-2');
-    const last = otherRequest('D-3', 'B-3');
-    const mention = { ...approvalRequest(), fields: [{ label: approvalLinkLabels.item, text: item }] };
-    waiting(first, mention, last);
-    expect(await run()).toEqual(refusal(openRequestReason, closeRequestRemedy));
-    waiting(first, last);
     expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
@@ -149,54 +103,31 @@ describe('check', () => {
   });
 
   it('prints no raw PR state or GitHub error text in JSON', async () => {
-    const { run } = setup({ view: { url: rawText } });
+    const { run } = setup({ view: { baseRefName: rawText } });
     const { code, out, err } = await run([ref, '--json']);
     expect(code).toBe(3);
     expect(JSON.parse(out)).toEqual({
       schema: 'factory.check/v1', result: 'not-ready', pr: Number(ref), head: null,
-      reasons: ['the PR is not in this repo'], offGuards: [], remedy: runAgain,
+      reasons: ['the PR base branch name is invalid'], remedy: runAgain,
     });
     expect(err).toBe('');
   });
 
-  it.each<[Partial<ReadinessPr>, string]>([
-    [{ baseRefName: 'other' }, 'the PR targets another base branch'],
-    [{ url: `https://github.com/acme/other/pull/${ref}` }, 'the PR is not in this repo'],
-    [{ isCrossRepository: true }, 'the PR comes from another repo'],
-  ])('refuses another target for %j', async (view, reason) => {
-    const { run } = setup({ view });
-    expect(await run()).toEqual(refusal(reason, runAgain));
+  it('gives READY for a PR into another base branch', async () => {
+    expect(await setup({ view: { baseRefName: 'other' } }).run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
-  it('names the skipped base rule when pr-rules is off', async () => {
-    const { run } = setup({ view: { baseRefName: 'other' }, off: [softwareGuardIds.prRules] });
-    expect(await run()).toEqual({ code: 0, out: 'READY\nThe guard pr-rules is off. The check did not test the base branch.\n', err: '' });
-    const { code, out } = await run([ref, '--json']);
-    expect(code).toBe(0);
-    expect(JSON.parse(out)).toEqual({
-      schema: 'factory.check/v1', result: 'ready', pr: Number(ref), head, reasons: [], remedy: null, offGuards: ['pr-rules'],
-    });
-  });
-
-  it('still refuses a fork when pr-rules is off', async () => {
-    const { run } = setup({ view: { isCrossRepository: true }, off: [softwareGuardIds.prRules] });
-    const { code, out } = await run();
-    expect(code).toBe(3);
-    expect(out).toBe('NOT READY\nthe PR comes from another repo\nCheck the reasons. Run check again.\nThe guard pr-rules is off. The check did not test the base branch.\n');
-  });
-
-  it('refuses a linked item with no worker on the PR head branch', async () => {
+  it('gives READY for a linked item whose worker has another branch', async () => {
     const { run, log } = setup({ items: [decoys[0], { ...target, lane: 'beta' }, decoys[1]] });
     log(approvalAnswer().row);
-    expect(await run()).toEqual(refusal('the PR comes from another head branch', runAgain));
+    expect(await run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
-  it.each([
-    [[{ ...decoys[0], [boardKeys.mergedPrHead]: head }, target, decoys[1]]],
-    [[decoys[0], { ...target, [boardKeys.mergedPrHead]: 'b'.repeat(40) }, decoys[1]]],
-  ])('refuses a conflicting head on the board', async (items) => {
-    const { run } = setup({ items });
-    expect(await run()).toEqual(refusal('the PR head conflicts with a board record', inspectBoard));
+  it('refuses another head in the record of the item, and not the same head on another item', async () => {
+    const conflict = setup({ items: [decoys[0], { ...target, [boardKeys.mergedPrHead]: 'b'.repeat(40) }, decoys[1]] });
+    expect(await conflict.run()).toEqual(refusal('the PR head conflicts with a board record', inspectBoard));
+    const shared = setup({ items: [{ ...decoys[0], [boardKeys.mergedPrHead]: head }, target, decoys[1]] });
+    expect(await shared.run()).toEqual({ code: 0, out: 'READY\n', err: '' });
   });
 
   it('refuses a closed branch match with no recorded head', async () => {

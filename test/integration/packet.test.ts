@@ -105,12 +105,12 @@ describe('factory packet apply (built binary)', () => {
     throw new Error('the program script is not installed, and the tests run with CI set');
   });
 
-  it('refuses with no terminal, names the terminal window and writes nothing', async () => {
+  it('refuses with no terminal, names the yes flag and writes nothing', async () => {
     const before = await filesNow();
     const refused = await box.run(applyWords, { cwd: box.node, program: next, input: 'y\n' });
-    expect(refused).toMatchObject({ code: 4, stdout: '' });
-    expect(refused.stderr).toContain('apply needs a terminal window');
-    expect(refused.stderr).toContain('Run "factory packet apply coordinator" in a terminal window with no redirect.');
+    expect(refused).toMatchObject({ code: 2, stdout: '' });
+    expect(refused.stderr).toContain('apply has no terminal window to ask in');
+    expect(refused.stderr).toContain('Run "factory packet apply coordinator --yes" to apply the draft with no question.');
     expect(await filesNow()).toEqual(before);
   }, CASE_MS);
 
@@ -124,25 +124,28 @@ describe('factory packet apply (built binary)', () => {
       exchanges: [{ prompt: /Ready for the test\? $/, answer: '' }],
     });
     const message = await box.read(reviewFile);
-    expect(refused.code).toBe(4);
-    expect(message).toContain('apply needs a terminal window');
-    expect(message).toContain('Run "factory packet apply coordinator" in a terminal window with no redirect.');
+    expect(refused.code).toBe(2);
+    expect(message).toContain('apply has no terminal window to ask in');
     expect(message).not.toContain(OWNER_LINE);
     expect(await filesNow()).toEqual(before);
   }, CASE_MS);
 
-  it.skipIf(gate !== 'run')('refuses in a session, also as a dry run, and outside it the same packet gets a question with no as the default', async () => {
+  it('applies the draft with the yes flag in a session with no terminal', async () => {
+    const draft = await box.read(draftPath);
+    const run = (flag: string) => box.run([...applyWords, flag], { cwd: box.node, env: { [env.session]: 'demo' }, program: next });
     const before = await filesNow();
-    const session = { [env.session]: 'demo' };
-    const refused = await applyInTerminal({ env: session });
-    expect(refused.code, refused.screen).toBe(4);
-    expect(refused.screen).toContain('a factory session cannot apply a packet');
-    expect(refused.screen).toContain('Run "factory packet apply coordinator" in a terminal window outside a factory session.');
-    const dryRun = await box.run([...applyWords, '--dry-run'], { cwd: box.node, env: session, program: next });
-    expect(dryRun).toMatchObject({ code: 4, stdout: '' });
-    expect(dryRun.stderr).toContain('a factory session cannot apply a packet');
+    const dryRun = await run('--dry-run');
+    expect(dryRun.code, dryRun.stderr).toBe(0);
+    expect(await filesNow()).toEqual(before);
+    const applied = await run('--yes');
+    expect(applied.code, applied.stderr).toBe(0);
+    expect(applied.stdout).toContain('Applied the draft to block coordinator.');
+    expect(await coordinatorBlock()).toMatchObject({ body: draft, version: packet.binding.to });
+  }, CASE_MS);
 
-    const declined = await applyInTerminal({ exchanges: [{ prompt: QUESTION, answer: '' }] });
+  it.skipIf(gate !== 'run')('asks a question with no as the default in a session with a terminal', async () => {
+    const before = await filesNow();
+    const declined = await applyInTerminal({ env: { [env.session]: 'demo' }, exchanges: [{ prompt: QUESTION, answer: '' }] });
     expect(declined.code, declined.screen).toBe(0);
     expect(declined.screen).toContain('Nothing changed.');
     expect(await filesNow()).toEqual(before);

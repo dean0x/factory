@@ -9,7 +9,7 @@ import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoCommit } from '../../src/core/git.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, commands, env, guardIds, guardKeys, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
+import { blockNames, commands, env, guardKeys, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { saveState } from '../../src/state/save.js';
@@ -17,7 +17,6 @@ import { mergedPathOf } from '../../src/upgrade/merge-store.js';
 import { applyPacketSchema, maxPacketBytes, mergePacketOf, mergePacketSchema, type PacketBinding } from '../../src/upgrade/packet-data.js';
 import { changesOnlyBlock } from '../../src/upgrade/packet-review.js';
 import { createFakeDeps, exited, registerRoot, runUntilStop, withFailingRemoves, withFailingWrites, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { gitHandler, withoutStateWords } from '../helpers/git-fake.js';
 import { currentSpec, loadConfig, runDoctor, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
@@ -194,22 +193,24 @@ describe('packet apply', () => {
     expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
   });
 
-  it.each([false, true])('refuses inside a session (dry run: %s)', async (dryRun) => {
-    const { deps } = await packetNode();
-    const result = await stopped(deps, { ...deps, env: { ...deps.env, [env.session]: 'yes' } }, [...command, ...(dryRun ? ['--dry-run'] : [])]);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining(`Run "factory ${command.join(' ')}" in a terminal window outside`) });
+  it('applies the draft with the yes flag in a session with no terminal, with no question', async () => {
+    const { deps, draft } = await packetNode();
+    const source = { ...deps, stdinIsTTY: false, stdoutIsTTY: false, promptTerminal: () => null, env: { ...deps.env, [env.session]: 'yes' } };
+    const result = await apply(source, [...command, '--yes']);
+    expect(result).toMatchObject({ exit: 0, out: expect.stringContaining('Applied the draft to block coordinator.') });
+    expect(result.out).toContain('0 new lines not in either input.');
+    expect(findBlock(read(deps, layout.claudeMd)).body).toBe(draft);
     expect(deps.prompts).toEqual([]);
   });
 
-  it.each(['stdinIsTTY', 'stdoutIsTTY'] as const)('requires a terminal on %s', async (stream) => {
+  it('asks its question in a session that has a terminal', async () => {
     const { deps } = await packetNode();
-    const result = await stopped(deps, { ...deps, [stream]: false });
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('needs a terminal window') });
-    expect(result.err).toContain('factory packet apply coordinator');
-    expect(deps.prompts).toEqual([]);
+    const source = { ...afterQuestion(deps, () => undefined, 'no'), env: { ...deps.env, [env.session]: 'yes' } };
+    expect(await stopped(deps, source)).toMatchObject({ exit: 0, out: 'Nothing changed.\n' });
+    expect(deps.prompts).toHaveLength(1);
   });
 
-  it.each([false, true])('refuses without the prompt terminal (lost during checks: %s)', async (lostAfterChecks) => {
+  it.each([false, true])('names the yes flag and writes nothing without the prompt terminal (lost during checks: %s)', async (lostAfterChecks) => {
     const { deps } = await packetNode();
     let checks = 0;
     const source = {
@@ -217,14 +218,8 @@ describe('packet apply', () => {
       promptTerminal: () => checks++ === 0 && lostAfterChecks ? { columns: 80 } : null,
     };
     const result = await stopped(deps, source);
-    expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('apply needs a terminal window') });
-    expect(result.err).toContain('in a terminal window with no redirect');
-    expect(deps.prompts).toEqual([]);
-  });
-
-  it('rejects the yes flag in the parser', async () => {
-    const { deps } = await packetNode();
-    expect(await stopped(deps, deps, [...command, '--yes'])).toMatchObject({ exit: 2, err: expect.stringContaining('--yes') });
+    expect(result).toMatchObject({ exit: 2, err: expect.stringContaining('apply has no terminal window to ask in') });
+    expect(result.err).toContain('Run "factory packet apply coordinator --yes" to apply the draft with no question.');
     expect(deps.prompts).toEqual([]);
   });
 
@@ -246,17 +241,6 @@ describe('packet apply', () => {
     expect(result.out).toContain('1 new line');
     expect(deps.prompts).toEqual([]);
     expect(deps.files).toEqual(files);
-  });
-
-  it('checks the session, terminal and answer also without the session and setup text checks', async () => {
-    const { deps: node } = await packetNode();
-    const deps = withChecksOff(node, [guardIds.sessionChecks, guardIds.setupText]);
-    const inside = { ...deps, env: { ...deps.env, [env.session]: 'yes' } };
-    expect(await apply(inside)).toMatchObject({ exit: 4, err: expect.stringContaining('outside') });
-    expect(await apply({ ...deps, stdinIsTTY: false })).toMatchObject({ exit: 4, err: expect.stringContaining('terminal') });
-    await apply(afterQuestion(deps, () => undefined, 'no'));
-    expect(deps.prompts[0]).toContain('[y/N]');
-    expect(deps.atomicWrites).toEqual([]);
   });
 
   it.each(Object.entries({ file: 'other', block: 'other', template: 'context', from: 71, to: 72,

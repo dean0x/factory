@@ -1145,7 +1145,7 @@ describe('the approval points of a recipe', () => {
 
   it('keeps approval names in the recipe and the names file, and the entry file imports them', () => {
     const imports = importPathsOf(readFileSync(APPROVAL_FILE, 'utf8'));
-    expect(imports.filter((path) => !path.endsWith('/names.js') && path !== './guard-parts.js')).toEqual([]);
+    expect(imports.filter((path) => !path.endsWith('/names.js'))).toEqual([]);
     const entry = readFileSync(join(SRC, 'recipes', 'software', 'entry.ts'), 'utf8');
     expect(importPathsOf(entry)).toContain('./approval.js');
   });
@@ -2000,10 +2000,10 @@ describe('the names of the role text delivery', () => {
 });
 
 describe('the names of the guards', () => {
-  it('holds the 28 core guard ids as slugs, once each, and no id of an approval point', () => {
+  it('holds the 27 core guard ids as slugs, once each, and no id of an approval point', () => {
     const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(28);
-    expect(new Set(ids).size).toBe(28);
+    expect(ids).toHaveLength(27);
+    expect(new Set(ids).size).toBe(27);
     expect(ids.every(isSlug)).toBe(true);
     const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
     expect(ids.filter((id) => taken.has(id))).toEqual([]);

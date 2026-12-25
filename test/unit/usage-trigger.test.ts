@@ -3,12 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import { failure } from '../../src/cli/errors.js';
 import { ok } from '../../src/core/result.js';
-import { files, guardIds, privateFile, stateLock } from '../../src/names.js';
+import { files, privateFile, stateLock } from '../../src/names.js';
 import { LAYOUT } from '../helpers/board-repo.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
 import { exited, type FakeDeps } from '../helpers/fake-deps.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { captureSink } from '../helpers/sink.js';
 import { tokenmeterRun, tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
 import { meterTag, withUsageMeter } from '../helpers/usage-meter.js';
@@ -37,15 +36,13 @@ describe('usage sync after board edits', () => {
   ])('sends the committed source once after $action, outside the state lock', async ({ args, fields, open, action }) => {
     const repo = await boardNode({ board: boardText([itemRecord('B-1', fields)]) });
     const atSync: { readonly commits: number; readonly locked: boolean }[] = [];
-    const meter = withUsageMeter(inPane(withChecksOff(repo.deps, [guardIds.ownerGo]), '%0'), home, () => {
+    const meter = withUsageMeter(inPane(repo.deps, '%0'), home, () => {
       atSync.push({ commits: repo.commits.length, locked: repo.deps.files.has(lockPath) });
       return tokenmeterSyncRun();
     });
     const deps = { ...meter.runtime, run: (command: string, argv: readonly string[], options?: Parameters<FakeDeps['run']>[2]) => {
       if (action === 'record' && command === 'gh') return Promise.resolve(exited(0, JSON.stringify({
-        number: 12, state: 'MERGED', baseRefName: 'main', headRefName: 'worker/alpha',
-        mergeCommit: { oid: 'a'.repeat(40) }, headRefOid: 'b'.repeat(40), mergedAt: '2030-01-01T12:00:00Z',
-        isCrossRepository: false, url: 'https://github.com/acme/web/pull/12',
+        state: 'MERGED', mergeCommit: { oid: 'a'.repeat(40) }, headRefOid: 'b'.repeat(40), mergedAt: '2030-01-01T12:00:00Z',
       })));
       return meter.runtime.run(command, argv, options);
     } };

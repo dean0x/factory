@@ -2,10 +2,9 @@ import { failure, usageError, type CliError, type CliResult } from '../cli/error
 import { wrapText } from '../cli/output.js';
 import type { DecisionRecord } from '../core/owner-record.js';
 import { canonicalRequestText, requestHashOf } from '../core/request-hash.js';
-import { err, ok, type Err, type Result } from '../core/result.js';
+import { ok, type Err, type Result } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
 import {
-  approvalOptions,
   boardIds,
   boardLimits,
   boardTextLimits,
@@ -15,12 +14,9 @@ import {
   decideDocContext,
   decideProof,
   type decideProofKinds,
-  decideWords,
   decisionKeys,
   decisionLogKeys,
   files,
-  flags,
-  flagText,
   maxDisplayWidth,
   maxFileBytes,
   optionKeys,
@@ -32,12 +28,11 @@ import {
   roles,
   waitingKeys,
 } from '../names.js';
-import type { ApprovalMode } from '../recipes/entry.js';
 import type { RequestDecider, RequestField, RequestGroup, RequestKind, RequestLink } from './contract.js';
 import { docPathIssue, isDecider } from './edit.js';
 import { jsonText, type DecisionRecordOption, type DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
-import { approvalLinkFault, linkOfFields, storedLinkOf, type RequestLinkRules } from './requests.js';
+import { linkOfFields, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { storedTimeOf } from './stored-time.js';
 import { shown, visibleLineIssue } from './text.js';
 
@@ -381,163 +376,6 @@ export const proofOf = (
     ...context, kind: decideProof.record, option: record.option, at: record.at,
     optionText, requestKind: optionText !== null && kind.ok ? kind.value : null,
   };
-};
-
-interface LinkedApproval {
-  readonly id: string;
-  readonly link: RequestLink;
-}
-
-interface LinkedApprovals {
-  readonly open: CliResult<string | null>;
-  readonly settled: CliResult<readonly LinkedApproval[]>;
-}
-
-const openApprovalOf = (waiting: WaitingDoc, item: string, point: string, rules: RequestLinkRules | undefined): CliResult<string | null> => {
-  for (const row of waiting.items) {
-    const read = storedLinkOf('waiting', row, rules, item);
-    if (!read.ok) return read;
-    if (read.value.itemMention !== undefined) return approvalLinkFault(row.id);
-    if (read.value.link?.point === point) return ok(row.id);
-  }
-  return ok(null);
-};
-
-/** Select the open request or the settled rows in append order. The file size cap bounds both scans. */
-export const linkedApprovalsOf = (
-  waiting: WaitingDoc, log: DecisionLogDoc, item: string, point: string, rules: RequestLinkRules | undefined,
-): LinkedApprovals => {
-  const open = openApprovalOf(waiting, item, point, rules);
-  if (!open.ok || open.value !== null) return { open, settled: ok([]) };
-
-  const settled: LinkedApproval[] = [];
-  for (const row of log.rows) {
-    const read = storedLinkOf('log', row, rules, item);
-    if (!read.ok) return { open, settled: read };
-    const { link } = read.value;
-    if (link?.point !== point) continue;
-    if (row.id === null) return { open, settled: approvalLinkFault(row.id) };
-    settled.push({ id: row.id, link });
-  }
-  return { open, settled: ok(settled) };
-};
-
-export interface ApprovalCheck {
-  readonly docs: DecisionDocs;
-  readonly linked: LinkedApprovals;
-  /** The store records for this node and real root. */
-  readonly stored: Result<readonly DecisionRecord[], string>;
-  readonly rules: RequestLinkRules | undefined;
-  readonly mode: ApprovalMode;
-  readonly ref: string;
-  /** Null before the external check: defer both the reference and the head comparison. */
-  readonly head: string | null;
-}
-
-export type SettledProof =
-  | { readonly kind: typeof decideProof.record; readonly id: string; readonly decider: typeof roles.owner }
-  | { readonly kind: typeof decideProof.relayed; readonly id: string; readonly decider: typeof roles.coordinator };
-
-export interface ApprovalHashMismatch {
-  readonly kind: 'failure';
-  readonly reason: 'hash-mismatch';
-  readonly message: string;
-  readonly hint: string;
-}
-
-type ApprovalProofError = (CliError & { readonly reason?: never }) | ApprovalHashMismatch;
-
-/** A CLI result that distinguishes a hash mismatch from other refusals. */
-export type ApprovalProofResult = Result<SettledProof, ApprovalProofError>;
-
-const sameApprovalLink = (first: RequestLink | null, second: RequestLink): boolean =>
-  first?.item === second.item && first.point === second.point && first.ref === second.ref && first.head === second.head;
-
-/** A stop blocks by id. To clear it, an approve needs proof for the same link. */
-const ownerStopOf = (
-  settled: readonly LinkedApproval[], link: RequestLink, records: ReadonlyMap<string, DecisionRecord>,
-  docs: DecisionDocs, rules: RequestLinkRules | undefined, newestProof: RequestProof,
-): string | null => {
-  const last = settled.length - 1;
-  for (let index = last; index >= 0; index -= 1) {
-    const entry = settled[index];
-    if (entry === undefined || !sameApprovalLink(entry.link, link)) continue;
-    const record = records.get(entry.id);
-    if (record?.option === approvalOptions.stop) return entry.id;
-    if (record?.option !== approvalOptions.go) continue;
-    const proof = index === last ? newestProof : proofOf(entry.id, ok(docs), ok({ record }), rules);
-    if (proof.kind === decideProof.record && sameApprovalLink(proof.link, link)) return null;
-  }
-  return null;
-};
-
-const ADD_APPROVAL = `Add a linked ${requestWords.request} with "${commandText(commandLines.requestAdd)}" and the current head of the reference. Answer it with "${commandText(commands.decide)}", or relay a new go with "${commandText(commandLines.requestClose)} ${flagText(flags.relayed)}".`;
-
-const openApprovalVerdict = (open: LinkedApprovals['open']): CliResult<void> => {
-  if (!open.ok) return open;
-  if (open.value === null) return ok(undefined);
-  return failure(
-    `${requestWords.request} ${shown(open.value)} is still open`,
-    `Run "${commandText(commands.decide)}" with this id and an option. If it has an answer, run "${commandText(commands.decide)}" again with the same option.`,
-  );
-};
-
-/** Require a settled go for this link, without a mode or guard skip. */
-export const approvalProof = ({ docs, linked, stored, rules, ref, head }: Omit<ApprovalCheck, 'mode'>): ApprovalProofResult => {
-  const open = openApprovalVerdict(linked.open);
-  if (!open.ok) return open;
-  if (!linked.settled.ok) return linked.settled;
-  const newest = linked.settled.value.at(-1);
-  if (newest === undefined) return failure(`there is no linked approval ${requestWords.request}`, ADD_APPROVAL);
-
-  const { id, link } = newest;
-  const name = `${requestWords.request} ${shown(id)}`;
-  if (!stored.ok) {
-    return failure(
-      `cannot read the ${roles.owner} store for ${name}`,
-      `Run "${commandText(commands.doctor)}" for diagnostics. Check the state path. Restore access to the ${roles.owner} store.`,
-    );
-  }
-  const records = new Map(stored.value.map((record) => [record.id, record]));
-  const record = records.get(id) ?? null;
-  const proof = proofOf(id, ok(docs), ok({ record }), rules);
-  const mismatch = (message: string, hint: string): Err<ApprovalHashMismatch> =>
-    err({ kind: 'failure', reason: 'hash-mismatch', message, hint });
-  const stop = ownerStopOf(linked.settled.value, link, records, docs, rules, proof);
-  if (stop !== null) {
-    const message = `the ${roles.owner} answered ${approvalOptions.stop} on ${requestWords.request} ${shown(stop)}`;
-    const remedy = `Add a new linked approval ${requestWords.request} for the same reference and head. The ${roles.owner} must use "${commandText(commands.decide)}" to save an ${approvalOptions.go} answer in the ${roles.owner} store.`;
-    return proof.kind === decideProof.mismatch ? mismatch(message, remedy) : failure(message, remedy);
-  }
-  if (proof.kind === decideProof.relayed && record !== null) {
-    return failure(
-      `${name} also has an ${roles.owner} store answer`,
-      `Run "${commandText(commands.decide)} ${decideWords.read} ${id}" to see the answer. Ask the ${roles.owner} to resolve the conflict.`,
-    );
-  }
-  const go = (proof.kind === decideProof.record && proof.option === approvalOptions.go) ||
-    (proof.kind === decideProof.relayed && proof.settled && proof.decision === approvalOptions.go);
-  if (!go || !sameApprovalLink(proof.link, link)) {
-    const message = `${name} has no settled approval`;
-    return proof.kind === decideProof.mismatch ? mismatch(message, ADD_APPROVAL) : failure(message, ADD_APPROVAL);
-  }
-  if (head !== null && (link.ref !== ref || link.head !== head)) {
-    return failure(
-      `${name} does not match the reference and head`,
-      `Add a new ${requestWords.request} for the new head with "${commandText(commandLines.requestAdd)}".`,
-    );
-  }
-  return proof.kind === decideProof.record
-    ? ok({ kind: decideProof.record, id, decider: roles.owner })
-    : ok({ kind: decideProof.relayed, id, decider: roles.coordinator });
-};
-
-/** Preserve the record check: delegated mode needs no settled proof, and a hash mismatch is a normal refusal. */
-export const approvalVerdict = (check: ApprovalCheck): CliResult<void> => {
-  if (check.mode !== roles.owner) return openApprovalVerdict(check.linked.open);
-  const proof = approvalProof(check);
-  if (proof.ok) return ok(undefined);
-  return proof.error.reason === 'hash-mismatch' ? failure(proof.error.message, proof.error.hint) : proof;
 };
 
 export const addNewRemedy = `Add a new ${requestWords.request} with "${commandText(commandLines.requestAdd)}".`;

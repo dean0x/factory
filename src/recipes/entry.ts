@@ -1,11 +1,9 @@
 import type { z } from 'zod';
 import type { RequestLink } from '../board/contract.js';
-import type { SettledProof } from '../board/decide.js';
 import type { RecordedWork, WorkItemLookup, WorkItemQuery } from '../board/record-flow.js';
 import type { CliResult } from '../cli/errors.js';
 import type { Command } from '../cli/table.js';
 import type { Deps } from '../core/deps.js';
-import type { GuardValues } from '../guards/types.js';
 import { boardKeys, keys, values, type CommandName, type flags } from '../names.js';
 import type { EventFileInput, EventWrite } from '../report/event-file.js';
 import type { BlockInput, BlockTemplate } from '../templates/types.js';
@@ -102,50 +100,27 @@ export interface CheckedRecord {
   readonly summary: string;
 }
 
-/**
- * What the core gives the check of a recipe. The core found the project and the branches from the item: the project comes from the
- * record of the worker that the item names, or from the project flag, and the branches come from the workers of the item.
- */
+/** What the core gives the check of a recipe. The project comes from the record of the worker that the item names, or from the project flag. */
 export interface RecordCheckInput {
   /** The reference as `parseRef` of the same check gave it. */
   readonly ref: string;
   readonly project: RecipeProject;
-  /** The folder of the clone of the project. */
-  readonly cloneDir: string;
-  /**
-   * The branches that the work of the item may come from: the branch of the worker that the item names, else the branch of each
-   * former worker of the item. Undefined when the item never had a worker, so the check tests no branch. A list that is empty
-   * matches no work, so a check refuses with it.
-   */
-  readonly branches: readonly string[] | undefined;
-  /** The guard values of the node. The check reads the value of its own guard here. Absent: every guard on. */
-  readonly guards?: GuardValues;
-}
-
-/** The guard that the record checks of a recipe follow, and the line that names the checks that its off value skips. */
-export interface RecordGuard {
-  readonly id: string;
-  readonly offLine: string;
 }
 
 /**
  * The record check of a recipe: how `item record` proves that the work of an item is done, before the board records it. The core
  * keeps the locked write, the queue clean-up, the kept head, the worker binding and the rerun. The recipe keeps what is checked
  * and the words for it.
- * - `stage` is the stage that a passed check sets. The recipe must list it.
- * - `point` is the id of the approval point for this record. The recipe must list it.
+ * - `point` is the id of the point that a request can link to this record. The recipe must list it.
  * - `summary` is the part of the help of `item` that says what the recipe records.
  * - `refHelp` is the help of the reference flag for this recipe.
  * - `parseRef` checks the reference before the board is read. A bad reference is a usage error (exit 2).
  * - `parseHead` checks the head form. A bad head on the command line is a usage error (exit 2).
  *   In the link reader, a bad stored head is a failure (exit 1).
  * - `check` reads the proof and gives a `CheckedRecord`, or a failure (exit 1) for every fault and every mismatch.
- * - `guard` names the checks that the recipe skips when its guard is off. The core reports them after a successful write.
  */
 export interface RecordCheck {
-  readonly stage: string;
   readonly point: string;
-  readonly guard?: RecordGuard;
   readonly summary: string;
   readonly refHelp: string;
   readonly parseRef: (text: string) => CliResult<string>;
@@ -154,23 +129,17 @@ export interface RecordCheck {
 }
 
 export interface WorkFacts {
-  readonly openRequests: readonly string[];
+  /** The reason that the item can not record the head, or null. */
   readonly headConflict: string | null;
-  readonly mode: ApprovalMode;
   readonly project: RecipeProject;
-  readonly cloneDir: string;
-  readonly branches: readonly string[] | undefined;
 }
 
-/** The local reads and writes of a work flow. The recipe decides which policy checks to call. */
+/** The local reads and writes of a work flow. */
 export interface WorkHost {
-  readonly guards: GuardValues;
-  readonly caller: () => Promise<CliResult<void>>;
   /** Select a project from the open config. Without an id, require exactly one project. */
   readonly project: (id: string | undefined) => CliResult<RecipeProject>;
   readonly find: (query: Pick<WorkItemQuery, 'point' | typeof flags.ref | 'branch' | 'recordedHead'>) => Promise<CliResult<WorkItemLookup>>;
-  readonly facts: (target: RequestLink & { readonly project?: string }) => Promise<CliResult<WorkFacts>>;
-  readonly approval: (target: RequestLink) => Promise<CliResult<SettledProof>>;
+  readonly facts: (target: Omit<RequestLink, 'point'> & { readonly project?: string }) => Promise<CliResult<WorkFacts>>;
   readonly record: (target: { readonly item: string; readonly ref: string; readonly head?: string; readonly project?: string }) => Promise<CliResult<RecordedWork>>;
   readonly writeEvent: (event: EventFileInput) => Promise<CliResult<EventWrite>>;
 }
@@ -183,8 +152,7 @@ export interface WorkHost {
  * - `locateNode` gives the folder of the node: the folder of the home flag, else the one that the current folder is in.
  * - `loadProject` reads the config of the node in `home` and gives one project. The id names it. Without an id, the node must list
  *   exactly one project. Any other case is a usage error (exit 2) that lists the projects.
- * - `openWork` finds the node, loads its config and reads its guard values. Record access also checks the tracker and closed state.
- *   It does not run a caller check or a recipe check.
+ * - `openWork` finds the node and loads its config. Record access also checks the tracker and the closed state.
  */
 export interface RecipeHost {
   readonly registry: RecipeRegistry;

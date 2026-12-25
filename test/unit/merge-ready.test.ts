@@ -3,8 +3,7 @@ import { failure } from '../../src/cli/errors.js';
 import { ok } from '../../src/core/result.js';
 import { ghTimeoutMs } from '../../src/names.js';
 import type { RecipeProject, WorkFacts, WorkHost } from '../../src/recipes/entry.js';
-import { softwareGuardIds } from '../../src/recipes/software/guard-parts.js';
-import { readinessFor, readinessOf, readinessPrSchema, type ReadinessPr } from '../../src/recipes/software/merge-ready.js';
+import { mergeWorkFor, readinessFor, readinessPrSchema, readinessReasonsOf, type ReadinessPr } from '../../src/recipes/software/merge-ready.js';
 import { recordedMergedPrs } from '../fixtures/merge-ready.js';
 import { createFakeDeps, exited, missingProgram, type RunHandler } from '../helpers/fake-deps.js';
 import { fakeWorkHost } from '../helpers/work-host.js';
@@ -15,13 +14,10 @@ const ITEM = { id: 'T-1', title: 'Test item', status: 'open', track: null, stage
 const TARGET = { pr: 12, project: PROJECT };
 const PASS = { __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'SUCCESS' } as const;
 const GOOD: ReadinessPr = {
-  number: 12, url: 'https://github.com/example/project/pull/12', state: 'OPEN', isDraft: false,
-  headRefOid: HEAD, headRefName: 'worker/example', baseRefName: 'main', isCrossRepository: false,
+  state: 'OPEN', isDraft: false, headRefOid: HEAD, headRefName: 'worker/example', baseRefName: 'main',
   mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', mergedAt: null, mergeCommit: null, statusCheckRollup: [PASS],
 };
-const WORK: WorkFacts = {
-  project: PROJECT, cloneDir: '/node/project', mode: 'owner', openRequests: [], headConflict: null, branches: [GOOD.headRefName],
-};
+const WORK: WorkFacts = { project: PROJECT, headConflict: null };
 const VALID_HOST: Partial<WorkHost> = {
   find: async () => ok({ kind: 'found', item: ITEM }),
   facts: async () => ok(WORK),
@@ -29,14 +25,14 @@ const VALID_HOST: Partial<WorkHost> = {
 const HOSTILE = 'UNTRUSTED_TEXT';
 const notReady = (...reasons: string[]) => ({ kind: 'not-ready', reasons });
 
-describe('readinessOf', () => {
-  it('accepts a matching clean PR with passed checks and no open request', () => {
-    expect(readinessOf({ pr: GOOD, behindBy: 0, record: { ...WORK, base: 'main' } })).toEqual({ kind: 'ready' });
+describe('readinessReasonsOf', () => {
+  it('accepts a clean PR with passed checks', () => {
+    expect(readinessReasonsOf(GOOD)).toEqual([]);
   });
 
   it('accepts an empty review decision and a merge state of HAS_HOOKS', () => {
     const pr: ReadinessPr = { ...GOOD, reviewDecision: '', mergeStateStatus: 'HAS_HOOKS' };
-    expect(readinessOf({ pr, behindBy: 0 })).toEqual({ kind: 'ready' });
+    expect(readinessReasonsOf(pr)).toEqual([]);
   });
 
   it.each<[Partial<ReadinessPr>, string]>([
@@ -56,37 +52,44 @@ describe('readinessOf', () => {
     [{ state: 'CLOSED' }, 'the PR is closed'],
     [{ state: 'MERGED', mergedAt: '2026-11-23T00:18:48Z' }, 'the PR is already merged'],
   ])('gives the fixed reason for %j', (change, reason) => {
-    expect(readinessOf({ pr: { ...GOOD, ...change }, behindBy: 0 })).toEqual(notReady(reason));
+    expect(readinessReasonsOf({ ...GOOD, ...change })).toEqual([reason]);
   });
 
   it('lists failed and pending checks when both apply', () => {
     const pr: ReadinessPr = { ...GOOD, statusCheckRollup: [{ ...PASS, conclusion: 'FAILURE' }, { ...PASS, status: 'QUEUED' }] };
-    expect(readinessOf({ pr, behindBy: 0 })).toEqual(notReady('the PR has failed checks', 'the PR has pending checks'));
+    expect(readinessReasonsOf(pr)).toEqual(['the PR has failed checks', 'the PR has pending checks']);
   });
 });
 
 interface Answer {
   readonly view?: Record<string, unknown>;
   readonly compare?: RunHandler;
-  readonly originHead?: RunHandler;
   readonly host?: Partial<WorkHost>;
   readonly target?: Parameters<typeof readinessFor>[2];
 }
 
-const runWith = ({ view = GOOD, compare = () => exited(0, '{"behind_by":0}'), originHead = () => exited(1), host, target = TARGET }: Answer = {}) => {
+const setup = ({ view = GOOD, compare = () => exited(0, '{"behind_by":0}'), host }: Answer = {}) => {
   const order: string[] = [];
   const deps = createFakeDeps({ run: (call) => {
-    if (call.command === 'git') return originHead(call);
     order.push(call.args[0] ?? 'no argument');
     return call.args[0] === 'pr' ? exited(0, JSON.stringify(view)) : compare(call);
   } });
   const { work, calls } = fakeWorkHost({ ...VALID_HOST, ...host });
-  const result = readinessFor(deps, {
-    guards: work.guards,
+  const steps: Pick<WorkHost, 'find' | 'facts'> = {
     find: (query) => { order.push('find'); return work.find(query); },
-    facts: (link) => { order.push('facts'); return work.facts(link); },
-  }, target);
-  return { result, order, deps, calls };
+    facts: (target) => { order.push('facts'); return work.facts(target); },
+  };
+  return { steps, order, deps, calls };
+};
+
+const runWith = (answer: Answer = {}) => {
+  const world = setup(answer);
+  return { ...world, result: readinessFor(world.deps, world.steps, answer.target ?? TARGET) };
+};
+
+const mergeWith = (answer: Answer = {}) => {
+  const world = setup(answer);
+  return { ...world, result: mergeWorkFor(world.deps, world.steps, answer.target ?? TARGET) };
 };
 
 const withFacts = (change: Partial<WorkFacts>): Partial<WorkHost> => ({ facts: async () => ok({ ...WORK, ...change }) });
@@ -100,33 +103,33 @@ const expectUnreadable = async (result: ReturnType<typeof readinessFor>, cause: 
 describe('readinessFor', () => {
   it('reads the view, compare, item and facts in that order, with a single read at each step', async () => {
     const { result, order, calls, deps } = runWith();
-    expect(await result).toEqual({ kind: 'ready', pr: GOOD, repo: 'example/project', item: ITEM, facts: WORK });
+    expect(await result).toEqual({ kind: 'ready', pr: GOOD, repo: 'example/project', item: ITEM, project: PROJECT });
     expect(order).toEqual(['pr', 'api', 'find', 'facts']);
     expect(deps.calls[0]).toMatchObject({ command: 'gh', args: [
       'pr', 'view', '--repo', 'github.com/example/project', '--json',
-      'number,url,state,isDraft,headRefOid,headRefName,baseRefName,isCrossRepository,mergeable,mergeStateStatus,reviewDecision,mergedAt,mergeCommit,statusCheckRollup',
+      'state,isDraft,headRefOid,headRefName,baseRefName,mergeable,mergeStateStatus,reviewDecision,mergedAt,mergeCommit,statusCheckRollup',
       '--', '12',
     ], timeoutMs: ghTimeoutMs });
     expect(calls).toEqual([
       ['find', { point: 'merge', ref: '12', branch: GOOD.headRefName, recordedHead: HEAD }],
-      ['facts', { item: ITEM.id, point: 'merge', ref: '12', head: HEAD, project: PROJECT.id }],
+      ['facts', { item: ITEM.id, ref: '12', head: HEAD, project: PROJECT.id }],
     ]);
   });
 
-  it.each(recordedMergedPrs)('gives the manual verdict at the recorded head of PR $view.number', async ({ view, compare }) => {
-    const sanitizedView = { ...view, url: `https://github.com/example/project/pull/${view.number}`, headRefName: GOOD.headRefName };
+  it.each(recordedMergedPrs)('gives the manual verdict at the recorded head of PR $number', async ({ number, view, compare }) => {
+    const sanitizedView = { ...view, headRefName: GOOD.headRefName };
     expect(readinessPrSchema.safeParse(sanitizedView).success).toBe(true);
-    const { result, order } = runWith({ view: sanitizedView, compare: () => exited(0, JSON.stringify(compare)), target: { ...TARGET, pr: view.number } });
+    const { result, order } = runWith({ view: sanitizedView, compare: () => exited(0, JSON.stringify(compare)), target: { ...TARGET, pr: number } });
     expect(await result).toEqual(notReady(
-      'the PR is already merged', 'GitHub has not determined if the PR can merge. Run check again.',
-      'GitHub has not determined the merge state. Run check again.', 'the PR is behind its base branch',
+      'the PR is already merged', 'GitHub has not determined if the PR can merge',
+      'GitHub has not determined the merge state', 'the PR is behind its base branch',
     ));
     expect(order).toEqual(['pr', 'api']);
   });
 
-  it('refuses a PR that is behind the base per the compare read', async () => {
-    const { result } = runWith({ compare: () => exited(0, '{"behind_by":1}') });
-    expect(await result).toEqual(notReady('the PR is behind its base branch'));
+  it('gives the reasons of the view and of the compare read together', async () => {
+    const { result } = runWith({ view: { ...GOOD, isDraft: true }, compare: () => exited(0, '{"behind_by":1}') });
+    expect(await result).toEqual(notReady('the PR is a draft', 'the PR is behind its base branch'));
   });
 
   const failedCompares: readonly RunHandler[] = [
@@ -142,9 +145,9 @@ describe('readinessFor', () => {
   });
 
   it.each<[Partial<ReadinessPr>, string]>([
-    [{ mergeable: 'UNKNOWN' }, 'GitHub has not determined if the PR can merge. Run check again.'],
-    [{ mergeStateStatus: 'UNKNOWN' }, 'GitHub has not determined the merge state. Run check again.'],
-  ])('refuses %j with a run-again remedy and does not repeat the view', async (change, reason) => {
+    [{ mergeable: 'UNKNOWN' }, 'GitHub has not determined if the PR can merge'],
+    [{ mergeStateStatus: 'UNKNOWN' }, 'GitHub has not determined the merge state'],
+  ])('is not ready for %j and does not repeat the view', async (change, reason) => {
     const { result, order } = runWith({ view: { ...GOOD, ...change } });
     expect(await result).toEqual(notReady(reason));
     expect(order).toEqual(['pr', 'api']);
@@ -163,20 +166,10 @@ describe('readinessFor', () => {
   it.each([
     { futureField: HOSTILE }, { state: HOSTILE }, { mergeable: HOSTILE }, { mergeStateStatus: HOSTILE }, { reviewDecision: HOSTILE },
     { mergedAt: HOSTILE }, { headRefOid: 'a'.repeat(39) }, { headRefName: HOSTILE.repeat(30) },
-    { statusCheckRollup: [{ ...PASS, status: HOSTILE }] }, { statusCheckRollup: [], url: HOSTILE.repeat(21_000) },
+    { statusCheckRollup: [{ ...PASS, status: HOSTILE }] }, { statusCheckRollup: [], baseRefName: HOSTILE.repeat(21_000) },
   ])('refuses an invalid view without repeating the answer', async (change) => {
     const { result, order } = runWith({ view: { ...GOOD, ...change } });
     await expectUnreadable(result, 'could not read the PR facts');
-    expect(order).toEqual(['pr']);
-  });
-
-  it.each<[Partial<ReadinessPr>, string]>([
-    [{ number: 13 }, 'gh gave another PR'],
-    [{ url: 'https://github.com/example/other/pull/12' }, 'the PR is not in this repo'],
-    [{ isCrossRepository: true }, 'the PR comes from another repo'],
-  ])('refuses another PR identity for %j with pr-rules off', async (change, reason) => {
-    const { result, order } = runWith({ view: { ...GOOD, ...change }, host: { guards: { [softwareGuardIds.prRules]: 'off' } } });
-    expect(await result).toEqual(notReady(reason));
     expect(order).toEqual(['pr']);
   });
 
@@ -188,39 +181,15 @@ describe('readinessFor', () => {
 
   it('uses a fixed GET and encodes a slash in the compare base ref', async () => {
     const { result, deps } = runWith({ view: { ...GOOD, baseRefName: 'release/next' } });
-    expect(await result).toEqual(notReady('the PR targets another base branch'));
+    expect(await result).toMatchObject({ kind: 'ready' });
     expect(deps.calls[1]).toMatchObject({ command: 'gh', args: [
       'api', '--hostname', 'github.com', '--method', 'GET', `repos/example/project/compare/release%2Fnext...${HEAD}?per_page=1`, '--jq', '{behind_by}',
     ], timeoutMs: ghTimeoutMs });
   });
 
-  it.each([
-    { name: 'origin HEAD names the PR base', originHead: () => exited(0, 'origin/main\n'), verdict: { kind: 'ready' } },
-    { name: 'the clone has no origin HEAD', originHead: () => exited(1), verdict: {
-      kind: 'unreadable', cause: 'the project has no default branch', safety: false,
-    } },
-  ])('uses the clone default with no configured branch when $name', async ({ originHead, verdict }) => {
-    const { default_branch: _defaultBranch, ...project } = PROJECT;
-    const { result, deps } = runWith({ originHead, target: { ...TARGET, project }, host: withFacts({ project }) });
-    expect(await result).toMatchObject(verdict);
-    expect(deps.calls.filter(({ command }) => command === 'git').map(({ args }) => args)).toEqual([
-      ['-C', WORK.cloneDir, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
-    ]);
-  });
-
-  it('accepts another base branch only with pr-rules off', async () => {
-    const { result } = runWith({ view: { ...GOOD, baseRefName: 'other' }, host: { guards: { [softwareGuardIds.prRules]: 'off' } } });
-    expect(await result).toMatchObject({ kind: 'ready' });
-  });
-
-  it.each<[Partial<WorkFacts>, string]>([
-    [{ branches: ['worker/other'] }, 'the PR comes from another head branch'],
-    [{ branches: undefined }, 'the PR comes from another head branch'],
-    [{ openRequests: ['A-1'] }, 'the item or PR has an open request'],
-    [{ headConflict: 'the item T-2 records the head of this check already' }, 'the item T-2 records the head of this check already'],
-    [{ headConflict: 'T-1 records another head already' }, 'T-1 records another head already'],
-  ])('refuses the board facts for %j', async (change, reason) => {
-    const { result } = runWith({ host: withFacts(change) });
+  it('refuses an item that records another head', async () => {
+    const reason = 'T-1 records another head already';
+    const { result } = runWith({ host: withFacts({ headConflict: reason }) });
     expect(await result).toEqual(notReady(reason));
   });
 
@@ -262,16 +231,68 @@ describe('readinessFor', () => {
     expect(order).toEqual(['pr']);
   });
 
-  it('pins a merged PR to its item and skips checks that only apply before merge', async () => {
-    const view = { ...GOOD, state: 'MERGED', mergedAt: '2026-11-23T00:18:48Z', mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' };
-    const { result, order } = runWith({ view, target: { ...TARGET, head: HEAD } });
-    expect(await result).toMatchObject({ kind: 'merged-at-pin', pr: view, item: ITEM });
-    expect(order).toEqual(['pr', 'find', 'facts']);
+});
+
+describe('mergeWorkFor', () => {
+  const FAILED = { ...PASS, conclusion: 'FAILURE' } as const;
+  const QUEUED = { ...PASS, status: 'QUEUED', conclusion: null } as const;
+  const headLine = (checks: string) => `PR 12 at ${HEAD}: ${checks}.`;
+
+  it('gives one state line for a clean PR, after one view and one compare read', async () => {
+    const { result, order } = mergeWith();
+    expect(await result).toEqual({
+      kind: 'work', merged: false, pr: GOOD, repo: 'example/project', item: ITEM, project: PROJECT, state: [headLine('1 check passed')], clean: true,
+    });
+    expect(order).toEqual(['pr', 'api', 'find', 'facts']);
   });
 
-  it('does not accept a merged PR without the merge time at its pinned head', async () => {
-    const { result, order } = runWith({ view: { ...GOOD, state: 'MERGED' }, target: { ...TARGET, head: HEAD } });
-    await expectUnreadable(result, 'the merged PR has no merge time');
+  it.each<[Partial<ReadinessPr>, readonly string[]]>([
+    [{ statusCheckRollup: [PASS, FAILED, FAILED, QUEUED] }, [headLine('2 checks failed, 1 check pending')]],
+    [{ statusCheckRollup: [] }, [headLine('the PR has no checks')]],
+    [{ statusCheckRollup: Array.from({ length: 100 }, () => PASS) }, [headLine('100 checks passed'), 'State: the PR has 100 or more check contexts.']],
+    [{ isDraft: true, reviewDecision: 'CHANGES_REQUESTED', mergeStateStatus: 'BLOCKED' }, [
+      headLine('1 check passed'), 'State: the PR is a draft; the review requires changes; the merge state is BLOCKED.',
+    ]],
+    [{ state: 'CLOSED' }, [headLine('1 check passed'), 'State: the PR is closed.']],
+    [{ baseRefName: 'a..b' }, [headLine('1 check passed'), 'State: the PR base branch name is invalid.']],
+  ])('gives the work and names the state for %j', async (change, state) => {
+    const { result } = mergeWith({ view: { ...GOOD, ...change } });
+    expect(await result).toMatchObject({ kind: 'work', merged: false, state, clean: false });
+  });
+
+  it.each<[string, RunHandler, string]>([
+    ['behind', () => exited(0, '{"behind_by":2}'), 'State: the PR is behind its base branch.'],
+    ['a failed read', () => exited(1, HOSTILE, HOSTILE), 'State: could not read how far the PR is behind its base branch.'],
+  ])('gives the work after a compare that shows %s', async (_name, compare, line) => {
+    const { result } = mergeWith({ compare });
+    expect(await result).toMatchObject({ kind: 'work', state: [headLine('1 check passed'), line], clean: false });
+  });
+
+  it('gives a merged PR with its item, with and without a pin, and reads no compare', async () => {
+    const view = { ...GOOD, state: 'MERGED', mergedAt: '2026-11-23T00:18:48Z', mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' };
+    for (const target of [TARGET, { ...TARGET, head: HEAD }]) {
+      const { result, order } = mergeWith({ view, target });
+      expect(await result).toMatchObject({ kind: 'work', merged: true, pr: view, item: ITEM, state: [] });
+      expect(order).toEqual(['pr', 'find', 'facts']);
+    }
+  });
+
+  it('does not accept a merged PR without the merge time', async () => {
+    const { result, order } = mergeWith({ view: { ...GOOD, state: 'MERGED' } });
+    expect(await result).toEqual({ kind: 'unreadable', cause: 'the merged PR has no merge time', safety: false });
     expect(order).toEqual(['pr']);
+  });
+
+  it('stops at another head than the pin, before other reads', async () => {
+    const { result, order } = mergeWith({ target: { ...TARGET, head: 'b'.repeat(40) } });
+    expect(await result).toEqual({ kind: 'head-moved', head: HEAD });
+    expect(order).toEqual(['pr']);
+  });
+
+  it('stops when no single item matches or the item records another head', async () => {
+    const lookup = { kind: 'lookup', cause: 'several items match the head branch' } as const;
+    expect(await mergeWith({ host: { find: async () => ok(lookup) } }).result).toEqual(lookup);
+    const reason = 'T-1 records another head already';
+    expect(await mergeWith({ host: withFacts({ headConflict: reason }) }).result).toEqual(notReady(reason));
   });
 });

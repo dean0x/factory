@@ -5,11 +5,11 @@ import { commands, commandText, flags, flagText } from '../../names.js';
 import type { RecipeHost } from '../entry.js';
 import { runPrMerge } from './pr-merge.js';
 import { runWatch } from './pr-watch.js';
-import { prCommands, prFlags, prMergeCommand, prMergeWords, prWatchCommand, prWatchPoll } from './words.js';
+import { prCommands, prFlags, prMergeCommand, prWatchCommand, prWatchPoll } from './words.js';
 
 const SUBCOMMANDS = Object.values(prCommands).join(', ');
 const WATCH_LINE = `${prWatchCommand} PR`;
-const MERGE_LINE = `${prMergeCommand} PR ${flagText(prFlags.head)} SHA`;
+const MERGE_LINE = `${prMergeCommand} PR`;
 const PROJECT_AND_HOME = `[${flagText(flags.project)} ID] [${flagText(flags.home)} DIR]`;
 const SUBCOMMAND_HINT = `Run "${WATCH_LINE}" or "${MERGE_LINE}".`;
 
@@ -18,18 +18,18 @@ export const prCommandFor = (host: RecipeHost): Command => ({
   name: commands.pr,
   summary:
     `Watch the checks of one pull request at one head: up to ${prWatchPoll.reads} reads, ${prWatchPoll.intervalMs / 1000} seconds apart. ` +
-    'Exit 0 means every check passed. It is no approval. Merge checks the pinned head and records the merge.',
+    'Exit 0 means every check passed. Merge shows the state of the pull request, merges it and records the merge.',
   usage: [
     `${WATCH_LINE} [${flagText(prFlags.head)} SHA] ${PROJECT_AND_HOME}`,
-    `${MERGE_LINE} ${PROJECT_AND_HOME} [${flagText(prFlags.admin)}] [${flagText(flags.json)}]`,
-  ].join(`\n${' '.repeat('Usage: '.length)}`) + `\n\n${prMergeWords.terminal}`,
+    `${MERGE_LINE} [${flagText(prFlags.head)} SHA] ${PROJECT_AND_HOME} [${flagText(prFlags.admin)}] [${flagText(flags.json)}]`,
+  ].join(`\n${' '.repeat('Usage: '.length)}`),
   positionals: true,
   options: {
     [flags.home]: foundHomeOption,
     [prFlags.head]: {
       type: 'string',
       placeholder: 'SHA',
-      description: 'The head as 40 lowercase hex digits. Merge needs it. Watch uses the head of the first read by default.',
+      description: 'The head as 40 lowercase hex digits. Another head on GitHub stops the command. The default is the head of the first read.',
     },
     [prFlags.admin]: {
       type: 'boolean',

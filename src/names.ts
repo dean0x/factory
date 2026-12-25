@@ -347,8 +347,6 @@ export const files = {
   board: 'board.json',
   waiting: 'waiting.json',
   decisionLog: 'decision-log.json',
-  /** The list of phrases that a worker relay must not match. The owner edits this file in the state folder. */
-  denied: 'denied.json',
   gitignore: '.gitignore',
   ordersKeep: '.gitkeep',
   profileReadme: 'README-format.md',
@@ -952,23 +950,11 @@ export const decideReadLabels = {
 } as const;
 
 export const relayWords = {
-  pointer: (id: string, option: string): string =>
-    `Decision ${id}: ${option}. Read it: ${commandText(`${commands.decide} ${decideWords.read}`)} ${id}`,
-  recordFirst: () => `Use a decision that the ${roles.owner} records with "${commandText(commands.decide)}".`,
-  checkRecord: () => `Run "${commandText(commands.doctor)}" to check the decision record.`,
+  /** The line that a relay types. It holds no text of the request. */
+  pointer: (id: string): string =>
+    `The ${requestWords.request} ${id} is closed. Read the answer: ${commandText(`${commands.decide} ${decideWords.read}`)} ${id}`,
   useDecisionId: () => `Use an id of the form D-1 with "${commandText(commandLines.workerRelay)}".`,
-  missingContext: `the decision record lacks the option text or ${requestWords.kind}`,
-  linked: 'the decision is linked to an approval point',
-  approvalFlow: 'An approval point needs its own approval flow. Use the flow for that point.',
-  commandKind: `the decision is a command ${requestWords.request}`,
-  ownerCommand: (id: string): string =>
-    `Review the decision with "${commandText(`${commands.decide} ${decideWords.read}`)} ${id}". Run any approved command in your own terminal.`,
-  denied: (entry: number): string => `the decision matches denied entry ${entry}`,
-  checkDenied: `Check ${dirs.state}/${files.denied} before you relay the decision.`,
 } as const;
-
-/** Bounds of the denied list that worker relay reads. */
-export const deniedList = { maxEntries: 200, maxChars: 300, maxBytes: 65536 } as const;
 
 /** Fixed verdict reasons. Request text cannot supply a verdict or claim owner proof. */
 export const decideProofReasons: Readonly<Record<(typeof decideProofKinds)[number], string>> = {
@@ -2861,7 +2847,6 @@ export const guardIds = {
   machineLimits: 'machine-limits',
   taskFiles: 'task-files',
   sessionChecks: 'session-checks',
-  ownerGo: 'owner-go',
   paneSafety: 'pane-safety',
   permissionMode: 'permission-mode',
   proxy: 'proxy',

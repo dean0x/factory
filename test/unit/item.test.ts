@@ -4,24 +4,22 @@ import { z } from 'zod';
 import { exitCodeOf, failure, usageError, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { CommandOutput } from '../../src/cli/output.js';
-import { localBoardOf } from '../../src/commands/board-open.js';
 import { runItem, type ItemOptions } from '../../src/commands/item.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
-import { recordDelegation } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
-import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, maxFileBytes, program, reservedFieldNames, stateLock } from '../../src/names.js';
+import { boardKeys, boardTextLimits, commands, commandText, env, files as fileNames, maxFileBytes, program, reservedFieldNames, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
 import { mergeCheck } from '../../src/recipes/software/github-pr.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { branchOf, workCopyOf, writeWorkerRecord } from '../../src/workers/registry.js';
-import { APPROVAL_ID, APPROVAL_LINK, approvalAnswer, approvalRelay, approvalRequest } from '../helpers/approval-go.js';
+import { APPROVAL_LINK, approvalRequest } from '../helpers/approval-go.js';
 import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../helpers/board-node.js';
 import { inPane } from '../helpers/coordinator-pane.js';
-import { BOARD_PATH, LAYOUT, LOG_PATH, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
+import { BOARD_PATH, LAYOUT, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
 import { FOLDER_ORIGINS, exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { HOME, HOOK, linkAt, STATE } from '../helpers/guard-fixture.js';
 import { publishBoard, publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
@@ -1361,22 +1359,14 @@ const MERGE_SHA = 'a'.repeat(40);
 const HEAD_SHA = 'b'.repeat(40);
 const WORKER = 'alpha';
 const MERGE_LINK = { ...APPROVAL_LINK, ref: '12', head: HEAD_SHA };
-const MERGE_RELAY = approvalRelay(APPROVAL_ID, approvalOptions.go, MERGE_LINK);
-const STORE_PATH = join('/state', program, fileNames.ownerDecisions);
 const waitingOf = (...items: ReturnType<typeof approvalRequest>[]): string => JSON.stringify({ intro: '', groups: [], items });
-const logOf = (...rows: Record<string, unknown>[]): string => JSON.stringify({ rows });
 
-/** What `gh pr view --json` gives for PR 12 of the sample project, merged into main from the branch of the worker. */
+/** What `gh pr view --json` gives for a merged PR 12 of the sample project. */
 const goodPr = (change: Record<string, unknown> = {}): Record<string, unknown> => ({
-  number: 12,
   state: 'MERGED',
   mergedAt: '2026-11-12T10:00:00Z',
   mergeCommit: { oid: MERGE_SHA },
-  headRefName: branchOf(WORKER),
   headRefOid: HEAD_SHA,
-  baseRefName: 'main',
-  isCrossRepository: false,
-  url: 'https://github.com/acme/web/pull/12',
   ...change,
 });
 
@@ -1432,7 +1422,7 @@ interface MergeWorld {
   readonly gh: Gh;
 }
 
-interface MergeSetup extends Pick<BoardNodeOptions, 'board' | 'config' | 'waiting' | 'decisionLog'> {
+interface MergeSetup extends Pick<BoardNodeOptions, 'board' | 'config' | 'waiting'> {
   /** The answer of gh. Default: the good PR. */
   readonly answer?: RunHandler;
   /** False: the worker has no record. */
@@ -1440,7 +1430,7 @@ interface MergeSetup extends Pick<BoardNodeOptions, 'board' | 'config' | 'waitin
 }
 
 const mergeWorld = async ({ record = true, answer = answering(goodPr()), ...setup }: MergeSetup = {}): Promise<MergeWorld> => {
-  const repo = await boardNode({ board: MERGE_BOARD, decisionLog: logOf(MERGE_RELAY), ...setup });
+  const repo = await boardNode({ board: MERGE_BOARD, ...setup });
   if (record) await recordWorker(repo);
   return { repo, gh: withGh(repo.deps, answer) };
 };
@@ -1482,9 +1472,13 @@ describe('item record with the software recipe: the record of a merge', () => {
     expect(world.repo.commits).toHaveLength(1);
   });
 
-  it('records the merge of an item that names no worker, when the project is given, and does not test the head branch', async () => {
-    const board = boardText([itemRecord('B-1', { status: 'doing', stage: 'review' })], TRACKS);
-    const world = await mergeWorld({ board, record: false, answer: answering(goodPr({ headRefName: 'any-branch' })) });
+  it.each([
+    ['never had a worker', {}],
+    ['names former workers', { unassigned_from: [WORKER, 'beta'] }],
+    ['has a list of former workers that is not a list', { unassigned_from: 'alpha' }],
+  ])('records the merge of an item that %s, when the project is given', async (_name, extra) => {
+    const board = boardText([itemRecord('B-1', { status: 'doing', stage: 'review', ...extra })], TRACKS);
+    const world = await mergeWorld({ board, record: false });
     valueOf(await runMerge(world, { project: 'web' }));
     expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done' });
   });
@@ -1547,288 +1541,51 @@ describe.each(FOLDER_ORIGINS)('item record: the checks of the PR in %s', (_folde
     return { code, out: sink.out.join(''), err: sink.errors.join('') };
   };
 
-  it('refuses an open PR with no merge commit', async () => {
-    const world = await originWorld(answering(goodPr({ state: 'OPEN', mergedAt: null, mergeCommit: null })));
+  it.each(['OPEN', 'CLOSED'])('refuses a PR in the state %s and writes nothing', async (state) => {
+    const world = await originWorld(answering(goodPr({ state, mergedAt: null, mergeCommit: null })));
     const result = await recordLine(world);
     expect(result.code, result.err).toBe(1);
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'review' });
-    expect(result.out.includes('Recorded B-1: PR 12, no merge commit')).toBe(false);
+    expect(result.err).toContain('PR 12: the PR is not merged');
+    expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  it('refuses a PR that merged into another base branch', async () => {
-    const world = await originWorld(answering(goodPr({ baseRefName: 'release' })));
-    const result = await recordLine(world);
-    expect(result.code, result.err).toBe(1);
-    expect(itemIn(world.repo, 'B-1').stage).toBe('review');
+  it('records in the session of a worker with no terminal, with an open request on the board', async () => {
+    const world = await originWorld(answering(goodPr()));
+    const waiting = waitingOf(approvalRequest('D-2', MERGE_LINK));
+    world.repo.deps.seed(WAITING_PATH, waiting);
+    const deps = { ...world.gh.deps, stdinIsTTY: false, stdoutIsTTY: false,
+      env: { ...world.gh.deps.env, [env.session]: `worker-${WORKER}`, [env.tmuxPane]: '%1' } };
+    const result = await recordLine({ ...world, gh: { ...world.gh, deps } });
+    expect(result).toEqual({ code: 0, out: `Recorded B-1: PR 12, merge commit ${MERGE_SHA}\n`, err: '' });
+    expect(world.repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+    expect(world.repo.textOf(fileNames.waiting)).toBe(waiting);
   });
 
-  it('stops before the PR read when the setup has no closed state', async () => {
+  it('records a PR with no merge commit', async () => {
+    const world = await originWorld(answering(goodPr({ mergeCommit: null })));
+    expect(await recordLine(world)).toEqual({ code: 0, out: 'Recorded B-1: PR 12, no merge commit\n', err: '' });
+  });
+
+  it('writes nothing when the setup has no closed state', async () => {
     const { closed: _closed, ...noClosed } = sampleBoard();
     const world = await originWorld(answering(goodPr()), sampleConfigWithBoard(noClosed));
     const result = await recordLine(world);
     expect(result.code, result.err).toBe(2);
     expect(result.err).toContain('the setup names no closed state');
-    expect(world.gh.calls).toHaveLength(0);
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  describe('a PR that does not match the item', () => {
-    it.each([
-      ['a PR from another repo', { isCrossRepository: true }],
-      ['a url of another repo', { url: 'https://github.com/other/web/pull/12' }],
-      ['another PR number', { number: 13 }],
-      ['a PR from another head branch', { headRefName: 'other-branch' }],
-      ['a merge commit that is not a full sha', { mergeCommit: { oid: 'abc123' } }],
-    ])('refuses %s with exit 1, because the record must close only the item of the PR', async (_name, change) => {
-      const world = await originWorld(answering(goodPr(change)));
-      const result = await recordLine(world);
-      expect(result.code, result.err).toBe(1);
-      expectUntouched(world.repo, MERGE_BOARD);
-    });
-
-    it('refuses an item that is not on the board with exit 2 and runs no gh, because the record changes only a known item', async () => {
-      const world = await originWorld(answering(goodPr()));
-      const result = await recordLine(world, 'B-9');
-      expect(result.code, result.err).toBe(2);
-      expect(world.gh.calls).toEqual([]);
-      expectUntouched(world.repo, MERGE_BOARD);
-    });
-  });
-});
-
-describe('item record: linked approval', () => {
-  const missingApproval = {
-    ok: false, error: {
-      kind: 'failure',
-      message: 'there is no linked approval request',
-      hint: `Add a linked request with "${commandText(commandLines.requestAdd)}" and the current head of the reference. `
-        + `Answer it with "${commandText(commands.decide)}", or relay a new go with "${commandText(commandLines.requestClose)} --relayed".`,
-    },
-  };
-
-  describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
-    /** The merge world on a node with this origin in the factory list. */
-    const originWorld = async (waiting?: string): Promise<MergeWorld> => {
-      const config = sampleConfigWithBoard();
-      const world = await mergeWorld({ config, decisionLog: logOf(), ...(waiting === undefined ? {} : { waiting }) });
-      registerRoot(world.repo.deps, HOME, config.core.node.id, [], origin);
-      return world;
-    };
-
-    /** One run of `item record B-1 --ref 12` as a person types it. */
-    const recordLine = async (world: MergeWorld): Promise<{ readonly code: number; readonly out: string; readonly err: string }> => {
-      const sink = captureSink();
-      const code = await runCli(['item', 'record', 'B-1', '--ref', '12', '--home', HOME], world.gh.deps, sink);
-      return { code, out: sink.out.join(''), err: sink.errors.join('') };
-    };
-
-    it('refuses a merge with no linked approval in owner mode', async () => {
-      const world = await originWorld();
-      const result = await recordLine(world);
-      expect(result.code, result.err).toBe(1);
-      expect(itemIn(world.repo, 'B-1').stage).toBe('review');
-      expect(result.out.includes('did not check the linked approval requests')).toBe(false);
-    });
-
-    it('refuses a merge while a linked request is still open', async () => {
-      const world = await originWorld(waitingOf(approvalRequest('D-2', MERGE_LINK)));
-      const result = await recordLine(world);
-      expect(result.code, result.err).toBe(1);
-      expect(result.err.includes('request "D-2" is still open')).toBe(true);
-      expect(itemIn(world.repo, 'B-1').stage).toBe('review');
-    });
-  });
-
-  it('requires a linked approval after it accepts the project and before it calls gh', async () => {
-    const world = await mergeWorld({ decisionLog: logOf(), record: false });
-    expect(await runMerge(world, { project: 'web' })).toMatchObject(missingApproval);
-    expect(world.gh.calls).toEqual([]);
+  it('refuses a merge commit that is not a full sha with exit 1', async () => {
+    const world = await originWorld(answering(goodPr({ mergeCommit: { oid: 'abc123' } })));
+    const result = await recordLine(world);
+    expect(result.code, result.err).toBe(1);
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  it('accepts a settled owner answer with a matching store record', async () => {
-    const { row, record } = approvalAnswer(approvalRequest(APPROVAL_ID, MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf(row) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [record] }));
-    expect(await runMerge(world)).toMatchObject({ ok: true });
-    expect(world.repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
-  });
-
-  it('exits 1 when the request hash does not match the store', async () => {
-    const { row, record } = approvalAnswer(approvalRequest(APPROVAL_ID, MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf(row) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [{ ...record, hash: '0'.repeat(64) }] }));
-
-    const sink = captureSink();
-    const code = await runCli(['item', 'record', MERGE_LINK.item, '--ref', MERGE_LINK.ref, '--home', HOME], world.gh.deps, sink);
-    expect(code).toBe(1);
-    expect(sink.errors.join('')).toContain(`request "${APPROVAL_ID}" has no settled approval`);
-    expect(sink.errors.join('')).toContain('Add a linked request');
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  const ownerStop = approvalAnswer(approvalRequest('D-2', MERGE_LINK), approvalOptions.stop);
-  const relayAfterStop = approvalRelay('D-3', approvalOptions.go, MERGE_LINK);
-  const stopRefusal = {
-    ok: false, error: {
-      kind: 'failure',
-      message: 'the owner answered stop on request "D-2"',
-      hint: `Add a new linked approval request for the same reference and head. The owner must use "${commandText(commands.decide)}" to save an approve answer in the owner store.`,
-    },
-  };
-
-  it('refuses a relayed approve after an owner stop for the same link', async () => {
-    const world = await mergeWorld({ decisionLog: logOf(ownerStop.row, relayAfterStop) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [ownerStop.record] }));
-
-    expect(await runMerge(world)).toEqual(stopRefusal);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('checks for an owner stop again after gh returns', async () => {
-    const world = await mergeWorld();
-    const gh = withGh(world.repo.deps, () => {
-      world.repo.deps.seed(LOG_PATH, logOf(MERGE_RELAY, ownerStop.row, relayAfterStop));
-      world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [ownerStop.record] }));
-      return exited(0, JSON.stringify(goodPr()));
-    });
-
-    expect(await runMerge({ ...world, gh })).toEqual(stopRefusal);
-    expect(gh.calls).toHaveLength(1);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('lets a later owner approve clear a stop in log order', async () => {
-    const go = approvalAnswer(approvalRequest('D-4', MERGE_LINK));
-    const lastRelay = approvalRelay('D-5', approvalOptions.go, MERGE_LINK);
-    const world = await mergeWorld({ decisionLog: logOf(ownerStop.row, relayAfterStop, { ...go.row, date: '2029-01-02' }, lastRelay) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [{ ...go.record, at: '2029-01-02T03:04:05.678Z' }, ownerStop.record] }));
-
-    expect(await runMerge(world)).toMatchObject({ ok: true });
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', [boardKeys.mergedPrHead]: HEAD_SHA });
-  });
-
-  it('keeps a stop when the owner approve comes first in the log', async () => {
-    const earlierGo = approvalAnswer(approvalRequest(APPROVAL_ID, MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf({ ...earlierGo.row, date: '2031-01-02' }, ownerStop.row, relayAfterStop) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [ownerStop.record, { ...earlierGo.record, at: '2031-01-02T03:04:05.678Z' }] }));
-
-    expect(await runMerge(world)).toEqual(stopRefusal);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('does not let an owner approve with a request hash mismatch clear a stop', async () => {
-    const go = approvalAnswer(approvalRequest('D-4', MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf(ownerStop.row, go.row, relayAfterStop) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [ownerStop.record, { ...go.record, hash: '0'.repeat(64) }] }));
-
-    expect(await runMerge(world)).toEqual(stopRefusal);
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it.each([{ ref: '13' }, { head: 'c'.repeat(40) }])('does not block a relayed approve with an owner stop for another reference or head: %j', async (other) => {
-    const stop = approvalAnswer(approvalRequest('D-2', { ...MERGE_LINK, ...other }), approvalOptions.stop);
-    const world = await mergeWorld({ decisionLog: logOf(stop.row, relayAfterStop) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [stop.record] }));
-
-    expect(await runMerge(world)).toMatchObject({ ok: true });
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', [boardKeys.mergedPrHead]: HEAD_SHA });
-  });
-
-  it.each([{ ref: '13' }, { head: 'c'.repeat(40) }])('refuses a settled approval for another reference or head: %j', async (mismatch) => {
-    const world = await mergeWorld({ decisionLog: logOf({ ...MERGE_RELAY, ...mismatch }) });
-    expect(await runMerge(world)).toMatchObject({ ok: false, error: { kind: 'failure', message: `request "${APPROVAL_ID}" does not match the reference and head` } });
-    expect(world.gh.calls).toHaveLength(1);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('checks for an open request again after gh returns', async () => {
-    const world = await mergeWorld();
-    const gh = withGh(world.repo.deps, () => {
-      world.repo.deps.seed(WAITING_PATH, waitingOf(approvalRequest('D-2', MERGE_LINK)));
-      return exited(0, JSON.stringify(goodPr()));
-    });
-    expect(await runMerge({ ...world, gh })).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' } });
-    expect(gh.calls).toHaveLength(1);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  const storeFault = {
-    kind: 'failure', message: `cannot read the owner store for request "${APPROVAL_ID}"`,
-    hint: `Run "${commandText(commands.doctor)}" for diagnostics. Check the state path. Restore access to the owner store.`,
-  };
-  const doctorHint = `Run "${commandText(commands.doctor)}" to check the board files.`;
-
-  it('refuses a linked approval when the owner store has no path', async () => {
-    const world = await mergeWorld({ record: false });
-    const board = localBoardOf({ ...world.repo.deps, env: {} }, HOME, sampleConfigWithBoard(), commands.item);
-    expect(await board.checkApproval(MERGE_LINK.item, { point: MERGE_LINK.point, mode: 'owner' }, MERGE_LINK.ref)).toMatchObject({
-      ok: false, error: storeFault,
-    });
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('asks for a new linked request when the owner store has no record of the answer', async () => {
-    const { row } = approvalAnswer(approvalRequest(APPROVAL_ID, MERGE_LINK));
-    const world = await mergeWorld({ decisionLog: logOf(row) });
-    world.repo.deps.seed(STORE_PATH, JSON.stringify({ schema: 1, records: [] }));
-    expect(await runMerge(world)).toMatchObject({
-      ok: false, error: {
-        kind: 'failure', message: `request "${APPROVAL_ID}" has no settled approval`, hint: expect.stringContaining('Add a linked request'),
-      },
-    });
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it.each([
-    ['waiting file', WAITING_PATH, expect.stringContaining(fileNames.waiting), doctorHint],
-    ['decision log', LOG_PATH, expect.stringContaining(fileNames.decisionLog), doctorHint],
-    ['owner store', STORE_PATH, storeFault.message, storeFault.hint],
-  ])('exits 1 when the %s becomes invalid during the gh call', async (_name, path, message, hint) => {
-    const world = await mergeWorld();
-    const gh = withGh(world.repo.deps, () => {
-      world.repo.deps.seed(path, JSON.stringify({ 'Private request text': true }));
-      return exited(0, JSON.stringify(goodPr()));
-    });
-    const error = errorOf(await runMerge({ ...world, gh }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error).toMatchObject({ message, hint });
-    expect(JSON.stringify(error)).not.toContain('Private request text');
-    expectUntouched(world.repo, MERGE_BOARD);
-  });
-
-  it('refuses an already recorded item when a linked request opens', async () => {
-    const world = await mergeWorld();
-    valueOf(await runMerge(world));
-    const written = world.repo.textOf(fileNames.board);
-    world.repo.deps.seed(WAITING_PATH, waitingOf(approvalRequest('D-2', MERGE_LINK)));
-    expect(await runMerge(world)).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' } });
-    expect(world.gh.calls).toHaveLength(1);
-    expect(world.repo.commits).toHaveLength(1);
-    expect(world.repo.textOf(fileNames.board)).toBe(written);
-  });
-
-  const delegatedConfig = (): FactoryConfig => {
-    const base = sampleConfigWithBoard();
-    return { ...base, core: { ...base.core, approval: { ...base.core.approval, [MERGE_LINK.point]: 'delegated' } } };
-  };
-
-  it.each([false, true])('requires a matching delegation record to skip settled approval: %s', async (backed) => {
-    const world = await mergeWorld({ config: delegatedConfig(), decisionLog: logOf() });
-    if (backed) valueOf(await recordDelegation({ ...world.repo.deps, stdinIsTTY: true }, { root: HOME, node: 'demo', point: MERGE_LINK.point, mode: 'delegated' }));
-    expect(await runMerge(world)).toMatchObject({ ok: backed });
-    expect(world.gh.calls).toHaveLength(backed ? 1 : 0);
-  });
-
-  it('refuses an open linked request in effective delegated mode', async () => {
-    const world = await mergeWorld({ config: delegatedConfig(), waiting: waitingOf(approvalRequest('D-2', MERGE_LINK)) });
-    valueOf(await recordDelegation({ ...world.repo.deps, stdinIsTTY: true }, { root: HOME, node: 'demo', point: MERGE_LINK.point, mode: 'delegated' }));
-    expect(await runMerge(world)).toMatchObject({ ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' } });
+  it('refuses an item that is not on the board with exit 2 and runs no gh, because the record changes only a known item', async () => {
+    const world = await originWorld(answering(goodPr()));
+    const result = await recordLine(world, 'B-9');
+    expect(result.code, result.err).toBe(2);
     expect(world.gh.calls).toEqual([]);
     expectUntouched(world.repo, MERGE_BOARD);
   });
@@ -1840,10 +1597,6 @@ describe('item record with the software recipe: the check fails closed', () => {
     ['gh exits with an error', { answer: () => exited(1, '', 'not signed in') }, 'gh could not read PR 12'],
     ['the answer of gh is not a PR record', { answer: () => exited(0, 'not json') }, 'not a PR record'],
     ['the PR is not merged', { answer: answering(goodPr({ state: 'OPEN', mergedAt: null, mergeCommit: null })) }, 'the PR is not merged'],
-    ['gh gives another PR', { answer: answering(goodPr({ number: 13 })) }, 'gh gave another PR'],
-    ['the PR merged into another base branch', { answer: answering(goodPr({ baseRefName: 'release' })) }, 'another base branch'],
-    ['the PR comes from another repo', { answer: answering(goodPr({ isCrossRepository: true })) }, 'comes from another repo'],
-    ['the PR comes from the branch of another worker', { answer: answering(goodPr({ headRefName: branchOf('beta') })) }, 'another head branch'],
   ];
 
   it.each(FAULTS)('exits 1 and writes nothing when %s', async (_name, setup, reason) => {
@@ -1911,64 +1664,10 @@ describe('item record with the software recipe: the check fails closed', () => {
   });
 });
 
-describe('item record with the software recipe: an item with no worker that names former workers', () => {
-  const boardOf = (extra: Record<string, unknown>): string =>
-    boardText([itemRecord('B-1', { status: 'doing', stage: 'review', ...extra })], TRACKS);
-
-  const recordFrom = (extra: Record<string, unknown>, headBranch: string) =>
-    mergeWorld({ board: boardOf(extra), record: false, answer: answering(goodPr({ headRefName: headBranch })) });
-
-  it('records a PR that comes from the branch of any one of the former workers', async () => {
-    const world = await recordFrom({ unassigned_from: [WORKER, 'beta'] }, branchOf('beta'));
-    valueOf(await runMerge(world, { project: 'web' }));
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done', [boardKeys.mergedPrHead]: HEAD_SHA });
-  });
-
-  it('exits 1 and writes nothing for a PR from a branch that no former worker has', async () => {
-    const board = boardOf({ unassigned_from: [WORKER] });
-    const world = await mergeWorld({ board, record: false, answer: answering(goodPr({ headRefName: 'any-branch' })) });
-    const error = errorOf(await runMerge(world, { project: 'web' }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('another head branch');
-    expectUntouched(world.repo, board);
-  });
-
-  it.each([
-    ['a stored value that is not a list', 'alpha', 'is not a list of text'],
-    ['a list with a value that is not text', [WORKER, 7], 'is not a list of text'],
-    ['a list of names that are not worker ids', ['Not A Worker Id', ''], 'none has a branch to test'],
-  ])('exits 1, runs no gh and writes nothing for %s', async (_name, former, reason) => {
-    const board = boardOf({ unassigned_from: former });
-    const world = await mergeWorld({ board, record: false });
-    const error = errorOf(await runMerge(world, { project: 'web' }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(reason);
-    expect(error.hint).toContain(commandText(commandLines.itemRecord));
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, board);
-  });
-
-  it('keeps the branch test off when the list of former workers is empty, as for an item that never had a worker', async () => {
-    const world = await recordFrom({ unassigned_from: [] }, 'any-branch');
-    valueOf(await runMerge(world, { project: 'web' }));
-    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done' });
-  });
-
-  it('tests the branch of the worker, not the branches of the former workers, when the item has a worker again', async () => {
-    const board = boardOf({ lane: 'beta', unassigned_from: [WORKER] });
-    const world = await mergeWorld({ board, record: false, answer: answering(goodPr({ headRefName: branchOf(WORKER) })) });
-    const error = errorOf(await runMerge(world, { project: 'web' }));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('another head branch');
-    expectUntouched(world.repo, board);
-  });
-});
-
 describe('item record with the software recipe: the local checks come before any call of gh', () => {
   const REFUSED: readonly (readonly [string, Partial<MergeSetup>, Partial<ItemOptions>, number])[] = [
     ['an item that is not on the board', {}, { words: ['record', 'B-9'] }, 2],
     ['an id that is not an item id', {}, { words: ['record', 'not-an-id'] }, 2],
-    ['a setup with no board block', { config: sampleConfig() }, {}, 2],
     ['a project that the config does not list', { record: false }, { project: 'nope' }, 2],
     ['a project that is not the project of the worker', {}, { project: 'other' }, 2],
   ];
@@ -1981,11 +1680,12 @@ describe('item record with the software recipe: the local checks come before any
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
-  it('stops for a recipe that does not list the stage of its check and runs no gh', async () => {
+  it('writes nothing for a recipe that does not list the stage of its check, and for a setup with no board block', async () => {
     const world = await mergeWorld();
     const bare: RecipeRegistry = [{ ...recipes[0], board: { ...recipes[0].board, stages: ['ticket', 'review'] } }];
     expect(exitOf(await runMerge(world, {}, bare))).toBe(2);
-    expect(world.gh.calls).toEqual([]);
+    expectUntouched(world.repo, MERGE_BOARD);
+    expect(exitOf(await runMerge(await mergeWorld({ config: sampleConfig() }), { project: 'web' }))).toBe(2);
     expectUntouched(world.repo, MERGE_BOARD);
   });
 
@@ -1993,13 +1693,7 @@ describe('item record with the software recipe: the local checks come before any
     const config = sampleConfigWithBoard();
     const hosted: FactoryConfig = { ...config, core: { ...config.core, tracker: { kind: 'github', items: 'acme/items', decisions: 'acme/decisions', watch_interval: '5m' } } };
     const world = await mergeWorld({ config: hosted });
-    const approvalPaths = [WAITING_PATH, LOG_PATH, STORE_PATH];
-    const touched: string[] = [];
-    const deps = withFsWatch(world.gh.deps, (_method, path) => {
-      if (approvalPaths.includes(path)) touched.push(path);
-    });
-    expect(exitOf(await runMerge({ ...world, gh: { ...world.gh, deps } }))).toBe(4);
-    expect(touched).toEqual([]);
+    expect(exitOf(await runMerge(world))).toBe(4);
     expect(world.gh.calls).toEqual([]);
     expectUntouched(world.repo, MERGE_BOARD);
   });
@@ -2109,7 +1803,7 @@ describe('item unassign: take the worker off an item', () => {
   });
 });
 
-describe('item record with the software recipe: the base branch of a project that names none', () => {
+describe('item record with the software recipe: a project that names no default branch', () => {
   /** A registry whose recipe lets a project leave out its default branch, which the software recipe does not. */
   const loose: RecipeRegistry = [
     {
@@ -2122,21 +1816,17 @@ describe('item record with the software recipe: the base branch of a project tha
     },
   ];
 
-  it('exits 1 and runs no gh when neither the config nor the clone gives a default branch', async () => {
+  it('records the merge', async () => {
     const withoutBranch = Object.fromEntries(Object.entries(sampleConfigWithBoard().recipe.projects[0] ?? {}).filter(([key]) => key !== 'default_branch'));
     const config = sampleConfigWithBoard();
     const world = await mergeWorld({ config: { ...config, recipe: { ...config.recipe, projects: [{ ...withoutBranch, id: 'web', path: 'web' }] } } });
-    const error = errorOf(await runMerge(world, {}, loose));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain('names no default branch');
-    expect(world.gh.calls).toEqual([]);
-    expectUntouched(world.repo, MERGE_BOARD);
+    valueOf(await runMerge(world, {}, loose));
+    expect(itemIn(world.repo, 'B-1')).toMatchObject({ stage: 'merged', status: 'done' });
   });
 });
 
 describe('item record: the record check belongs to the recipe of the node', () => {
   const PROOF_BOARD = boardText([itemRecord('B-1', { status: 'doing', stage: 'proof' })], []).replace('"merge"', `"${publishBoard.queueKey}"`);
-  const PROOF_LOG = logOf(approvalRelay(APPROVAL_ID, approvalOptions.go, { ...APPROVAL_LINK, point: 'publish', ref: '7', head: 'proof-1' }));
 
   const publishConfig = (): FactoryConfig => {
     const base = sampleConfigWithBoard();
@@ -2153,7 +1843,6 @@ describe('item record: the record check belongs to the recipe of the node', () =
 
   /** The record check of the publishing recipe: it reads no GitHub, and it keeps the head `proof-1`. */
   const proofCheck = (verdict: 'pass' | 'fail' = 'pass'): RecordCheck => ({
-    stage: 'approved',
     point: 'publish',
     summary: 'record a signed proof',
     refHelp: 'the number of the proof',
@@ -2175,7 +1864,7 @@ describe('item record: the record check belongs to the recipe of the node', () =
   const recording = (overrides: Partial<ItemOptions> = {}): Partial<ItemOptions> => ({ words: ['record', 'B-1'], ref: '7', project: 'web', ...overrides });
 
   it('is a usage error with no write for a recipe that has no record check', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const touched: string[] = [];
     const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
     const error = errorOf(await runItem(watched, { ...BASE, ...recording() }, publishRegistry));
@@ -2187,7 +1876,7 @@ describe('item record: the record check belongs to the recipe of the node', () =
   });
 
   it('writes the stage and the head that the check of the recipe gives, with the output line of the check, and calls no gh', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const gh = withGh(repo.deps, () => failure('no gh in this recipe'));
     checkCalls.length = 0;
     const text = plainText(valueOf(await runItem(gh.deps, { ...BASE, ...recording() }, registryWith(proofCheck()))));
@@ -2197,12 +1886,12 @@ describe('item record: the record check belongs to the recipe of the node', () =
     expect(repo.commits[0]?.message).toContain('approved');
     expect(repo.commits[0]?.message).toContain('proof 7 signed');
     expect(checkCalls).toHaveLength(1);
-    expect(checkCalls[0]).toMatchObject({ ref: '7', project: { id: 'web' }, cloneDir: join(HOME, 'web'), branches: undefined });
+    expect(checkCalls[0]).toMatchObject({ ref: '7', project: { id: 'web' } });
     expect(gh.calls).toEqual([]);
   });
 
   it('reruns with no second commit and says that the record is made already', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const registry = registryWith(proofCheck());
     valueOf(await runItem(repo.deps, { ...BASE, ...recording() }, registry));
     const again = plainText(valueOf(await runItem(repo.deps, { ...BASE, ...recording() }, registry)));
@@ -2211,14 +1900,14 @@ describe('item record: the record check belongs to the recipe of the node', () =
   });
 
   it('exits 1 with no write when the check fails', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const error = errorOf(await runItem(repo.deps, { ...BASE, ...recording() }, registryWith(proofCheck('fail'))));
     expect(exitCodeOf[error.kind]).toBe(1);
     expectUntouched(repo, PROOF_BOARD);
   });
 
   it('exits 2 for a reference that the recipe refuses, before the item is read and before the check runs', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
     const touched: string[] = [];
     const watched = withFsWatch(repo.deps, (method, path) => touched.push(`${method} ${path}`));
     checkCalls.length = 0;
@@ -2231,12 +1920,11 @@ describe('item record: the record check belongs to the recipe of the node', () =
     expectUntouched(repo, PROOF_BOARD);
   });
 
-  it('exits 2 with no write when the recipe does not list the stage of its check', async () => {
-    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig(), decisionLog: PROOF_LOG });
-    checkCalls.length = 0;
-    const error = errorOf(await runItem(repo.deps, { ...BASE, ...recording() }, registryWith({ ...proofCheck(), stage: 'unlisted' })));
+  it('exits 2 with no write when the recipe does not list the stage that its check gives', async () => {
+    const repo = await boardNode({ board: PROOF_BOARD, config: publishConfig() });
+    const unlisted = async () => ok({ stage: 'unlisted', ref: '7', head: 'proof-1', summary: 'proof 7 signed' } as CheckedRecord);
+    const error = errorOf(await runItem(repo.deps, { ...BASE, ...recording() }, registryWith({ ...proofCheck(), check: unlisted })));
     expect(exitCodeOf[error.kind]).toBe(2);
-    expect(checkCalls).toEqual([]);
     expectUntouched(repo, PROOF_BOARD);
   });
 });

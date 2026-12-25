@@ -56,7 +56,7 @@ const gateRemedy = (back: string): string =>
   `Move it back to ${back}, or wait for the ${roles.owner}'s move. To move it back, run "${stageMoveCommand(back)}".`;
 
 /** Refuse an operation that must not act on an item at the owner gate. */
-export const checkGateHeld = (board: RecipeBoard, stage: string | null): CliResult<void> => {
+const checkGateHeld = (board: RecipeBoard, stage: string | null): CliResult<void> => {
   const gate = board.ownerGate;
   return gate !== undefined && stage === gate.stage
     ? safetyRefusal(`the item is held at ${gate.stage}`, gateRemedy(gate.back))
