@@ -2813,11 +2813,15 @@ describe('doctor: the command', () => {
     expect(JSON.stringify(output.json)).not.toContain('/exports/');
   });
 
-  it('reports each doc folder but keeps resolved folder paths out of JSON', async () => {
-    const deps = await initialized({ env: { HOME: '/person', XDG_STATE_HOME: '/local/state' } });
+  it('prints paths for ready, missing and refused doc folders only in text', async () => {
+    const paths = { guides: '/exports/guides', gone: '/exports/gone\nfolder', refused: '/exports/linked\tfolder' };
+    const target = '/exports/real\nfolder';
+    const deps = await initialized({ env: { HOME: '/person', XDG_STATE_HOME: '/local/state' }, links: { [paths.refused]: target } });
     const local = `${HOME}/factory.local.yaml`;
-    deps.seedDir('/exports/guides');
-    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /exports/guides, gone: /exports/gone, refused: ${HOME} }\n`);
+    deps.seedDir(paths.guides);
+    deps.seedDir(paths.refused);
+    deps.seedDir(target);
+    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: ${JSON.stringify(paths)}\n`);
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
@@ -2826,9 +2830,13 @@ describe('doctor: the command', () => {
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
     expect(row?.text).toContain('folder gone is missing');
-    expect(row?.text).toContain('folder refused is in a protected place or contains one');
+    expect(row?.text).toContain('folder refused is not a plain folder');
     expect(row?.text).toContain('folder remote is not set here');
-    expect(output.lines.some((line) => line.text.includes('guides: /exports/guides'))).toBe(true);
+    expect(output.lines.map((line) => line.text)).toEqual(expect.arrayContaining([
+      'guides: /exports/guides',
+      'gone: /exports/gone\\nfolder',
+      'refused: /exports/linked\\tfolder (real path: /exports/real\\nfolder)',
+    ]));
     expect(JSON.stringify(output.json)).not.toContain('/exports/');
   });
 

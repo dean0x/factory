@@ -996,9 +996,16 @@ export const checkDocFolders = async (deps: Deps, home: string, config: DocState
   for (const [name, path] of Object.entries(config.value.core.doc_folders ?? {})) {
     const checked = await docFolderOf(deps, home, name, path);
     roots.set(name, null);
-    if (!checked.ok) notes.push(check(id, 'fail', checked.error.message));
-    else if (checked.value.kind === 'missing') notes.push(check(id, 'warn', `folder ${name} is missing`));
-    else {
+    if (!checked.ok) {
+      notes.push(check(id, 'fail', checked.error.message));
+      // This lookup is for display only. The refused path does not enter the map of usable roots.
+      const real = await deps.fs.realpath(path);
+      const detail = real.ok && real.value !== path ? ` (real path: ${visibleLine(real.value)})` : '';
+      paths.push(`${name}: ${visibleLine(path)}${detail}`);
+    } else if (checked.value.kind === 'missing') {
+      notes.push(check(id, 'warn', `folder ${name} is missing`));
+      paths.push(`${name}: ${visibleLine(path)}`);
+    } else {
       const { real } = checked.value;
       roots.set(name, real);
       paths.push(`${name}: ${visibleLine(real)}`);

@@ -19,6 +19,7 @@ import { fillTemplate } from '../../src/templates/fill.js';
 import { blockNames, commandLines, guardIds, guardKeys, guardKinds, guardValues, keys, roleText } from '../../src/names.js';
 import { blockTemplatesFor, fileTemplates } from '../../src/templates/index.js';
 import { blockInput, claudeFileText, noSetupTexts, softwareOwnerModes, softwareRecipe, workerFileText } from '../helpers/blocks.js';
+import { createFakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { GUARDED_HOME, guardedNode } from '../helpers/guarded-node.js';
 import { seedOwnHooks } from '../helpers/role-delivery.js';
@@ -65,6 +66,7 @@ const recordDeps: Readonly<Record<string, RowSite>> = {
 const proofReason = 'The proof loads the config with every guard on; its local file checks always run.';
 
 const recordExceptions = [
+  { path: 'src/cli/output.ts', symbol: 'visibleText', reason: 'Escapes a doc folder name in a config error with no guard read.' },
   { path: 'src/core/home.ts', symbol: 'locateHome', reason: 'Finds the registered config home, not the guard store.' },
   { path: 'src/core/home.ts', symbol: 'chosenHome', reason: 'Chooses the config home, not the guard store.' },
   { path: 'src/core/home.ts', symbol: 'envHome', reason: 'Checks the home from the environment against the home index, not the guard store.' },
@@ -330,6 +332,36 @@ describe('the guards of a recipe', () => {
     expect(duplicatesOf(ids)).toEqual([]);
     expect(ids.slice(0, 28)).toEqual(Object.values(guardIds));
     expect(ids.slice(28).sort()).toEqual(['admin-merge', 'approval-merge', 'approval-release', 'merge-quality', 'pr-rules']);
+  });
+
+  const initForGuardExample = async (terminal: boolean, ownSetup = false) => {
+    const deps = createFakeDeps({ run: gitHandler().handler, env: { XDG_STATE_HOME: '/state' }, stdinIsTTY: terminal, stdoutIsTTY: terminal });
+    if (ownSetup) deps.seed(join(GUARDED_HOME, 'setup/coordinator.md'), 'Use the project guide.\n');
+    const sink = captureSink(terminal);
+    expect(await runCli(['init', '--yes', '--home', GUARDED_HOME, '--name', 'demo', '--owner-name', 'Test Owner'], deps, sink), sink.errors.join('')).toBe(0);
+    return { deps, out: sink.out.join('') };
+  };
+
+  it('documents the counts that init prints when it records off values', async () => {
+    const allOff = await initForGuardExample(true);
+    const setupOn = await initForGuardExample(true, true);
+    const allSummary = 'Guards: 30 off; 29 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.';
+    expect(allOff.out).toContain(allSummary);
+    expect(setupOn.out).toContain('Guards: 29 off; 28 with H (see "factory guard list").');
+    const readme = readFileSync(join(REPO, 'README.md'), 'utf8');
+    expect(readme.includes(`\n${allSummary}\n`), 'README init example').toBe(true);
+    expect(readme.includes('If only `setup-text` stays on, the line shows `29 off; 28 with H`.'), 'README setup-text count').toBe(true);
+  });
+
+  it('documents the count that doctor prints when init records no off values', async () => {
+    const { deps } = await initForGuardExample(false);
+    const sink = captureSink();
+    const example = '30 off values do not take effect. Run "factory guard set --all off" to turn the guards off.';
+    await runCli(['doctor', '--home', GUARDED_HOME], deps, sink);
+    expect(sink.out.join('')).toContain(example);
+    const readme = readFileSync(join(REPO, 'README.md'), 'utf8');
+    expect(readme.includes('When all 30 local values are `off` with no matching records,'), 'README doctor count').toBe(true);
+    expect(readme.includes(`\n${example}\n`), 'README doctor example').toBe(true);
   });
 
   it('documents the counts that start prints with all settable guards off', async () => {

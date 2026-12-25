@@ -155,10 +155,10 @@ For a new node, `init` writes `off` in `factory.local.yaml` for settable guards 
 Run `init` in a terminal window outside factory and Claude Code sessions, with terminal input and output. After the files and hook settings, `init` records the local `off` values and the owner prefix in one write. It asks no guard question, with or without `--yes`. If all the settable guards are off, it prints:
 
 ```text
-Guards: 29 off; 28 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.
+Guards: 30 off; 29 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.
 ```
 
-If only `setup-text` stays on, the line shows `28 off; 27 with H`.
+If only `setup-text` stays on, the line shows `29 off; 28 with H`.
 
 In that terminal channel, `init` removes any earlier record for the same node id and folder. It includes paths in other letter case that name the same folder. It does this before it starts clones or writes node files. If `init` cannot read the store, remove the record or remove the store lock, it exits with code 1.
 
@@ -172,10 +172,10 @@ Every guard stays on. Run "factory guard set --all off" to turn the guards off.
 
 If the hook step fails after registration, every guard stays on. A repeat `init` can finish the hook step. Run `factory guard confirm` to record the owner prefix. You can also run `factory guard set --all off` if you want to turn the guards off.
 
-If the record write fails, `init` keeps both config files and exits with code 1. If the store cannot be read, every guard stays on. When all 29 local values are `off` with no matching records, the `doctor` guard check includes:
+If the record write fails, `init` keeps both config files and exits with code 1. If the store cannot be read, every guard stays on. When all 30 local values are `off` with no matching records, the `doctor` guard check includes:
 
 ```text
-29 off values do not take effect. Run "factory guard set --all off" to turn the guards off.
+30 off values do not take effect. Run "factory guard set --all off" to turn the guards off.
 ```
 
 The first `factory start` with a matching record renders intact current blocks again to match the effective values. When all 30 settable guards are off, the notice and summary are:
@@ -1199,7 +1199,7 @@ The state of a line is one of these:
 - `project-urls`: a project with no URL that you can share is a warning.
 - `agent-version`: the version of the agent program (`claude --version`, 5 seconds). A version below 2.1.224, or a version that `doctor` cannot read, is a warning, because the messages between sessions need 2.1.224 or newer. It is not checked when the config is not valid.
 - `state-guard`: the delete guard of `.factory/` is on. A guard that is off is a warning, and the message names the step that repairs it (see "Upgrade a factory"). It is not checked when `.factory/` is no git repo.
-- `doc-folders`: the local doc folders and their real paths. This check applies if you declare a folder or the board refers to an unset folder. It warns about missing folders or unset names. It fails for a refused folder, a refused doc path or a name with two possible sources.
+- `doc-folders`: the local doc folders and their real paths. For a missing or refused folder, text output shows the configured path and any different real path it finds. This check applies if you declare a folder or the board refers to an unset folder. It warns about missing folders or unset names. It fails for a refused folder, a refused doc path or a name with two possible sources.
 - `board-size`: the size of `board.json`, `waiting.json` and `decision-log.json` against the read cap of 1 MiB. A file that reaches 80 percent of the cap is a warning that names the file. A command cannot read a file above the cap. A file that is not there is no fault. The check writes nothing.
 - `lessons`: the lessons file of the coordinator, `.factory/lessons.md`. A file that is not there is no fault. The check fails when the path is a link or not a plain file, when the file is larger than 32768 bytes, or when it holds more than 40 entries. An entry is a line that starts with `Rule:`. The message names the fault and the remedy: replace the link with a plain file, or remove old entries. The check never changes the file.
 - `role-delivery`: the path from the setup text to the worker sessions (see "The role text of a worker"). The line counts the work copies whose hook settings hold the hook of factory for every hook event, gives the size of the role text against the cap of 9000 characters, and names in words the place of the acceptance of the setup text: the file `setup-acceptances.json` in the `factory` folder of your state folder. It gives no full path. No worker is ok, and so is a layer with no worker file. A fault of the role text fails the check, and the message names the remedy. A work copy that lacks the hook for one or more events (the same rule as the launch of a worker, so the check and the launch agree), or whose hook settings file is a link, is a warning. The finding names the missing events and gives one remedy: `factory upgrade`, then `factory worker resume ID`, or, for a work copy with no hook of factory at all, `factory dismiss ID` and a new `factory worker new`. A work copy whose hook settings the check cannot read is "not checked", which is a warning with its own remedy, and a fault of the role text still fails the check. The check reads at most 256 worker records, and a longer list fails it. The check writes nothing.

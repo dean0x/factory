@@ -3,6 +3,7 @@ import { projectFolderKey } from '../core/project-path.js';
 import { docFolderLimits } from '../names.js';
 
 import { z } from 'zod';
+import { visibleLine } from '../cli/output.js';
 import { checkFileAddress } from '../comms/address.js';
 import { guardsFor, retiredGuardIds } from '../guards/registry.js';
 import type { Guard, GuardValues } from '../guards/types.js';
@@ -36,6 +37,7 @@ import {
   type RecipeRegistry,
 } from '../recipes/index.js';
 import { parseProxyUrl } from '../safety/proxy.js';
+import { hideTokenKey } from '../safety/secrets.js';
 import { durationMinutes, folderKey, githubLogin, slug, uniqueIds } from './primitives.js';
 
 /** The version of the shared file, `factory.yaml`. */
@@ -172,13 +174,18 @@ const sourcesSchema = z
 const docFoldersSchema = z.record(z.string(), z.string()).superRefine((folders, ctx) => {
   const names = Object.keys(folders);
   const { maxCount, name, reserved } = docFolderLimits;
-  const issue = (message: string): void => ctx.addIssue({ code: 'custom', message });
+  const issue = (message: string, key?: string): void => {
+    ctx.addIssue({ code: 'custom', message, path: key === undefined ? [] : [visibleLine(hideTokenKey(key))] });
+  };
   if (names.length > maxCount) return issue(`has more than ${maxCount} entries`);
   if (names.length === 0) return issue('must hold at least one folder');
   if (new Set(names.map(projectFolderKey)).size !== names.length) return issue('has names that match in another form');
-  if (names.some((key) => !name.test(key))) return issue('must use a lower case folder name');
-  if (names.some((key) => reserved.some((word) => word === key))) return issue('is a reserved folder name');
-  if (Object.values(folders).some((path) => !isAbsolute(path))) return issue('must hold an absolute path');
+  const badName = names.find((key) => !name.test(key));
+  if (badName !== undefined) return issue('must use a lower case folder name', badName);
+  const reservedName = names.find((key) => reserved.some((word) => word === key));
+  if (reservedName !== undefined) return issue('is a reserved folder name', reservedName);
+  const relative = Object.entries(folders).find(([, path]) => !isAbsolute(path));
+  if (relative !== undefined) return issue('must hold an absolute path', relative[0]);
 }).optional();
 
 const trackerText = z.string().min(1).max(MAX_TRACKER_TEXT);
