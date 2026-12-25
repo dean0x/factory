@@ -38,6 +38,7 @@ import { guardsFor } from '../../src/guards/registry.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { currentSpec, inspectConfig, parseConfigTexts, runInit, runUpgrade } from '../helpers/package-registry.js';
 import { fileTemplates } from '../../src/templates/index.js';
+import { ROADMAPS_README_V1 } from '../../src/templates/roadmaps.js';
 import type { BlockTemplate } from '../../src/templates/types.js';
 import { layer1Blocks, layer2Blocks } from '../helpers/blocks.js';
 import {
@@ -2985,7 +2986,7 @@ describe('upgrade: the blocks of a layer', () => {
       setup: versionOf('setup'),
       'setup-worker': versionOf('setup-worker'),
       'profile-format': 1,
-      'roadmaps-readme': 1,
+      'roadmaps-readme': 2,
     });
     expect(output.json).toMatchObject({ committed: true });
     expect(gitSince().some((command) => command.endsWith('chore: upgrade the state'))).toBe(true);
@@ -3035,7 +3036,7 @@ describe('upgrade: the blocks of a layer', () => {
       setup: versionOf('setup'),
       'setup-worker': versionOf('setup-worker'),
       'profile-format': 1,
-      'roadmaps-readme': 1,
+      'roadmaps-readme': 2,
     });
   });
 
@@ -3633,16 +3634,18 @@ describe('upgrade: template files', () => {
 
   it.each([false, true])('leaves both files and their records alone when there is no new text (edited: %s)', async (edited) => {
     const road = `${HOME}/.factory/roadmaps/README.md`;
-    const { deps, gitSince } = await makeNode({ stateFiles: { 'node.json': marker() },
+    const roadmapsRecord = edited ? { 'roadmaps-readme': 2 } : {};
+    const nodeJson = marker(roadmapsRecord);
+    const { deps, gitSince } = await makeNode({ stateFiles: { 'node.json': nodeJson },
       run: (inner) => (call) => edited && call.args.includes('status') ? exited(0, ` M ${path}\0 M roadmaps/README.md\0`) : inner(call) });
-    deps.seed(NODE_JSON, marker());
+    deps.seed(NODE_JSON, nodeJson);
     if (edited) for (const item of [file, road]) deps.seed(item, owner);
     const before = snapshot(deps);
     const update = edited ? blocksSpec(withBlock('coordinator', 'New coordinator text.')) : currentSpec;
     expect(success(await upgrade(deps, update)).json).toMatchObject({ changed: edited, replaces: [] });
     for (const item of [file, road]) expect(text(deps, item)).toBe(before.get(item));
     expect(Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks)).not.toContain('profile-format');
-    expect(Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks)).not.toContain('roadmaps-readme');
+    expect(JSON.parse(text(deps, NODE_JSON)).blocks['roadmaps-readme']).toBe(edited ? 2 : undefined);
     expect(gitWrites(gitSince())).toEqual(edited ? ['update-index node.json', 'update-ref chore: upgrade the state'] : []);
   });
 });
@@ -3852,7 +3855,7 @@ describe('upgrade: a node of schema 1', () => {
         context: versionOf('context'),
         worker: versionOf('worker'),
         'worker-context': versionOf('worker-context'),
-        'roadmaps-readme': 1,
+        'roadmaps-readme': 2,
       },
     });
 
@@ -4058,7 +4061,8 @@ describe('upgrade: a node of schema 1', () => {
       if (action !== 'replace') node.seed(OLD.roadmaps, editedRoad);
     } });
     const later: UpgradeSpec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) =>
-      ({ ...file, version: 2, bases: [file.text], text: `New ${file.name} rules.\n` })) };
+      ({ ...file, version: 2, bases: [file.name === 'roadmaps-readme' ? ROADMAPS_README_V1 : file.text],
+        text: `New ${file.name} rules.\n` })) };
     const result = success(await upgrade(deps, later, { overwrite: action === 'overwrite' ? ['roadmaps-readme'] : [] }));
     expect(result.json).toMatchObject({ committed: true, replaces: [
       { path: `.factory/${profile}`, action: 'replace' },
@@ -4073,7 +4077,7 @@ describe('upgrade: a node of schema 1', () => {
     expect(gitWrites(gitSince()).filter((line) => line.startsWith('update-ref'))).toEqual(['update-ref chore: upgrade the state']);
     if (action === 'keep') {
       const before = { ...later, templateFiles: later.templateFiles.map((file) => file.name === 'roadmaps-readme'
-        ? { ...file, version: 1, bases: [], text: fileTemplates.roadmapsReadme } : file) };
+        ? { ...file, version: 1, bases: [], text: ROADMAPS_README_V1 } : file) };
       expect(success(await upgrade(deps, before)).json).toMatchObject({ changed: false, replaces: [] });
       await deps.fs.remove(BACKUP);
       expect(success(await upgrade(deps, later)).json).toMatchObject({ committed: true });

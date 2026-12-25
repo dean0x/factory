@@ -1037,7 +1037,6 @@ describe('the rows of the registry', () => {
         'profile-strength-text',
         'profile-no-overwrite-text',
         'profile-conflict-text',
-        'roadmap-rules-text',
         'read-profile-file-text',
         'ste-writing-profile-text',
         'denial-final-text',
@@ -1136,7 +1135,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the split between core rows and recipe rows', () => {
-    expect(guardRowsFor(publishRecipe)).toHaveLength(250);
+    expect(guardRowsFor(publishRecipe)).toHaveLength(249);
     expect(softwareRecipe.guardRows).toHaveLength(106);
   });
 
@@ -1153,7 +1152,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the rows that are always on: rows of the data form, the safe write, the config parse, the home and a new folder, and their texts', () => {
-    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(189);
+    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(188);
     const pinned = Object.fromEntries(
       software.guards
         .map((guard) => [guard.id, rowsOf(guard).filter((row) => row.alwaysOn).map((row) => row.id)] as const)
@@ -1225,7 +1224,7 @@ describe('the rows of the registry', () => {
       ],
       spend: ['new-worker-plan', 'new-worker-keeps-copy'],
       'work-conduct': [
-        'lessons-file-caps', 'profile-strength-text', 'profile-no-overwrite-text', 'profile-conflict-text', 'roadmap-rules-text',
+        'lessons-file-caps', 'profile-strength-text', 'profile-no-overwrite-text', 'profile-conflict-text',
         'read-profile-file-text', 'ste-writing-profile-text',
       ],
     });
@@ -1451,7 +1450,7 @@ describe('the rows of the registry', () => {
 
 /**
  * The text of a text row, as the rendered texts of a node hold it with every guard on: the blocks of a node on layer 1 and of a
- * node on layer 2, the files of the decision profile and of the roadmaps, and the word list of the help. Each row names a piece
+ * node on layer 2, the files of the decision profile, and the word list of the help. Each row names a piece
  * of that text. The piece must be in the text of each of its sites, so a row never cites a line that holds another rule.
  */
 describe('the text rows of the registry', () => {
@@ -1474,7 +1473,6 @@ describe('the text rows of the registry', () => {
       'src/templates/safety.ts': safetyText,
       'src/templates/work-rules.ts': bodyOf(layer1, blockNames.workRules),
       'src/templates/decision-profile.ts': profileText,
-      'src/templates/roadmaps.ts': fileTemplates.roadmapsReadme,
       'src/recipes/software/words.ts': `${coordinatorText}\n${safetyText}`,
       'src/recipes/software/approval.ts': `${coordinatorText}\n${safetyText}`,
       'src/recipes/entry.ts': `${coordinatorText}\n${safetyText}`,
@@ -1591,7 +1589,6 @@ describe('the text rows of the registry', () => {
     'profile-strength-text': ['Decide from it only inside its scope.', 'Decide from it and name it in your report of decisions.'],
     'profile-no-overwrite-text': ['Do not overwrite the principle silently.'],
     'profile-conflict-text': ['If two principles conflict, or the case is in'],
-    'roadmap-rules-text': ['One file per track.'],
     'denial-final-text': ['A denial is final.', 'Do not look for a way around the refusal.'],
     'config-files-unedited-text': ['Do not edit it. Ask the owner to change it.'],
     'lessons-file-text': ['Write each entry as three lines that start with'],

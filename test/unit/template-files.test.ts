@@ -16,7 +16,10 @@ import { currentSpec } from '../helpers/package-registry.js';
 
 const pins = {
   'profile-format': ['2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577'],
-  'roadmaps-readme': ['7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5'],
+  'roadmaps-readme': [
+    '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',
+    '1801881672fac0bc418bf2b7236080c970c2810dbcd83543b38a8351291c617d',
+  ],
 };
 
 it('uses separate record names for template files and blocks', () => {
@@ -58,6 +61,25 @@ const plan = async (original: string | null, file: TemplateFile = second, option
 };
 
 const fixture = (file: typeof profile) => readFileSync(new URL(`../fixtures/node-0.1.0/.factory/${file.path}`, import.meta.url), 'utf8');
+it('updates the roadmaps README without its Rules section', async () => {
+  const file = templateFiles.find((item) => item.name === roadmaps.name);
+  if (file === undefined) throw new Error('No roadmaps template');
+  const { file: update } = await plan(fixture(roadmaps), file);
+  expect(update).toMatchObject({ action: 'replace', template: { version: 2 } });
+  expect(update).toHaveProperty('text', expect.stringContaining('how we know that each step is done.\n\n## Template\n'));
+});
+
+it('keeps an owner note when it updates the roadmaps README', async () => {
+  const file = templateFiles.find((item) => item.name === roadmaps.name);
+  const released = file?.bases[0];
+  if (file === undefined || released === undefined) throw new Error('No version 1 roadmaps template');
+  const original = `${released}\nSee \`release.md\` for the schedule.\n`;
+  const { file: update } = await plan(original, file, { records: { 'roadmaps-readme': 1 } });
+  expect(update).toMatchObject({ action: 'merge', template: { version: 2 } });
+  expect(update).toHaveProperty('text', expect.stringContaining('how we know that each step is done.\n\n## Template\n'));
+  expect(update).toHaveProperty('text', expect.stringMatching(/See `release\.md` for the schedule\.\n$/));
+});
+
 const oldProfile = fixture(profile);
 const earlyProfile = oldProfile.replace('These are merges, releases and priorities.',
   'These are the approval points of the recipe that the owner did not delegate, and priorities.');
@@ -69,7 +91,9 @@ it.each([
 ])('replaces %s when there is no record', async (_label, name, original) => {
   const file = templateFiles.find((item) => item.name === name);
   if (file === undefined) throw new Error(`No release list for ${name}`);
-  expect((await plan(original, file)).file).toMatchObject({ action: 'replace', original, template: { name, version: 1 } });
+  expect((await plan(original, file)).file).toMatchObject({
+    action: 'replace', original, template: { name, version: name === 'roadmaps-readme' ? 2 : 1 },
+  });
 });
 
 it.each([

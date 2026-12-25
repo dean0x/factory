@@ -454,14 +454,6 @@ const workConductRows: readonly GuardRow[] = [
     sites: at('src/templates/decision-profile.ts', 'PROFILE_README_LINES'),
   }),
   fixedTextRow({
-    id: 'roadmap-rules-text',
-    guard: guardIds.workConduct,
-    name: 'A roadmap has one file for each track, real dates only, exit criteria that a primary source can check, and at most about 150 lines',
-    applies: 'Each track',
-    harm: false,
-    sites: at('src/templates/roadmaps.ts', 'ROADMAPS_README_LINES'),
-  }),
-  fixedTextRow({
     id: 'read-profile-file-text',
     guard: guardIds.workConduct,
     name: `The decision profile says that it is read before a decision for the ${owner}`,

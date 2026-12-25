@@ -520,7 +520,7 @@ describe('init: the files', () => {
         created_with: FACTORY_VERSION,
         blocks: {
           coordinator: 13, safety: 3, 'work-rules': 1, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
-          'profile-format': 1, 'roadmaps-readme': 1,
+          'profile-format': 1, 'roadmaps-readme': 2,
         },
       },
     });
@@ -534,10 +534,10 @@ describe('init: the files', () => {
       state: await loadState(deps, HOME),
       hashes: paths.map((path) => createHash('sha256').update(deps.files.get(`${HOME}/.factory/${path}`) ?? '').digest('hex')),
     }).toMatchObject({
-      state: { ok: true, value: { blocks: { 'profile-format': 1, 'roadmaps-readme': 1 } } },
+      state: { ok: true, value: { blocks: { 'profile-format': 1, 'roadmaps-readme': 2 } } },
       hashes: [
         '2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577',
-        '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',
+        '1801881672fac0bc418bf2b7236080c970c2810dbcd83543b38a8351291c617d',
       ],
     });
   });
@@ -1087,7 +1087,7 @@ describe('init: the layer and the recipe', () => {
     const state = await loadState(deps, HOME);
     expect(state.ok && state.value.blocks).toEqual({
       manager: 5, safety: 3, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
-      'profile-format': 1, 'roadmaps-readme': 1,
+      'profile-format': 1, 'roadmaps-readme': 2,
     });
     const statuses = await inspectBlocks(deps, HOME, layer2Blocks);
     expect(statuses.map((status) => status.kind)).toEqual(Array(7).fill('intact'));
@@ -1105,7 +1105,7 @@ describe('init: the layer and the recipe', () => {
     const state = await loadState(deps, HOME);
     expect(state.ok && state.value.blocks).toEqual({
       safety: 3, context: 1, worker: 8, 'worker-context': 1, setup: 1, 'setup-worker': 1,
-      'profile-format': 1, 'roadmaps-readme': 1,
+      'profile-format': 1, 'roadmaps-readme': 2,
     });
     expect(result.value.warnings).toContain('Layer 3 has no role template: CLAUDE.md holds the safety and context blocks.');
     expect(result.value.json['warnings']).toEqual(result.value.warnings);

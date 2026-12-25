@@ -1049,7 +1049,7 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
       expect((await box.git(state, ['show', `HEAD:${file}`])).stdout).toBe(await box.read(join(fresh, file)));
     }
     expect((await box.git(state, ['show', 'HEAD:node.json'])).stdout).toBe(await box.read(join(state, 'node.json')));
-    expect(node).toMatchObject({ blocks: { 'profile-format': 1, 'roadmaps-readme': 1 } });
+    expect(node).toMatchObject({ blocks: { 'profile-format': 1, 'roadmaps-readme': 2 } });
     expect(await box.read(join(state, '.gitignore'))).toBe('state/\nlocks/\nbackups/\nworkers/\ninbox/\noutbox/\nreviews/\nmerge/\n');
     expect(changes.stdout).toContain('.gitignore');
     expect((await box.git(state, ['status', '--porcelain'])).stdout).toBe('');

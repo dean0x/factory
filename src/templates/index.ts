@@ -7,7 +7,7 @@ import { approvalLines, ownerModes, type ApprovalModes, type RecipeEntry } from 
 import { CONTEXT_PARTS, WORKER_CONTEXT_PARTS } from './context.js';
 import { PROFILE_INDEX_LINES, PROFILE_README_LINES } from './decision-profile.js';
 import { coordinatorValuesFor, fillTemplate, linesFor, workerValuesFor } from './fill.js';
-import { ROADMAPS_README_LINES } from './roadmaps.js';
+import { ROADMAPS_README_LINES, ROADMAPS_README_V1 } from './roadmaps.js';
 import { safetyLines } from './safety.js';
 import { SETUP_COORDINATOR_LINES, SETUP_WORKER_LINES } from './setup.js';
 import type { BlockInput, BlockTemplate, SetupTexts } from './types.js';
@@ -167,9 +167,12 @@ export const templateFiles: readonly TemplateFile[] = [
   {
     name: templateFileNames.roadmapsReadme,
     path: stateRel.roadmapsReadme,
-    version: 1,
+    version: 2,
     text: fileTemplates.roadmapsReadme,
-    bases: [],
-    oldHashes: ['2f9168abccda69f6ed71c8c1339ee899ad39e20c606838c750bae4d5346fad2c'],
+    bases: [ROADMAPS_README_V1],
+    oldHashes: [
+      '2f9168abccda69f6ed71c8c1339ee899ad39e20c606838c750bae4d5346fad2c',
+      '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',
+    ],
   },
 ];
