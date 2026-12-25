@@ -56,12 +56,12 @@ it('does not mark check or pr merge as unbuilt in the README or design', () => {
   }
 });
 
-it('marks the approval and assignment proofs as partly covered', () => {
+it('gives the merge and the assignment to GitHub and to the worker field of the item', () => {
   const rows = readFileSync(join(ROOT, 'docs', 'intent-trace.md'), 'utf8').split('\n');
   const row = rows.find((line) => line.startsWith('| What counts as approval and assignment |'));
-  expect(row).toMatch(/\| partly covered \|$/);
-  expect(row).toMatch(/proof checks on.*delegated mode refuses a merge without a matching owner store decision/i);
-  expect(row).toMatch(/assignment and approved-plan proofs are separate work/i);
+  expect(row).toMatch(/\| covered \|$/);
+  expect(row).toContain('The reviews and the branch rules on GitHub decide if a pull request can merge.');
+  expect(row).toContain('The item on the board names its worker in the worker field.');
 });
 
 describe('scripts/check-intent-docs.sh', () => {
@@ -1025,7 +1025,7 @@ const DESIGN_V3_ASKS = [
   '"I don\'t know, maybe dismiss, discharge, something of this nature."',
   '"And maybe also a cleanup or something like that."',
   '"Their names are already outdated."',
-  'The release is an approval point of its own, and releases wait for the owner',
+  'A release is a step of its own, after the merge',
   'The glossary words: worker, request, coordinator, queue, check and release check',
   'A factory is one folder. The config is at the root, as a shareable git repo with no CLAUDE.md. The coordinator runs in its own folder next to the clones. A mars-like list names the repos. Several factories run on one machine, and one factory runs on several machines',
 ] as const;
@@ -1150,7 +1150,6 @@ describe('docs of the board of each track', () => {
     expect(connector).toContain(
       'Until FAC-M11, it reads the local files. The page only reads. A page answer is a board event. It shows and wakes, and records nothing.',
     );
-    expect(connector).not.toContain('A page answer that records through the owner store');
   });
 
   it('says in step 4 of the migration that the page only reads the local files, and that FAC-M3 keeps the page', () => {
@@ -1158,12 +1157,10 @@ describe('docs of the board of each track', () => {
     expect(migration).toContain(
       'The page only reads the local files. A page answer is a board event. It shows and wakes, and records nothing.',
     );
-    expect(migration).not.toContain('A page answer that records through the owner store');
     const decisions = part(design, '## 9. Decisions', '\n## 10.');
     expect(decisions).toContain(
-      '- Only `factory decide <D-n> <option>`, in a terminal window outside a factory session, records a decision in the owner store. A page answer or a board answer shows and wakes, and records nothing (§4.10, §6.1).',
+      '- `factory decide <D-n> <option>` records the answer of a request, in a terminal window or in a session. A page answer or a board answer shows and wakes, and records nothing (§4.10).',
     );
-    expect(decisions).not.toContain('a page answer that records through the owner store');
     expect(migration).toContain('FAC-M3 moves the items into GitHub issues with a private repo as the decision store. It does not retire the page.');
   });
 
@@ -1266,16 +1263,13 @@ describe('docs of the board of each track', () => {
   });
 });
 
-describe('docs of the owner store record and decide', () => {
+describe('docs of decide and of the read of a decision', () => {
   const docsText = (name: string): string => readFileSync(join(ROOT, 'docs', name), 'utf8');
   const design = docsText('design.md');
   const roadmap = docsText('roadmap-v2.md');
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
   const part = (text: string, from: string, to: string): string => text.split(from)[1]?.split(to)[0] ?? '';
   const lineStarting = (text: string, start: string): string => text.split('\n').find((line) => line.startsWith(start)) ?? '';
-  /** A line that names a log row of the decision log with `by: owner` and does not say that the row is a display copy. */
-  const namesRowWithoutLabel = (line: string): boolean =>
-    (line.includes('decision-log.json') || line.includes('log row')) && line.includes('`by: owner`') && !line.includes('display cop');
   const PAGE_ANSWER =
     'The review desk page only reads. A page answer is a board event: it shows and wakes, and it records nothing. `factory decide` and `factory request close --decision` record a decision.';
 
@@ -1290,8 +1284,7 @@ describe('docs of the owner store record and decide', () => {
   it('design documents the read form and its exit codes', () => {
     const section = part(design, '**Read a decision.**', '\n\n**Board accounts.**');
     expect(section).toContain('`factory decide read <D-n> [--json] [--home DIR]`');
-    for (const code of [0, 1, 2, 4]) expect(section).toContain(`exit code ${code}`);
-    expect(section).toContain('no owner proof');
+    for (const code of ['| 0 | The request is closed.', '| 1 | The request is open', '| 2 | No id, a bad id, an unknown id']) expect(section).toContain(code);
   });
 
   it('README names the answer form of decide with its flags, and says that it asks no question', () => {
@@ -1308,74 +1301,32 @@ describe('docs of the owner store record and decide', () => {
     expect(section).toContain('A request has one answer. `decide` on a closed request exits with code 2 and changes nothing.');
   });
 
-  it('README keeps no sentence that puts decide in a later milestone or a page answer in the owner store', () => {
+  it('README keeps no sentence that puts decide in a later milestone', () => {
     expect(readme).not.toContain('The command `factory decide` comes in FAC-M5');
-    expect(readme).not.toContain('A page answer that records through the owner store');
   });
 
-  it('finds a line that names a log row with by owner and has no display copy label', () => {
-    expect(namesRowWithoutLabel('The log row with `by: owner` in `decision-log.json` is a copy.')).toBe(true);
-    expect(namesRowWithoutLabel('A record in `decision-log.json` with `by: owner` proves it.')).toBe(true);
-    expect(namesRowWithoutLabel('The log row with `by: owner` is a display copy.')).toBe(false);
-    expect(namesRowWithoutLabel('The log row of a close has no `by`.')).toBe(false);
-  });
-
-  it('no line of the design or the roadmap names a log row with by owner unless it says display copy', () => {
-    expect(design.split('\n').filter(namesRowWithoutLabel)).toEqual([]);
-    expect(roadmap.split('\n').filter(namesRowWithoutLabel)).toEqual([]);
-  });
-
-  it('design proof form 1 names the owner store record as the only proof and the only source of the option', () => {
-    const form = lineStarting(design, '1. **A decision.**');
-    expect(form).toContain('A record in the owner store, which `factory decide` writes, that approves the work.');
-    expect(form).toContain('The log row with `by: owner` is a display copy and proves nothing.');
-    expect(form).toContain(
-      'A consumer gives the request text of the log row to the proof read. The proof read hashes it again, and a mismatch gives no proof.',
-    );
-    expect(form).toContain('The option, the D-n and the node come only from the store record.');
-    expect(form).toContain('A display copy that names another option is wrong, and the record is never wrong.');
-  });
-
-  it('design 4.10 and the engineering note keep the owner store record as the proof and the log row and profile record as display copies', () => {
+  it('design 4.10 names what an answer writes, where decide runs, and that a request has one answer', () => {
     const connector = part(design, '### 4.10 Board connector', '\n### 4.11');
-    const bullet = lineStarting(connector, '- `factory decide <D-n> <option>` records the decision');
-    expect(bullet).toContain('The owner store record is the proof, and the only source of the option.');
-    expect(bullet).toContain('`decision-log.json` is a display copy.');
-    expect(bullet).toContain('is a second display copy.');
-    expect(bullet).not.toContain('with every board kind');
-    const note = lineStarting(design, 'Engineering note: the denied commands');
-    expect(note).toContain('typed only for a decision that `factory decide` recorded in the owner store');
-    expect(note).not.toContain('with every board kind');
+    const bullet = lineStarting(connector, '- `factory decide <D-n> <option>');
+    expect(bullet).toContain('records the answer at once and asks no question');
+    expect(bullet).toContain('It runs in a terminal window and in a session.');
+    expect(bullet).toContain('It writes one row in `decision-log.json`, one profile record in `decision-profile/decisions/`');
+    expect(bullet).toContain('`given_by` when `--made-by` names a person or a session');
+    expect(bullet).toContain('`decide` on a closed request is exit 2 and changes nothing.');
+    expect(connector).toContain('Until FAC-M11 and FAC-M3, `decide` with a hosted kind uses the local files, as every board command does.');
   });
 
-  it('design 4.10 says that decide refuses in Claude Code and in a paste, and that a hosted kind refuses until FAC-M11 and FAC-M3', () => {
-    const connector = part(design, '### 4.10 Board connector', '\n### 4.11');
-    const bullet = lineStarting(connector, '- `factory decide <D-n> <option>` records the decision');
-    expect(bullet).toContain('inside Claude Code (`CLAUDECODE` is set)');
-    expect(bullet).toContain('in your own terminal window outside a factory session, and not as a paste into a session');
-    expect(connector).toContain('Until FAC-M11 and FAC-M3, `decide` with a hosted kind refuses (exit 4), as every board write does.');
-  });
-
-  it('design names CLAUDECODE in the session stop row, decide in the hosted stop row, and no --principle in the 4.2 command', () => {
-    const session = lineStarting(design, '| Stop (exit 4): `decide <D-n> <option>`, `dismiss <worker> --yes`');
-    expect(session).toContain('or `decide` when `CLAUDECODE` is set');
-    expect(session).toContain('inside a factory session');
-    const hosted = lineStarting(design, '| Stop (exit 4): a board write with a tracker kind other than `local`');
-    expect(hosted).toContain('`request add\\|close\\|log\\|doc\\|update\\|rank`, `queue set`, `decide`');
+  it('design 4.2 gives the answer form of decide with its flags, and no --principle', () => {
     const commands = part(design, '### 4.2 Commands', '### 4.3 ');
     const decide = lineStarting(commands, 'factory decide <D-n> <option>');
-    expect(decide).toContain('for `local`; a hosted kind refuses until FAC-M11 and FAC-M3; the owner store record is the proof');
+    expect(decide).toContain('[--made-by NAME] [--note T] [--since TIME]');
     expect(decide).not.toContain('--principle');
-    expect(decide).not.toContain('with every board kind');
   });
 
-  it('design counts the owner decision records in the next request number and lets request close refuse a D-n with a record', () => {
+  it('design counts the waiting file and the decision log in the next request number', () => {
     const requests = lineStarting(design, '- **Requests and the queue.**');
-    expect(requests).toContain(
-      'in the waiting file, in the decision log, and in the owner decision records of this node and this real root',
-    );
-    expect(requests).toContain('`request close` refuses a D-n that has an owner decision record.');
-    expect(requests).toContain('exit 1 when the owner decision file cannot be read');
+    expect(requests).toContain('above the highest number in the waiting file and in the decision log');
+    expect(requests).toContain('The number is never given again.');
   });
 
   it('design 8.2 says that --principle is not in this version', () => {
@@ -1391,13 +1342,12 @@ describe('docs of the owner store record and decide', () => {
     expect(adopted).toContain('`request list` must show answered rows.');
   });
 
-  it('roadmap names the display copy, CLAUDECODE and the owner store record in the decide criteria', () => {
+  it('roadmap names what decide writes, where it runs, and the comment of a hosted board', () => {
     const board = part(roadmap, '### FAC-M5: ', '\n### ');
-    expect(board).toContain('the owner store record, the proof, and a display copy of it as a log row with `by: owner`');
-    expect(board).toContain('with no terminal window, when `FACTORY_SESSION` is set, and when `CLAUDECODE` is set.');
-    expect(board).toContain('(a) a decision that `factory decide` recorded in the owner store;');
+    expect(board).toContain('records the answer in one commit: a row in the decision log, a profile record and a line in the profile log.');
+    expect(board).toContain('It runs in a terminal window and in a session, and it asks no question.');
     const hosted = part(roadmap, '### FAC-M3: ', '\n### ');
-    expect(hosted).toContain('the owner store record is the proof');
+    expect(hosted).toContain('the row in the decision log and the profile record come first, and then the item gets one comment that names the CLI');
   });
 
   it('README says which commands record a decision, and that a page answer records nothing', () => {
