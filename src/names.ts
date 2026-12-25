@@ -254,7 +254,6 @@ export const flags = {
   project: 'project',
   recipe: 'recipe',
   layer: 'layer',
-  approval: 'approval',
   yes: 'yes',
   idle: 'idle',
   closed: 'closed',
@@ -370,11 +369,11 @@ export const files = {
   openQuestions: 'open-questions.md',
   roadmapsReadme: 'README.md',
   homeIndex: 'homes.json',
-  /** The approval records of the user. The per-user state folder holds the file, beside the factory list. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   ownerRecords: 'owner-records.json',
   /** A file that an older version wrote beside the factory list. No command reads it. */
   guardRecords: 'guard-records.json',
-  /** The owner decisions of the user: one record for each decision that the owner answered. It has its own lock and its own bounds. */
+  /** A file that an older version wrote beside the factory list. No command reads it. */
   ownerDecisions: 'owner-decisions.json',
   /** The setup acceptances of the user. The per-user state folder holds the file, beside the factory list. */
   setupAcceptances: 'setup-acceptances.json',
@@ -581,8 +580,6 @@ export const env = {
   factoryPrefix: 'FACTORY_',
   home: 'FACTORY_HOME',
   session: 'FACTORY_SESSION',
-  /** The variable that Claude Code sets for each process that it starts. A non-empty value means that a Claude Code session runs this process. */
-  claudeCode: 'CLAUDECODE',
   /** The inbox folder of a worker. Only the launch of a worker sets it. */
   inbox: 'FACTORY_INBOX',
   /** The id of the tmux pane that a process runs in. tmux sets it for each program that it starts in a pane. */
@@ -689,7 +686,7 @@ export const assignmentSource = {
 } as const;
 
 /**
- * The per-user files (design 4.3): the factory list, the approval records and the setup acceptances. Each one is in the
+ * The per-user files (design 4.3): the factory list and the setup acceptances. Each one is in the
  * state folder of the user, outside every factory folder. The folder has mode 0700 and a file has mode 0600. A reader
  * refuses a folder or a file that another user owns or that a group or other users can write.
  */
@@ -890,10 +887,8 @@ export const itemWords = {
   note: 'note',
   reason: 'reason',
   noteToken: 'the note or close reason looks like a token',
-  issueRef: 'issue reference',
   issueForm: 'an issue reference must look like "#12", "repo#12" or "owner/repo#12"',
   issueToken: 'the issue reference looks like a token',
-  result: 'item result',
   resultToken: 'the item result looks like a token',
   track: 'track',
   tracks: 'tracks',
@@ -1261,35 +1256,6 @@ export const rootRepo = {
   noIdentity: 'No git identity: the first commit of the config repo was not made. Set user.name and user.email, then commit there.',
 } as const;
 
-/**
- * The store of the approval records (design 6): the number of its schema, its keys, the two kinds of record and its
- * bounds. A `delegation` record holds the mode of one approval point. A `scope` record is a record of its own kind with
- * its own key, so it never replaces a delegation record.
- */
-export const ownerRecords = {
-  schema: 1,
-  keys: {
-    schema: 'schema',
-    records: 'records',
-    kind: 'kind',
-    node: 'node',
-    root: 'root',
-    point: 'point',
-    mode: 'mode',
-    project: 'project',
-    version: 'version',
-    items: 'items',
-    at: 'at',
-  },
-  kinds: { delegation: 'delegation', scope: 'scope' },
-  /** The store holds at most this many records, and a reader refuses a file over this many bytes. */
-  maxRecords: 200,
-  maxBytes: maxFileBytes,
-  /** The most items in one scope record, and the most characters in one item, one project id or one version. */
-  maxItems: 100,
-  maxTextChars: 200,
-} as const;
-
 /** The wrapper of the canonical text of a request: the JSON of `{ tag, version, request }`, with the whole waiting entry in `request`. */
 export const requestText = {
   tag: 'factory.decision-request',
@@ -1411,7 +1377,6 @@ export const keys = {
     proxies: 'proxies',
     workers: 'workers',
     limits: 'limits',
-    approval: 'approval',
     tracker: 'tracker',
     recipe: 'recipe',
     parent: 'parent',
@@ -1427,7 +1392,7 @@ export const keys = {
   /** One owner field of the `board` block. */
   boardField: { name: 'name', target: 'target', kind: 'kind', values: 'values', required: 'required' },
   node: { id: 'id', layer: 'layer' },
-  owner: { display: 'display', github: 'github', prefix: 'prefix' },
+  owner: { display: 'display', github: 'github' },
   session: {
     permissionMode: 'permission_mode',
     agent: 'agent',
@@ -2244,7 +2209,7 @@ export const workerRecord = {
 /**
  * The hold word of a worker (design 4.11). `worker mark ID parked|on-hold|none` sets it, and the key `hold` of a worker row shows it.
  * `none` removes the file, and it is the word of a worker with no hold word. The file holds one word and a new line, and a reader
- * refuses a file of more bytes than `maxBytes`. A hold word is no approval.
+ * refuses a file of more bytes than `maxBytes`.
  */
 export const workerHold = {
   words: { parked: 'parked', onHold: 'on-hold' },
@@ -2370,8 +2335,6 @@ export const values = {
   loadCpuCount: 'cpu_count',
   variants: ['plain'],
   recipes: ['software'],
-  /** The mode of an approval point of any recipe. The first one is the default: the point waits for the owner. */
-  approvalModes: [roles.owner, 'delegated'],
   trackerLocal: 'local',
   trackerHosted: ['github', 'jira', 'linear'],
   /** Where an owner field lives: on an item, on a queue row, or in the field list of a request. */
@@ -2419,9 +2382,6 @@ export const machineNames = {
   /** The most processors that the check accepts. A larger count is not a count. */
   maxCpus: 4_096,
 } as const;
-
-/** The question of `init` about one approval point: it asks this many times, then it stops with a usage error. */
-export const approvalQuestion = { maxAttempts: 3 } as const;
 
 /** The question of `init` about a personal value of a received factory: it asks this many times, then it stops with a usage error. */
 export const ownerQuestion = { maxAttempts: 3, maxNameChars: 80 } as const;
@@ -2520,8 +2480,6 @@ export const checkIds = {
   rootFiles: 'root-files',
   /** The folder of each project: it resolves inside the root and not into a folder that the root keeps. */
   projectPaths: 'project-paths',
-  /** The mode of each approval point and the active delegations. */
-  delegations: 'delegations',
   /** The config keys that have no effect. */
   ignoredKeys: 'ignored-keys',
   instructionFiles: 'instruction-files',
@@ -2727,7 +2685,7 @@ export const schema1 = {
  * The names of a FAC-M2 config that the current layout does not use. Only the refusal of that layout reads them: a
  * `factory.yaml` with one of them was made before the split into a shared file and a local file.
  */
-export const schema2 = { workersKey: 'cells', approvalKey: 'land' } as const;
+export const schema2 = { workersKey: 'cells' } as const;
 
 /** Markers of managed blocks: `<!-- factory:begin <name> v<n> sha256=<hex> -->` and `<!-- factory:end <name> -->`. */
 export const marker = { prefix: `${program}:`, begin: 'begin', end: 'end', hash: 'sha256' } as const;
@@ -2790,13 +2748,6 @@ export const schemaIds = {
   activeMachine: `${program}.active-machine/v1`,
 } as const;
 
-/** Placeholders of the prefix that marks input with the authority of the owner. */
-export const prefixPlaceholders = { owner: '{owner}', node: '{node}', date: '{date}' } as const;
-
-export const defaultOwnerPrefix =
-  `[From ${prefixPlaceholders.owner}, typed by ${prefixPlaceholders.node} ` +
-  `at the ${roles.owner}'s explicit instruction, ${prefixPlaceholders.date}]`;
-
 export function capitalize(word: string): string {
   return `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
 }
@@ -2811,7 +2762,6 @@ export const usageOptionHints = {
  * guards. No id is the id of an approval point.
  */
 export const guardIds = {
-  approvalDelegation: 'approval-delegation',
   boardEdits: 'board-edits',
   settingsCheck: 'settings-check',
   settingsWrite: 'settings-write',
@@ -2845,6 +2795,9 @@ export const guardValues = { on: 'on', off: 'off' } as const;
 
 /** The keys of an earlier version in the local file and in the shared file. They have no effect, and they stay in the file. */
 export const guardKeys = { local: 'guards', shared: 'shared_guards' } as const;
+
+/** The other keys of an earlier version: the mode of each approval point, and the text that marked input of the owner. They have no effect, and they stay in the file. */
+export const ignoredKeys = { approval: 'approval', ownerPrefix: 'prefix' } as const;
 
 /** The names and notice of the Edit rules for files that the program owns. */
 export const guardDenyWords = {

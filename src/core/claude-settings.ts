@@ -228,7 +228,7 @@ export interface OwnDenyRules {
   readonly skipped: readonly string[];
 }
 
-/** Written paths and distinct real paths both get exact rules. The place core reads no owner store. */
+/** Written paths and distinct real paths both get exact rules. */
 export const ownDenyRulesOf = async (deps: Deps, home: string, folder: string): Promise<CliResult<OwnDenyRules>> => {
   const paths = [
     resolve(home, files.config),

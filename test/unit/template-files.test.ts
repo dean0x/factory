@@ -17,7 +17,7 @@ import { currentSpec } from '../helpers/package-registry.js';
 const pins = {
   'profile-format': [
     '2aee9f106ddc163374ce697e7dea6130a03f7051609945a7f822715862148577',
-    'fdbd2cb67a3e1b28a758ef28e4d82711774258dd681bf560787755170015ad80',
+    '183bf29150ce30b4563aa6d4d0a06fd1274eb7c92050303e7def3b6eda12d414',
   ],
   'roadmaps-readme': [
     '7bf9ee0545ef934565d5b71f91505328d1d904ddc242d8b3280d257c78b18ce5',

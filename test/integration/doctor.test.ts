@@ -292,16 +292,15 @@ describe('the agent version check of factory doctor (built binary)', () => {
 });
 
 describe('the root checks of factory doctor and factory start (built binary)', () => {
-  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths', 'permission-mode', 'delegations'];
+  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths', 'permission-mode'];
 
-  it('has the five root checks, all ok, on a fresh node with a real git repo', async () => {
+  it('has the four root checks, all ok, on a fresh node with a real git repo', async () => {
     await initNode();
     const result = await box.run(['doctor', '--home', box.node, '--json']);
     const document = JSON.parse(result.stdout) as { checks: { id: string; level: string; text: string }[] };
     for (const id of ROOT_CHECKS) {
       expect({ id, level: document.checks.find((check) => check.id === id)?.level }).toEqual({ id, level: 'ok' });
     }
-    expect(document.checks.find((check) => check.id === 'delegations')?.text).toContain('merge: owner');
   });
 
   it('fails doctor, and stops start with exit 4, when git tracks the local file', async () => {

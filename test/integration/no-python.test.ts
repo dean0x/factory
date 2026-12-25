@@ -121,7 +121,7 @@ describe.skipIf(!hasTools)('the commands with a PATH of node, git, sh, grep, scr
   });
 
   it(
-    'holds the six programs in the folder of the PATH, and finds none of python3, jq and glow',
+    'holds the five programs in the folder of the PATH, and finds none of python3, jq and glow',
     async () => {
       expect((await readdir(bin)).sort()).toEqual([...TOOLS].sort());
       for (const name of ABSENT_TOOLS) expect(await startCode(name), name).toBe('ENOENT');

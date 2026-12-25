@@ -40,7 +40,6 @@ interface Setup {
   readonly claim?: boolean;
   readonly terminal?: boolean;
   readonly workerEvent?: HookEvent;
-  readonly prefix?: string;
 }
 
 const make = async (origin: 'own' | 'received', setup: Setup = {}) => {
@@ -80,7 +79,7 @@ const make = async (origin: 'own' | 'received', setup: Setup = {}) => {
   };
   const sample = sampleConfig();
   const config = {
-    ...sample, core: { ...sample.core, owner: { display: 'factory', prefix: setup.prefix ?? sample.core.owner.prefix } },
+    ...sample, core: { ...sample.core, owner: { display: 'factory' } },
   };
   seedListedNode(deps, HOME, { origin, config });
   for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
@@ -367,11 +366,6 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
     await refuse(lab, 4, `lack the events: ${hookNames.events[0]}`, 'upgrade');
   });
 
-  it('refuses a continue text with the owner prefix', async () => {
-    const lab = await make(origin, { prefix: '{owner}: this session was restarted' });
-    await refuse(lab, 4, 'continue text contains the owner prefix', 'refresh');
-  });
-
   it('keeps the gate and the targets', async () => {
     const lab = await make(origin, { workerEvent: 'Notification' });
     const result = await lab.run('--dry-run');
@@ -424,12 +418,6 @@ describe.each(FOLDER_ORIGINS)('refresh in %s', (_name, origin) => {
     const extra = { 'extra word': ['stray'], 'extra flag': ['--json'], 'help flag': ['--help'], 'repeated home': ['--home', HOME] };
     await refuse(lab, 4, problem === 'unknown' || problem === 'used' ? 'does not own a live token' : 'takes only',
       'refresh --result', '--runner', problem === 'unknown' ? '0'.repeat(32) : token, ...extra[problem as keyof typeof extra] ?? []);
-  });
-
-  it('refuses a runner if the owner prefix changed to match the continue text', async () => {
-    const lab = await make(origin, { prefix: '{owner}: this session was restarted' });
-    const { token } = value(await scheduleRefreshRun(lab.deps, HOME, CALLER));
-    await refuse(lab, 4, 'continue text contains the owner prefix', 'refresh', '--runner', token);
   });
 
   it('refuses cancel after the coordinator act starts', async () => {

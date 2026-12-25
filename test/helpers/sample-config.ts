@@ -2,7 +2,7 @@ import { renderConfig } from '../../src/config/render.js';
 import { splitConfigValue, type BoardConfig, type FactoryConfig } from '../../src/config/schema.js';
 import { describeIssues } from '../../src/core/zod.js';
 import { files } from '../../src/names.js';
-import { ownerModes, recipes } from '../../src/recipes/index.js';
+import { recipes } from '../../src/recipes/index.js';
 import type { FakeDeps } from './fake-deps.js';
 import { parseConfig } from './package-registry.js';
 
@@ -11,7 +11,6 @@ export const sampleConfig = (): FactoryConfig => ({
     node: { id: 'demo', layer: 1 },
     owner: {
       display: 'Test Owner',
-      prefix: "[From {owner}, typed by {node} at the owner's explicit instruction, {date}]",
     },
     session: {
       permission_mode: 'auto',
@@ -32,7 +31,6 @@ export const sampleConfig = (): FactoryConfig => ({
       context_max_pct: 40,
       idle_after: '2h',
     },
-    approval: ownerModes(recipes[0].approvalPoints),
     tracker: { kind: 'local' },
     parent: null,
     children: [],

@@ -752,33 +752,28 @@ describe('report builder: faults', () => {
 });
 
 describe('report builder: nothing private reaches the report', () => {
-  it('holds no owner prefix, no proxy, no session value and no approval value', async () => {
+  it('holds no owner name, no proxy and no session value', async () => {
     const base = sampleConfigWithBoard(sampleBoard());
-    const approval = Object.fromEntries(Object.keys(base.core.approval).map((point) => [point, values.approvalModes[1]]));
     const config: FactoryConfig = {
       ...base,
       core: {
         ...base.core,
-        owner: { display: 'SENTINEL-OWNER-NAME', prefix: '[From {owner}, SENTINEL-OWNER-PREFIX]' },
+        owner: { display: 'SENTINEL-OWNER-NAME' },
         session: { ...base.core.session, model: 'SENTINEL-MODEL', proxy: 'sentinel-proxy', statusline: 'SENTINEL-STATUSLINE' },
         proxies: [{ id: 'sentinel-proxy', base_url: 'http://sentinel-host.invalid:9', health: '/health', on_fail: values.onFail[0] }],
         workers: { alpha: { proxy: 'sentinel-proxy' } },
-        approval,
       } as FactoryConfig['core'],
     };
     const fixture = await fixtureOf({ config, workers: [{ id: 'alpha', event: 'PreToolUse', percent: 40 }] });
     const text = reportTextOf(valueOf(reportDocOf(await factsOf(fixture))));
     const forbidden = [
       'SENTINEL-OWNER-NAME',
-      'SENTINEL-OWNER-PREFIX',
       'SENTINEL-MODEL',
       'sentinel-proxy',
       'sentinel-host',
       'SENTINEL-STATUSLINE',
       SESSION,
       '%',
-      values.approvalModes[1],
-      ...Object.keys(approval),
     ];
     for (const word of forbidden) expect(text, word).not.toContain(word);
   });

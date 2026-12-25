@@ -28,7 +28,7 @@ import {
 import { recipes, type RecipeEntry, type RecipeHost, type RecipeRegistry } from '../../src/recipes/index.js';
 import { FACTORY_VERSION } from '../../src/version.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
-import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
+import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { procStatPath, procStatText } from '../helpers/ps-fake.js';
 import { publishRecipe, publishRegistry } from '../helpers/publish-recipe.js';
@@ -404,67 +404,6 @@ describe('the folder of a factory in the help text', () => {
   it('names the proposed folder of --yes with the plain word', async () => {
     const result = await run(['init', '--help']);
     expect(result.out).toContain('Use the proposed factory folder.');
-  });
-});
-
-describe('the approval flag of init in the command line', () => {
-  const init = commandTable.find((command) => command.name === 'init');
-  const STATE_ENV = { XDG_STATE_HOME: '/state', HOME: '/users/me' };
-
-  /** The command runs in a fake folder with a place for the factory list and a fake git. */
-  const runInit = async (argv: readonly string[], extra: FakeOptions = {}) => {
-    const { handler } = gitHandler();
-    const deps = createFakeDeps({ cwd: '/w', run: handler, env: STATE_ENV, ...extra });
-    const sink = captureSink();
-    const code = await runCli(['init', '--home', '/w/node', '--owner-name', 'Test Owner', ...argv], deps, sink);
-    return { code, deps, out: sink.out.join(''), err: sink.errors.join('') };
-  };
-
-  it('is a flag of init that can repeat, and no other command takes it', () => {
-    expect(init?.options['approval']).toMatchObject({ type: 'string', multiple: true, placeholder: 'POINT=MODE' });
-    for (const command of commandTable.filter((other) => other !== init)) {
-      expect(Object.keys(command.options)).not.toContain('approval');
-    }
-  });
-
-  it('reads the repeated flag as a list of POINT=MODE texts', () => {
-    const parsed = parseFlags(['--approval', 'merge=delegated', '--approval', 'release=owner'], init?.options ?? {});
-    expect(parsed.ok && parsed.value.strings('approval')).toEqual(['merge=delegated', 'release=owner']);
-  });
-
-  it('shows the flag in the usage line and in the help of init', async () => {
-    const result = await run(['init', '--help']);
-    expect(result.code).toBe(0);
-    expect(result.out).toContain('[--approval POINT=owner|delegated]...');
-    expect(result.out).toContain('--approval POINT=MODE');
-    expect(result.out).toContain('owner or delegated');
-  });
-
-  it('exits 0 and writes the mode owner for each point when no approval flag is given', async () => {
-    const result = await runInit(['--yes']);
-    expect(result.code).toBe(0);
-    expect(result.deps.files.get('/w/node/factory.local.yaml')).toMatch(/approval:\n {2}merge: owner\n {2}release: owner\n/);
-  });
-
-  it('exits 2 for --yes with a flag that asks for delegated, and writes no file', async () => {
-    const result = await runInit(['--yes', '--approval', 'merge=delegated']);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('factory init --approval <point>=delegated');
-    expect(result.deps.files.size).toBe(0);
-  });
-
-  it('exits 4 for a delegated choice with no terminal window, and writes no file', async () => {
-    const result = await runInit(['--approval', 'merge=delegated']);
-    expect(result.code).toBe(4);
-    expect(result.err).toContain('terminal window outside a factory session');
-    expect(result.deps.files.size).toBe(0);
-  });
-
-  it('exits 2 for a point that the recipe does not list, and names the points', async () => {
-    const result = await runInit(['--approval', 'deploy=owner']);
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('merge, release');
-    expect(result.deps.files.size).toBe(0);
   });
 });
 

@@ -2,10 +2,10 @@ import { lstat, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlocks, sha256Hex, type ParsedBlock } from '../../src/blocks/managed.js';
-import { blockNames, defaultOwnerPrefix, env, files, program } from '../../src/names.js';
+import { blockNames, env, files, program } from '../../src/names.js';
 import { mergePacketSchema, type MergePacket } from '../../src/upgrade/packet-data.js';
 import { runInTerminal, scriptGate } from './fake-terminal.js';
-import { DIST, makeSandbox, placesInStateRepo, removeOpenSandboxes, treeOf, type Sandbox } from './harness.js';
+import { DIST, makeSandbox, removeOpenSandboxes, treeOf, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
 
 /**
@@ -151,11 +151,8 @@ describe('factory packet apply (built binary)', () => {
     expect(await filesNow()).toEqual(before);
   }, CASE_MS);
 
-  it.skipIf(gate !== 'run')('writes the draft after a yes, and keeps the owner prefix out of the state repo, the packet files and the apply record', async () => {
+  it.skipIf(gate !== 'run')('writes the draft after a yes, closes the packet and keeps the owner text out of the apply record', async () => {
     const state = join(box.node, '.factory');
-    expect(await box.read(join(box.node, files.localConfig))).toContain(defaultOwnerPrefix);
-    expect(await box.read(packetPath())).not.toContain(defaultOwnerPrefix);
-    expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
     const draft = await box.read(draftPath);
     const commits = await commitCount();
 
@@ -163,7 +160,6 @@ describe('factory packet apply (built binary)', () => {
     expect(applied.code, applied.screen).toBe(0);
     expect(applied.screen).toContain(NEXT_PACKAGE_TEXT);
     expect(applied.screen).toContain('Applied the draft to block coordinator.');
-    expect(applied.screen).not.toContain(defaultOwnerPrefix);
     expect(await coordinatorBlock()).toMatchObject({ body: draft, version: packet.binding.to });
 
     // The apply closes the packet and makes one commit of the block version.
@@ -172,20 +168,12 @@ describe('factory packet apply (built binary)', () => {
     expect(await commitCount()).toBe(commits + 1);
     expect((await box.git(state, ['show', '--name-only', '--format=', 'HEAD'])).stdout.trim()).toBe(files.nodeState);
 
-    // The search finds a text that the state repo does hold, so an empty result for the prefix is a proof.
-    expect(await placesInStateRepo(box, `"${blockNames.coordinator}"`)).toEqual(['tracked files', 'commits']);
-    expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
-    for (const [path, text] of Object.entries(await filesNow())) {
-      if (path.startsWith(join(state, 'merge'))) expect(text, path).not.toContain(defaultOwnerPrefix);
-    }
-
     const records = await box.read(recordPath());
     expect((await stat(recordPath())).mode & 0o777).toBe(0o600);
     expect((await stat(userState())).mode & 0o777).toBe(0o700);
     expect(JSON.parse(records)).toMatchObject({ records: [{
       block: blockNames.coordinator, from: packet.binding.from, to: packet.binding.to, writtenHash: sha256Hex(draft),
     }] });
-    expect(records).not.toContain(defaultOwnerPrefix);
     expect(records).not.toContain(OWNER_LINE);
 
     const again = await box.run(['upgrade', '--home', box.node], { program: next });

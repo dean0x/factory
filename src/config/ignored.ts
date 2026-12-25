@@ -1,5 +1,5 @@
 import { isRecord } from '../migrate/inspect.js';
-import { files, guardKeys } from '../names.js';
+import { files, guardKeys, ignoredKeys, keys } from '../names.js';
 
 /** The place of a key in a config file, from the root of the file. */
 type KeyPath = readonly [string, ...string[]];
@@ -8,6 +8,8 @@ type KeyPath = readonly [string, ...string[]];
 const IGNORED_PATHS: readonly KeyPath[] = [
   [guardKeys.local],
   [guardKeys.shared],
+  [ignoredKeys.approval],
+  [keys.root.owner, ignoredKeys.ownerPrefix],
 ];
 
 /** One ignored key of a config file, with the value that the file holds. A command that writes the whole file keeps it. */

@@ -30,7 +30,6 @@ import { locateHomeFolder, type LocateOptions } from '../core/home.js';
 import { goneHomes, indexPathOf, readHomeIndex } from '../core/home-index.js';
 import { comparable, folderKeyOf } from '../core/paths.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../core/instruction-files.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { guardValuesFor } from '../guards/effective.js';
 import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks, requireNoRootLinks } from '../core/root-paths.js';
@@ -593,7 +592,7 @@ const currentInputsOf = async (
   const read = await readNodeBlocks(deps, home, state.value);
   if (!read.ok) return null;
   const { statuses, recorded } = read.value;
-  const hash = inputHashOf(state.value, await effectiveModes(deps, home, state.value));
+  const hash = inputHashOf(state.value);
   if (!hash.ok) return null;
   const blocks = statuses.map((status) => planBlock(status, false, isBlockRecorded(recorded, status.template.name)));
   return { blocks, hash: hash.value };

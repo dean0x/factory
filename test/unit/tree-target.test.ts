@@ -14,7 +14,7 @@ const CHILD = '/nodes/child';
 const layout = layoutOf(CHILD);
 const linkTo = (id: string, path: string) => ({ id, address: `${address.scheme}${path}` });
 const entry = linkTo('child', CHILD);
-const owner = { display: 'Alex', github: 'alex', prefix: '[From {owner}]' };
+const owner = { display: 'Alex', github: 'alex' };
 const child = { node: { id: entry.id, layer: 1 }, owner, parent: null };
 const lister = { home: ROOT, layer: 2, listedId: entry.id };
 const refused = (reason: string) => err({ reason, exitCode: 4 });
@@ -174,7 +174,6 @@ describe('tree lister agreement', () => {
     { name: 'layer', config: { ...child, node: { ...child.node, layer: lister.layer } }, reason: treeReasons.otherLayer },
     { name: 'owner display name', config: { ...child, owner: { ...owner, display: 'alex' } }, reason: treeReasons.otherOwner },
     { name: 'owner GitHub login', config: { ...child, owner: { ...owner, github: 'Alex' } }, reason: treeReasons.otherOwner },
-    { name: 'owner prefix', config: { ...child, owner: { ...owner, prefix: '[By {owner}]' } }, reason: treeReasons.otherOwner },
   ])('refuses a mismatch of the $name', async ({ config, reason }) => {
     expect(await agreeWithLister(fakeDeps(), config, lister, { owner })).toEqual(refused(reason));
   });

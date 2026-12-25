@@ -114,7 +114,6 @@ const initialized = async (setup: Setup = {}): Promise<FakeDeps> => {
     yes: true,
     recipe: undefined,
     layer: undefined,
-    approval: [],
   });
   expect(result.ok).toBe(true);
   return deps;
@@ -577,7 +576,7 @@ describe('doctor: secrets', () => {
 
 describe('doctor: root checks and the settings of the session folders', () => {
   const BYPASS = '{"permissions":{"defaultMode":"bypassPermissions"}}';
-  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths', 'permission-mode', 'delegations'];
+  const ROOT_CHECKS = ['root-repo', 'root-files', 'project-paths', 'permission-mode'];
 
   const checksOf = async (deps: FakeDeps): Promise<readonly CheckResult[]> => (await doctor(deps)).json['checks'] as CheckResult[];
 
@@ -739,13 +738,6 @@ describe('doctor: root checks and the settings of the session folders', () => {
     await deps.fs.remove(`${HOME}/setup`);
     await deps.fs.remove(ACCEPTANCES);
     expect(levelOf(await checksOf(deps), 'root-repo')).toBe('ok');
-  });
-
-  it('prints the mode of each approval point on the delegations line', async () => {
-    const results = await checksOf(await initialized());
-    expect(levelOf(results, 'delegations')).toBe('ok');
-    expect(textOfCheck(results, 'delegations')).toContain('merge: owner');
-    expect(textOfCheck(results, 'delegations')).toContain('release: owner');
   });
 
   it('sends no proxy health request when a root check fails, and the proxy line gives the reason', async () => {
@@ -2466,7 +2458,6 @@ describe('doctor: the command', () => {
       'root-files',
       'project-paths',
       'permission-mode',
-      'delegations',
       'instruction-files',
       'proxy-env',
       'proxy',
@@ -2479,7 +2470,7 @@ describe('doctor: the command', () => {
       'projects',
       'project-urls',
     ]);
-    expect(output.lines.at(-1)?.text).toBe('34 ok, 0 warnings, 0 failures');
+    expect(output.lines.at(-1)?.text).toBe('33 ok, 0 warnings, 0 failures');
   });
 
   it.each([
@@ -2534,7 +2525,7 @@ describe('doctor: the command', () => {
     deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
     const output = await doctor(deps);
     const checks = output.json['checks'] as CheckResult[];
-    expect(checks).toHaveLength(35);
+    expect(checks).toHaveLength(34);
     const row = checks.find(({ id }) => id === 'doc-folders');
     expect(row).toMatchObject({ level: 'fail' });
     expect(row?.text).toContain('folder guides is ready');
@@ -2569,7 +2560,7 @@ describe('doctor: the command', () => {
     const text = JSON.stringify(output);
     expect(text).not.toContain('topsecret');
     expect(text).not.toContain('ghp_zzzz');
-    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(34);
+    expect(output.lines.filter((line) => line.level !== 'text')).toHaveLength(33);
   });
 
   it('finds the node by walking up from the current folder', async () => {
@@ -3310,14 +3301,13 @@ describe('doctor: the packets of kept edits', () => {
   }
   const changes: readonly Change[] = [
     { name: 'no change', action: 'open' },
-    { name: 'the owner prefix alone', action: 'replace',
-      act: (deps) => changeCore(deps, ({ owner }) => ({ owner: { ...owner, prefix: 'Note for {owner}' } })) },
     { name: 'a config value alone', action: 'replace',
       act: (deps) => changeCore(deps, ({ session }) => ({ session: { ...session, idle_compaction: !session.idle_compaction } })) },
     { name: 'a store of an earlier version', action: 'open', act: (deps) => { deps.seed(`/state/factory/${files.guardRecords}`, 'not json'); } },
-    { name: 'an old key in the local file', action: 'open', act: (deps) => {
+    { name: 'the keys of an earlier version in the local file', action: 'open', act: (deps) => {
       const local = `${HOME}/${files.localConfig}`;
-      deps.seed(local, `${deps.files.get(local) ?? ''}\n${guardKeys.local}: {install-rules: off}\n`);
+      const text = (deps.files.get(local) ?? '').replace(/^owner:\n/m, 'owner:\n  prefix: "Note for {owner}"\n');
+      deps.seed(local, `${text}\n${guardKeys.local}: {install-rules: off}\napproval: {merge: delegated}\n`);
     } },
     { name: 'the owner text', action: 'replace', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(OWNER_LINE, 'Another note.')); } },
     { name: 'the package text put back with its marker', action: 'close', act: (deps, body) => writeBody(deps, body) },
@@ -3474,8 +3464,8 @@ describe('doctor: the packets of kept edits', () => {
     expect(deps.files).toEqual(before);
     expect(deps.atomicWrites).toEqual([]);
     const text = JSON.stringify(output);
-    const { prefix, display } = (await configOf(deps)).core.owner;
-    for (const hidden of [display, OWNER_LINE, OLD_TEXT, prefix, 'inputHash', binding['inputHash'], binding['ownerHash'], `${NAME}-${id}.md`]) {
+    const { display } = (await configOf(deps)).core.owner;
+    for (const hidden of [display, OWNER_LINE, OLD_TEXT, 'inputHash', binding['inputHash'], binding['ownerHash'], `${NAME}-${id}.md`]) {
       expect(text).not.toContain(hidden);
     }
   });

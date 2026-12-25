@@ -202,7 +202,6 @@ export const renderSharedConfig = (shared: SharedConfig): string => {
 /** The text of the local file, with comments. Git ignores the file, and it has mode 600. */
 export const renderLocalConfig = (local: LocalConfig): string => {
   const workers = Object.entries(local.workers);
-  const approval = Object.entries(local.approval);
   const lines: string[] = [
     `# ${files.localConfig}: the configuration of one person on this machine. Git ignores it.`,
     '# People edit this file. Do not put keys, tokens or passwords here.',
@@ -211,8 +210,6 @@ export const renderLocalConfig = (local: LocalConfig): string => {
     `${keys.root.owner}:`,
     entry(1, keys.owner.display, quoted(local.owner.display)),
     ...(local.owner.github === undefined ? [] : [entry(1, keys.owner.github, quoted(local.owner.github))]),
-    `${pad(1)}# Input that starts with this prefix carries the authority of the ${roles.owner}.`,
-    entry(1, keys.owner.prefix, quoted(local.owner.prefix)),
     '',
     `${keys.root.session}:`,
     entry(
@@ -240,12 +237,6 @@ export const renderLocalConfig = (local: LocalConfig): string => {
             ([worker, override]) => `${pad(1)}${scalar(worker)}: { ${keys.worker.proxy}: ${scalar(override.proxy)} }`,
           ),
         ]),
-    '',
-    `# The mode of each approval point of the ${roles.recipe}: ${values.approvalModes.join(' or ')}.`,
-    `# A point that is not named waits for the ${roles.owner}.`,
-    ...(approval.length === 0
-      ? [`${keys.root.approval}: {}`]
-      : [`${keys.root.approval}:`, ...approval.map(([point, mode]) => entry(1, scalar(point), mode))]),
     '',
     `# The local folder of a project that has no URL to share, by project path.`,
     ...sourceLines(local.sources),

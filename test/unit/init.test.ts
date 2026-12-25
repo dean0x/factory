@@ -11,11 +11,10 @@ import { collectSetup, decideAcceptance } from '../../src/commands/init-received
 import { declinedHookText, ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { Deps } from '../../src/core/deps.js';
 import { instructionFileWarnings, scanInstructionFiles } from '../../src/core/instruction-files.js';
-import { effectiveModes } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { acceptanceState, manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
 import { stripScript } from '../../src/launch/argv.js';
-import { blockNames, commands, env, files as fileNames, guardKeys, homeTrustWords, hookNames, maxFileBytes, setupAcceptance, stateGuard, values } from '../../src/names.js';
+import { blockNames, commands, env, files as fileNames, guardKeys, homeTrustWords, hookNames, maxFileBytes, setupAcceptance, stateGuard } from '../../src/names.js';
 import { SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
 import { guardHookText } from '../../src/state/guard.js';
 import { loadState } from '../../src/state/load.js';
@@ -37,7 +36,6 @@ import {
 } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
-import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
@@ -71,12 +69,8 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
   yes: true,
   recipe: undefined,
   layer: undefined,
-  approval: [],
   ...extra,
 });
-
-/** The options of a test about the questions of init: the yes flag is off, so init asks. */
-const asking = (extra: Partial<InitOptions> = {}): InitOptions => options({ yes: false, ...extra });
 
 const setup = (fixture: GitFixture = {}, extra: FakeOptions = {}) => {
   const { handler, log } = gitHandler(fixture);
@@ -95,20 +89,16 @@ const failingWrite = (deps: Deps, suffix: string): Deps => withFailingWrites(dep
 const messageOf = (result: { ok: boolean; error?: { message: string; hint?: string } }): string =>
   `${result.error?.message ?? ''} ${result.error?.hint ?? ''}`;
 
-const APPROVAL_QUESTION = 'Approval point ';
 /** The question about the hook settings starts with the line that shows the change. */
 const HOOK_QUESTION = 'This changes the settings of Claude Code';
-const isOtherQuestion = (question: string): boolean => !question.startsWith(APPROVAL_QUESTION) && !question.startsWith(HOOK_QUESTION);
+const isOtherQuestion = (question: string): boolean => !question.startsWith(HOOK_QUESTION);
 
-/** A person who answers the question about the home with `answer`, takes the default for each approval point, and says no to the hook. */
+/** A person who answers the question about the home with `answer`, and says no to the hook. */
 const answerHome = (answer: string) => (question: string) =>
-  ok(question.startsWith(APPROVAL_QUESTION) || question.startsWith(HOOK_QUESTION) ? '' : answer);
+  ok(question.startsWith(HOOK_QUESTION) ? '' : answer);
 
-/** The questions that deps asked about the home, without the questions about the approval points and the hook settings. */
+/** The questions that deps asked about the home, without the question about the hook settings. */
 const homeQuestions = (deps: FakeDeps): string[] => deps.prompts.filter(isOtherQuestion);
-
-/** The questions of the approval points that deps asked. */
-const approvalQuestions = (deps: FakeDeps): string[] => deps.prompts.filter((question) => question.startsWith(APPROVAL_QUESTION));
 
 describe('init in an own folder: the keys and the store of an earlier version', () => {
   const store = `/state/factory/${fileNames.guardRecords}`;
@@ -253,7 +243,8 @@ describe('init: the files', () => {
     if (!config.ok) return;
     expect(config.value.core.node.layer).toBe(1);
     expect(config.value.core.tracker).toEqual({ kind: 'local' });
-    expect(config.value.core.approval).toEqual(sampleConfig().core.approval);
+    expect(parse(deps.files.get(`${HOME}/factory.local.yaml`) ?? '')).toMatchObject({ owner: { display: 'Test Owner' } });
+    for (const word of ['approval', 'prefix']) expect(deps.files.get(`${HOME}/factory.local.yaml`)).not.toContain(word);
     expect(config.value.core.parent).toBeNull();
     expect(config.value.core.children).toEqual([]);
     expect(config.value.core.workers).toEqual({});
@@ -298,7 +289,7 @@ describe('init: the files', () => {
     }).toMatchObject({
       state: { ok: true, value: { blocks: { 'profile-format': 2, 'roadmaps-readme': 2 } } },
       hashes: [
-        'fdbd2cb67a3e1b28a758ef28e4d82711774258dd681bf560787755170015ad80',
+        '183bf29150ce30b4563aa6d4d0a06fd1274eb7c92050303e7def3b6eda12d414',
         '1801881672fac0bc418bf2b7236080c970c2810dbcd83543b38a8351291c617d',
       ],
     });
@@ -3386,360 +3377,6 @@ describe('init: the setup texts and the link rule', () => {
   });
 });
 
-describe('init: the approval points', () => {
-  const STORE = '/state/factory/owner-records.json';
-  const ACCEPTANCES = '/state/factory/setup-acceptances.json';
-  const [owner, delegated] = values.approvalModes;
-  const terminal = { stdinIsTTY: true, stdoutIsTTY: true };
-  const inSession = { ...ENV, [env.session]: 'demo' };
-  /** The tests of this group are about the questions, so the yes flag is off unless a test sets it. */
-  const options = asking;
-
-  /**
-   * A person who types the answers in the list, one for each question. A question after the last answer gets none. The
-   * person says no to the question about the hook settings, which is not in the list.
-   */
-  const typing = (answers: readonly string[]): FakeOptions => {
-    const queue = [...answers];
-    return {
-      ...terminal,
-      prompt: (question) => {
-        if (question.startsWith(HOOK_QUESTION)) return ok('');
-        return queue.length === 0 ? failure('no answer was given') : ok(queue.shift() ?? '');
-      },
-    };
-  };
-
-  const modesIn = async (deps: Deps, home = HOME) => {
-    const config = await loadConfig(deps, home);
-    return config.ok ? config.value.core.approval : null;
-  };
-
-  const recordsIn = (deps: FakeDeps): unknown[] =>
-    (JSON.parse(deps.files.get(STORE) ?? '{"records":[]}') as { records: unknown[] }).records;
-
-  const delegation = (point: string, mode: string) =>
-    expect.objectContaining({ kind: 'delegation', node: 'node', root: HOME, point, mode });
-
-  describe('a terminal window', () => {
-    it('asks owner or delegated for each point of the recipe, in order, with owner as the default', async () => {
-      const { deps } = setup({}, typing(['', '']));
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(true);
-      const questions = approvalQuestions(deps);
-      expect(questions).toHaveLength(2);
-      expect(questions[0]).toContain('merge');
-      expect(questions[1]).toContain('release');
-      for (const question of questions) {
-        expect(question).toContain(`${owner} or ${delegated}`);
-        expect(question).toContain(`[${owner}]`);
-      }
-      expect(await modesIn(deps)).toEqual({ merge: owner, release: owner });
-    });
-
-    it('writes the answer of each point to the local file and records it through the owner record writer', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      expect((await runInit(deps, options())).ok).toBe(true);
-      expect(await modesIn(deps)).toEqual({ merge: delegated, release: owner });
-      expect(recordsIn(deps)).toEqual([delegation('merge', delegated), delegation('release', owner)]);
-      const config = await loadConfig(deps, HOME);
-      expect(config.ok && (await effectiveModes(deps, HOME, config.value))).toEqual({ merge: delegated, release: owner });
-    });
-
-    it('takes an answer in any letter case, with blanks, or as its first letter', async () => {
-      const { deps } = setup({}, typing([' D ', 'OWNER\n']));
-      expect((await runInit(deps, options())).ok).toBe(true);
-      expect(await modesIn(deps)).toEqual({ merge: delegated, release: owner });
-    });
-
-    it('asks again for an answer that is neither, and stops with exit 2 and no file after three of them', async () => {
-      const { deps } = setup({}, typing(['maybe', 'yes', 'no', owner, owner]));
-      const before = snapshot(deps);
-      const result = await runInit(deps, options());
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      expect(messageOf(result)).toContain('merge');
-      expect(deps.prompts).toHaveLength(3);
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('goes on after one bad answer', async () => {
-      const { deps } = setup({}, typing(['maybe', delegated, owner]));
-      expect((await runInit(deps, options())).ok).toBe(true);
-      expect(approvalQuestions(deps)).toHaveLength(3);
-      expect(await modesIn(deps)).toEqual({ merge: delegated, release: owner });
-    });
-
-    it('fails with exit 1 and writes nothing when a question gets no answer', async () => {
-      const { deps } = setup({}, { ...terminal });
-      const before = snapshot(deps);
-      const result = await runInit(deps, options());
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('lets the flag set one point and asks only for the other points', async () => {
-      const { deps } = setup({}, typing([owner]));
-      const result = await runInit(deps, options({ approval: [`merge=${delegated}`] }));
-      expect(result.ok).toBe(true);
-      expect(approvalQuestions(deps)).toHaveLength(1);
-      expect(approvalQuestions(deps)[0]).toContain('release');
-      expect(await modesIn(deps)).toEqual({ merge: delegated, release: owner });
-      expect(recordsIn(deps)).toEqual([delegation('merge', delegated), delegation('release', owner)]);
-    });
-
-    it('asks nothing when the flags name every point', async () => {
-      const { deps } = setup({}, typing([]));
-      const result = await runInit(deps, options({ approval: [`release=${delegated}`, `merge=${owner}`] }));
-      expect(result.ok).toBe(true);
-      expect(approvalQuestions(deps)).toEqual([]);
-      expect(await modesIn(deps)).toEqual({ merge: owner, release: delegated });
-    });
-
-    it('asks after the checks of the home, so a refused home gets no question', async () => {
-      const { deps } = setup({}, typing([owner, owner]));
-      deps.seed(`${HOME}/factory.yaml`, 'schema: 1\n');
-      deps.seed(`${HOME}/factory.local.yaml`, 'schema: 1\n');
-      const result = await runInit(deps, options());
-      expect(result.ok).toBe(false);
-      expect(deps.prompts).toEqual([]);
-    });
-
-    it('asks before the first clone', async () => {
-      const { deps, log } = setup({}, { ...terminal, prompt: () => failure('no answer was given') });
-      const result = await runInit(deps, options({ projects: ['https://host/acme/api.git'] }));
-      expect(result.ok).toBe(false);
-      expect(log.clones()).toEqual([]);
-    });
-
-    it('names the effective mode of each point in the output', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      const result = await runInit(deps, options());
-      expect(result.ok && result.value.json['approval']).toEqual({ merge: delegated, release: owner });
-      expect(result.ok && result.value.lines.map((line) => line.text)).toContain(
-        `Approval points: merge ${delegated}, release ${owner}.`,
-      );
-    });
-  });
-
-  describe('no terminal window, or the yes flag', () => {
-    it('writes owner for each point with the yes flag and no terminal window, asks nothing, and writes no record', async () => {
-      const { deps } = setup();
-      expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-      expect(await modesIn(deps)).toEqual({ merge: owner, release: owner });
-      expect(deps.prompts).toEqual([]);
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-
-    it('writes owner for each point with the yes flag on a terminal, asks nothing, and writes no record', async () => {
-      const { deps } = setup({}, { ...terminal, prompt: () => ok(delegated) });
-      expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
-      expect(await modesIn(deps)).toEqual({ merge: owner, release: owner });
-      expect(deps.prompts).toEqual([]);
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-
-    it('takes the flag with the value owner with the yes flag, and writes no record', async () => {
-      const { deps } = setup();
-      expect((await runInit(deps, options({ yes: true, approval: [`merge=${owner}`] }))).ok).toBe(true);
-      expect(await modesIn(deps)).toEqual({ merge: owner, release: owner });
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-
-    it('stops with exit 2 before any write when the flag comes from a terminal for the input only, because the hook settings need a full terminal window', async () => {
-      const { deps } = setup({}, { stdinIsTTY: true });
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ approval: [`merge=${delegated}`] }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      expect(messageOf(result)).toContain('--yes');
-      expect(snapshot(deps)).toBe(before);
-    });
-  });
-
-  describe('a delegated choice that the writer would refuse', () => {
-    it('exits 4 with no terminal window, names the point and the remedy, and writes no file', async () => {
-      const { deps, log } = setup();
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ approval: [`release=${delegated}`], projects: ['https://host/acme/api.git'] }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('release');
-      expect(messageOf(result)).toContain('Run "factory init" in a terminal window outside a factory session.');
-      expect(log.clones()).toEqual([]);
-      expect(snapshot(deps)).toBe(before);
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-
-    it('exits 4 inside a factory session although a terminal window is there, and writes no file', async () => {
-      const { deps, log } = setup({}, { ...terminal, env: inSession });
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ approval: [`merge=${delegated}`], projects: ['https://host/acme/api.git'] }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(messageOf(result)).toContain('factory session');
-      expect(log.clones()).toEqual([]);
-      expect(deps.prompts).toEqual([]);
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('exits 4 before any question when one point asks for delegated and the terminal window is not usable', async () => {
-      const { deps } = setup({}, { stdoutIsTTY: true, prompt: () => ok(owner) });
-      const result = await runInit(deps, options({ approval: [`release=${delegated}`] }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      expect(deps.prompts).toEqual([]);
-    });
-
-    it('asks nothing in a factory session, writes owner for each point, and writes no record', async () => {
-      const { deps } = setup({}, { ...terminal, env: inSession, prompt: () => ok(delegated) });
-      expect((await runInit(deps, options())).ok).toBe(true);
-      expect(approvalQuestions(deps)).toEqual([]);
-      expect(await modesIn(deps)).toEqual({ merge: owner, release: owner });
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-
-    it('takes the flag with the value owner in a factory session, and writes no record', async () => {
-      const { deps } = setup({}, { ...terminal, env: inSession, prompt: answerHome('') });
-      expect((await runInit(deps, options({ approval: [`merge=${owner}`] }))).ok).toBe(true);
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-  });
-
-  describe('the yes flag with delegated', () => {
-    it.each([
-      ['no terminal window', {}],
-      ['a terminal window', terminal],
-    ])('exits 2 with %s, names the remedy, and writes no file', async (_name, extra) => {
-      const { deps, log } = setup({}, extra);
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ yes: true, approval: [`merge=${owner}`, `release=${delegated}`], projects: ['https://host/acme/api.git'] }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      expect(messageOf(result)).toContain('--yes');
-      expect(messageOf(result)).toContain('release');
-      expect(messageOf(result)).toContain('Run "factory init --approval <point>=delegated" in a terminal window, with no --yes.');
-      expect(log.clones()).toEqual([]);
-      expect(snapshot(deps)).toBe(before);
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-
-    it('exits 2 and not 4 inside a factory session', async () => {
-      const { deps } = setup({}, { ...terminal, env: inSession });
-      const result = await runInit(deps, options({ yes: true, approval: [`merge=${delegated}`] }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    });
-  });
-
-  describe('the flag values', () => {
-    it.each([
-      ['no sign'],
-      ['merge='],
-      ['=owner'],
-      ['merge=maybe'],
-      ['merge=Owner'],
-      ['merge=owner=owner'],
-      ['deploy=owner'],
-      ['Merge=owner'],
-      [''],
-    ])('exits 2 for "%s" and writes nothing', async (text) => {
-      const { deps, log } = setup();
-      const before = snapshot(deps);
-      const result = await runInit(deps, options({ approval: [text], projects: ['https://host/acme/api.git'] }));
-      expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-      expect(messageOf(result)).toContain('--approval');
-      expect(log.clones()).toEqual([]);
-      expect(snapshot(deps)).toBe(before);
-    });
-
-    it('names the points of the recipe for a point that it does not list', async () => {
-      const { deps } = setup();
-      const result = await runInit(deps, options({ approval: [`deploy=${owner}`] }));
-      expect(messageOf(result)).toContain('The points are: merge, release');
-    });
-
-    it('names the modes for a mode that is not one', async () => {
-      const { deps } = setup();
-      const result = await runInit(deps, options({ approval: ['merge=maybe'] }));
-      expect(messageOf(result)).toContain(`${owner}, ${delegated}`);
-    });
-
-    it('repeats no control character of the value', async () => {
-      const { deps } = setup();
-      const result = await runInit(deps, options({ approval: ['merge=\u001b[2J'] }));
-      expect(messageOf(result)).not.toContain('\u001b');
-    });
-
-    it('exits 2 for a point that two flags name, also with the same mode', async () => {
-      for (const approval of [[`merge=${owner}`, `merge=${delegated}`], [`merge=${owner}`, `merge=${owner}`]]) {
-        const { deps } = setup();
-        const before = snapshot(deps);
-        const result = await runInit(deps, options({ approval }));
-        expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-        expect(messageOf(result)).toContain('merge');
-        expect(snapshot(deps)).toBe(before);
-      }
-    });
-  });
-
-  describe('when the records are written', () => {
-    const listFails = (deps: Deps): Deps => failingWrite(deps, '/homes.json');
-
-    it('writes the records after the factory list, and no record before it', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      expect((await runInit(deps, options())).ok).toBe(true);
-      const order = deps.atomicWrites.filter((path) => path === INDEX || path === STORE);
-      expect(order).toEqual([INDEX, STORE, STORE]);
-    });
-
-    it('writes no record and no setup acceptance when the factory list can not be written', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      const result = await runInit(listFails(deps), options());
-      expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-      expect(deps.files.has(STORE)).toBe(false);
-      expect(deps.files.has(ACCEPTANCES)).toBe(false);
-      expect(deps.atomicWrites.filter((path) => path === STORE)).toEqual([]);
-    });
-
-    it('writes no record when the flag names the points and the factory list can not be written', async () => {
-      const { deps } = setup({}, { ...terminal });
-      const flags = [`merge=${delegated}`, `release=${owner}`];
-      const result = await runInit(listFails(deps), options({ approval: flags }));
-      expect(result.ok).toBe(false);
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-
-    it('lets a second init in the same folder succeed, and then writes the records', async () => {
-      const { deps } = setup({}, typing([delegated, owner, delegated, owner]));
-      expect((await runInit(listFails(deps), options())).ok).toBe(false);
-      expect((await runInit(deps, options())).ok).toBe(true);
-      expect(recordsIn(deps)).toEqual([delegation('merge', delegated), delegation('release', owner)]);
-    });
-  });
-
-  describe('when a record can not be written after the factory list', () => {
-    const storeFails = (deps: Deps): Deps => failingWrite(deps, '/owner-records.json');
-
-    it('still succeeds, warns and names the point, and keeps the node', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      const result = await runInit(storeFails(deps), options());
-      expect(result.ok).toBe(true);
-      const warnings = result.ok ? result.value.warnings : [];
-      const merge = warnings.filter((warning) => warning.includes('merge'));
-      expect(merge).toHaveLength(1);
-      expect(merge[0]).toContain(`counts as ${owner}`);
-      expect(merge[0]).toContain('Run "factory init" in a terminal window outside a factory session');
-      expect(warnings.filter((warning) => warning.includes('release'))).toHaveLength(1);
-      expect(deps.files.has(`${HOME}/factory.yaml`)).toBe(true);
-      expect(deps.files.has(INDEX)).toBe(true);
-    });
-
-    it('counts the point as owner: the local file keeps the choice and the effective mode is owner', async () => {
-      const { deps } = setup({}, typing([delegated, owner]));
-      const result = await runInit(storeFails(deps), options());
-      expect(result.ok && result.value.json['approval']).toEqual({ merge: owner, release: owner });
-      expect(await modesIn(deps)).toEqual({ merge: delegated, release: owner });
-      const config = await loadConfig(deps, HOME);
-      expect(config.ok && (await effectiveModes(deps, HOME, config.value))).toEqual({ merge: owner, release: owner });
-      expect(deps.files.has(STORE)).toBe(false);
-    });
-  });
-});
-
 describe('init: the first acceptance of the setup text on a new root', () => {
   const ACCEPTANCES = '/state/factory/setup-acceptances.json';
   const [COORDINATOR, WORKER] = setupAcceptance.setupTextFiles;
@@ -3991,7 +3628,7 @@ describe('init: instruction files at the root and above it', () => {
     if (result.ok) expect(result.value.warnings.join(' ')).not.toContain(ABOVE);
   });
 
-  it('prints it before the question about an approval point', async () => {
+  it('prints it before the first question', async () => {
     const { deps } = setup({}, { stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('') });
     deps.seed(ABOVE, '');
     const asked: number[] = [];

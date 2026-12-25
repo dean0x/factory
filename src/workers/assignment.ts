@@ -15,7 +15,7 @@ import { readCheckedFile } from './registry.js';
  * trust boundary. In this order:
  * 1. the real path of the file is inside the factory folder, or inside the git work tree of the working folder (exit 4);
  * 2. no part of the path from that top down is a link (exit 4);
- * 3. the local config of the factory folder is never read (exit 4), with every guard value, because it holds the owner prefix; no part
+ * 3. the local config of the factory folder is never read (exit 4), with every guard value, because it holds the personal values of the owner; no part
  *    below the top starts with a dot, except the orders folder below the factory folder (exit 4), while the task-files guard of the node
  *    is on;
  * 4. the file is a plain file of at most `assignmentSource.maxBytes`, with valid UTF-8 text and no NUL (exit 2; a link is exit 4);

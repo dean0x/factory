@@ -82,7 +82,7 @@ const packetNode = async ({ rename, controlInOwner, ownerExtra = '', beforeBlock
   const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler, links: links ?? {},
     stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
   valueOf(await runInit(deps, { home, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner',
-    ownerGithub: undefined, projects: [], recipe: undefined, approval: [] }));
+    ownerGithub: undefined, projects: [], recipe: undefined }));
   const original = valueOf(await loadConfig(deps, home));
   if (rename) seedConfig(deps, home, { ...original, core: { ...original.core, node: { ...original.core.node, layer: 2 } } });
   const text = read(deps, layout.claudeMd);
@@ -142,11 +142,6 @@ const watchPrivateReads = (f: Fixture, deps: Deps) => {
         ['openChecked', 'openCheckedCore', 'readText', 'readTextLimited', 'digestFile'].includes(method)) readPaths.push(path);
   });
   return { watched, readPaths };
-};
-
-const changePrefix = async (deps: FakeDeps) => {
-  const config = valueOf(await loadConfig(deps, home));
-  seedConfig(deps, home, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: 'Note for {owner}' } } });
 };
 
 const replaceOnRename = (f: Fixture, path: string): Deps => ({ ...f.deps, fs: { ...f.deps.fs,
@@ -276,7 +271,7 @@ describe('packet apply', () => {
     expect(findBlock(read(deps, layout.claudeMd))).toMatchObject({ body: draft, sha: packet.binding.newHash });
   });
 
-  it.each(['node config', 'owner body', 'owner prefix'])(
+  it.each(['node config', 'owner body'])(
     'refuses a stale packet after a change to %s', async (part) => {
       const f = await packetNode();
       const { deps } = f;
@@ -284,7 +279,6 @@ describe('packet apply', () => {
       if (part === 'node config') seedConfig(deps, home, { ...config, core: { ...config.core, session: { ...config.core.session,
         idle_compaction: !config.core.session.idle_compaction } } });
       if (part === 'owner body') deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine));
-      if (part === 'owner prefix') await changePrefix(deps);
       const result = await stopped(deps);
       expect(result).toMatchObject({ exit: 4, err: expect.stringContaining('stale') });
       expect(result.err).toContain('factory upgrade');
@@ -558,7 +552,7 @@ describe('packet apply', () => {
         expect(deps.prompts).toHaveLength(1);
         deps.files.delete(lock);
         if (part === 'file') deps.seed(layout.claudeMd, read(deps, layout.claudeMd).replace(ownerLine, newLine));
-        if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
+        if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  display:.*$/m, '  display: "Another Owner"'));
         files = new Map(deps.files);
       }
       waited = true;
@@ -965,7 +959,8 @@ describe('packet apply', () => {
   it('refuses the old draft after upgrade replaces the packet', async () => {
     const { deps, packet: original, packetPath, draftPath, draft } = await packetNode();
     deps.advance(1_000);
-    await changePrefix(deps);
+    const config = valueOf(await loadConfig(deps, home));
+    seedConfig(deps, home, { ...config, core: { ...config.core, owner: { ...config.core.owner, display: 'Another Owner' } } });
     valueOf(await upgrade(deps));
     const packet = mergePacketSchema.parse(JSON.parse(read(deps, packetPath)));
     expect(packet.id).not.toBe(original.id);
@@ -976,9 +971,8 @@ describe('packet apply', () => {
     expect(result.err).toContain('factory packet apply coordinator');
   });
 
-  const expectNoOwnerText = async (deps: FakeDeps, { out, err }: Awaited<ReturnType<typeof apply>>) => {
-    const { prefix } = valueOf(await loadConfig(deps, home)).core.owner;
-    for (const text of [ownerLine, newLine, oldBase, 'Test Owner', prefix]) expect(out + err).not.toContain(text);
+  const expectNoOwnerText = ({ out, err }: Awaited<ReturnType<typeof apply>>) => {
+    for (const text of [ownerLine, newLine, oldBase, 'Test Owner']) expect(out + err).not.toContain(text);
   };
 
   it('keeps the text and the names of the owner out of apply JSON', async () => {
@@ -987,7 +981,7 @@ describe('packet apply', () => {
     const result = await apply(deps, [...command, '--json']);
     expect(result.exit).toBe(0);
     expect(JSON.parse(result.out)).toMatchObject({ schema: 'factory.packet-apply/v1', id: packet.id });
-    await expectNoOwnerText(deps, result);
+    expectNoOwnerText(result);
     const packageLines = packet.incoming.split('\n').filter((line) => line.length > 20);
     expect(packageLines.length).toBeGreaterThan(0);
     for (const line of packageLines) expect(result.out).not.toContain(line);
@@ -1006,7 +1000,7 @@ describe('packet apply', () => {
     const result = await apply(source, [...command, '--json']);
     expect(result.exit).not.toBe(0);
     expect(JSON.parse(result.out)).toMatchObject({ error: { message: expect.stringContaining(reason) } });
-    await expectNoOwnerText(f.deps, result);
+    expectNoOwnerText(result);
     expect(f.deps.files.get(layout.claudeMd)).toBe(ownerFile);
   });
 

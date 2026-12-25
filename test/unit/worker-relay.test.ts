@@ -334,7 +334,7 @@ describe.each([false, true])('without the checks of the other worker commands: %
 it('does its work for a caller with no session, no tmux pane and no terminal', async () => {
   const world = await validRelay();
   const deps = { ...world.deps, stdinIsTTY: false, stdoutIsTTY: false,
-    env: { ...world.deps.env, [env.session]: undefined, [env.tmuxPane]: undefined, [env.claudeCode]: '1' } };
+    env: { ...world.deps.env, [env.session]: undefined, [env.tmuxPane]: undefined, CLAUDECODE: '1' } };
   expect((await confirms(world, deps)).ok).toBe(true);
 });
 

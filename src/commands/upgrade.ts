@@ -20,7 +20,6 @@ import { GIT_ENTRY, requireStateConfigSafe, requireStateRepoCommit } from '../co
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, originOfHome, recordNode, type Origin } from '../core/home-index.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { isRecord } from '../migrate/inspect.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
@@ -427,13 +426,12 @@ const upgradeAt = async (
   const localText = localFileText(config.value, local.value, upgrade);
   if (!localText.ok) return localText;
   const rewritesConfig = configText.value !== null || localText.value !== null;
-  const packetInputsFor = async (current: FactoryConfig): Promise<PacketInputs | null> => {
-    const hash = inputHashOf(current, await effectiveModes(deps, home, current));
-    return hash.ok
-      ? { hash: hash.value, ownerPrefix: current.core.owner.prefix, templates: blockSet.value.templates } : null;
+  const packetInputsFor = (current: FactoryConfig): PacketInputs | null => {
+    const hash = inputHashOf(current);
+    return hash.ok ? { hash: hash.value, templates: blockSet.value.templates } : null;
   };
   // `packet apply` reads the files that this run leaves. When the run rewrites the config, a packet uses the new config.
-  const readPacketInputs = async (): Promise<PacketInputs | null> => {
+  const readPacketInputs = (): PacketInputs | null => {
     if (!rewritesConfig) return packetInputsFor(parsed);
     const shared = configText.value?.text ?? config.value.text;
     const own = localText.value?.text ?? (local.value.kind === 'create' ? null : local.value.text);
@@ -441,11 +439,11 @@ const upgradeAt = async (
     const next = parseConfigTexts(shared, own, registry);
     return next.ok ? packetInputsFor(next.value) : null;
   };
-  const planPacketInputs = async (): Promise<PacketInputs | null> => {
+  const planPacketInputs = (): PacketInputs | null => {
     if (tree || !blockPlans.some(({ action }) => action === 'skip-edited')) return null;
     return readPacketInputs();
   };
-  const packetInputs = await planPacketInputs();
+  const packetInputs = planPacketInputs();
   const blocks = await planMerges(deps, layout, blockPlans, packetInputs, tree);
   const packets = tree ? ok([]) : await planPacketChanges(deps, layout, blocks);
   if (!packets.ok) return packets;

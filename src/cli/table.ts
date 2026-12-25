@@ -72,7 +72,6 @@ import {
   trackLimits,
   typing,
   usageNames,
-  values,
   workerCommands,
   workerHold,
 } from '../names.js';
@@ -184,8 +183,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     usage:
       `${commandText(commands.init)} [${flagText(flags.home)} DIR] [${flagText(flags.yes)}] ` +
       `[${flagText(flags.name)} ID] [${flagText(flags.ownerName)} NAME] [${flagText(flags.ownerGithub)} LOGIN] ` +
-      `[${flagText(flags.project)} PATH|URL]... [${flagText(flags.layer)} N] [${flagText(flags.recipe)} ID] ` +
-      `[${flagText(flags.approval)} POINT=${values.approvalModes.join('|')}]...`,
+      `[${flagText(flags.project)} PATH|URL]... [${flagText(flags.layer)} N] [${flagText(flags.recipe)} ID]`,
     options: {
       [flags.home]: {
         type: 'string',
@@ -197,7 +195,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.yes]: {
         type: 'boolean',
         description:
-          `Use the proposed ${places.folder}. Ask no question. Every approval point is ${values.approvalModes[0]}. ` +
+          `Use the proposed ${places.folder}. Ask no question. ` +
           `Agree to the change of the Claude Code settings of the ${roles.coordinator} (the hook and the status line). ` +
           `With no terminal window and no ${flagText(flags.yes)}, the command stops before it writes a file. ` +
           `Inside a ${places.session}, the flag gives no consent for these settings.`,
@@ -237,15 +235,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `The ${roles.recipe} for the kind of work. One of: ${recipeIds(registry).join(', ')}. ` +
           `Default: ${registry[0].id}.`,
       },
-      [flags.approval]: {
-        type: 'string',
-        multiple: true,
-        placeholder: 'POINT=MODE',
-        description:
-          `The mode of one approval point of the ${roles.recipe}: ${values.approvalModes.join(' or ')}. ` +
-          `Default: ${values.approvalModes[0]}. In a terminal window, ${commands.init} asks for each point that no flag names. ` +
-          `Repeat the flag for more points. ${values.approvalModes[1]} needs a terminal window outside a ${places.session}, and no ${flagText(flags.yes)}.`,
-      },
     },
     run: (given, deps) =>
       runInit(
@@ -259,7 +248,6 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           yes: given.bool(flags.yes),
           recipe: given.string(flags.recipe),
           layer: given.string(flags.layer),
-          approval: given.strings(flags.approval),
           json: given.bool(flags.json),
         },
         registry,
@@ -1152,7 +1140,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.queue,
-    summary: 'Add, change, remove or show the rows of the queue. The queue is the order of finished work that waits for an approval point.',
+    summary: 'Add, change, remove or show the rows of the queue. The queue is the order of finished work that waits for its next step.',
     usage: [
       `${commandText(commandLines.queueSet)} NAME [${flagText(flags.item)} ID]... [${flagText(flags.note)} TEXT] [${flagText(flags.releaseGroup)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.position)} N] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.queueShow)} [${flagText(flags.home)} DIR]`,

@@ -13,8 +13,7 @@
 - `state repair` lists uncommitted board files. `state repair --undo` saves private copies and restores those files from the last commit.
 - `request update` corrects an open request without a new ID. `request rank` changes its place. Information requests can have no options.
 - Requests accept factory paths, named folder docs and HTTPS links. `request doc --remove` removes an exact link. Fields can use `target: request` or the one-line kind `text`.
-- Request rows in `request list --json` and `board --json` include `changedAt`. A relay after a change needs `--since`. Use `--relayed-by NAME` to record who passed on the answer.
-- `decide read --json` adds `relayed_by` and `passed_on`. A passed-on row is never a go or proof. No command writes `passed_on`.
+- Request rows in `request list --json` and `board --json` include `changedAt`. Give it to `request close --since TIME` to stop the close if the request changed after that time.
 
 ### Fixed
 
@@ -27,9 +26,16 @@
 - For example, the new data can add about 0.2 to 0.3 KB for a usual closed item, about 5 KB for an item with full lists, or about 20 KB for 100 epics.
 - Requests allow 12 fields, 10 docs and 500 characters per field value, option text or option reason. An add, update or new link caps an entry at 48 KiB of board JSON.
 - `--decision` accepts 2,000 characters and 40 lines. `decide read` shows the full text.
-- A full request with plain ASCII text adds about 21 KB to the log if the owner answers with `decide`. The 1 MiB log can hold 49 such rows. Most rows are smaller.
-- `request doc` stops if the owner store has no place. Rename a factory file such as `guide:plan.md` before you add a new request link. Old links stay valid.
+- A full request with plain ASCII text adds about 21 KB to the log if `decide` records the answer. The 1 MiB log can hold 49 such rows. Most rows are smaller.
+- Rename a factory file such as `guide:plan.md` before you add a new request link. Old links stay valid.
 - If a request lacks a newly required field, give it with `--field` at the next update.
+- `decide ID OPTION` records an answer in any session and asks no question. `--made-by NAME` stores the name that you give in the row key `given_by`. With no name, the row has no such key, and the output says `not stated`.
+- `request close ID --decision TEXT` and `request log` also take `--made-by NAME`, with any name of one line. The flag `--relayed` is gone.
+- `decide read` shows each closed request, also a row of an earlier version. Its JSON has `state`, `given_by` and `decision`. The keys `proof`, `reason`, `node`, `root` and `decider` are gone.
+- The JSON of `request close` and `request log` has `given_by`. The keys `decider` and `relayed` are gone.
+- `init` asks no question about approval points. The flag `--approval` and the JSON key `approval` are gone. `doctor` has no check `delegations`.
+- The keys `approval` and `owner.prefix` have no effect. They stay in your files, and `start`, `doctor` and `upgrade` name them in one line. No command reads or deletes `owner-records.json` and `owner-decisions.json`.
+- An open merge packet of an earlier version is stale. Run `factory upgrade` to make it again.
 
 ### Return to 0.7.0
 
@@ -37,14 +43,14 @@ A read or a command that makes no change keeps the old board bytes. Upgrade need
 
 1. First write down the epic labels, because they do not come back. This includes each text label that `epic add --from-label` moved to a record. Use `factory epic list` to see the records. Then, for each open or closed item that names an epic record, run `factory item update ID --clear epic`. Use `factory item list --all --json` to find the items.
 2. Run `factory epic remove ID` for each record. The last removal deletes the `epics` key. If the file has a manually added empty `epics` list, delete that key.
-3. Run `factory request close ID` without an answer for each open request with `changed_at`, a web link, a folder doc or no option. Also close each request over the older limits: six fields, five docs or 200 characters per field value, option text or option reason. If the owner already saved an answer, use the current `factory decide` with the same option to finish it instead.
+3. Run `factory request close ID` without an answer for each open request with `changed_at`, a web link, a folder doc or no option. Also close each request over the older limits: six fields, five docs or 200 characters per field value, option text or option reason. To answer a request instead, use the current `factory decide`.
 4. Remove each field of kind `item` or `text` and each field with target `request` from the `board` block of `factory.yaml`.
-5. Remove `doc_folders` from `factory.local.yaml`.
+5. Remove `doc_folders` from `factory.local.yaml`. If `owner` has no `prefix` there, add one line of text that holds `{owner}`, for example `prefix: "[From {owner}]"`.
 6. Move `coordinator/CLAUDE.md` to a safe place outside the factory. This keeps any text you wrote outside the managed blocks.
 7. Switch the owner's terminal and all sessions to version 0.7.0 together. From the factory folder, run `factory upgrade --overwrite coordinator --overwrite safety --overwrite work-rules --overwrite context --overwrite setup`. This restores the state hook and creates a new coordinator file.
 8. Copy only your text from outside the managed blocks in the saved file. Paste it outside the blocks in the new `coordinator/CLAUDE.md`.
 
-Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name. It ignores `relayed_by` and `passed_on`. For an owner answer with options over the older text limits, it can omit the option text.
+Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name. It ignores `given_by`. It does not count an answer of the current version as an owner answer, so ask again for each approval that it needs.
 
 Version 0.7.0 keeps parent values in the board file but does not show them. Closed requests do not reopen. A plain close does not save the request text or docs in the log. Epic records and epic values do not come back. A text label that `epic add --from-label` moved to a record does not come back either, so write the labels down before step 1.
 

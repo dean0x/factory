@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
-import { checkIds, commands, dirs, files, flags, flagText, values } from '../../src/names.js';
+import { checkIds, commands, dirs, files, flags, flagText } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { exited, FOLDER_ORIGINS } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
@@ -21,8 +21,6 @@ const SETTINGS_FOLDER = `${HOME}/${dirs.claude}`;
 const SETTINGS_FILE = `${SETTINGS_FOLDER}/settings.json`;
 const NOTES = 'notes.md';
 const TOKEN_TEXT = 'looks like a password or a token';
-const [OWNER_MODE, DELEGATED_MODE] = values.approvalModes;
-const POINT = sampleConfig().entry.approvalPoints[0]?.id ?? '';
 
 /** The checks of doctor for the node, through the command line. */
 const doctorChecksOf = async (deps: Parameters<typeof runCli>[1]): Promise<readonly CheckLine[]> => {
@@ -37,12 +35,6 @@ const checkOf = async (id: string, deps: Parameters<typeof runCli>[1]): Promise<
 /** A listed node whose folder is a git repo of this fixture. */
 const repoNode = (fixture: GitFixture, setup: ListedSetup, links: Readonly<Record<string, string>> = {}) =>
   listedNode({ run: gitHandler({ repos: { [HOME]: {} }, ...fixture }).handler, links }, setup);
-
-/** The sample config with the first approval point delegated in the local file, and no approval record. */
-const delegatedConfig = () => {
-  const sample = sampleConfig();
-  return { ...sample, core: { ...sample.core, approval: { ...sample.core.approval, [POINT]: DELEGATED_MODE } } };
-};
 
 /** The sample config with a token in the heavy test command of its first project. */
 const configWithToken = () => {
@@ -61,12 +53,6 @@ const REPO_FAULTS: readonly (readonly [string, GitFixture, string])[] = [
 ];
 
 describe.each(FOLDER_ORIGINS)('the checks of doctor in %s', (_title, origin) => {
-  it('counts a delegated value with no approval record as the owner mode', async () => {
-    const check = await checkOf(checkIds.delegations, listedNode({}, { origin, config: delegatedConfig() }));
-    expect(check?.level).toBe('warn');
-    expect(check?.text).toContain(`${POINT}: ${OWNER_MODE}`);
-  });
-
   it('fails a link at the backup folder in the block and setup text checks', async () => {
     const deps = listedNode({ links: { [LAYOUT.backupsDir]: '/elsewhere/backups' } }, { origin });
     deps.seed(LAYOUT.claudeMd, 'A line of the owner.\n');

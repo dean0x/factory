@@ -2609,32 +2609,7 @@ describe('start:the root checks', () => {
     expect(deps.warned.join(' ')).toContain('web/.claude/settings.json');
   });
 
-  it('prints the active delegations before the first call of tmux, and a value with no record as a warning', async () => {
-    const config = sampleConfig();
-    const delegated = { ...config, core: { ...config.core, approval: { ...config.core.approval, merge: 'delegated' as const, release: 'delegated' as const } } };
-    const { deps } = make({ config: delegated });
-    deps.seed(
-      '/state/factory/owner-records.json',
-      JSON.stringify({ schema: 1, records: [{ kind: 'delegation', node: 'demo', root: HOME, point: 'merge', mode: 'delegated', at: '2030-01-02T03:04:05.678Z' }] }),
-    );
-    const seen: number[] = [];
-    const watched: FakeDeps = {
-      ...deps,
-      run: async (command, args, options) => {
-        if (command === 'tmux' && seen.length === 0) seen.push(deps.warned.length);
-        return deps.run(command, args, options);
-      },
-    };
-    const output = await succeeded(watched);
-    expect(output.json).toMatchObject({ started: true });
-    expect(seen).toEqual([2]);
-    const text = deps.warned.join('\n');
-    expect(text).toContain('merge since 2030-01-02T03:04:05.678Z');
-    expect(text).toContain('release is set to delegated');
-    expect(text).toContain('factory init');
-  });
-
-  it('prints no notice for a root with no finding and no delegation', async () => {
+  it('prints no notice for a root with no finding', async () => {
     const { deps } = make({ origin: 'own' });
     await succeeded(deps);
     expect(deps.warned).toEqual([]);

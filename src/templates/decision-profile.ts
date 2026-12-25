@@ -182,7 +182,7 @@ export const PROFILE_README_LINES: readonly string[] = [
   'time: yyyy-mm-ddThh:mm:ss.sssZ   # UTC time of the decision',
   'context: project name   # {{decideCommand}} writes the {{node}} id',
   'principles: [principle-id, principle-id]',
-  'decided_by: {{owner}} | {{coordinator}}-from-profile',
+  'decided_by: name   # who made the decision, only when a name is given',
   '---',
   '```',
   '',

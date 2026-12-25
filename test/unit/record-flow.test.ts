@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { headConflictOf } from '../../src/board/edit.js';
 import { parseBoard, parseDecisionLog, parseWaiting } from '../../src/board/files.js';
@@ -14,6 +16,7 @@ import { REQUEST_LINK, answeredLinkRow, closedLinkRow, linkedRequest } from '../
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { sampleConfigWithBoard } from '../helpers/sample-config.js';
+import { importPathsOf, stripComments } from '../helpers/source-scan.js';
 
 type Row = Readonly<Record<string, unknown>>;
 const { point, ref, head, item } = REQUEST_LINK;
@@ -214,4 +217,16 @@ it('records checked work once, with no request and no answer on the board', asyn
   expect(await record()).toMatchObject({ ok: true, value: { checked, recorded: { changed: false } } });
   expect(repo.textOf('board.json')).toBe(written);
   expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
+});
+
+describe('the layers of the record flow: static checks of the source', () => {
+  it.each(['board/decide.ts', 'board/local.ts', 'board/record-flow.ts', 'commands/item.ts'])('%s has no command import outside its layer', (path) => {
+    const file = join(__dirname, '..', '..', 'src', path);
+    const imported = importPathsOf(stripComments(readFileSync(file, 'utf8'))).map((name) => resolve(dirname(file), name));
+    const forbidden = path === 'board/record-flow.ts'
+      ? /[/\\]commands[/\\]/
+      : /[/\\](?:decide-read|commands[/\\]decide)(?:\.[cm]?[jt]s)?$/;
+    expect(imported.length).toBeGreaterThan(0);
+    expect(imported.filter((name) => forbidden.test(name))).toEqual([]);
+  });
 });

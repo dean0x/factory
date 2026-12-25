@@ -6,7 +6,6 @@ import type { FactoryConfig } from '../config/schema.js';
 import { canonicalRequestText } from '../core/request-text.js';
 import { ok, type Result } from '../core/result.js';
 import { commandText, dirs, files, mergeBlockNames, mergeLimits, packetApplyOf } from '../names.js';
-import type { ApprovalModes } from '../recipes/index.js';
 
 const PACKET_FILE = `${dirs.coordinator}/${files.claudeMd}`;
 const hash = z.string().regex(/^[0-9a-f]{64}$/);
@@ -73,15 +72,8 @@ export type MergePacket = Readonly<Omit<z.infer<typeof mergePacketSchema>, 'diff
 /** The worst JSON escape takes six bytes. The bodies and diff together hold at most five bodies. */
 export const maxPacketBytes = 30 * mergeLimits.maxBytes + 128 * mergeLimits.maxLines;
 
-export const inputHashOf = (
-  config: FactoryConfig,
-  modes: ApprovalModes,
-): Result<string, string> => {
-  const { owner: { prefix, ...owner }, ...core } = config.core;
-  const text = canonicalRequestText({
-    core: { ...core, owner }, recipe: config.recipe, prefixDigest: sha256Hex(prefix),
-    modes,
-  });
+export const inputHashOf = (config: FactoryConfig): Result<string, string> => {
+  const text = canonicalRequestText({ core: config.core, recipe: config.recipe });
   return text.ok ? ok(sha256Hex(text.value)) : text;
 };
 

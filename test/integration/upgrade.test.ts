@@ -6,10 +6,10 @@ import { join, relative, sep } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, replaceBlock } from '../../src/blocks/managed.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
-import { boardKeys, defaultOwnerPrefix, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
+import { boardKeys, hookNames, setupAcceptance, stateLock } from '../../src/names.js';
 import { softwareQueueKey } from '../../src/recipes/software/words.js';
 import { oldWordsIn } from '../helpers/old-words.js';
-import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, placesInStateRepo, withoutHookNotice, type Sandbox } from './harness.js';
+import { DIST, homeTrustWarning, makeSandbox, removeOpenSandboxes, ownDenyRules, withoutHookNotice, type Sandbox } from './harness.js';
 
 let box: Sandbox;
 
@@ -100,13 +100,11 @@ describe('factory upgrade (built binary)', () => {
     expect(history.stdout).toBe('');
   });
 
-  it('keeps the owner prefix out of tracked state at init and through a clean merge', async () => {
+  it('keeps the owner text and the merge base out of the commits through a clean merge', async () => {
     await initNode();
     const state = join(box.node, '.factory');
     const claude = join(box.node, ...COORDINATOR_FILE);
     const text = await box.read(claude);
-    expect(await box.read(join(box.node, 'factory.local.yaml'))).toContain(defaultOwnerPrefix);
-    expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
 
     const end = '<!-- factory:end coordinator -->';
     const ownerLine = 'Use the team notes.';
@@ -140,7 +138,6 @@ describe('factory upgrade (built binary)', () => {
     const mergeHistory = await box.git(state, ['log', '--all', '--format=', '--name-only', '--', 'merge']);
     expect(mergeHistory).toMatchObject({ code: 0, stdout: '' });
     expect((await box.git(state, ['rev-list', '--all', '--count'])).stdout.trim()).toBe('3');
-    expect(await placesInStateRepo(box, defaultOwnerPrefix)).toEqual([]);
   });
 
   describe('the delete guard of the state repo', () => {

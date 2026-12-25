@@ -103,7 +103,7 @@ const setupLongLeaf = async () => {
   const deps = await setup();
   withoutEntry(deps, LEAF);
   expect((await runInit(deps, {
-    home: LONG_LEAF, name: 'leaf', layer: '1', yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
+    home: LONG_LEAF, name: 'leaf', layer: '1', yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
   })).ok).toBe(true);
   await patchNode(deps, BRANCH, (core) => ({ ...core, children: [link('leaf', LONG_LEAF)] }));
   return deps;

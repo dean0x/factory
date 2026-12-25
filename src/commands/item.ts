@@ -11,14 +11,13 @@ import type {
   ItemRanked,
   ItemResultPatch,
 } from '../board/contract.js';
-import { checkItemId, checkNoteText, docEntryOf } from '../board/edit.js';
+import { checkItemId, docEntryOf } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
 import { epicOf } from '../board/epics.js';
 import { itemDataOf } from '../board/item-data.js';
 import { displayOf } from '../board/item-display.js';
 import { boardView, trackView } from '../board/list-view.js';
-import { requireLocalKind } from '../board/local.js';
 import { recordWork, type RecordedWork, type RecordWorkInput } from '../board/record-flow.js';
 import { stageShown } from '../board/stages.js';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
@@ -38,11 +37,9 @@ import {
   flagText,
   itemCommands,
   itemWords,
-  roles,
   schemaIds,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { hideTokenKey } from '../safety/secrets.js';
 import { layoutOf } from '../state/layout.js';
 import { requireCoordinatorCaller } from '../workers/panes.js';
@@ -484,50 +481,16 @@ const unassign = async (deps: Deps, board: OpenBoard, id: string): Promise<CliRe
   );
 };
 
-const noteTextFor = async (
-  deps: Deps,
-  board: OpenBoard,
-  id: string,
-  what: typeof itemWords.note | typeof itemWords.reason,
-  text: string,
-): Promise<CliResult<string>> => {
-  const valid = checkItemId(id);
-  if (!valid.ok) return valid;
-  const guards = await guardValuesFor(deps);
-  const local = requireLocalKind(board.config.core.tracker.kind, commands.item, guards);
-  if (!local.ok) return local;
-  const checked = checkNoteText(what, text);
-  if (!checked.ok) return checked;
-  const owner = checkOwnerText(board.config, what, [text]);
-  return owner.ok ? checked : owner;
-};
-
-const checkOwnerText = (config: FactoryConfig, what: string, texts: readonly string[]): CliResult<void> => {
-  const { prefix, display } = config.core.owner;
-  return texts.some((text) => hasOwnerPrefixInText(text, prefix, display))
-    ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : ok(undefined);
-};
-
-const checkItemOwner = async (deps: Deps, board: OpenBoard, what: string, texts: readonly string[]): Promise<CliResult<void>> => {
-  if (texts.length === 0) return ok(undefined);
-  const local = requireLocalKind(board.config.core.tracker.kind, commands.item, await guardValuesFor(deps));
-  return local.ok ? checkOwnerText(board.config, what, texts) : local;
-};
-
 const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<CliResult<CommandOutput>> => {
   const { connector, config } = board;
   /** The guard values of the node, for the doc view of an item in the output. */
   const guards = (): Promise<GuardValues> => guardValuesFor(deps);
   switch (action.kind) {
     case itemCommands.add: {
-      const owner = await checkItemOwner(deps, board, itemWords.issueRef, action.input.issues ?? []);
-      if (!owner.ok) return owner;
       const added = await connector.addItem(action.input);
       return added.ok ? ok(itemAnswer('Added', action.kind, added.value, await guards())) : added;
     }
     case itemCommands.update: {
-      const owner = await checkItemOwner(deps, board, itemWords.issueRef, [...(action.patch.issues ?? []), ...(action.patch.removeIssues ?? [])]);
-      if (!owner.ok) return owner;
       const saved = await connector.updateItem(action.id, action.patch);
       return saved.ok ? ok(itemAnswer('Saved', action.kind, saved.value, await guards())) : saved;
     }
@@ -536,18 +499,7 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
       return moved.ok ? ok(moveAnswer(config, action.move, moved.value)) : moved;
     }
     case itemCommands.close: {
-      let reason = action.reason;
-      if (reason !== undefined) {
-        const checked = await noteTextFor(deps, board, action.id, itemWords.reason, reason);
-        if (!checked.ok) return checked;
-        reason = checked.value;
-      }
-      if (action.result !== undefined) {
-        const texts = Object.values(action.result).filter((text) => text !== undefined);
-        const owner = await checkItemOwner(deps, board, itemWords.result, texts);
-        if (!owner.ok) return owner;
-      }
-      const closed = await connector.closeItem(action.id, reason, action.result);
+      const closed = await connector.closeItem(action.id, action.reason, action.result);
       return closed.ok ? ok(itemAnswer('Closed', action.kind, closed.value, await guards())) : closed;
     }
     case itemCommands.list: {
@@ -560,10 +512,6 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
     case itemCommands.unassign:
       return unassign(deps, board, action.id);
     case itemCommands.doc: {
-      if (!action.remove) {
-        const owner = await checkItemOwner(deps, board, 'doc entry', [action.path]);
-        if (!owner.ok) return owner;
-      }
       const linked = await connector.linkDoc({ id: action.id, path: action.path, remove: action.remove });
       if (!linked.ok) return linked;
       const values = await guards();
@@ -573,9 +521,7 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
         : answer('No change.', itemJson(action.kind, item, values)));
     }
     case itemCommands.note: {
-      const checked = await noteTextFor(deps, board, action.id, itemWords.note, action.text);
-      if (!checked.ok) return checked;
-      const noted = await connector.noteItem(action.id, checked.value);
+      const noted = await connector.noteItem(action.id, action.text);
       if (!noted.ok) return noted;
       const { item, note } = noted.value;
       return ok(answer(`Noted ${displayLine(item.id)}: ${titleText(item)}`, { ...itemJson(action.kind, item, await guards()), note }));

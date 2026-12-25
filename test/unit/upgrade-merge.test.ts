@@ -66,7 +66,7 @@ const makeNode = async (terminal = false) => {
   let run = git.handler;
   const deps = createFakeDeps({ cwd: HOME, env: { [env.stateHome]: '/state' }, run: (call) => run(call), stdinIsTTY: terminal, stdoutIsTTY: terminal });
   const init = await runInit(deps, {
-    home: HOME, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
+    home: HOME, name: 'demo', layer: '1', yes: true, ownerName: 'Test Owner', ownerGithub: undefined, projects: [], recipe: undefined,
   });
   expect(init.ok).toBe(true);
   run = gitHandler({ hooksPath: { [layout.stateDir]: `${layout.stateDir}/.git/factory-guard` },
@@ -216,7 +216,6 @@ describe('upgrade merge', () => {
     expect(read(deps, layout.stateGitignoreFile).split('\n')).toContain(MERGE_GITIGNORE_LINE);
     expect(commitsOf(deps)).toEqual([]);
     expect(read(deps, packetPath)).not.toContain(outside);
-    expect(read(deps, packetPath)).not.toContain((valueOf(await loadConfig(deps, HOME))).core.owner.prefix);
     expect(read(deps, packetPath)).not.toContain(blockOf(before, blockNames.context).sha);
     expect(deps.modes.get(packetPath)).toBe(0o600);
     expect(deps.modes.get(packetsDir)).toBe(0o700);
@@ -225,20 +224,6 @@ describe('upgrade merge', () => {
     for (const hidden of ['Test Owner', binding.inputHash]) expect(JSON.stringify(output)).not.toContain(hidden);
     expect(read(deps, layout.claudeMd)).toBe(before);
     expect(deps.files.has(basePath(next))).toBe(false);
-  });
-
-  it('keeps an edit without a packet if the target body contains the owner prefix', async () => {
-    const deps = await editedNode();
-    const { core } = valueOf(await loadConfig(deps, HOME));
-    const body = `${owner}\n${core.owner.prefix}`;
-    seedBlock(deps, layout.claudeMd, target, base, body);
-    const before = read(deps, layout.claudeMd);
-    const output = valueOf(await upgrade(deps, specWith(conflicted)));
-    expect(output.warnings).toContainEqual(expect.stringContaining('The merge packet cannot hold the owner prefix.'));
-    expect(output.warnings).toContainEqual(expect.stringContaining('factory upgrade --overwrite'));
-    expect(JSON.stringify(output)).not.toContain(core.owner.prefix);
-    expect(deps.files.has(packetPath)).toBe(false);
-    expect(read(deps, layout.claudeMd)).toBe(before);
   });
 
   it('keeps a base that only a packet names, and keeps all bases if the packet is unreadable', async () => {
@@ -313,7 +298,7 @@ describe('upgrade merge', () => {
     expect(deps.calls.slice(call).some(({ args }) => args.includes('update-ref'))).toBe(false);
   });
 
-  it.each(['incoming', 'config', 'owner prefix'] as const)('replaces a stale packet after a change to %s', async (change) => {
+  it.each(['incoming', 'config'] as const)('replaces a stale packet after a change to %s', async (change) => {
     const deps = await editedNode();
     const spec = specWith(conflicted);
     const config = valueOf(await loadConfig(deps, HOME));
@@ -322,9 +307,6 @@ describe('upgrade merge', () => {
     const draft = join(packetsDir, `${target}-${id}.md`);
     deps.seed(draft, 'My draft.');
     if (change === 'config') seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, display: 'New Owner' } } });
-    if (change === 'owner prefix') {
-      seedConfig(deps, HOME, { ...config, core: { ...config.core, owner: { ...config.core.owner, prefix: `Note: ${config.core.owner.prefix}` } } });
-    }
     const next = change === 'incoming' ? specWith(`${conflicted}\nMore package text.`) : spec;
     const preview = valueOf(await upgrade(laterRun(deps), next, { dryRun: true }));
     expect(textOf(preview)).toContain('block coordinator: a real run replaces the old merge packet. An old draft goes to the backup folder.');
@@ -575,7 +557,7 @@ describe('upgrade merge', () => {
     let changed = new Map<string, string>();
     const output = await upgrade(atLock(deps, () => {
       if (part === 'owner text') seedBlock(deps, layout.claudeMd, target, base, `${owner}\nLater edit.`);
-      if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  prefix:.*$/m, '  prefix: "Note for {owner}"'));
+      if (part === 'config') deps.seed(layout.localConfigFile, read(deps, layout.localConfigFile).replace(/^  display:.*$/m, '  display: "Another Owner"'));
       changed = new Map(deps.files);
     }), specWith(conflicted));
     const error = errorOf(output);

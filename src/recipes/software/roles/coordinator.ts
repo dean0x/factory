@@ -82,7 +82,7 @@ export const COORDINATOR_LINES: readonly string[] = [
   '',
   '## Decisions',
   '',
-  '- `{{decideCommand}} <id> <option>` records the answer to a {{requestWord}}. `{{madeByFlag}} NAME` names who gave it. The default is the {{owner}}.',
+  '- `{{decideCommand}} <id> <option>` records the answer to a {{requestWord}}. `{{madeByFlag}} NAME` names who gave it.',
   `- \`{{decideCommand}} ${decideWords.read} D-n\` shows the answer, who gave it, the date and the note.`,
   '- `{{requestCloseCommand}}` closes a {{requestWord}} with a decision in your own words.',
   '- To log a decision that no question asked for, run `{{requestLogCommand}}`. It adds one row with the next decision id.',

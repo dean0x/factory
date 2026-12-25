@@ -33,7 +33,6 @@ import { runHomeTrust } from '../launch/home-trust.js';
 import {
   commands,
   commandText,
-  defaultOwnerPrefix,
   dirs,
   env,
   files,
@@ -71,7 +70,6 @@ import {
   findRecipe,
   queueKeyOf,
   recipeIds,
-  type ApprovalModes,
   type InitProjectKey,
   type RecipeEntry,
   type RecipeRegistry,
@@ -79,15 +77,6 @@ import {
 import { blockInputOf, blockTemplatesFor, fileTemplates, templateFiles } from '../templates/index.js';
 import type { BlockTemplate, SetupTexts } from '../templates/types.js';
 import { FACTORY_VERSION } from '../version.js';
-import {
-  approvalLines,
-  approvalsFromFlags,
-  askApprovals,
-  initInTerminalWindow,
-  NO_APPROVALS,
-  recordApprovals,
-  type ApprovalChoice,
-} from './init-approval.js';
 import {
   checkProjectCount,
   makeRootFolders,
@@ -100,6 +89,7 @@ import {
   chooseHome,
   checkHomeIsNew,
   checkHomeOutsideRoots,
+  initInTerminalWindow,
   leftoverTempFolders,
   tempFolderWarning,
 } from './init-home.js';
@@ -122,8 +112,6 @@ export interface InitOptions {
   readonly recipe: string | undefined;
   /** The layer of the node, as typed. */
   readonly layer: string | undefined;
-  /** The values of the approval flag, as typed: `POINT=MODE`. */
-  readonly approval: readonly string[];
 }
 
 export interface StateFile {
@@ -178,8 +166,6 @@ export interface InitPlan {
   /** The text of `setup/roles/worker.md` when init makes the file, or null when the file is there already. */
   readonly setupWorkerText: string | null;
   readonly stateFiles: readonly StateFile[];
-  /** The mode of each approval point, and the points that init records after its last write. */
-  readonly approvals: ApprovalChoice;
   /** Things that a person should know before the files are written, for example a layer with no role template. */
   readonly warnings: readonly string[];
 }
@@ -189,8 +175,6 @@ export interface InitResult {
   readonly committed: boolean;
   /** True when the root repo holds its first commit. */
   readonly rootCommitted: boolean;
-  /** The mode that counts for each approval point: a `delegated` point whose record was not written counts as `owner`. */
-  readonly approval: ApprovalModes;
   /** True when the setup acceptance was written. */
   readonly accepted: boolean;
   /** The path of a share list backup, relative to the home. */
@@ -430,8 +414,6 @@ interface CheckedValues {
   readonly ownerName: string;
   /** The id of the node. */
   readonly id: string;
-  /** The mode of each approval point, as the flags and the answers of the owner make it. */
-  readonly approvals: ApprovalChoice;
 }
 
 /** The checked values, and the texts that follow from them. */
@@ -549,24 +531,22 @@ const ownTextAcceptance = (
 };
 
 /**
- * The settings of the local file: the owner, no proxy, no worker, the mode of each approval point, and no parent or child.
+ * The settings of the local file: the owner, no proxy, no worker, and no parent or child.
  * A new root and a received factory write the same file.
  */
 export const localSettingsOf = (
-  owner: { readonly ownerName: string; readonly approvals: ApprovalChoice },
+  { ownerName }: { readonly ownerName: string },
   github: string | undefined,
   sources: Readonly<Record<string, string>>,
 ): unknown => ({
   [keys.root.schema]: LOCAL_SCHEMA_VERSION,
   [keys.root.owner]: {
-    [keys.owner.display]: owner.ownerName,
+    [keys.owner.display]: ownerName,
     ...(github === undefined ? {} : { [keys.owner.github]: github }),
-    [keys.owner.prefix]: defaultOwnerPrefix,
   },
   [keys.root.session]: { [keys.session.proxy]: values.noProxy, [keys.session.statusline]: null },
   [keys.root.proxies]: [],
   [keys.root.workers]: {},
-  [keys.root.approval]: owner.approvals.modes,
   [keys.root.parent]: null,
   [keys.root.children]: [],
   [keys.root.sources]: sources,
@@ -628,9 +608,6 @@ const checkOptions = async (
   if (!layer.ok) return layer;
   const recipe = parseRecipe(options.recipe, registry);
   if (!recipe.ok) return recipe;
-  // Every check of the approval flag comes before the first clone and before any write.
-  const approvals = await approvalsFromFlags(deps, options.yes, recipe.value.approvalPoints, options.approval);
-  if (!approvals.ok) return approvals;
   const outside = await checkHomeOutsideRoots(deps, indexPath, home);
   if (!outside.ok) return outside;
   const ownerName = (options.ownerName ?? (await currentConfigValue(deps, 'user.name')) ?? '').trim();
@@ -642,11 +619,8 @@ const checkOptions = async (
       `Run "${commandText(commands.init)}" again with ${flagText(flags.name)} ID.`,
     );
   }
-  const base = { layer: layer.value, recipe: recipe.value, ownerName, id, approvals: approvals.value };
-  const settings = parseSettings(
-    settingsOf({ ...base, approvals: NO_APPROVALS }, options.ownerGithub, { projects: [], sources: {} }),
-    registry,
-  );
+  const base = { layer: layer.value, recipe: recipe.value, ownerName, id };
+  const settings = parseSettings(settingsOf(base, options.ownerGithub, { projects: [], sources: {} }), registry);
   if (!settings.ok) return settings;
   const root = await rootTextsOf(deps, layoutOf(home));
   if (!root.ok) return root;
@@ -736,7 +710,6 @@ const planChecked = async (
     setupCoordinatorText: root.setupCoordinatorText,
     setupWorkerText: root.setupWorkerText,
     stateFiles: stateFiles.value,
-    approvals: checked.approvals,
     warnings: [
       ...(checked.recipe.roles.nameForLayer(layer) === null
         ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the context block.`]
@@ -773,8 +746,8 @@ type InitApplyResult = Result<InitResult, CliError & { readonly [keptInitState]?
 /**
  * Write the node: first into a staging folder, then the state folder, the coordinator folder with its CLAUDE.md, the
  * setup text and the root `.gitignore`, the local file, the shared config file, the root repo, and last the entry in the
- * factory list. A step that fails undoes the steps before it, and the command exits 1. The approval records and the setup
- * acceptance come after the entry in the factory list, and a record that fails is a warning, not a failure of the run.
+ * factory list. A step that fails undoes the steps before it, and the command exits 1. The setup
+ * acceptance comes after the entry in the factory list, and an acceptance that fails is a warning, not a failure of the run.
  * For a received factory the plan says `received`: the shared file, the root `.gitignore`, the setup texts and the root
  * repo are there already, so those steps are left out, and the undo never touches them.
  * Before each write, init checks whether the target is there. The record `touched` marks a path only when this run makes
@@ -997,23 +970,13 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
   // An entry that is saved with only its lock file left counts as written: the run keeps its work and warns.
   const listWarnings = recorded.value.warning === null ? [] : [recorded.value.warning];
 
-  // The records come after the entry in the factory list, so a run that fails leaves no record. A record that cannot be
-  // written is a warning: the run keeps its work, and the point counts as `owner`.
-  const approvals = await recordApprovals(
-    deps,
-    plan.home,
-    plan.config.core.node.id,
-    plan.config.entry.approvalPoints,
-    plan.approvals,
-  );
-  // The setup acceptance comes last for the same reason. A write that fails is a warning: the run keeps its work, and
-  // `start` stops until the owner accepts the files.
+  // The setup acceptance comes after the entry in the factory list, so a run that fails leaves no acceptance. A write that
+  // fails is a warning: the run keeps its work, and `start` stops until the owner accepts the files.
   const accepted = await recordAcceptance(deps, plan.acceptance);
 
   return ok({
     committed: identity,
     rootCommitted,
-    approval: approvals.modes,
     accepted: accepted.accepted,
     gitignoreBackup: shareBackup === null ? null : relative(layout.home, shareBackup.path),
     guardWarnings: madeState.value.warnings,
@@ -1028,7 +991,6 @@ export const applyInit = async (deps: Deps, plan: InitPlan): Promise<InitApplyRe
       ...(rootCommitted || plan.received ? [] : [rootRepo.noIdentity]),
       ...madeState.value.warnings,
       ...listWarnings,
-      ...approvals.warnings,
       ...accepted.warnings,
     ],
   });
@@ -1082,16 +1044,6 @@ export const runInit = async (
   // A bad value must give its error before any clone runs, because a clone costs time and disk.
   const checked = await checkOptions(deps, options, home, indexPath.value, registry);
   if (!checked.ok) return checked;
-  // The questions come after the checks, so a refused run asks nothing, and before the first clone.
-  const asked = await askApprovals(
-    deps,
-    options.yes,
-    checked.value.recipe.approvalPoints,
-    checked.value.approvals,
-  );
-  if (!asked.ok) return asked;
-  const answered: CheckedOptions = { ...checked.value, approvals: asked.value };
-
   // The clones come before the plan, because the plan reads each project. Every check of the paths of the projects
   // comes before the first clone. When a later step fails, the clones that this run made are removed again.
   // A folder that was there before the run is never removed.
@@ -1109,7 +1061,7 @@ export const runInit = async (
   if (!cloned.ok) return cloned;
   const made = cloned.value;
 
-  const plan = await planChecked(deps, { ...options, home }, answered, indexPath.value, projects.value, registry);
+  const plan = await planChecked(deps, { ...options, home }, checked.value, indexPath.value, projects.value, registry);
   if (!plan.ok) return undoClones(deps, made, parents.value, plan.error);
   const applied = await applyInit(deps, plan.value);
   if (!applied.ok) return undoClones(deps, made, applied.error[keptInitState] ? [] : parents.value, applied.error);
@@ -1119,7 +1071,7 @@ export const runInit = async (
     const saved = await deps.fs.lstat(join(home, path));
     return saved.ok && saved.value === 'file' ? path : undefined;
   };
-  const dropped = answered.root.dropped;
+  const dropped = checked.value.root.dropped;
   const dropWarning = async (): Promise<string | null> => shareDropWarning(dropped, false, await backupPath());
   const { guardWarnings, guardDetails } = applied.value;
   const withGuardWarnings = (error: CliError) => withErrorFacts(error, guardWarnings, guardDetails);
@@ -1150,7 +1102,6 @@ export const runInit = async (
       ...written.map((name) => ({ level: 'text' as const, text: `  ${name}` })),
       ...made.map((target) => ({ level: 'text' as const, text: `Cloned into ${target}.` })),
       ...skipped.map((folder) => ({ level: 'text' as const, text: `Skipped ${folder.path}: ${folder.reason}.` })),
-      ...approvalLines(applied.value.approval),
       ...(plan.value.acceptance === null ? [] : acceptanceLines(plan.value.acceptance, applied.value.accepted)),
       {
         level: 'text',
@@ -1166,7 +1117,6 @@ export const runInit = async (
       skipped,
       committed: applied.value.committed,
       rootCommitted: applied.value.rootCommitted,
-      approval: applied.value.approval,
       accepted: applied.value.accepted,
       warnings: withShareWarning(false),
     },

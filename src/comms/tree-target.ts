@@ -66,7 +66,7 @@ export const trustTreeTarget = async (deps: Deps, entry: LinkConfig, rootReal: s
 };
 
 export const agreeWithOwner = (child: Owner, root: Owner): Result<void, TreeRefusal> =>
-  child.display === root.display && child.github === root.github && child.prefix === root.prefix
+  child.display === root.display && child.github === root.github
     ? ok(undefined)
     : refused(treeReasons.otherOwner);
 

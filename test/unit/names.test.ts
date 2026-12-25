@@ -85,7 +85,6 @@ import {
   trackedFiles,
   typing,
   usageNames,
-  values,
   workItemDisplayKeys,
   workerRowKeys,
 } from '../../src/names.js';
@@ -161,7 +160,6 @@ const EXACT_NAMES = new Set([
     schema1.keys,
     { windowView: tmuxNames.windowView, windowWorkers: tmuxNames.windowWorkers, slotBoard: tmuxNames.slotBoard },
   ).filter((name) => !PLAIN_WORD_FLAGS.has(name) && !PLAIN_WORD_SUBCOMMANDS.has(name)),
-  ...values.approvalModes,
 ]);
 
 /**
@@ -540,7 +538,6 @@ describe('words of the old names', () => {
       yes: true,
       recipe: undefined,
       layer: undefined,
-      approval: [],
     });
     expect(result.ok).toBe(true);
     expect(deps.files.size).toBeGreaterThan(10);
@@ -1174,15 +1171,9 @@ describe('the approval points of a recipe', () => {
       'recipes/software/approval.ts: "init" is a name',
     ]);
   });
-
-  it('names the two modes of an approval point in the names file', () => {
-    expect(values.approvalModes).toEqual(['owner', 'delegated']);
-    expect(violationsInText("const a = 'delegated';", join(SRC, 'sample.ts'))).toEqual(['sample.ts: "delegated" is a name']);
-  });
 });
 
-describe('the writers of the approval record and of the setup acceptance', () => {
-  const OWNER_RECORD = join(SRC, 'core', 'owner-record.ts');
+describe('the writers of the per-user files', () => {
   const SETUP_ACCEPTANCE = join(SRC, 'core', 'setup-acceptance.ts');
   const PRIVATE_FILE = join(SRC, 'core', 'private-file.ts');
   const HOME_INDEX = join(SRC, 'core', 'home-index.ts');
@@ -1192,14 +1183,9 @@ describe('the writers of the approval record and of the setup acceptance', () =>
   const textOf = (path: string): string => stripComments(readFileSync(path, 'utf8'));
   const withText = (pattern: RegExp): string[] =>
     allSourceFiles(SRC).filter((path) => path !== NAMES_FILE && pattern.test(textOf(path)));
-  const importPathsOf = (source: string): string[] =>
-    [...source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)].map((match) => match[1] ?? '');
 
-  it('limits the approval store name to its writer and own file rules', () => {
-    expect(rel(withText(/\bownerRecords\b/))).toEqual(['core/claude-settings.ts', 'core/owner-record.ts']);
-  });
-
-  it('limits the name of the old decision file to the own file rules', () => {
+  it('limits the names of the two files of an earlier version to the own file rules', () => {
+    expect(rel(withText(/\bownerRecords\b/))).toEqual(['core/claude-settings.ts']);
     expect(rel(withText(/\bownerDecisions\b/))).toEqual(['core/claude-settings.ts']);
   });
 
@@ -1209,31 +1195,21 @@ describe('the writers of the approval record and of the setup acceptance', () =>
   const writerCallersOf = (pattern: RegExp, owners: readonly string[]): string[] =>
     sourceFiles(SRC).flatMap((path) => writerHits(readFileSync(path, 'utf8'), relative(SRC, path), pattern, owners)).sort();
 
-  const writerCases = [
-    { writer: 'putDecision', owners: ['core/owner-record.ts', 'commands/decide.ts'] },
-    { writer: 'recordScope', owners: ['core/owner-record.ts'] },
-  ];
-
-  it.each(writerCases)('finds real $writer use outside its allowed files', ({ writer, owners }) => {
-    const path = 'commands/other.ts';
-    const pattern = new RegExp(`\\b${writer}\\b`);
-    expect(writerHits(`${writer}(deps, input);`, path, pattern, owners)).toEqual([path]);
-    expect(writerHits(`import { ${writer} as write } from '../core/owner-record.js';`, path, pattern, owners)).toEqual([path]);
-    expect(writerHits(`const write = ${writer};`, path, pattern, owners)).toEqual([path]);
-    expect(writerHits('const note = `saved ${' + writer + '(deps, input)}`;', path, pattern, owners)).toEqual([path]);
-    expect(writerHits(`${writer}(deps, input);`, 'core/owner-record.ts', pattern, owners)).toEqual([]);
+  it('finds real writer use outside its allowed files, and leaves out strings', () => {
+    const owners = ['board/local.ts'];
+    const pattern = /\brecordDecision\b/;
+    const hits = (source: string, path = 'commands/other.ts') => writerHits(source, path, pattern, owners);
+    expect(hits('recordDecision(input);')).toEqual(['commands/other.ts']);
+    expect(hits("import { recordDecision as write } from '../board/local.js';")).toEqual(['commands/other.ts']);
+    expect(hits('const write = recordDecision;')).toEqual(['commands/other.ts']);
+    expect(hits('const note = `saved ${' + 'recordDecision(input)}`;')).toEqual(['commands/other.ts']);
+    expect(hits('recordDecision(input);', 'board/local.ts')).toEqual([]);
+    expect(hits('const sites = [\'recordDecision\', "recordDecision()", `recordDecision`];')).toEqual([]);
   });
 
-  it.each(writerCases)('leaves $writer site strings out of the writer scan', ({ writer, owners }) => {
-    const source = `const sites = ['${writer}', "${writer}()", \`${writer}\`];`;
-    expect(writerHits(source, 'commands/other.ts', new RegExp(`\\b${writer}\\b`), owners)).toEqual([]);
-  });
-
-  it('lets only the code of decide name the decision writer, and only decide call recordDecision', () => {
-    const decide = 'commands/decide.ts';
-    expect(writerCallersOf(/\bputDecision\b/, ['core/owner-record.ts', decide])).toEqual([]);
+  it('lets only decide call recordDecision', () => {
     // The definition in the local board and the type in the contract are no calls.
-    expect(writerCallersOf(/\brecordDecision\(/, ['board/local.ts', 'board/contract.ts', decide])).toEqual([]);
+    expect(writerCallersOf(/\brecordDecision\(/, ['board/local.ts', 'board/contract.ts', 'commands/decide.ts'])).toEqual([]);
   });
 
   it('limits the key of the decisions folder to the state layout, the record path and the local board', () => {
@@ -1260,9 +1236,9 @@ describe('the writers of the approval record and of the setup acceptance', () =>
     }
   });
 
-  it('has the private file writer in the four modules that own a store, and in no other module', () => {
+  it('has the private file writer in the three modules that own a store and the private file module, and in no other module', () => {
     expect(rel(withText(/\bchangePrivateFile\b/))).toEqual(
-      rel([APPLY_RECORD, HOME_INDEX, OWNER_RECORD, PRIVATE_FILE, SETUP_ACCEPTANCE]),
+      rel([APPLY_RECORD, HOME_INDEX, PRIVATE_FILE, SETUP_ACCEPTANCE]),
     );
   });
 
@@ -1274,24 +1250,6 @@ describe('the writers of the approval record and of the setup acceptance', () =>
   it('has one copy of the take-over of a stale lock: the file lock module, which the other locks call', () => {
     expect(rel(withText(/\bdropStaleLock\b|\bremoveSeenLock\b|\bdropStaleClaim\b/))).toEqual(['core/file-lock.ts']);
     expect(rel(withText(/\btakeLock\b/))).toEqual(['commands/lock.ts', 'core/file-lock.ts', 'core/private-file.ts', 'core/safe-write.ts']);
-  });
-
-  it('has no module that writes the approval record apart from the owner record writer', () => {
-    expect(writerCallersOf(/\brecordScope\b/, ['core/owner-record.ts'])).toEqual([]);
-    // The code of init is the only caller of the delegation writer: it records the points that the owner sets.
-    expect(writerCallersOf(/\brecordDelegation\b/, ['core/owner-record.ts']).filter((path) => !/^commands\/init[^/]*\.ts$/.test(path))).toEqual([]);
-  });
-
-  it('keeps the setup acceptance writer apart: it imports nothing of the approval store and names none of it', () => {
-    const source = textOf(SETUP_ACCEPTANCE);
-    expect(importPathsOf(source).filter((path) => /owner-record/.test(path))).toEqual([]);
-    expect(source).not.toMatch(/\bownerRecords\b|\bfiles\.ownerRecords\b|\brecordDelegation\b|\brecordScope\b/);
-  });
-
-  it('keeps the owner record writer apart from the setup acceptance store, too', () => {
-    const source = textOf(OWNER_RECORD);
-    expect(importPathsOf(source).filter((path) => /setup-acceptance/.test(path))).toEqual([]);
-    expect(source).not.toMatch(/\bsetupAcceptance\b|\bfiles\.setupAcceptances\b/);
   });
 
   it('limits the setup acceptance store name to its writer and own file rules', () => {
@@ -1307,11 +1265,9 @@ describe('the writers of the approval record and of the setup acceptance', () =>
     expect(callers.filter((path) => !/commands\/init[^/]*\.ts$/.test(path))).toEqual([]);
   });
 
-  it('gives both writers one guard: no factory session, and the terminal window', () => {
-    for (const path of [OWNER_RECORD, SETUP_ACCEPTANCE]) {
-      expect(textOf(path), relative(SRC, path)).toMatch(/\binFactorySession\(/);
-      expect(textOf(path), relative(SRC, path)).toMatch(/\bstdinIsTTY\b/);
-    }
+  it('gives the setup acceptance writer one guard: no factory session, and the terminal window', () => {
+    expect(textOf(SETUP_ACCEPTANCE)).toMatch(/\binFactorySession\(/);
+    expect(textOf(SETUP_ACCEPTANCE)).toMatch(/\bstdinIsTTY\b/);
   });
 });
 
@@ -1496,12 +1452,11 @@ describe('the root checks', () => {
       .sort();
 
   it('has one check id for each root check, and no two ids are equal', () => {
-    expect([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths, checkIds.permissionMode, checkIds.delegations]).toEqual([
+    expect([checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths, checkIds.permissionMode]).toEqual([
       'root-repo',
       'root-files',
       'project-paths',
       'permission-mode',
-      'delegations',
     ]);
     expect(new Set(Object.values(checkIds)).size).toBe(Object.values(checkIds).length);
   });
@@ -1986,10 +1941,10 @@ describe('the names of the role text delivery', () => {
 });
 
 describe('the names of the guards', () => {
-  it('holds the 27 core guard ids as slugs, once each, and no id of an approval point', () => {
+  it('holds the 26 core guard ids as slugs, once each, and no id of an approval point', () => {
     const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(27);
-    expect(new Set(ids).size).toBe(27);
+    expect(ids).toHaveLength(26);
+    expect(new Set(ids).size).toBe(26);
     expect(ids.every(isSlug)).toBe(true);
     const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
     expect(ids.filter((id) => taken.has(id))).toEqual([]);

@@ -65,15 +65,7 @@ import {
   type InitPlan,
   type PlannedAcceptance,
 } from './init.js';
-import {
-  approvalLines,
-  approvalsFromFlags,
-  askApprovals,
-  initInTerminalWindow,
-  NO_APPROVALS,
-  type ApprovalChoice,
-} from './init-approval.js';
-import { checkHomeOutsideRoots, leftoverTempFolders, tempFolderWarning } from './init-home.js';
+import { checkHomeOutsideRoots, initInTerminalWindow, leftoverTempFolders, tempFolderWarning } from './init-home.js';
 import { checkHookConsent, writeHookSettings } from './init-hook.js';
 import { planReceivedProjects, runClones, undoClones } from './init-clone.js';
 
@@ -410,8 +402,8 @@ const requireFlagsThatApply = (options: InitOptions): CliResult<void> => {
 };
 
 /** The final config: the shared file of the root and the local values of this machine. */
-const configOf = (shared: SharedConfig, owner: OwnerFields, approvals: ApprovalChoice): CliResult<FactoryConfig> => {
-  const local = localConfigSchema.safeParse(localSettingsOf({ ownerName: owner.name, approvals }, owner.github, {}));
+const configOf = (shared: SharedConfig, owner: OwnerFields): CliResult<FactoryConfig> => {
+  const local = localConfigSchema.safeParse(localSettingsOf({ ownerName: owner.name }, owner.github, {}));
   if (!local.success) return usageError(`invalid settings: ${describeIssues(local.error)}`, CHECK_FLAGS_REMEDY);
   const merged = mergeConfig(shared, local.data);
   return merged.success ? ok(merged.data) : usageError(`invalid settings: ${describeIssues(merged.error)}`, CHECK_FLAGS_REMEDY);
@@ -497,9 +489,6 @@ export const runReceived = async (
   if (!root.ok) return root;
   const { shared } = root.value;
   const id = shared.core.node.id;
-  const points = shared.entry.approvalPoints;
-  const flagged = await approvalsFromFlags(deps, options.yes, points, options.approval);
-  if (!flagged.ok) return flagged;
   const outside = await checkHomeOutsideRoots(deps, indexPath, home);
   if (!outside.ok) return outside;
   const leftover = await leftoverTempFolders(deps, home);
@@ -513,8 +502,6 @@ export const runReceived = async (
   const asking = withFirstQuestion(deps, listing.join('\n'));
   const owner = await ownerFieldsOf(asking, options, !options.yes && tty);
   if (!owner.ok) return owner;
-  const answered = await askApprovals(asking, options.yes, points, flagged.value);
-  if (!answered.ok) return answered;
   const decision = await decideAcceptance(asking, { home, node: id, yes: options.yes, setup: setup.value });
   if (!decision.ok) return decision;
   // Check the target and consent before the first write.
@@ -527,7 +514,6 @@ export const runReceived = async (
     indexPath,
     root: root.value,
     owner: owner.value,
-    approvals: answered.value,
     rendered: renderedTexts(decision.value, setup.value),
     acceptance: plannedAcceptance(decision.value, { home, node: id, setup: setup.value }),
     warnings: [
@@ -555,7 +541,6 @@ export const runReceived = async (
       ...listing.map((line): OutLine => ({ level: 'text', text: line })),
       ...written.map((name): OutLine => ({ level: 'text', text: `  ${name}` })),
       ...cloned.value.map((target): OutLine => ({ level: 'text', text: `Cloned into ${target}.` })),
-      ...approvalLines(applied.value.approval),
       ...(planned.value.acceptance === null ? [] : acceptanceLines(planned.value.acceptance, applied.value.accepted)),
       ...kept,
       { level: 'text', text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${home}".` },
@@ -570,7 +555,6 @@ export const runReceived = async (
       skipped: [],
       committed: applied.value.committed,
       rootCommitted: false,
-      approval: applied.value.approval,
       accepted: applied.value.accepted,
       warnings,
     },
@@ -584,7 +568,6 @@ interface ReceivedInput {
   readonly indexPath: string;
   readonly root: ReceivedRoot;
   readonly owner: OwnerFields;
-  readonly approvals: ApprovalChoice;
   readonly rendered: SetupTexts;
   readonly acceptance: PlannedAcceptance | null;
   readonly warnings: readonly string[];
@@ -592,16 +575,14 @@ interface ReceivedInput {
 
 /** The plan for a received root: the local file, the state files and the text of the coordinator folder. Nothing is written. */
 const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult<InitPlan>> => {
-  const { home, root, owner, approvals } = input;
-  const forBlocks = configOf(root.shared, owner, NO_APPROVALS);
-  if (!forBlocks.ok) return forBlocks;
-  const templates = blockTemplatesFor(blockInputOf(forBlocks.value, input.rendered));
+  const { home, root, owner } = input;
+  const config = configOf(root.shared, owner);
+  if (!config.ok) return config;
+  const templates = blockTemplatesFor(blockInputOf(config.value, input.rendered));
   const blocks = await blockTexts(deps, root.layout.claudeMd, templates);
   if (!blocks.ok) return blocks;
-  const stateFiles = stateFilesOf(templates, blocks.value.workerText, queueKeyOf(forBlocks.value.entry));
+  const stateFiles = stateFilesOf(templates, blocks.value.workerText, queueKeyOf(config.value.entry));
   if (!stateFiles.ok) return stateFiles;
-  const config = configOf(root.shared, owner, approvals);
-  if (!config.ok) return config;
   const texts = renderConfig(config.value);
   const layer = config.value.core.node.layer;
   return ok({
@@ -621,7 +602,6 @@ const planReceived = async (deps: Deps, input: ReceivedInput): Promise<CliResult
     setupCoordinatorText: null,
     setupWorkerText: null,
     stateFiles: stateFiles.value,
-    approvals,
     warnings: [
       ...(config.value.entry.roles.nameForLayer(layer) === null ? [`Layer ${layer} has no role template: ${files.claudeMd} holds the context block.`] : []),
       ...input.warnings,

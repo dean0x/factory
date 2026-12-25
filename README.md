@@ -1198,7 +1198,7 @@ The state of a line is one of these:
 
 ### Doctor
 
-`factory doctor` has 35 standard checks and one optional check, `doc-folders`. It exits with code 1 when a check fails, and with code 4 for the stops that this README names. It checks the config files, the state, the managed blocks, the secrets, the proxy settings, the tools and the projects. Version 0.1.0 ran 11 checks. These 24 checks are new:
+`factory doctor` has 34 standard checks and one optional check, `doc-folders`. It exits with code 1 when a check fails, and with code 4 for the stops that this README names. It checks the config files, the state, the managed blocks, the secrets, the proxy settings, the tools and the projects. Version 0.1.0 ran 11 checks. These 24 checks are new:
 
 - `local-file`: the mode, the owner and the type of `factory.local.yaml`.
 - `root`: the factory folder is the top folder of its own git work tree and holds an intact share list. This is a warning.
@@ -1213,7 +1213,6 @@ The state of a line is one of these:
 - `root-repo`: what the config repo tracks, and what git ignores.
 - `root-files`: the tracked text files hold no value that looks like a token (a failure), no `file` URL and no path of a user folder (warnings).
 - `project-paths`: each project folder is inside the factory folder and is not a reserved name.
-- `delegations`: the mode of each approval point, and the points with the mode `delegated`.
 - `instruction-files`: the instruction files of agents in the factory folder and above it.
 - `project-urls`: a project with no URL that you can share is a warning.
 - `agent-version`: the version of the agent program (`claude --version`, 5 seconds). A version below 2.1.224, or a version that `doctor` cannot read, is a warning, because the messages between sessions need 2.1.224 or newer. It is not checked when the config is not valid.

@@ -4,17 +4,11 @@ import type { RecordedWork, WorkItemLookup, WorkItemQuery } from '../board/recor
 import type { CliResult } from '../cli/errors.js';
 import type { Command } from '../cli/table.js';
 import type { Deps } from '../core/deps.js';
-import { boardKeys, keys, values, type CommandName, type flags } from '../names.js';
+import { boardKeys, keys, type CommandName, type flags } from '../names.js';
 import type { EventFileInput, EventWrite } from '../report/event-file.js';
 import type { BlockInput, BlockTemplate } from '../templates/types.js';
 
-/** The mode of an approval point: `owner` or `delegated`. */
-export type ApprovalMode = (typeof values.approvalModes)[number];
-
-/** The mode of each approval point, by point id. A point that the map does not name is `owner`. */
-export type ApprovalModes = Readonly<Record<string, ApprovalMode>>;
-
-/** A step of the work that needs an approval, as a recipe names it. */
+/** A step of the work that the link of a request can name, as a recipe names it. */
 export interface ApprovalPoint {
   readonly id: string;
   readonly label: string;
@@ -169,7 +163,7 @@ export interface RecipeHost {
 /**
  * What the core needs from a recipe. The core reads no other file of a recipe: it gets the entry from the registry.
  * - `schema` parses the `recipe` block of the shared file.
- * - `approvalPoints` lists the steps that need an approval.
+ * - `approvalPoints` lists the steps that the link of a request can name.
  * - `words` lists the words that only this recipe uses. No core text holds one.
  * - `glossary` holds the plain description of each word of the recipe.
  * - `projectKeys` names the keys that the recipe adds to a project, in the order of the file.
@@ -206,9 +200,3 @@ export const recipeIds = (registry: RecipeRegistry): readonly string[] => regist
 
 export const findRecipe = (registry: RecipeRegistry, id: string): RecipeEntry | undefined =>
   registry.find((entry) => entry.id === id);
-
-const [OWNER_MODE] = values.approvalModes;
-
-/** The modes of a list of points where every point waits for the owner. This is the default. */
-export const ownerModes = (points: readonly ApprovalPoint[]): ApprovalModes =>
-  Object.fromEntries(points.map((point) => [point.id, OWNER_MODE]));

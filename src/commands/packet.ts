@@ -8,7 +8,6 @@ import { prepareApplyRecord, removeApplyRecord, saveApplyRecord, type PreparedAp
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { requireStateRepoCommit } from '../core/git.js';
 import { locateHomeFolder } from '../core/home.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { err, ok } from '../core/result.js';
 import { requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
@@ -71,7 +70,7 @@ const planApply = async (deps: Deps, request: ApplyRequest, reviewedBody?: strin
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
   const config = loaded.value;
-  const input = inputHashOf(config, await effectiveModes(deps, home, config));
+  const input = inputHashOf(config);
   if (!input.ok) return stale();
 
   const name = stored.packet.binding.template;

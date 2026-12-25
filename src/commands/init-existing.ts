@@ -1,15 +1,13 @@
 import { join } from 'node:path';
 import { failure, safetyRefusal, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
-import { setApprovalText } from '../config/edit.js';
-import { inspectSharedConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
+import { inspectSharedConfig, loadConfig, readNodeIdentity, settleLocalMode } from '../config/load.js';
 import type { FactoryConfig } from '../config/schema.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { hasStateIdentity, requireGitAccepts, requireStateConfigSafe, requireStateRepoReady, requireWorkTreeTop } from '../core/git.js';
 import { entryProblemOf, markerReadOf, reasonOf, rootRefusalOf } from '../core/home.js';
 import { originOfHome, recordNode } from '../core/home-index.js';
-import { effectiveModes } from '../core/owner-record.js';
 import { err, ok } from '../core/result.js';
 import { shownPath } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
@@ -21,15 +19,12 @@ import {
   files,
   flags,
   flagText,
-  localFileModes,
-  maxFileBytes,
   places,
   program,
   roles,
   schemaIds,
-  values,
 } from '../names.js';
-import { queueKeyOf, type ApprovalModes, type ApprovalPoint, type RecipeRegistry } from '../recipes/index.js';
+import { queueKeyOf, type RecipeRegistry } from '../recipes/index.js';
 import { parseProxyUrl, proxyLabel } from '../safety/proxy.js';
 import {
   guardBackupText,
@@ -47,17 +42,8 @@ import { beforeSaveWrite, landSave, prepareSave, saveUndoCheck, undoSave, writeS
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
-import { restoreFile, writeAll, type Written as FileWrite } from '../upgrade/apply.js';
 import { recordAcceptance, stateFilesOf, workerTextOf, type InitOptions, type PlannedAcceptance, type StateFile } from './init.js';
-import {
-  approvalLines,
-  approvalsFromFlags,
-  askApprovals,
-  initInTerminalWindow,
-  recordApprovals,
-  type ApprovalChoice,
-} from './init-approval.js';
-import { checkHomeOutsideRoots, leftoverTempFolders, nodeExists, tempFolderWarning } from './init-home.js';
+import { checkHomeOutsideRoots, initInTerminalWindow, leftoverTempFolders, nodeExists, tempFolderWarning } from './init-home.js';
 import { checkHookConsent, writeHookSettings } from './init-hook.js';
 import {
   acceptanceLines,
@@ -81,15 +67,14 @@ import { keepNewState, makeStateFolder } from './init-state.js';
  * folder moved. The files of the folder hold every value, so the value flags are usage errors. The checks of the tracked
  * paths and of the ignore rules are the checks of a received factory, and they come before the first question.
  *
- * The registration has three states. `registered`: the factory list has the entry with the same node id; the owner may set
- * the approval points again. `moved`: the list has no entry; `other-id`: the entry has another node id. Both ask the owner
+ * The registration has three states. `registered`: the factory list has the entry with the same node id.
+ * `moved`: the list has no entry; `other-id`: the entry has another node id. Both ask the owner
  * to register the folder, and write the origin `received`. The state folder has three states too: it is right, its
  * marker is missing or broken (the marker is written again and committed), or the folder is absent (it is made as a
  * received factory makes it). The two states are independent.
  */
 
 const MARKER_COMMIT_MESSAGE = `chore: restore the ${places.marker}`;
-const [OWNER_MODE, DELEGATED_MODE] = values.approvalModes;
 
 type Registration = 'registered' | 'moved' | 'other-id';
 
@@ -113,8 +98,6 @@ interface Checked {
   readonly repair: Repair;
   /** A new state folder gets its guard from `makeStateFolder`. */
   readonly guard: GuardPlan;
-  readonly points: readonly ApprovalPoint[];
-  readonly registry: RecipeRegistry;
   readonly warnings: readonly string[];
 }
 
@@ -224,8 +207,6 @@ const checkExisting = async (
     standing: standing.value,
     repair: repair.value,
     guard: guard.value,
-    points: config.value.entry.approvalPoints,
-    registry,
     warnings: [
       ...root.value.warnings,
       ...(await sameIdWarnings(deps, indexPath, home, config.value.core.node.id)),
@@ -271,69 +252,6 @@ const askRegistration = async (asking: Deps, options: InitOptions, home: string)
       );
 };
 
-/**
- * The approval points of a registered folder. A flag sets one point. In a terminal window, the owner is asked for each
- * other point, and the current mode is the default answer. A moved folder or a folder with another node id sets no point:
- * its delegations end, so a flag is a usage error there.
- */
-const approvalsOf = async (
-  deps: Deps,
-  options: InitOptions,
-  checked: Checked,
-): Promise<CliResult<ApprovalChoice>> => {
-  const { config, points, standing } = checked;
-  const current = { modes: config.core.approval, set: [] };
-  if (standing.registration !== 'registered') {
-    if (options.approval.length === 0) return ok(current);
-    return usageError(
-      `${flagText(flags.approval)}: the points are set in a second run, after the ${places.folder} is registered`,
-      `Run "${commandText(commands.init)}" again without ${flagText(flags.approval)}, then once more with it.`,
-    );
-  }
-  const flagged = await approvalsFromFlags(deps, options.yes, points, options.approval, config.core.approval);
-  return flagged.ok ? askApprovals(deps, options.yes, points, flagged.value) : flagged;
-};
-
-/** The warning for a folder that is new to the list: each delegation of the local file ends. */
-const delegationWarnings = (checked: Checked): readonly string[] => {
-  const asked = checked.points.filter((point) => checked.config.core.approval[point.id] === DELEGATED_MODE);
-  return checked.standing.registration === 'registered' || asked.length === 0
-    ? []
-    : [
-        `A record of a delegation names the real path of the ${places.folder} and the ${roles.node} id, so each delegation ends. ` +
-          `The local file asks for ${DELEGATED_MODE} at: ${asked.map((point) => point.id).join(', ')}. ` +
-          `Each of these points counts as ${OWNER_MODE} now. ` +
-          `To set a point again, run "${commandText(commands.init)}" in a terminal window outside a ${places.session}.`,
-      ];
-};
-
-const sameModes = (points: readonly ApprovalPoint[], left: ApprovalModes, right: ApprovalModes): boolean =>
-  points.every((point) => left[point.id] === right[point.id]);
-
-/** The new text of the local file, and the text that it replaces. */
-interface LocalChange {
-  readonly text: string;
-  readonly previous: string;
-}
-
-/** The local file with the new modes, or null when no mode changes. The new files are checked as one config. */
-const localChangeOf = async (
-  deps: Deps,
-  checked: Checked,
-  modes: ApprovalModes,
-): Promise<CliResult<LocalChange | null>> => {
-  const { config, points, root } = checked;
-  if (sameModes(points, config.core.approval, modes)) return ok(null);
-  const shared = await deps.fs.readTextLimited(root.layout.configFile, maxFileBytes, 'fatal');
-  if (!shared.ok) return shared;
-  const local = await deps.fs.readTextLimited(root.layout.localConfigFile, maxFileBytes, 'fatal');
-  if (!local.ok) return local;
-  const edited = setApprovalText(local.value, modes);
-  if (!edited.ok) return failure(`${files.localConfig}: ${edited.error}`);
-  const parsed = parseConfigTexts(shared.value, edited.value, checked.registry);
-  return parsed.ok ? ok({ text: edited.value, previous: local.value }) : parsed;
-};
-
 /** The state files for a folder or marker repair. A marker repair records no template file version. */
 const stateFilesFor = (
   config: FactoryConfig, rendered: SetupTexts, kind: 'folder' | 'marker',
@@ -350,23 +268,17 @@ const markerTextOf = (stateFiles: readonly StateFile[]): CliResult<string> => {
 
 /** What the run writes. Nothing is written before the plan is complete. */
 interface Plan {
-  readonly local: LocalChange | null;
   readonly stateFiles: readonly StateFile[];
   readonly marker: string | null;
-  readonly approvals: ApprovalChoice;
   readonly acceptance: PlannedAcceptance | null;
 }
 
-const planOf = async (
-  deps: Deps,
+const planOf = (
   checked: Checked,
-  approvals: ApprovalChoice,
   decision: AcceptanceDecision,
   setup: CollectedSetup,
-): Promise<CliResult<Plan>> => {
+): CliResult<Plan> => {
   const { config, repair, root } = checked;
-  const local = checked.standing.registration === 'registered' ? await localChangeOf(deps, checked, approvals.modes) : ok(null);
-  if (!local.ok) return local;
   let stateFiles: readonly StateFile[] = [];
   let marker: string | null = null;
   if (repair.kind !== 'none') {
@@ -380,10 +292,8 @@ const planOf = async (
     }
   }
   return ok({
-    local: local.value,
     stateFiles,
     marker,
-    approvals,
     acceptance: plannedAcceptance(decision, { home: root.layout.home, node: config.core.node.id, setup }),
   });
 };
@@ -395,7 +305,6 @@ interface Applied {
   readonly guardDetails: readonly string[];
   readonly warnings: readonly string[];
   readonly accepted: boolean;
-  readonly approval: ApprovalModes;
 }
 
 /** What the writes of `init` up to the marker commit made: whether the state repo holds a commit of it, and the warnings. */
@@ -407,7 +316,7 @@ interface Written {
 }
 
 /**
- * Write the plan: the local file, the state folder or the marker, the delete guard of a state repo that was there, then the
+ * Write the plan: the state folder or the marker, the delete guard of a state repo that was there, then the
  * entry in the factory list, then the marker commit. A step that fails undoes the steps before it, the guard included: the old
  * setting and the old guard folder (or none) come back. The marker commit comes after the entry in the factory list, so a run
  * that fails keeps the list entry if its write worked.
@@ -458,13 +367,9 @@ const applyWrites = async (
   const modeNotes = await settleLocalMode(deps, layout.home, true);
   if (!modeNotes.ok) return modeNotes;
 
-  const updates = plan.local === null ? [] : [{ path: layout.localConfigFile, text: plan.local.text,
-    expected: plan.local.previous, mode: localFileModes.private }];
-  const written: FileWrite[] = [];
   let guard: GuardChange | null = null;
   let guardFault = false;
   const undoMarker = async (cause: CliError): Promise<CliResult<never>> => {
-    journal.written.unshift(...written);
     let restored = false;
     const local: LocalUndo[] = guard === null && !guardFault ? [] : [{
       restore: async (allowed) => {
@@ -477,13 +382,10 @@ const applyWrites = async (
         return [{ path, state: restored ? 'old' : 'other', ...(restored ? { restored: true } : {}) }];
       },
     }];
-    const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, checkLock, local, extraFiles: updates });
+    const back = await undoSave(deps, { home: layout.home, plan: marker.value, journal, cause, checkLock, local });
     return err(back.error);
   };
   const abort = (cause: CliError): Promise<CliResult<never>> => marker.value === null ? rollback(cause) : undoMarker(cause);
-  const saved = await writeAll(deps, layout.home, updates, written, commands.init);
-  for (const file of written) undo.push(() => restoreFile(deps, layout.home, file));
-  if (!saved.ok) return rollback(saved.error);
   if (marker.value !== null) {
     const wrote = await writeSave(deps, marker.value, journal, checkLock);
     if (!wrote.ok) return abort(wrote.error);
@@ -563,7 +465,7 @@ const applyWrites = async (
       if (back.kind !== 'stays' || !back.headMoved || back.lockLost) {
         return err(withErrorFacts(back.error, [
           `The entry in the ${places.list} ${shownPath(indexPath)} stays.`,
-          ...(written.length > 0 || modeNotes.value.length > 0 ? [`${files.localConfig} stays.`] : []),
+          ...(modeNotes.value.length > 0 ? [`${files.localConfig} stays.`] : []),
           ...(guard === null ? [] : [`${guardFolderLabel} stays.`]),
           ...(guard?.saved == null ? [] : [guardBackupText(guard.saved)]),
           ...(kept?.ok === false ? [kept.error.message.replace(stopped?.error.message ?? '', '').trim()] : []),
@@ -576,10 +478,10 @@ const applyWrites = async (
 };
 
 /**
- * Write the plan, then the approval records and the setup acceptance. A state folder that
+ * Write the plan, then the setup acceptance. A state folder that
  * was there can have another writer, so the writes up to the marker commit run inside the state lock when the run writes the
  * marker: a lock that another writer holds for the whole wait stops the run (exit 1, the message names the lock) before the
- * first write. A record or an acceptance that fails is a warning.
+ * first write. An acceptance that fails is a warning.
  */
 const applyExisting = async (
   deps: Deps,
@@ -587,39 +489,26 @@ const applyExisting = async (
   plan: Plan,
   indexPath: string,
 ): Promise<CliResult<Applied>> => {
-  const { config, points, root, standing } = checked;
-  const { layout } = root;
-  const id = config.core.node.id;
+  const { layout } = checked.root;
   const wrote =
     checked.repair.kind === 'marker'
       ? await withStateLock(deps, layout, (checkLock) => applyWrites(deps, checked, plan, indexPath, checkLock))
       : await applyWrites(deps, checked, plan, indexPath);
   if (!wrote.ok) return wrote;
   const { committed, guarded, warnings, guardDetails } = wrote.value;
-  const records =
-    standing.registration === 'registered'
-      ? await recordApprovals(deps, layout.home, id, points, plan.approvals)
-      : { modes: plan.approvals.modes, warnings: [] };
-  // The mode that counts for each point comes from the records, so a delegation that no record backs counts as `owner`.
-  const approval = await effectiveModes(deps, layout.home, {
-    ...config,
-    core: { ...config.core, approval: plan.approvals.modes },
-  });
   const accepted = await recordAcceptance(deps, plan.acceptance);
   return ok({
     committed,
     guarded,
     guardDetails,
     accepted: accepted.accepted,
-    approval,
-    warnings: [...warnings, ...records.warnings, ...accepted.warnings],
+    warnings: [...warnings, ...accepted.warnings],
   });
 };
 
-const writtenNames = (plan: Plan, repair: Repair, guarded: boolean): readonly string[] => {
+const writtenNames = (repair: Repair, guarded: boolean): readonly string[] => {
   const names = { none: [], marker: [STATE_LABEL], folder: [`${dirs.state}/`] };
   return [
-    ...(plan.local === null ? [] : [files.localConfig]),
     ...names[repair.kind],
     ...(guarded ? [guardFolderLabel] : []),
   ];
@@ -656,15 +545,13 @@ export const runExisting = async (
     const agreed = await askRegistration(asking, options, home);
     if (!agreed.ok) return agreed;
   }
-  const approvals = await approvalsOf(deps, options, checked.value);
-  if (!approvals.ok) return approvals;
   const decision = await decideAcceptance(asking, { home, node: id, yes: options.yes, setup: setup.value });
   if (!decision.ok) return decision;
   // The hook settings come after the last write. The check of their target and of the consent comes before the first write.
   const idleCompaction = config.core.session.idle_compaction;
   const consent = await checkHookConsent(deps, home, options.yes, idleCompaction);
   if (!consent.ok) return consent;
-  const plan = await planOf(deps, checked.value, approvals.value, decision.value, setup.value);
+  const plan = planOf(checked.value, decision.value, setup.value);
   if (!plan.ok) return plan;
 
   const applied = await applyExisting(deps, checked.value, plan.value, indexPath);
@@ -680,10 +567,10 @@ export const runExisting = async (
   }
 
   const written = [
-    ...writtenNames(plan.value, checked.value.repair, applied.value.guarded),
+    ...writtenNames(checked.value.repair, applied.value.guarded),
     ...hook.value.written,
   ];
-  const warnings = [...checked.value.warnings, ...delegationWarnings(checked.value), ...applied.value.warnings, ...hook.value.warnings];
+  const warnings = [...checked.value.warnings, ...applied.value.warnings, ...hook.value.warnings];
   const headline = received
     ? `Registered the ${roles.node} "${id}" in ${home}.`
     : `The ${roles.node} "${id}" in ${home} is registered.`;
@@ -691,7 +578,6 @@ export const runExisting = async (
     { level: 'text', text: headline },
     ...listing.map((line): OutLine => ({ level: 'text', text: line })),
     ...written.map((name): OutLine => ({ level: 'text', text: `  ${name}` })),
-    ...(received ? [] : approvalLines(applied.value.approval)),
     ...(plan.value.acceptance === null ? [] : acceptanceLines(plan.value.acceptance, applied.value.accepted)),
     ...(decision.value.kind === 'declined' ? declinedLines() : []),
     { level: 'text', text: `Next: run "${commandText(commands.doctor)} ${flagText(flags.home)} ${home}".` },
@@ -706,7 +592,6 @@ export const runExisting = async (
       files: written,
       committed: applied.value.committed,
       rootCommitted: false,
-      approval: applied.value.approval,
       accepted: applied.value.accepted,
       warnings,
     },

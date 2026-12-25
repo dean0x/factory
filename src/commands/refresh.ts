@@ -1,7 +1,6 @@
 import { exitCodeFor, failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { CommandOutput, OutLine } from '../cli/output.js';
 import { loadConfig, readNodeIdentity } from '../config/load.js';
-import type { FactoryConfig } from '../config/schema.js';
 import { ensureHookSettings, ownDenyRulesOf } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
 import { locateHomeFolder } from '../core/home.js';
@@ -10,11 +9,10 @@ import { ADD_DIR_FLAG } from '../launch/argv.js';
 import { runnerWindowArgs, runnerWindowExitArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
 import {
-  commands, commandText, env, files, flags, flagText, hookSessions, program,
+  commands, commandText, env, flags, flagText, hookSessions, program,
   refreshText, refreshWait, refreshWords, roles, schemaIds, workerRecord,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hasOwnerPrefix } from '../safety/owner-prefix.js';
 import { layoutOf } from '../state/layout.js';
 import { promptStateOf, readOwnCoordinatorResume, readOwnLastSeen, readWorkerLastSeen, type LastSeen } from '../workers/last-seen.js';
 import { runsInside, workersWithPanes } from '../workers/lifecycle.js';
@@ -80,12 +78,6 @@ const skipNotice = ({ warning, remedy }: RefreshFault): string => `${warning} ${
 const text = (line: string): OutLine => ({ level: 'text', text: line });
 const output = (lines: readonly OutLine[], fields: Readonly<Record<string, unknown>>, exitCode = 0, warnings: readonly string[] = []): CommandOutput =>
   ({ lines, json: { ...fields, schema: schemaIds.refresh }, warnings, failed: exitCode !== 0, exitCode });
-
-const checkContinue = ({ core: { owner } }: FactoryConfig): CliResult<void> =>
-  hasOwnerPrefix(refreshText.continue, owner.prefix, owner.display)
-    ? safetyRefusal(`the refresh continue text contains the ${roles.owner} prefix`,
-      `Set a distinct ${roles.owner} prefix in ${files.localConfig}. Then run "${REFRESH}".`)
-    : ok(undefined);
 
 const stateOf = (line: LastSeen): PlanState => {
   const state = promptStateOf(line, 'required');
@@ -166,8 +158,6 @@ const checkSession = async (deps: Deps, target: RefreshTarget): Promise<CliResul
   if (!pane.ok) return safetyRefusal(pane.error.message, pane.error.hint ?? RETRY);
   const hooks = await requireOwnHooks(deps, { home, folder: layoutOf(home).coordinatorDir, then: commands.refresh });
   if (!hooks.ok) return safetyRefusal(hooks.error.message, hooks.error.hint ?? UPGRADE);
-  const prompt = checkContinue(config);
-  if (!prompt.ok) return prompt;
   const record = await readRefreshRun(deps, home);
   if (!record.ok) return record;
   if (record.value !== null) {
@@ -290,8 +280,6 @@ const runDetached = async (deps: Deps, home: string, token: string, registry: Re
   }
   const loaded = await loadConfig(deps, home, registry);
   if (!loaded.ok) return loaded;
-  const prompt = checkContinue(loaded.value);
-  if (!prompt.ok) return prompt;
   const ran = await runRefresh(deps, { home, config: loaded.value, token });
   return ran.ok ? ok(output([], {})) : ran;
 };

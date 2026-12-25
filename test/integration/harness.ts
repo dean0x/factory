@@ -187,26 +187,6 @@ const isInsideGit = (path: string): boolean => path.split(sep).slice(0, -1).incl
 export const treeOf = async (folder: string): Promise<string[]> =>
   (await readdir(folder, { recursive: true })).filter((path) => !isInsideGit(path)).sort();
 
-/**
- * The places of the state repo that hold a text: its tracked files, its commits and the messages of its commits. A git step that
- * fails stops the test, so an empty list means that git searched each place.
- */
-export const placesInStateRepo = async (box: Sandbox, text: string): Promise<readonly string[]> => {
-  const git = (args: readonly string[]) => box.git(join(box.node, '.factory'), args);
-  const holds = async (revisions: readonly string[]): Promise<boolean> => {
-    const found = await git(['grep', '-q', '-F', '-e', text, ...revisions, '--']);
-    if (found.code !== 0 && found.code !== 1) throw new Error(`git grep failed (${found.code}): ${found.stderr}`);
-    return found.code === 0;
-  };
-  const commits = (await must(git(['rev-list', '--all']), 'git rev-list')).stdout.trim().split('\n');
-  const messages = (await must(git(['log', '--all', '--format=%B']), 'git log')).stdout;
-  return [
-    ...(await holds([]) ? ['tracked files'] : []),
-    ...(await holds(commits) ? ['commits'] : []),
-    ...(messages.includes(text) ? ['messages'] : []),
-  ];
-};
-
 /** A throw-away folder tree with its own HOME and git identity. The real HOME is never used. */
 export const makeSandbox = async (): Promise<Sandbox> => {
   if (!existsSync(DIST)) throw new Error('dist/factory.js is missing: run "npm run build" first');

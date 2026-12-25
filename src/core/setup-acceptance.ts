@@ -15,8 +15,7 @@ import { describeIssues } from './zod.js';
 
 /**
  * The setup acceptance: the owner accepts the files that go into session instructions before a session starts, and again
- * when one of them changes. This file has its own store and its own writer. It is not an approval record: it imports
- * nothing of the approval record store, its record has no approval point and no mode, and it writes only this one kind.
+ * when one of them changes. This file has its own store and its own writer.
  */
 
 const keys = setupAcceptance.keys;

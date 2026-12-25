@@ -7,7 +7,7 @@ import { renamedFromOf } from '../blocks/status.js';
 import { printable, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { shellWord } from '../core/shell-word.js';
-import { blockMergeActions, commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program, roles } from '../names.js';
+import { blockMergeActions, commands, commandText, flags, flagText, mergeBlockNames, mergeLimits, program } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate } from '../templates/types.js';
 import { mergedPathOf, packetBindingOf, packetStateOf, readBase, readPacket, type MergePacket, type PacketClose, type StoredPacket } from './merge-store.js';
@@ -17,7 +17,6 @@ import { isChange, type BlockPlan } from './plan.js';
 /** The inputs that `packet apply` reads after this run. */
 export interface PacketInputs {
   readonly hash: string;
-  readonly ownerPrefix: string;
   readonly templates: readonly BlockTemplate[];
 }
 
@@ -51,9 +50,6 @@ export const planMerge = async (
     if (diff.ok) lines = diff.value;
     else if (diff.error.kind === 'over-work') lines = diff.error.fullDiff;
     else return overCap(diff.error.cap);
-    if ([base, status.block.body, incoming.body].some((body) => body?.includes(inputs.ownerPrefix))) {
-      return { ...plan, reason: `The merge packet cannot hold the ${roles.owner} prefix.` };
-    }
     const binding = packetBindingOf(status.block, incoming, base, inputs.hash);
     const packet = mergePacketOf(binding, base, status.block.body, incoming.body, lines);
     return { ...plan, action: blockMergeActions.conflict, packet, ...(reason === undefined ? {} : { reason }) };

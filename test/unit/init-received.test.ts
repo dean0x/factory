@@ -6,7 +6,6 @@ import type { InitOptions } from '../../src/commands/init.js';
 import { renderConfig } from '../../src/config/render.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
-import { recordDelegation } from '../../src/core/owner-record.js';
 import { manifestHash, type ManifestEntry } from '../../src/core/setup-acceptance.js';
 import { ok } from '../../src/core/result.js';
 import { env, guardKeys, stateGuard, trackedFiles } from '../../src/names.js';
@@ -52,7 +51,6 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
   yes: false,
   recipe: undefined,
   layer: undefined,
-  approval: [],
   ...extra,
 });
 
@@ -224,18 +222,16 @@ describe('init: a received factory', () => {
     expect(indexOf(deps).homes).toEqual([{ home: ROOT, id: 'demo', projects: [`${ROOT}/web`], origin: 'received' }]);
   });
 
-  it('asks only the owner fields and each approval point on a terminal window, and lists the repos before the first answer', async () => {
+  it('asks only the owner fields on a terminal window, and lists the repos before the first answer', async () => {
     const asked: string[] = [];
     const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] }, { ...terminal, prompt: person('n', asked) });
     const result = await runInit(deps, options({ ownerName: undefined }));
     expect(result.ok).toBe(true);
-    expect(asked).toHaveLength(5);
+    expect(asked).toHaveLength(3);
     expect(asked[0]).toContain('Your name');
     expect(asked[0]).toContain('https://github.com/acme/web.git');
     expect(asked[1]).toContain('Your GitHub login');
-    expect(asked[2]).toContain('Approval point merge');
-    expect(asked[3]).toContain('Approval point release');
-    expect(asked[4]).toContain('This changes the settings of Claude Code in /w/recv/coordinator/.claude/settings.local.json');
+    expect(asked[2]).toContain('This changes the settings of Claude Code in /w/recv/coordinator/.claude/settings.local.json');
   });
 
   it('takes the answers for the owner fields into the local file', async () => {
@@ -641,21 +637,16 @@ describe('init: the setup acceptance of a received root', () => {
       expect(snapshot(deps)).toBe(before);
     });
 
-    it('leaves the approval store unchanged', async () => {
+    it('writes no store of an earlier version', async () => {
       const { deps } = received();
       expect((await runInit(deps, options({ yes: true }))).ok).toBe(true);
       expect(deps.files.has(RECORDS)).toBe(false);
     });
 
-    it('exits 4 with no terminal window, writes no acceptance, and leaves an approval store that holds a record as it was', async () => {
+    it('exits 4 with no terminal window, writes no acceptance, and leaves a store of an earlier version as it was', async () => {
       const { deps } = received({ unaccepted: true });
-      deps.seedDir('/w/other');
-      // An approval record is written in a terminal window only. The run of the test has none.
-      const atTerminal = { ...deps, stdinIsTTY: true, stdoutIsTTY: true };
-      const recorded = await recordDelegation(atTerminal, { root: '/w/other', node: 'other', point: 'merge', mode: 'delegated' });
-      expect(recorded).toMatchObject({ ok: true });
-      const store = deps.files.get(RECORDS);
-      expect(store).toContain('delegated');
+      const store = '{"schema":1,"records":[]}\n';
+      deps.seed(RECORDS, store);
       const before = snapshot(deps);
       const result = await runInit(deps, options({ yes: true }));
       expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
@@ -1098,29 +1089,6 @@ describe('init: the projects of a received factory', () => {
     const { deps } = received({ config: withProjects(undefined) }, terminal);
     const result = await runInit(deps, options({ yes: true }));
     expect(linesOf(result)).toContain('p0: no URL');
-  });
-});
-
-describe('init: the approval points of a received factory', () => {
-  it('records a delegation that the owner sets, after the entry in the factory list', async () => {
-    const { deps } = received({ tracked: ['.gitignore', 'factory.yaml'] }, { ...terminal, prompt: person('n') });
-    const result = await runInit(deps, options({ approval: ['merge=delegated'] }));
-    expect(result.ok).toBe(true);
-    expect(deps.files.get(RECORDS)).toContain('delegated');
-  });
-
-  it('refuses delegated with the yes flag with exit 2, and writes nothing', async () => {
-    const { deps } = received({}, terminal);
-    const before = snapshot(deps);
-    const result = await runInit(deps, options({ yes: true, approval: ['merge=delegated'] }));
-    expect(result).toMatchObject({ ok: false, error: { kind: 'usage' } });
-    expect(snapshot(deps)).toBe(before);
-  });
-
-  it('writes owner for each point with the yes flag', async () => {
-    const { deps } = received();
-    const result = await runInit(deps, options({ yes: true }));
-    expect(result.ok && result.value.json['approval']).toEqual({ merge: 'owner', release: 'owner' });
   });
 });
 

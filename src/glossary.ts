@@ -12,8 +12,7 @@ const SENTENCES: Readonly<Record<(typeof terms)[number], string>> = {
     'A {{node}} is a folder with a config file, a layer and an {{owner}}. ' +
     'A {{coordinator}} or a {{manager}} session runs in it.',
   owner:
-    'The {{owner}} is the person whose decisions a {{node}} carries. ' +
-    'Only the {{owner}} can approve work or answer a decision.',
+    'The {{owner}} is the person whose decisions a {{node}} carries.',
   project: 'A project is one unit of work that a {{node}} manages.',
   layer:
     'A layer is the level of a {{node}}, counted from the bottom. Layer 0 is the {{worker}}s. Each layer has its own role.',
@@ -22,8 +21,7 @@ const SENTENCES: Readonly<Record<(typeof terms)[number], string>> = {
     'A {{coordinator}} is a {{node}} on layer 1. ' +
     'It runs the {{program}} for its {{owner}} and gives assignments to {{worker}}s.',
   recipe:
-    'A {{recipe}} is the kind of work that a {{program}} does, such as software or marketing. ' +
-    'It sets the approval points.',
+    'A {{recipe}} is the kind of work that a {{program}} does, such as software or marketing.',
   setup:
     'A setup is one named way to run a {{recipe}}. It adds text and scripts to the fixed rules. ' +
     'The config key stays `{{variantKey}}`.',
@@ -33,13 +31,13 @@ const SENTENCES: Readonly<Record<(typeof terms)[number], string>> = {
     'A {{worker}} gets it as a file in its assignment folder.',
   'session reset':
     'A session reset wipes or shortens the memory of a session between two phases. A saved handoff keeps the state.',
-  queue: 'A queue is the order of the finished work that waits for an approval point, first item first.',
+  queue: 'A queue is the order of the finished work that waits for its next step, first item first.',
   check: 'A check looks at one piece of finished work. It says READY or NOT READY, with the reasons.',
   packet:
     'A packet holds your edit of a block and the new text that `{{upgradeCommand}}` cannot combine with it. ' +
     '`packet apply` reviews your draft.',
   track: 'A track is a named stream of work with its own roadmap. A {{worker}} is not a track.',
-  stage: 'A stage is where a work item is on the board. It is not a step of the work cycle. It does not prove approval.',
+  stage: 'A stage is where a work item is on the board. It is not a step of the work cycle.',
 };
 
 export interface Word {

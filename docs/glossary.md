@@ -9,22 +9,22 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 ## Words of every factory
 
 - **node**: A node is a folder with a config file, a layer and an owner. A coordinator or a manager session runs in it.
-- **owner**: The owner is the person whose decisions a node carries. Only the owner can approve work or answer a decision.
+- **owner**: The owner is the person whose decisions a node carries.
 - **project**: A project is one unit of work that a node manages.
 - **layer**: A layer is the level of a node, counted from the bottom. Layer 0 is the workers. Each layer has its own role.
 - **worker** (was: cell): A worker is a session in one work copy. It does all the steps for one track of one project.
 - **coordinator**: A coordinator is a node on layer 1. It runs the factory for its owner and gives assignments to workers.
-- **recipe**: A recipe is the kind of work that a factory does, such as software or marketing. It sets the approval points.
+- **recipe**: A recipe is the kind of work that a factory does, such as software or marketing.
 - **setup** (was: variant): A setup is one named way to run a recipe. It adds text and scripts to the fixed rules. The config key stays `recipe.variant`.
 - **request** (was: andon): A request is an item that waits for the owner. It can be a question to answer or an action to do.
 - **assignment** (was: work order): An assignment is a written task for a worker or a child node. A worker gets it as a file in its assignment folder.
 - **session reset** (was: changeover): A session reset wipes or shortens the memory of a session between two phases. A saved handoff keeps the state.
-- **queue** (was: staging): A queue is the order of the finished work that waits for an approval point, first item first.
+- **queue** (was: staging): A queue is the order of the finished work that waits for its next step, first item first.
 - **check** (was: inspect): A check looks at one piece of finished work. It says READY or NOT READY, with the reasons.
 - **packet**: A packet holds your edit of a block and the new text that `factory upgrade` cannot combine with it. `packet apply` reviews your draft.
 - **work item**: A work item is one unit of work on the board.
 - **track**: A track is a named stream of work with its own roadmap. A worker is not a track.
-- **stage**: A stage is where a work item is on the board. It is not a step of the work cycle. It does not prove approval.
+- **stage**: A stage is where a work item is on the board. It is not a step of the work cycle.
 - **epic**: An epic groups work items under one goal of the owner. A work item can belong to one epic or none.
 - **approval point**: An approval point is a step of the work that needs an approval. The owner sets the mode of each point.
 - **delegated**: Delegated is a mode of an approval point: the coordinator approves for the owner. The other mode is owner.
@@ -69,9 +69,9 @@ The list `terms` in `src/names.ts` names the words of the program. Each line bel
 - **merge check**: The merge check reads a pull request and its board item. It tells if the pull request is ready to merge. Run `factory check <pr>`.
 - **merge record**: A merge record shows that the pull request of a work item is merged. `factory item record` writes it after a check on GitHub.
 - **merge event file**: A merge event file describes one pull request merge. Its name is `merge-<pr>-<head>.json`.
-- **release**: A release is a version of a project that you publish. The approval point `release` guards it.
+- **release**: A release is a version of a project that you publish.
 - **release check** (was: ship): The release check tests that a release is ready and works after it is out. It never publishes. Not built yet.
-- **release scope**: A release scope lists the items and the version that the owner approved for a release. A delegated release check needs one.
+- **release scope**: A release scope lists the items and the version of a release. Not built yet.
 
 ## Plain words
 

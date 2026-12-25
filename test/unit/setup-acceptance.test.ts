@@ -778,7 +778,7 @@ describe('setup acceptance: the writer', () => {
     });
   });
 
-  it('leaves the approval record store alone and has its own file in the same state folder', async () => {
+  it('leaves the record file of an earlier version alone and has its own file in the same state folder', async () => {
     const deps = person({ stdinIsTTY: false, stdoutIsTTY: false });
     deps.seed(APPROVAL_STORE, '{"schema":1,"records":[]}\n');
     await recordSetupAcceptance(deps, inputOf(await collect(deps)), { fromInitYes: true });

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { failure } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
 import { runDoctor } from '../../src/commands/doctor.js';
@@ -34,22 +33,14 @@ const options = (extra: Partial<InitOptions> = {}): InitOptions => ({
   yes: false,
   recipe: undefined,
   layer: undefined,
-  approval: [],
   ...extra,
 });
 
-/** The question about the hook settings starts with the line that shows the change. */
-const HOOK_QUESTION = 'This changes the settings of Claude Code';
-
-/** The questions of the approval points: the question about the hook settings is no part of them. */
-const approvalQuestions = (deps: FakeDeps): string[] => deps.prompts.filter((question) => !question.startsWith(HOOK_QUESTION));
-
-/** A person at a terminal window who types the answers in the list, one for each question, and says no to the hook settings. */
-const make = (answers: readonly string[] = ['', ''], fixture: GitFixture = {}): FakeDeps => {
+/** A person at a terminal window who takes the default for each question, and so says no to the hook settings. */
+const make = (fixture: GitFixture = {}): FakeDeps => {
   const git = gitHandler({ gh: 'some-login', saves: { [`${HOME}/.factory`]: { files: {} } },
     hooksPath: { [`${HOME}/.factory`]: `${HOME}/.factory/.git/factory-guard` }, ...fixture });
   const tmux = tmuxHandler();
-  const queue = [...answers];
   const deps = createFakeDeps({
     cwd: '/w',
     env: ENV,
@@ -57,10 +48,7 @@ const make = (answers: readonly string[] = ['', ''], fixture: GitFixture = {}): 
     stdinIsTTY: true,
     stdoutIsTTY: true,
     nodeVersion: 'v22.5.0',
-    prompt: (question) => {
-      if (question.startsWith(HOOK_QUESTION)) return ok('');
-      return queue.length === 0 ? failure('no answer was given') : ok(queue.shift() ?? '');
-    },
+    prompt: () => ok(''),
   });
   for (const tool of TOOLS) deps.seed(`/bin/${tool}`, '');
   return deps;
@@ -74,8 +62,8 @@ const succeeded = (result: { readonly ok: boolean; readonly value?: CommandOutpu
   return result.value;
 };
 
-const initialized = async (answers: readonly string[] = ['', '']): Promise<{ deps: FakeDeps; output: CommandOutput }> => {
-  const deps = make(answers);
+const initialized = async (): Promise<{ deps: FakeDeps; output: CommandOutput }> => {
+  const deps = make();
   const output = succeeded(await runInit(deps, options(), publishRegistry));
   // The fake git makes no folder, so the two repos that init made are seeded here.
   deps.seedDir(`${HOME}/.factory/.git`);
@@ -98,23 +86,18 @@ const wordsOfAllFiles = (deps: FakeDeps): string[] =>
   );
 
 describe('the fixture recipe: init', () => {
-  it('asks the two approval points of the recipe, in order, and the output holds no software word', async () => {
+  it('holds no software word in the questions and in the output', async () => {
     const { deps, output } = await initialized();
-    const questions = approvalQuestions(deps);
-    expect(questions).toHaveLength(2);
-    expect(questions[0]).toContain('publish');
-    expect(questions[1]).toContain('send');
+    expect(deps.prompts).not.toEqual([]);
     expect(deps.prompts.flatMap(softwareWordsIn)).toEqual([]);
     expect(softwareWordsIn(textOf(output))).toEqual([]);
-    expect(textOf(output)).toContain('Approval points: publish owner, send owner.');
   });
 
-  it('writes a config with the recipe id, the approval points of the recipe and no project', async () => {
+  it('writes a config with the recipe id and no project', async () => {
     const { deps } = await initialized();
     const config = await loadConfig(deps, HOME, publishRegistry);
     if (!config.ok) throw new Error(config.error.message);
     expect(config.value.recipe).toEqual({ id: PUBLISHING, variant: 'plain', projects: [] });
-    expect(config.value.core.approval).toEqual({ publish: 'owner', send: 'owner' });
     expect(config.value.entry).toBe(publishRecipe);
   });
 
@@ -134,11 +117,11 @@ describe('the fixture recipe: init', () => {
   it('takes the recipe that the flag names from a registry of two recipes, and the first one when no flag is given', async () => {
     const chosen = make();
     expect(succeeded(await runInit(chosen, options({ recipe: PUBLISHING }), twoRecipeRegistry)).lines.length).toBeGreaterThan(0);
-    expect(chosen.prompts[0]).toContain('publish');
+    expect(fileOf(chosen, 'factory.yaml')).toContain(`id: ${PUBLISHING}`);
 
-    const defaulted = make(['', '']);
+    const defaulted = make();
     succeeded(await runInit(defaulted, options(), twoRecipeRegistry));
-    expect(defaulted.prompts[0]).toContain('merge');
+    expect(fileOf(defaulted, 'factory.yaml')).toContain('id: software');
   });
 });
 
@@ -201,7 +184,7 @@ describe('the fixture recipe: a project with an id and a path', () => {
     return {
       ...base,
       entry: publishRecipe,
-      core: { ...base.core, approval: { publish: 'owner', send: 'owner' } as const, sources: {} },
+      core: { ...base.core, sources: {} },
       recipe: { id: PUBLISHING, variant: 'plain', projects: [{ id: 'book', path: 'book' }] },
     };
   };
@@ -246,7 +229,7 @@ describe('the fixture recipe: init with a project', () => {
   };
 
   it('writes the id and the path of a project, and no key that the recipe does not hold', async () => {
-    const deps = make(['', ''], { repos: { '/w/book': {} } });
+    const deps = make({ repos: { '/w/book': {} } });
     succeeded(await runInit(deps, options({ projects: ['/w/book'] }), publishRegistry));
     expect(await projectsOf(deps)).toEqual([BOOK]);
     expect(fileOf(deps, 'factory.yaml')).not.toMatch(/default_branch|gate|merge_method/);
@@ -257,13 +240,13 @@ describe('the fixture recipe: init with a project', () => {
       '/w/book': { origin: 'https://github.com/acme/book.git' },
       '/w/node/book': { origin: 'https://github.com/acme/book.git' },
     };
-    const deps = make(['', ''], { repos });
+    const deps = make({ repos });
     succeeded(await runInit(deps, options({ projects: ['/w/book'] }), publishRegistry));
     expect(await projectsOf(deps)).toEqual([BOOK]);
   });
 
   it('takes the project with --yes as well', async () => {
-    const deps = make([], { repos: { '/w/book': {} } });
+    const deps = make({ repos: { '/w/book': {} } });
     succeeded(await runInit(deps, options({ projects: ['/w/book'], yes: true }), publishRegistry));
     expect(await projectsOf(deps)).toEqual([BOOK]);
   });

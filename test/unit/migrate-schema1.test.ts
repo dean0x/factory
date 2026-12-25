@@ -105,10 +105,9 @@ describe('config migration, schema 1 to 2', () => {
     });
   });
 
-  it('adds a local tracker and no parent, and no approval: the local file names the modes', () => {
+  it('adds a local tracker and no parent', () => {
     const migrated = valueOf(migrateConfig(schema1Doc()));
     expect(migrated.tracker).toEqual({ kind: 'local' });
-    expect(migrated).not.toHaveProperty('approval');
     expect(migrated.parent).toBeNull();
     expect(migrated.schema).toBe(2);
   });

@@ -15,7 +15,6 @@ import {
   type TreeEntry,
 } from '../core/git.js';
 import { originOfHome, type Origin } from '../core/home-index.js';
-import { delegationReport, type DelegationReport } from '../core/owner-record.js';
 import { comparable, isSameOrInside, isWrittenInside, userClaudeFolderOf } from '../core/paths.js';
 import { describeProjectPathIssue, projectFolderKey, projectPathIssue } from '../core/project-path.js';
 import { ok } from '../core/result.js';
@@ -58,7 +57,6 @@ import {
   settingsSeenNote,
   statuslineKeyPath,
   trackedFiles,
-  values,
 } from '../names.js';
 import { textHasToken } from '../safety/secrets.js';
 import { analyzeSettings } from '../safety/settings.js';
@@ -88,8 +86,6 @@ export interface RootScan {
   readonly setup: SetupCheck;
   /** The finding of `findings` that the setup check gave, or null when the check gave none. */
   readonly setupFinding: RootFinding | null;
-  /** The mode of each approval point and the active delegations, or null when the config is not valid. */
-  readonly delegations: DelegationReport | null;
 }
 
 export interface RootCheckResult {
@@ -104,7 +100,6 @@ export interface TextCaps {
   readonly maxFileBytes: number;
 }
 
-const DELEGATED = values.approvalModes[1];
 
 /** The most failures that the stop of `start` names. The message counts the rest. */
 const MAX_NAMED_FAILURES = 3;
@@ -868,32 +863,11 @@ export const scanSettings = async (
   return withoutRepeats([...findings, ...judged.findings, ...unread]);
 };
 
-// ---- The approval points ----
-
-const delegationFindings = (report: DelegationReport): readonly RootFinding[] =>
-  report.unmatched.map((point) =>
-    finding(
-      checkIds.delegations,
-      'warn',
-      `${point} is set to ${DELEGATED} in ${files.localConfig}, but the approval records hold no matching record, so its mode is ${roles.owner}`,
-      `Run "${commandText(commands.init)}" in a terminal window outside a ${places.session}.`,
-    ),
-  );
-
-/** The mode of each approval point, in the order of the recipe: an active delegation shows the time of its record. */
-const modesLine = (report: DelegationReport): string =>
-  Object.entries(report.modes)
-    .map(([point, mode]) => {
-      const active = report.active.find((entry) => entry.point === point);
-      return active === undefined ? `${point}: ${mode}` : `${point}: ${DELEGATED} since ${active.at}`;
-    })
-    .join('; ');
-
 // ---- The scan, and what doctor and start do with it ----
 
 /**
  * Run every root check. The scan only reads. The origin of the root comes from the factory list, and a root with no entry
- * counts as received. A config that is not valid gives no project folders and no approval points, and the checks that
+ * counts as received. A config that is not valid gives no project folders, and the checks that
  * need them say so.
  */
 export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig | null): Promise<RootScan> => {
@@ -905,7 +879,6 @@ export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig |
   const texts = repo.tracked !== null && !repo.capped ? await scanTrackedTexts(deps, home, repo.tracked) : [];
   const projects = await scanProjects(deps, home, config);
   const settings = await scanSettings(deps, home, projectPaths, repo.tracked ?? []);
-  const delegations = config === null ? null : await delegationReport(deps, home, config);
   // A received root checked its files in the scan of the repo. An own root accepts its setup text, which is there whether
   // git tracks it or not.
   const setup =
@@ -921,11 +894,9 @@ export const scanRoot = async (deps: Deps, home: string, config: FactoryConfig |
       ...texts,
       ...projects,
       ...settings,
-      ...(delegations === null ? [] : delegationFindings(delegations)),
     ],
     setup: setup.check,
     setupFinding: setup.finding,
-    delegations,
   };
 };
 
@@ -951,15 +922,11 @@ const OK_TEXT: Readonly<Record<string, string>> = {
   [checkIds.permissionMode]: 'no settings file skips the permission checks, runs a command, or sets the proxy or the credential of the session',
 };
 
-const RESULT_ORDER = [checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths, checkIds.permissionMode, checkIds.delegations];
+const RESULT_ORDER = [checkIds.rootRepo, checkIds.rootFiles, checkIds.projectPaths, checkIds.permissionMode];
 
 const resultOf = (scan: RootScan, id: string): RootCheckResult => {
   const own = scan.findings.filter((entry) => entry.id === id);
   const level = own.some((entry) => entry.level === 'fail') ? 'fail' : own.length > 0 ? 'warn' : 'ok';
-  if (id === checkIds.delegations) {
-    if (scan.delegations === null) return { id, level: 'warn', text: `not checked: ${NOT_VALID}` };
-    return { id, level, text: [modesLine(scan.delegations), ...own.map(sentence)].join('. ') };
-  }
   if (own.length > 0) return { id, level, text: own.map(sentence).join(' ') };
   return { id, level, text: OK_TEXT[id] ?? '' };
 };
@@ -989,10 +956,5 @@ export const requireRootClean = (scan: RootScan): CliResult<void> => requireNoFa
 export const warningLines = (findings: readonly RootFinding[]): readonly string[] =>
   findings.filter((entry) => entry.level === 'warn').map(sentence);
 
-/** The lines that `start` prints before it acts: each warning with its remedy, and the approval points that are delegated. */
-export const rootNotices = (scan: RootScan): readonly string[] => [
-  ...warningLines(scan.findings),
-  ...(scan.delegations === null || scan.delegations.active.length === 0
-    ? []
-    : [`Approval points with the mode ${DELEGATED}: ${scan.delegations.active.map((entry) => `${entry.point} since ${entry.at}`).join(', ')}.`]),
-];
+/** The lines that `start` prints before it acts: each warning with its remedy. */
+export const rootNotices = (scan: RootScan): readonly string[] => warningLines(scan.findings);

@@ -38,7 +38,7 @@ export const setup = async (options: FakeOptions = {}): Promise<FakeDeps> => {
   });
   const seed = async (home: string, name: string, layer: number, children: LinkConfig[]) => {
     const init = await runInit(deps, {
-      home, name, layer: String(layer), yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined, approval: [],
+      home, name, layer: String(layer), yes: true, ownerName: 'Alex', ownerGithub: undefined, projects: [], recipe: undefined,
     });
     expect(init.ok).toBe(true);
     await patchNode(deps, home, (core) => ({ ...core, children }));

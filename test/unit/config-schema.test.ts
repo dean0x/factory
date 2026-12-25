@@ -4,7 +4,7 @@ import { parseYamlText } from '../../src/config/load.js';
 import { ignoredKeysLine } from '../../src/config/ignored.js';
 import { renderConfig } from '../../src/config/render.js';
 import {
-  CONFIG_SCHEMA_VERSION, localConfigSchema, mergeConfig, mixConfigValue, splitConfigValue,
+  CONFIG_SCHEMA_VERSION, localConfigSchema, mixConfigValue, splitConfigValue,
 } from '../../src/config/schema.js';
 import { describeIssues } from '../../src/core/zod.js';
 import { boardKeys, boardLimits, files, guardKeys, reservedFieldNames, values } from '../../src/names.js';
@@ -17,8 +17,6 @@ import { parseMixed, sampleBoard, sampleConfig, sampleFiles, sampleObject } from
 type Raw = Record<string, any>;
 type Mutate = (raw: Raw) => void;
 
-/** The id of an approval point of the sample recipe. */
-const POINT = Object.keys(sampleConfig().core.approval)[0] ?? '';
 
 const check = (mutate: Mutate) => {
   const raw = sampleObject();
@@ -124,6 +122,24 @@ describe('the config keys that have no effect', () => {
     expect(sharedText.ok && localText.ok && parseConfig(sharedText.value, localText.value)).toEqual({ success: true, data: parsed.data });
   });
 
+  it.each([
+    ['the modes of an earlier version', { merge: 'delegated', release: 'owner' }, '[From {owner}]'],
+    ['a point of an older layout', { land: 'each' }, 7],
+    ['values that no version wrote', ['on'], null],
+  ])('loads approval and owner.prefix with %s as if they were not there, and a render keeps them', (_name, approval, prefix) => {
+    const { shared, local } = sampleFiles();
+    const plain = parseConfig(shared, local);
+    const old = { ...local, approval, owner: { ...(local['owner'] as object), prefix } };
+    const parsed = parseConfig({ ...shared, approval }, old);
+    if (!plain.success || !parsed.success) throw new Error('the config does not load');
+    expect(parsed.data).toEqual({ ...plain.data, ignored: parsed.data.ignored });
+    const texts = renderConfig(parsed.data);
+    expect(parseYamlText(texts.shared)).toMatchObject({ ok: true, value: { approval } });
+    expect(parseYamlText(texts.local)).toMatchObject({ ok: true, value: { approval, owner: { prefix } } });
+    expect(ignoredKeysLine({ shared: [], local: parsed.data.ignored.local }))
+      .toBe('The keys approval in factory.local.yaml and owner.prefix in factory.local.yaml have no effect now. You can delete them.');
+  });
+
   it('does not refuse one of the keys in the file of the other', () => {
     const { shared, local } = sampleFiles();
     expect(parseConfig({ ...shared, [guardKeys.local]: {} }, { ...local, [guardKeys.shared]: {} }).success).toBe(true);
@@ -131,7 +147,7 @@ describe('the config keys that have no effect', () => {
 
   it('writes neither key for a config that holds none', () => {
     const texts = renderConfig(sampleConfig());
-    for (const text of [texts.shared, texts.local]) expect(text).not.toMatch(/guards/);
+    for (const text of [texts.shared, texts.local]) expect(text).not.toMatch(/guards|approval|prefix/);
   });
 
   it('puts each key into its file through split and mix', () => {
@@ -187,7 +203,7 @@ describe('config schema 2', () => {
 
   it('fills the defaults of the optional keys', () => {
     const raw = sampleObject();
-    for (const key of ['proxies', 'workers', 'children', 'parent', 'approval', 'sources', 'session']) delete raw[key];
+    for (const key of ['proxies', 'workers', 'children', 'parent', 'sources', 'session']) delete raw[key];
     raw['session'] = { permission_mode: 'auto', effort: 'high', model: 'default' };
     const parsed = parseMixed(raw);
     expect(parsed.success).toBe(true);
@@ -200,32 +216,6 @@ describe('config schema 2', () => {
     expect(parsed.data.core.session).toMatchObject({ proxy: 'none', statusline: null });
   });
 
-  it('fills owner for each approval point that the local file does not name, and keeps a named point', () => {
-    const raw = sampleObject();
-    raw['approval'] = { [POINT]: 'delegated' };
-    const modes = parsedOf(raw).core.approval;
-    expect(modes[POINT]).toBe('delegated');
-    const others = Object.entries(modes).filter(([id]) => id !== POINT);
-    expect(others.length).toBeGreaterThan(0);
-    expect(others.every(([, mode]) => mode === 'owner')).toBe(true);
-    expect(Object.keys(modes).sort()).toEqual(recipes[0].approvalPoints.map((point) => point.id).sort());
-  });
-
-  it('refuses an approval point that the recipe does not list, names the key, and puts the issue in the local file', () => {
-    const raw = sampleObject();
-    raw['approval'] = { 'not-a-point': 'owner' };
-    const parsed = parseMixed(raw);
-    expect(parsed.success).toBe(false);
-    if (parsed.success) return;
-    expect(parsed.file).toBe(files.localConfig);
-    expect(describeIssues(parsed.error)).toContain('approval.not-a-point');
-    expect(describeIssues(parsed.error)).toContain(POINT);
-  });
-
-  it('refuses a mode that is not owner or delegated', () => {
-    expect(check((raw) => (raw['approval'][POINT] = 'never'))).toContain(`approval.${POINT}:`);
-  });
-
   it('accepts a full config with proxies, workers, links, a hosted tracker and a numeric load', () => {
     const message = check((raw) => {
       raw['proxies'] = [{ id: 'local', base_url: 'http://127.0.0.1:8787/v1', health: '/health' }];
@@ -235,7 +225,6 @@ describe('config schema 2', () => {
       raw['parent'] = { id: 'acme', address: 'file:///srv/nodes/acme-factory' };
       raw['children'] = [{ id: 'web', address: 'file:///srv/nodes/web-factory' }];
       raw['owner'].github = 'some-login';
-      raw['approval'] = { [POINT]: 'delegated' };
       raw['sources'] = { web: '/srv/code/web' };
       raw['session'].statusline = 'my-status --short';
       hosted(raw, { watch_interval: '2h' });
@@ -311,8 +300,6 @@ describe('config schema 2', () => {
       ['owner.display empty', (raw: Raw) => (raw['owner'].display = ''), 'owner.display:'],
       ['owner.display long', (raw: Raw) => (raw['owner'].display = 'x'.repeat(81)), 'owner.display:'],
       ['owner.github', (raw: Raw) => (raw['owner'].github = '-bad'), 'owner.github:'],
-      ['owner.prefix without {owner}', (raw: Raw) => (raw['owner'].prefix = '[From me]'), 'owner.prefix:'],
-      ['owner.prefix two lines', (raw: Raw) => (raw['owner'].prefix = '{owner}\nx'), 'owner.prefix:'],
       ['permission_mode', (raw: Raw) => (raw['session'].permission_mode = 'bypassPermissions'), 'session.permission_mode:'],
       ['effort', (raw: Raw) => (raw['session'].effort = 'extreme'), 'session.effort:'],
       ['model', (raw: Raw) => (raw['session'].model = ''), 'session.model:'],
@@ -790,7 +777,6 @@ describe('config schema 2', () => {
         raw['session'].permission_mode = secret;
         raw['node'].id = secret;
         raw['limits'].load_max = secret;
-        raw['approval'][POINT] = secret;
         raw['owner'].github = secret;
       });
       expect(message).not.toBeNull();
@@ -1144,13 +1130,12 @@ describe('the shared file and the local file (design 4.4)', () => {
   });
 
   it.each([
-    ['owner', 'owner', (raw: Raw) => (raw['owner'] = { display: 'x', prefix: '{owner}' })],
+    ['owner', 'owner', (raw: Raw) => (raw['owner'] = { display: 'x' })],
     ['session.proxy', 'session.proxy', (raw: Raw) => (raw['session'].proxy = 'none')],
     ['session.statusline', 'session.statusline', (raw: Raw) => (raw['session'].statusline = null)],
     ['state.remote', 'state.remote', (raw: Raw) => (raw['state'] = { remote: null })],
     ['proxies', 'proxies', (raw: Raw) => (raw['proxies'] = [])],
     ['workers', 'workers', (raw: Raw) => (raw['workers'] = {})],
-    ['approval', 'approval', (raw: Raw) => (raw['approval'] = {})],
     ['parent', 'parent', (raw: Raw) => (raw['parent'] = null)],
     ['children', 'children', (raw: Raw) => (raw['children'] = [])],
     ['sources', 'sources', (raw: Raw) => (raw['sources'] = {})],
@@ -1217,9 +1202,6 @@ describe('the shared file and the local file (design 4.4)', () => {
     const cells = messageOf(sharedOf((raw) => (raw['cells'] = {})));
     expect(cells).toContain('cells: is from an older layout');
     expect(cells).toContain('factory init');
-    const land = messageOf(sharedOf((raw) => (raw['approval'] = { land: 'each' })));
-    expect(land).toContain('approval.land: is from an older layout');
-    expect(land).not.toContain('is a local key');
   });
 
   it('merges the two files into the config that the commands use', () => {
@@ -1234,13 +1216,6 @@ describe('the shared file and the local file (design 4.4)', () => {
     expect(!badShared.success && badShared.file).toBe(files.config);
     const badLocal = parseConfig(shared, { ...local, parent: { id: 'Bad', address: 'file:///a' } });
     expect(!badLocal.success && badLocal.file).toBe(files.localConfig);
-  });
-
-  it('merges nothing when the local file names a point that the recipe does not list', () => {
-    const shared = sharedConfigSchema.safeParse(sampleFiles().shared);
-    const local = localConfigSchema.safeParse({ ...sampleFiles().local, approval: { nope: 'owner' } });
-    if (!shared.success || !local.success) throw new Error('the sample must parse');
-    expect(mergeConfig(shared.data, local.data).success).toBe(false);
   });
 
   describe('sources: the local source of a project with no URL', () => {

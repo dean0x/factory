@@ -1228,8 +1228,8 @@ describe('docs of the board of each track', () => {
   });
 
   it('keeps the count of the doctor checks the same in the README as in the program, and keeps the count of the released 0.2.0', () => {
-    expect(Object.values(checkIds)).toHaveLength(36);
-    expect(readme).toContain('`factory doctor` has 35 standard checks and one optional check, `doc-folders`.');
+    expect(Object.values(checkIds)).toHaveLength(35);
+    expect(readme).toContain('`factory doctor` has 34 standard checks and one optional check, `doc-folders`.');
     expect(part(changelog, '## [0.2.0] - ', '\n## 0.1.0 (not released)')).toContain('`factory doctor` runs 33 checks.');
     expect(readme).toContain(`- \`${checkIds.boardSize}\`:`);
     expect(readme).toContain('- `idle-compaction`:');
@@ -1246,13 +1246,13 @@ describe('docs of the board of each track', () => {
     for (const [index, expected] of [
       ['epic labels', 'factory item update ID --clear epic'], ['factory epic remove ID'],
       ['factory request close ID', 'changed_at', 'web link', 'folder doc', 'no option', 'older limits'],
-      ['kind `item` or `text`', 'target `request`'], ['doc_folders'],
+      ['kind `item` or `text`', 'target `request`'], ['doc_folders', 'prefix'],
       ['Move `coordinator/CLAUDE.md`'], ['factory upgrade --overwrite coordinator', 'terminal and all sessions'],
       ['Copy only your text from outside the managed blocks'],
     ].entries()) {
       for (const fragment of expected) expect(steps[index]).toContain(fragment);
     }
-    expect(back).toContain('ignores `relayed_by` and `passed_on`');
+    expect(back).toContain('It ignores `given_by`.');
     expect(back).toContain('Closed requests do not reopen.');
   });
 

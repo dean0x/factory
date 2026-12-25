@@ -9,7 +9,7 @@ import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
-import { boardKeys, boardTextLimits, commands, commandText, env, files as fileNames, maxFileBytes, program, reservedFieldNames, stateLock } from '../../src/names.js';
+import { boardKeys, boardTextLimits, commands, commandText, env, files as fileNames, maxFileBytes, reservedFieldNames, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
@@ -436,7 +436,6 @@ describe('item move with a stage', () => {
     const base = sampleConfig();
     const config: FactoryConfig = {
       ...base,
-      core: { ...base.core, approval: { publish: 'owner', send: 'owner' } },
       recipe: { id: publishRecipe.id, variant: 'plain', projects: [] },
       entry: publishRecipe,
     };
@@ -500,7 +499,7 @@ describe('item move: relay an owner move', () => {
     itemRecord('B-2', { stage: 'plan-review', [boardKeys.stageAt]: DECOY_STAMP }),
     itemRecord('B-1', { stage: 'plan-review', [boardKeys.stageAt]: STAMP, ...extra }),
   ]);
-  const relayEnv = { PATH: '/bin', XDG_STATE_HOME: '/state', [env.claudeCode]: '1' };
+  const relayEnv = { PATH: '/bin', XDG_STATE_HOME: '/state', CLAUDECODE: '1' };
   const relay = async (repo: BoardRepo, target: readonly string[] = ['--stage', 'plan-approved'], stamp = STAMP) => {
     const sink = captureSink();
     const code = await runCli(['item', 'move', 'B-1', ...target, '--since', stamp, '--home', HOME], repo.deps, sink);
@@ -517,7 +516,6 @@ describe('item move: relay an owner move', () => {
       { id: 'B-1', stage: 'plan-approved', [boardKeys.stageAt]: repo.deps.now().toISOString() },
     ] });
     expect(repo.commits).toEqual([{ message: 'chore: move item B-1 (reported owner move, relayed; not proven)', staged: [fileNames.board] }]);
-    expect(repo.deps.files.has(join('/state', program, fileNames.ownerRecords))).toBe(false);
   });
 
   it.each([
@@ -1059,24 +1057,6 @@ describe('item note and close with a reason', () => {
       expect(itemIn(repo, 'B-1')['notes']).toEqual([{ text, at: repo.deps.now().toISOString() }]);
     });
 
-    it('refuses the owner prefix without an echo or a lock', async () => {
-      const sample = sampleConfigWithBoard();
-      const display = 'Test $& (Owner)';
-      const prefix = '[From {owner}, by {node}, at {date}] ';
-      const config = { ...sample, core: { ...sample.core, owner: { ...sample.core.owner, display, prefix } } };
-      const repo = await boardNode({ board: START, config });
-      const lockCalls: string[] = [];
-      const sink = captureSink();
-      const text = `Private: [From ${display}, by any node, at any date] `;
-      const code = await runCli(['item', '--home', HOME, ...argv(text)], beforeLock(repo, lockCalls).deps, sink);
-      expect(code).toBe(2);
-      expect(sink.errors.join('')).toContain(`the ${what} must not include the owner prefix`);
-      expect(sink.errors.join('')).toContain('Run "factory item --help".');
-      expect(sink.errors.join('')).not.toContain('Private:');
-      expect(lockCalls).toEqual([]);
-      expectUntouched(repo, START);
-    });
-
     it('checks a full commit id', async () => {
       const repo = await boardNode({ board: START });
       const text = 'a1b2c3d4e5'.repeat(4);
@@ -1346,7 +1326,6 @@ describe('item with a hosted tracker kind', () => {
     it.each([
       ['valid text', 'Work stopped'],
       ['a line break', 'Work\nstopped'],
-      ['the owner prefix', "[From Test Owner, typed by this node at the owner's explicit instruction, today]"],
       ['a full commit id', 'a1b2c3d4e5'.repeat(4)],
     ])('refuses the hosted kind before the checks of %s', async (_name, text) => {
       const lockCalls: string[] = [];
@@ -1360,10 +1339,10 @@ describe('item with a hosted tracker kind', () => {
       expectUntouched(repo, START);
     });
 
-    it('refuses a bad id before it checks the hosted kind', async () => {
+    it('refuses the hosted kind before the check of the id', async () => {
       const repo = await boardNode({ board: START, config: hosted() });
-      expect(await run(repo, options('Work stopped', 'b-1'))).toEqual({ ok: false, error: {
-        kind: 'usage', message: '"b-1" is not an item id; an item id looks like B-12',
+      expect(await run(repo, options('Work stopped', 'b-1'))).toMatchObject({ ok: false, error: {
+        kind: 'safety', message: expect.stringContaining('FAC-M3 (provider plugin)'),
       } });
       expectUntouched(repo, START);
     });
@@ -1866,7 +1845,6 @@ describe('item record: the record check belongs to the recipe of the node', () =
     const base = sampleConfigWithBoard();
     return {
       ...base,
-      core: { ...base.core, approval: { publish: 'owner', send: 'owner' } },
       recipe: { id: publishRecipe.id, variant: 'plain', projects: [{ id: 'web', path: 'web' }] },
       entry: publishRecipe,
     };
@@ -2033,7 +2011,7 @@ describe('item: the links, the paths and the sizes of a change', () => {
     }
   });
 
-  it('item doc stops with exit 4 for the local config, because it holds the owner prefix', async () => {
+  it('item doc stops with exit 4 for the local config, because it is a private file', async () => {
     const repo = await boardNode({ board: START });
     expect((await runOn(repo.deps, ['item', 'doc', 'B-1', fileNames.localConfig])).code).toBe(4);
     expectUntouched(repo, START);

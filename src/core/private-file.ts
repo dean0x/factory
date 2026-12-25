@@ -61,7 +61,7 @@ const ioFault = (message: string): Err<PrivateFault> => err({ reason: 'io', mess
 
 /**
  * What the path is, or null when it does not exist. The path must belong to this user, and no group or other user may
- * write it, because the files decide which home a command uses and which approvals count. A platform with no user ids is
+ * write it, because the files decide which home a command uses and which files the owner accepted. A platform with no user ids is
  * not checked.
  */
 const ownInfo = async (deps: Deps, path: string, what: string): Promise<Result<PathInfo | null, PrivateFault>> => {

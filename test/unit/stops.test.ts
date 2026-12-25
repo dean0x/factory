@@ -5,7 +5,7 @@ import { exitCodeOf, notReady, safetyRefusal, usageError, type CliError, type Cl
 import { renderError } from '../../src/cli/output.js';
 import { MAX_PROJECTS, nameOfOrigin, parseProjectUrl } from '../../src/commands/init-clone.js';
 import { MAX_CLONE_URL_CHARS } from '../../src/core/clone-url.js';
-import { commands, env, program } from '../../src/names.js';
+import { commands, program } from '../../src/names.js';
 import { createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
 import { runDoctor, runInit, runNode, runStart, runUpgrade } from '../helpers/package-registry.js';
@@ -70,7 +70,6 @@ const makeNode = async (): Promise<FakeDeps> => {
       yes: true,
       recipe: undefined,
       layer: undefined,
-      approval: [],
     },
   );
   expect(init.ok).toBe(true);
@@ -452,7 +451,6 @@ describe('stops of init (exit 4)', () => {
     yes: true,
     recipe: undefined,
     layer: undefined,
-    approval: [],
     ...overrides,
   });
   const initDeps = (environment: Record<string, string | undefined> = {}): FakeDeps => {
@@ -472,17 +470,6 @@ describe('stops of init (exit 4)', () => {
     },
   );
 
-  it('prints one remedy line that names a command for a delegated approval inside a factory session', async () => {
-    const deps = initDeps({ [env.session]: 'demo' });
-    const result = await runInit(deps, options({ yes: false, approval: ['merge=delegated'] }));
-    expectRemedy(errorOf(result), 4);
-  });
-
-  it('prints one remedy line that names a command for a delegated approval with no terminal window', async () => {
-    const result = await runInit(initDeps(), options({ yes: false, approval: ['merge=delegated'] }));
-    expectRemedy(errorOf(result), 4);
-  });
-
   it('prints one remedy line that names a command for a factory folder in the settings folder of Claude Code', async () => {
     const result = await runInit(initDeps(), options({ home: `${USER_CLAUDE}/factory` }));
     expectRemedy(errorOf(result), 4);
@@ -490,11 +477,6 @@ describe('stops of init (exit 4)', () => {
 
   it('prints one remedy line for a repo name in a URL that is not a plain name (exit 2)', async () => {
     const result = await runInit(initDeps(), options({ projects: ['https://example.com/acme/.hidden.git'] }));
-    expectRemedy(errorOf(result), 2);
-  });
-
-  it('prints one remedy line that names a command for a delegated approval with --yes (exit 2)', async () => {
-    const result = await runInit(initDeps(), options({ yes: true, approval: ['merge=delegated'] }));
     expectRemedy(errorOf(result), 2);
   });
 

@@ -29,9 +29,7 @@ import {
   statuslineKeyPath,
   trackedFiles,
   trafficEnvNames,
-  values,
 } from '../../src/names.js';
-import type { ApprovalMode } from '../../src/recipes/index.js';
 import { createFakeDeps, exited, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
@@ -40,8 +38,6 @@ import { ACCEPTANCES, acceptFiles, acceptTracked as acceptSet } from '../helpers
 
 const HOME = '/w/node';
 const STATE_HOME = '/state';
-const OWNER_RECORDS = '/state/factory/owner-records.json';
-const [OWNER, DELEGATED] = values.approvalModes;
 
 interface Setup {
   readonly origin?: 'own' | 'received' | null;
@@ -114,9 +110,6 @@ const recorded = (deps: FakeDeps): { readonly guarded: FakeDeps; readonly calls:
 };
 
 const withConfig = (change: (config: FactoryConfig) => FactoryConfig): FactoryConfig => change(sampleConfig());
-
-const withApproval = (approval: Record<string, ApprovalMode>): FactoryConfig =>
-  withConfig((config) => ({ ...config, core: { ...config.core, approval: { ...config.core.approval, ...approval } } }));
 
 /** The acceptance of the tracked set, as the store holds it. */
 const acceptTracked = (deps: FakeDeps, tracked: readonly string[]): Promise<void> => acceptSet(deps, HOME, 'demo', tracked);
@@ -1816,52 +1809,6 @@ describe('settings files', () => {
   });
 });
 
-describe('delegations', () => {
-  const record = (point: string, mode: string, at: string) => ({ kind: 'delegation', node: 'demo', root: HOME, point, mode, at });
-  const store = (deps: FakeDeps, records: readonly object[]): void =>
-    deps.seed(OWNER_RECORDS, JSON.stringify({ schema: 1, records }));
-
-  it('lists the mode of each point, all owner, with no delegation', async () => {
-    const found = await scan(make());
-    expect(found.delegations).toEqual({ modes: { merge: OWNER, release: OWNER }, active: [], unmatched: [] });
-    const result = rootCheckResults(found).find((entry) => entry.id === checkIds.delegations);
-    expect(result?.level).toBe('ok');
-    expect(result?.text).toContain('merge: owner');
-    expect(result?.text).toContain('release: owner');
-  });
-
-  it('lists each active delegation with its time', async () => {
-    const deps = make();
-    store(deps, [record('merge', DELEGATED, '2030-01-02T03:04:05.678Z')]);
-    const found = await scan(deps, withApproval({ merge: DELEGATED }));
-    const result = rootCheckResults(found).find((entry) => entry.id === checkIds.delegations);
-    expect(result?.level).toBe('ok');
-    expect(result?.text).toContain('merge: delegated since 2030-01-02T03:04:05.678Z');
-    expect(result?.text).toContain('release: owner');
-  });
-
-  it('warns for each delegated value with no owner record, and counts the point as owner', async () => {
-    const deps = make();
-    const found = await scan(deps, withApproval({ merge: DELEGATED, release: DELEGATED }));
-    expect(levelsOf(found, checkIds.delegations)).toEqual(['warn', 'warn']);
-    const text = textOf(found, checkIds.delegations);
-    expect(text).toContain('merge');
-    expect(text).toContain('release');
-    expect(text).toContain('factory init');
-    expect(text).toContain('terminal window');
-    const result = rootCheckResults(found).find((entry) => entry.id === checkIds.delegations);
-    expect(result?.level).toBe('warn');
-    expect(result?.text).toContain('merge: owner');
-    expect(requireRootClean(found).ok).toBe(true);
-  });
-
-  it('is not checked when the config is not valid', async () => {
-    const found = await scan(make({ config: null }), null);
-    expect(found.delegations).toBeNull();
-    expect(rootCheckResults(found).find((entry) => entry.id === checkIds.delegations)).toMatchObject({ level: 'warn' });
-  });
-});
-
 describe('the results for doctor', () => {
   it('has one result for each check, in a fixed order, all ok for a clean root', async () => {
     const results = rootCheckResults(await scan(make()));
@@ -1870,9 +1817,8 @@ describe('the results for doctor', () => {
       checkIds.rootFiles,
       checkIds.projectPaths,
       checkIds.permissionMode,
-      checkIds.delegations,
     ]);
-    expect(results.map((result) => result.level)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok']);
+    expect(results.map((result) => result.level)).toEqual(['ok', 'ok', 'ok', 'ok']);
   });
 
   it('gives the worst level of the findings of one check, and joins their texts with their remedies', async () => {
@@ -1930,15 +1876,13 @@ describe('the stop and the notices for start', () => {
     expect(stop.error.message).toContain('and 2 more');
   });
 
-  it('gives a notice for each warning, with its remedy, and a line for the active delegations', async () => {
+  it('gives a notice for each warning, with its remedy', async () => {
     const deps = make({ tracked: ['AGENTS.md'] });
-    deps.seed(OWNER_RECORDS, JSON.stringify({ schema: 1, records: [{ kind: 'delegation', node: 'demo', root: HOME, point: 'merge', mode: DELEGATED, at: '2030-01-02T03:04:05.678Z' }] }));
-    const notices = rootNotices(await scan(deps, withApproval({ merge: DELEGATED })));
+    const notices = rootNotices(await scan(deps));
     expect(notices.some((line) => line.includes('AGENTS.md') && line.includes('every receiver'))).toBe(true);
-    expect(notices.some((line) => line.includes('merge') && line.includes('2030-01-02T03:04:05.678Z') && line.includes('delegated'))).toBe(true);
   });
 
-  it('gives no notice for a clean root with no delegation', async () => {
+  it('gives no notice for a clean root', async () => {
     expect(rootNotices(await scan(make()))).toEqual([]);
   });
 

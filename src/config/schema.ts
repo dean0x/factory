@@ -13,9 +13,9 @@ import {
   durationBounds,
   files,
   guardKeys,
+  ignoredKeys,
   keys,
   layers,
-  prefixPlaceholders,
   reservedFieldNames,
   roles,
   schema2,
@@ -25,9 +25,7 @@ import { checkLocalSource, describeCloneIssue } from '../core/clone-url.js';
 import { splitIgnored, type IgnoredValue, type IgnoredValues } from './ignored.js';
 import {
   findRecipe,
-  ownerModes,
   recipeIds,
-  type ApprovalModes,
   type RecipeConfig,
   type RecipeEntry,
   type RecipeRegistry,
@@ -72,14 +70,6 @@ export const nodeSchema = z.strictObject({
 export const ownerSchema = z.strictObject({
   [keys.owner.display]: z.string().min(1).max(80),
   [keys.owner.github]: githubLogin.optional(),
-  [keys.owner.prefix]: z
-    .string()
-    .min(1)
-    .max(300)
-    .regex(/^[^\r\n]+$/, 'must be one line')
-    .refine((value) => value.includes(prefixPlaceholders.owner), {
-      error: `must contain ${prefixPlaceholders.owner}`,
-    }),
 });
 
 /** The way of working of the sessions. It is shared: every machine runs the same way. */
@@ -142,14 +132,6 @@ const limitsSchema = z
     error: `${keys.limits.contextPreparePct} must be less than ${keys.limits.contextMaxPct}`,
     path: [keys.limits.contextPreparePct],
   });
-
-/**
- * The mode of each approval point, by point id. The ids are checked against the points of the recipe when the two
- * files are combined, because the shape of this file does not know the recipe.
- */
-const approvalSchema = z
-  .record(slug, z.enum(values.approvalModes, { error: `must be one of: ${values.approvalModes.join(', ')}` }))
-  .default({});
 
 /**
  * The local source of a project with no shareable URL, by project path: a file URL or an absolute path. The value
@@ -324,7 +306,6 @@ const localFileSchema = z
       .record(slug, z.strictObject({ [keys.worker.proxy]: slug }))
       .refine((workers) => Object.keys(workers).length <= MAX_WORKERS, { error: 'has too many entries' })
       .default({}),
-    [keys.root.approval]: approvalSchema,
     [keys.root.parent]: linkSchema.nullable().default(null),
     [keys.root.children]: z.array(linkSchema).max(MAX_CHILDREN).default([]),
     [keys.root.sources]: sourcesSchema,
@@ -366,7 +347,7 @@ type ParsedLocal = z.infer<typeof localFileSchema>;
 /** Every key of the shared file except its `schema` key and the inside of the `recipe` block. */
 export type SharedCore = Omit<ParsedShared, typeof keys.root.schema | typeof keys.root.recipe>;
 
-/** Every key of the local file except its `schema` key. A point that `approval` does not name is not in the map yet. */
+/** Every key of the local file except its `schema` key. */
 export type LocalCore = Omit<ParsedLocal, typeof keys.root.schema>;
 
 /** The shared file, parsed: the core, the parsed block of the recipe, and the entry of that recipe in the registry. */
@@ -380,11 +361,10 @@ export interface SharedConfig {
 /** The local file, parsed. */
 export type LocalConfig = LocalCore & { readonly ignored: readonly IgnoredValue[] };
 
-/** The two files together, as the commands use them. Each approval point has its mode here. */
+/** The two files together, as the commands use them. */
 export type CoreConfig = Omit<SharedCore, typeof keys.root.session> &
-  Omit<LocalCore, typeof keys.root.session | typeof keys.root.approval> & {
+  Omit<LocalCore, typeof keys.root.session> & {
     readonly session: SharedCore[typeof keys.root.session] & LocalCore[typeof keys.root.session];
-    readonly approval: ApprovalModes;
   };
 
 /** The config as the commands use it: both files combined, with the recipe block parsed and the entry of the recipe. */
@@ -416,7 +396,7 @@ const LOCAL_ROOT_KEYS: readonly string[] = [
   keys.root.owner,
   keys.root.proxies,
   keys.root.workers,
-  keys.root.approval,
+  ignoredKeys.approval,
   guardKeys.local,
   keys.root.parent,
   keys.root.children,
@@ -448,12 +428,7 @@ const localKeyPaths = (raw: unknown): readonly (readonly string[])[] => {
 
 /** The paths of the keys of a FAC-M2 config. That layout has one file, and a key of it has another name now. */
 const olderLayoutPaths = (raw: unknown): readonly (readonly string[])[] => {
-  if (!isRecord(raw)) return [];
-  const approval = raw[keys.root.approval];
-  return [
-    ...(schema2.workersKey in raw ? [[schema2.workersKey]] : []),
-    ...(isRecord(approval) && schema2.approvalKey in approval ? [[keys.root.approval, schema2.approvalKey]] : []),
-  ];
+  return isRecord(raw) && schema2.workersKey in raw ? [[schema2.workersKey]] : [];
 };
 
 /**
@@ -539,28 +514,17 @@ const sourceIssues = (shared: SharedConfig, local: LocalConfig): readonly z.core
 };
 
 /**
- * Put the two parsed files together. A point of `approval` must be a point of the recipe, and a point that the file
- * does not name waits for the owner. Each key of `sources` must name a listed project path. The error belongs to the
+ * Put the two parsed files together. Each key of `sources` must name a listed project path. The error belongs to the
  * local file.
  */
 export const mergeConfig = (
   shared: SharedConfig,
   local: LocalConfig,
 ): { readonly success: true; readonly data: FactoryConfig } | { readonly success: false; readonly error: z.ZodError } => {
-  const points = shared.entry.approvalPoints;
-  const known = points.map((point) => point.id);
-  const unknown = Object.keys(local.approval)
-    .filter((id) => !known.includes(id))
-    .map((id) =>
-      customIssue(
-        [keys.root.approval, id],
-        `is not an approval point of the ${roles.recipe} ${shared.recipe.id}. The points are: ${known.join(', ')}`,
-      ),
-    );
-  const issues = [...unknown, ...sourceIssues(shared, local)];
+  const issues = sourceIssues(shared, local);
   if (issues.length > 0) return { success: false, error: errorOf(issues) };
   const { session: sharedSession, ...sharedRest } = shared.core;
-  const { session: localSession, approval, ignored, ...localRest } = local;
+  const { session: localSession, ignored, ...localRest } = local;
   return {
     success: true,
     data: {
@@ -568,7 +532,6 @@ export const mergeConfig = (
         ...sharedRest,
         ...localRest,
         session: { ...sharedSession, ...localSession },
-        approval: { ...ownerModes(points), ...approval },
       },
       recipe: shared.recipe,
       entry: shared.entry,
@@ -617,13 +580,12 @@ export const sharedOf = (config: FactoryConfig): SharedConfig => {
 
 /** The parts of a combined config that belong in the local file. */
 export const localOf = (config: FactoryConfig): LocalConfig => {
-  const { owner, session, proxies, workers, approval, parent, children, sources, doc_folders } = config.core;
+  const { owner, session, proxies, workers, parent, children, sources, doc_folders } = config.core;
   return {
     owner,
     session: { [keys.session.proxy]: session.proxy, [keys.session.statusline]: session.statusline },
     proxies,
     workers,
-    approval,
     parent,
     children,
     sources,

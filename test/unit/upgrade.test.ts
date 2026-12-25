@@ -141,7 +141,6 @@ const makeNode = async (
       yes: true,
       recipe: undefined,
       layer: undefined,
-      approval: [],
     },
   );
   expect(init.ok).toBe(true);
@@ -3281,7 +3280,6 @@ describe('upgrade: a node of schema 1', () => {
       schema: 1,
       owner: { display: 'Test Owner' },
       session: { proxy: 'none' },
-      approval: {},
       parent: null,
       children: [],
     });
@@ -3994,7 +3992,6 @@ describe('upgrade: a node of schema 1', () => {
       'session',
       'proxies',
       'workers',
-      'approval',
       'sources',
       'parent',
       'children',

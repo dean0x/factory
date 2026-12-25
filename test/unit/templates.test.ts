@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parseBlocks, renderBlock, verifyBlock } from '../../src/blocks/managed.js';
 import { runCli } from '../../src/cli/run.js';
 import { commandText, commands, dirs, mergeBlockNames, packetApplyOf, templateValues, values } from '../../src/names.js';
-import { ownerModes, recipes } from '../../src/recipes/index.js';
+import { recipes } from '../../src/recipes/index.js';
 import {
   blockInputOf,
   blockTemplatesFor,
@@ -39,7 +39,7 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 14, 'claudeFile', '6d1de13b2c72cf944f7a038067385693f88dbe99742300c3beb099517bd6dc56'],
+      ['coordinator', 14, 'claudeFile', 'b69e2be6a88734769222d4882383d8422cf97cc86a035775dd57fd27afc1c52b'],
       ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
       ['worker', 9, 'workerFile', 'd4986022d9b4511ff28d75c526642f22d6cf92fe907f8604b45b9bbebd827b8f'],
       ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
@@ -200,11 +200,6 @@ describe('the approval points of the software recipe', () => {
   it('lists the approval points merge and release, each with a label', () => {
     expect(points.map((point) => point.id)).toEqual(['merge', 'release']);
     for (const point of points) expect(point.label.trim()).not.toBe('');
-  });
-
-  it('gives the mode owner to each point of a list with ownerModes', () => {
-    expect(ownerModes(points)).toEqual({ merge: 'owner', release: 'owner' });
-    expect(ownerModes([])).toEqual({});
   });
 
   it('has the same list of points in the registry of the recipes', () => {

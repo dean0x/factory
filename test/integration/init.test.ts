@@ -7,8 +7,6 @@ import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { denyMatches } from '../helpers/deny-list.js';
 import { captureSink } from '../helpers/sink.js';
-import { parseBlocks, verifyBlock } from '../../src/blocks/managed.js';
-import { expectShortOutput } from '../helpers/short-output.js';
 import { runInTerminal, scriptGate, type Exchange } from './fake-terminal.js';
 import { DIST, FAKE_AGENT_VERSION, homeTrustWarning, makeSandbox, removeOpenSandboxes, withoutHookNotice, type Sandbox } from './harness.js';
 import { scaled } from './load.js';
@@ -99,28 +97,6 @@ describe('factory init (built binary)', () => {
     expect((await stat(record)).mode & 0o777).toBe(0o600);
     expect((await box.git(state, ['check-ignore', '--', 'state/home-trust-done'])).code).toBe(0);
   });
-
-  it.skipIf(gate !== 'run')('records a delegated approval for each of ten nodes', async () => {
-    const nodes = Array.from({ length: 10 }, (_, index) => `demo-${index}`);
-    const store = join(box.root, 'home', '.local', 'state', 'factory');
-    for (const node of nodes) {
-      const home = join(box.root, node);
-      const args = ['--home', home, '--name', node, '--owner-name', 'Test Owner', '--owner-github', 'test-owner'];
-      const result = await runInTerminal(box, [process.execPath, DIST, 'init', '--yes', ...args]);
-      expect(result.code, result.screen).toBe(0);
-      const output = result.screen.slice(result.screen.indexOf('Created the node')).trim();
-      expectShortOutput(output.replaceAll(await realpath(home), '<node folder>'));
-      const blocks = parseBlocks(await box.read(join(home, 'coordinator', 'CLAUDE.md')));
-      expect(blocks.ok && blocks.value.every((block) => verifyBlock(block) === 'intact')).toBe(true);
-    }
-    for (const node of nodes) {
-      const home = ['--home', join(box.root, node)];
-      const later = await runInTerminal(box, [process.execPath, DIST, 'init', ...home, '--approval', 'merge=delegated', '--approval', 'release=owner']);
-      expect(later.code, later.screen).toBe(0);
-    }
-    const approvals = JSON.parse(await box.read(join(store, 'owner-records.json'))) as { records: { node: string; mode: string }[] };
-    expect(approvals.records.filter(({ mode }) => mode === 'delegated').map(({ node }) => node)).toEqual(nodes);
-  }, CASE_MS);
 
   it('creates the node and exits 0', async () => {
     const web = await box.makeProject('web', 'git@github.com:acme/web.git');
@@ -540,56 +516,6 @@ describe('factory init (built binary)', () => {
   });
 });
 
-describe('factory init: the approval points (built binary)', () => {
-  const recordStore = (): string => join(box.env['HOME'] ?? '', '.local', 'state', 'factory', 'owner-records.json');
-
-  it('writes owner for each point with no terminal window and no approval flag, and writes no approval record', async () => {
-    const result = await box.run([...initArgs(), '--json']);
-    expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({ approval: { merge: 'owner', release: 'owner' } });
-    expect(result.stdout).not.toContain('factory upgrade');
-    expect(await box.read(join(box.node, 'factory.local.yaml'))).toMatch(/approval:\n {2}merge: owner\n {2}release: owner\n/);
-    expect(existsSync(recordStore())).toBe(false);
-  });
-
-  it('writes owner with the yes flag, also for a flag that names owner, and writes no approval record', async () => {
-    const result = await box.run(initArgs(['--approval', 'merge=owner']));
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain('Approval points: merge owner, release owner.');
-    expect(existsSync(recordStore())).toBe(false);
-  });
-
-  it('exits 4 for a delegated choice with no terminal window, and makes no root and no record', async () => {
-    const result = await box.run(withoutYes(initArgs(['--approval', 'merge=delegated'])));
-    expect(result.code).toBe(4);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain('terminal window outside a factory session');
-    expect(existsSync(box.node)).toBe(false);
-    expect(existsSync(recordStore())).toBe(false);
-  });
-
-  it('exits 2 for the yes flag with a delegated choice, and makes no root and no record', async () => {
-    const result = await box.run(initArgs(['--approval', 'release=delegated']));
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('with no --yes');
-    expect(existsSync(box.node)).toBe(false);
-    expect(existsSync(recordStore())).toBe(false);
-  });
-
-  it('exits 2 for a point that the recipe does not list, and makes no root', async () => {
-    const result = await box.run(initArgs(['--approval', 'deploy=owner']));
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain('The points are: merge, release');
-    expect(existsSync(box.node)).toBe(false);
-  });
-
-  it('shows the flag in the help of init', async () => {
-    const result = await box.run(['init', '--help']);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain('--approval POINT=MODE');
-  });
-});
-
 describe('factory init: a workspace folder (built binary)', () => {
   const ownerArgs = ['--owner-name', 'Test Owner'];
 
@@ -867,15 +793,13 @@ describe('factory init: a received factory (built binary)', () => {
   };
 
   /**
-   * The six prompts of `init` for a received factory with a setup text, in the order that the program asks them, with the
-   * answer to each. The owner answers the two approval points with the default. The answer to the last prompt is yes only for
-   * a settings file inside the received factory, under its written path or its real path.
+   * The four prompts of `init` for a received factory with a setup text, in the order that the program asks them, with the
+   * answer to each. The answer to the last prompt is yes only for a settings file inside the received factory, under its
+   * written path or its real path.
    */
   const receivedAnswers = (roots: readonly string[]): readonly Exchange[] => [
     { prompt: /Your name(?: \[[^\]]*\])?: $/, answer: 'Second Owner' },
     { prompt: /Your GitHub login(?: \[[^\]]*\])?: $/, answer: 'second-owner' },
-    { prompt: /Approval point merge \(merge a pull request\): owner or delegated\? \[owner\] $/, answer: 'owner' },
-    { prompt: /Approval point release \(release a version\): owner or delegated\? \[owner\] $/, answer: 'owner' },
     { prompt: /Accept these files\? \[y\/N\] $/, answer: 'y' },
     {
       prompt: /Write this change\? \[y\/N\] $/,
@@ -894,7 +818,7 @@ describe('factory init: a received factory (built binary)', () => {
   });
 
   it.skipIf(gate !== 'run')(
-    'starts a received factory after one init in a fake terminal: six answers, a recorded acceptance, then doctor and start --dry-run exit 0',
+    'starts a received factory after one init in a fake terminal: four answers, a recorded acceptance, then doctor and start --dry-run exit 0',
     async () => {
       const received = await receivedFactory({ keepSetup: true });
       const realReceived = await realpath(received);
@@ -1119,26 +1043,6 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect(entries.map((entry) => entry.id)).toEqual(['demo', 'demo']);
   });
 
-  it('says nothing about delegations when the local file asks for none', async () => {
-    const place = await moved();
-    const result = await box.run(['init', '--yes'], { cwd: place });
-    expect(result.code).toBe(0);
-    expect(result.stderr).not.toContain('delegat');
-  });
-
-  it('says that each delegation must be set again and names the command, and counts the point as owner', async () => {
-    const place = await moved();
-    const local = join(place, 'factory.local.yaml');
-    await writeFile(local, (await box.read(local)).replace('merge: owner', 'merge: delegated'), { mode: 0o600 });
-    const result = await box.run(['init', '--yes', '--json'], { cwd: place });
-    expect(result.code).toBe(0);
-    const report = JSON.parse(result.stdout) as { approval: Record<string, string>; warnings: string[] };
-    expect(report.approval).toMatchObject({ merge: 'owner', release: 'owner' });
-    const text = report.warnings.join('\n');
-    expect(text).toContain('delegated at: merge');
-    expect(text).toContain('run "factory init" in a terminal window outside a factory session');
-  });
-
   it('exits 4 in a factory session on a moved root and writes nothing', async () => {
     const place = await moved();
     const before = await box.read(listFile());
@@ -1319,12 +1223,5 @@ describe('factory init: a folder that holds both config files (built binary)', (
     expect(result.code).toBe(4);
     expect(result.stderr).toContain('.factory');
     expect(await box.read(join(box.node, '.factory'))).toBe('not a folder');
-  });
-
-  it('sets an approval point again on a registered root, and writes the record after the entry in the factory list', async () => {
-    await registered();
-    const result = await box.run(['init', '--yes', '--approval', 'merge=owner'], { cwd: box.node });
-    expect([result.code, result.stderr]).toEqual([0, homeTrustWarning(await realpath(box.node))]);
-    expect(await listed()).toHaveLength(1);
   });
 });

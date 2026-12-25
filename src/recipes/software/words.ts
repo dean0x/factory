@@ -69,7 +69,7 @@ export const softwareGlossary: readonly GlossaryEntry[] = [
   },
   {
     term: 'release',
-    text: 'A release is a version of a project that you publish. The approval point `release` guards it.',
+    text: 'A release is a version of a project that you publish.',
   },
   {
     term: 'release check',
@@ -77,7 +77,7 @@ export const softwareGlossary: readonly GlossaryEntry[] = [
   },
   {
     term: 'release scope',
-    text: 'A release scope lists the items and the version that the {{owner}} approved for a release. A delegated release check needs one.',
+    text: 'A release scope lists the items and the version of a release. Not built yet.',
   },
 ];
 
