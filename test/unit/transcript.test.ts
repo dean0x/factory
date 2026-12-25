@@ -123,6 +123,22 @@ describe('proof of arrival', () => {
     expect(await readArrival(deps, session, typedAt, text)).toMatchObject({ ok: false });
   });
 
+  it('looks further back when start records push the text out of the first read', async () => {
+    const deps = withFile();
+    const read = vi.spyOn(deps.fs, 'readTail')
+      .mockResolvedValueOnce(ok({ text: line(assistant), cut: true }))
+      .mockResolvedValueOnce(ok({ text: `${line(user)}${line(assistant)}`, cut: false }));
+    expect(await readArrival(deps, session, typedAt, text)).toEqual({ ok: true, value: 'sent' });
+    expect(read.mock.calls).toEqual([[path, 262144], [path, 1048576]]);
+  });
+
+  it('reads a whole file once when it has no record', async () => {
+    const deps = withFile(line(assistant));
+    const read = vi.spyOn(deps.fs, 'readTail');
+    expect(await readArrival(deps, session, typedAt, text)).toEqual({ ok: true, value: 'no-record' });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it('accepts the whole text from a user at the time of the keys, with white space made equal', async () => {
     expect(await proof({ ...user, message: { ...user.message, content: ' \nThen\tcount the lids. ' } })).toEqual({ ok: true, value: 'sent' });
   });

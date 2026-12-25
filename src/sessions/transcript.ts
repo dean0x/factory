@@ -89,13 +89,19 @@ const transcriptPath = (deps: Deps, { sessionId, cwd }: TranscriptSession): stri
   return folder === null ? null : join(folder, sessionTranscript.projects, cwd.replace(/[^A-Za-z0-9]/g, '-'), `${sessionId}${sessionTranscript.suffix}`);
 };
 
-const readLines = async (deps: Deps, path: string, maxBytes: number): Promise<CliResult<readonly string[] | null>> => {
+interface TailLines {
+  readonly lines: readonly string[];
+  /** True when the file has more text before these lines. */
+  readonly cut: boolean;
+}
+
+const readLines = async (deps: Deps, path: string, maxBytes: number): Promise<CliResult<TailLines | null>> => {
   const read = await deps.fs.readTail(path, maxBytes);
   if (!read.ok) return read;
   if (read.value === null) return ok(null);
   const { text, cut } = read.value;
   const lines = text.split('\n');
-  return ok(cut ? lines.slice(1) : lines);
+  return ok({ lines: cut ? lines.slice(1) : lines, cut });
 };
 
 const summaryOf = (lines: readonly string[], sessionId: string): TranscriptSummary => {
@@ -129,11 +135,11 @@ export const readLastAnswer = async (deps: Deps, session: TranscriptSession): Pr
   const read = await readLines(deps, path, sessionTranscript.tailBytes);
   if (!read.ok) return read;
   if (read.value === null) return ok(unknownSummary);
-  const summary = summaryOf(read.value, session.sessionId);
+  const summary = summaryOf(read.value.lines, session.sessionId);
   if (summary.answer !== null) return ok(summary);
   const wide = await readLines(deps, path, sessionTranscript.largerTailBytes);
   if (!wide.ok) return wide;
-  return ok(wide.value === null ? unknownSummary : summaryOf(wide.value, session.sessionId));
+  return ok(wide.value === null ? unknownSummary : summaryOf(wide.value.lines, session.sessionId));
 };
 
 const pasteWrapper = /^<pasted_content id="([^"\r\n]+)">\r?\n([\s\S]*?)\r?\n<\/pasted_content id="\1">$/;
@@ -151,21 +157,13 @@ const textOf = (row: z.infer<typeof arrivalRecord>): string => {
   }
 };
 
-/** The record time and the time of the keys use Unix milliseconds. No proof is not a failed read. */
-export const readArrival = async (
-  deps: Deps, session: TranscriptSession, typedAtMs: number, typedText: string,
-): Promise<CliResult<Arrival>> => {
-  const path = transcriptPath(deps, session);
-  const expected = equalSpace(typedText);
-  if (path === null || expected === '' || !Number.isFinite(typedAtMs)) return ok('no-record');
-  const read = await readLines(deps, path, sessionTranscript.tailBytes);
-  if (!read.ok) return read;
+const arrivalIn = (lines: readonly string[], sessionId: string, typedAtMs: number, expected: string): Arrival => {
   let proof: Arrival = 'no-record';
-  for (const line of read.value ?? []) {
+  for (const line of lines) {
     const json = parseJsonText(line);
     if (!json.ok) continue;
     const row = arrivalRecord.safeParse(json.value);
-    if (!row.success || row.data.sessionId !== session.sessionId || row.data.timestamp < typedAtMs) continue;
+    if (!row.success || row.data.sessionId !== sessionId || row.data.timestamp < typedAtMs) continue;
     const raw = textOf(row.data).trim();
     const unwrapped = pasteWrapper.exec(raw)?.[2] ?? raw;
     if (taskNotice.test(unwrapped.trimStart())) continue;
@@ -173,10 +171,30 @@ export const readArrival = async (
     if (row.data.type === 'queue-operation') {
       if (text === expected && proof === 'no-record') proof = 'queued';
     } else if (text === expected) {
-      return ok('sent');
+      return 'sent';
     } else if (text.includes(expected)) {
       proof = 'other-text';
     }
   }
-  return ok(proof);
+  return proof;
+};
+
+/**
+ * The record time and the time of the keys use Unix milliseconds. No proof is not a failed read. A new session writes about
+ * 400 kB of start records after its first text, so a cut read with no proof looks further back once.
+ */
+export const readArrival = async (
+  deps: Deps, session: TranscriptSession, typedAtMs: number, typedText: string,
+): Promise<CliResult<Arrival>> => {
+  const path = transcriptPath(deps, session);
+  const expected = equalSpace(typedText);
+  if (path === null || expected === '' || !Number.isFinite(typedAtMs)) return ok('no-record');
+  for (const maxBytes of [sessionTranscript.tailBytes, sessionTranscript.largerTailBytes]) {
+    const read = await readLines(deps, path, maxBytes);
+    if (!read.ok) return read;
+    if (read.value === null) break;
+    const proof = arrivalIn(read.value.lines, session.sessionId, typedAtMs, expected);
+    if (proof !== 'no-record' || !read.value.cut) return ok(proof);
+  }
+  return ok('no-record');
 };
