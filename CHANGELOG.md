@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+Factory now starts your sessions, shows them, and keeps your board, with far fewer stops. The guards, the approval modes and the owner records are gone. Each command does its work for a person and for an agent, in a terminal window and in a session.
+
+**Before you update**
+
+- An agent can merge a pull request and make a release. If you want a stop there, set branch rules on GitHub.
+- Factory does not look for keys and tokens in your files.
+- Factory does not check the Claude Code settings of a project. Read them before you add a project that is not yours.
+- A factory that this version makes does not open with 0.7.0. To go back to 0.7.0, do the steps in "Return to 0.7.0".
+
+**To update**, run `factory upgrade --dry-run` and then `factory upgrade` in the factory folder. Your board, requests, decisions, workers and setup text stay.
+
 ### Added
 
 - Local items can hold issue references, parent IDs and results. Item lists can filter by track, epic and parent.
@@ -15,27 +26,84 @@
 - Requests accept factory paths, named folder docs and HTTPS links. `request doc --remove` removes an exact link. Fields can use `target: request` or the one-line kind `text`.
 - Request rows in `request list --json` and `board --json` include `changedAt`. Give it to `request close --since TIME` to stop the close if the request changed after that time.
 
-### Fixed
+### Removed
 
-- The token totals no longer show `?` when tokenmeter also reports Devin use. The limits no longer show `?` when it reports eight providers.
+- The command `factory guard` is gone, with every guard and its setting.
+- `init` asks no question about guards and approval points. The flag `--approval` is gone.
+- `request close --relayed`, `dismiss --closed`, `dismiss --ask-owner` and `item move --since` are gone.
+- The keys `guards`, `shared_guards`, `approval` and `owner.prefix` have no effect. They stay in your files, and `start`, `doctor` and `upgrade` name them in one line. You can delete them.
+- The text for the coordinator and the workers is much shorter. It tells an agent how the commands work. The blocks `safety` and `work-rules` are gone. `upgrade` takes them out of `coordinator/CLAUDE.md`. If you edited one, its text goes to `.factory/backups/` first.
+- The state repo `.factory` has no Git hook. `upgrade` removes the setting of the old hook, so you can commit there by hand.
+- `doctor` has no checks `secrets`, `permission-mode`, `delegations`, `guards`, `instruction-files` and `state-guard`.
+- No command reads or deletes the old files `guard-records.json`, `owner-records.json`, `owner-decisions.json` and `setup-acceptances.json`.
 
 ### Changed
 
+**Start and setup**
+
+- `start`, `worker new` and the other launches write the hook settings of Claude Code with no question, and show each change. Your other settings stay. If you had another status line, its old value goes to `.factory/backups/`. The flag `--yes` has no effect on `start` and `worker new`.
+- `start` and `upgrade` remove the "do not edit" entries that Factory added to these settings.
+- You do not accept the setup text any more. `start` puts the text of `setup/` in place at each run. If you empty or delete a setup file, its block goes out too, but a block that you edited stays with a notice.
+- `start` repairs the Factory lines in `.gitignore`. If Git tracks a private file, you get a warning, and the start goes on.
+- A proxy that does not answer gives a warning, and the session starts without it. To stop there, set `on_fail: stop`. **A local file from an earlier version can hold `on_fail: stop` already.** Change it to `direct` if you want the new default.
+- Factory uses the status line command and the proxy only from your own local file.
+- If `disableAllHooks` is true in the settings of a work copy, the worker starts with no role text, and one line says so.
+- `init` adds a factory folder that you cloned or moved, and shows its findings as warnings. `init --yes` and `upgrade --yes` also work in a factory session.
+
+**Workers and child factories**
+
+- `dismiss ID --yes` works for each caller. It asks one question if work is not pushed or an item is open. `--force` answers it. Changed files always stop it: commit them, or delete them yourself. The branch always stays.
+- `worker stop`, `worker reset`, `worker summon`, `worker watch`, `self reset` and `refresh` work for each caller. A reset still waits for an idle session.
+- `worker relay` shows a worker the closed request that it must read.
+- A task file for `worker new` and `node send` can be in any folder, except your `.claude` folder.
+- `node send` works for each caller and also for a child whose inbox Git does not ignore.
+
+**Answers and requests**
+
+- `decide ID OPTION` records an answer in any session and asks no question. `--made-by NAME` stores the name that you give in the row key `given_by`. With no name, the row has no such key, and the output says `not stated`.
+- `request close ID --decision TEXT` and `request log` also take `--made-by NAME`, with any name of one line.
+- `decide read` shows each closed request, also a row of an earlier version.
+
+**Items and pull requests**
+
+- `pr merge PR` shows the state of the pull request in one or two lines, for example `2 checks failed`, and then merges the head that it showed. GitHub can still refuse the merge. `--head` is optional now. `--admin` asks GitHub to skip the branch rules.
+- `item move` and `item update` set each state and each stage. `item update` can also set, change and clear the worker. `item record` needs a merged pull request, and no approval.
+- `item doc` takes a path with a part that starts with a dot. A request does not.
+- With a hosted tracker, the board commands use the local board files, and `doctor` gives a warning.
+
+**Saves and updates**
+
+- Your own changes in `.factory` do not stop a command. If a board command also commits an earlier change of yours, it prints one warning.
+- `packet apply` works in a session. With no terminal window, give `--yes`. An open update packet of an earlier version is stale. Run `factory upgrade` to make it again.
+
+**Board data**
+
 - Item JSON adds `issues`, `result` and `unreadable`. List rows also add `docs`. `item record --json` keeps its form.
-- `item record` adds the result on a changed record when the item has no stored result. Epic IDs, issues and results give no proof.
+- `item record` adds the result on a changed record when the item has no stored result.
 - For example, the new data can add about 0.2 to 0.3 KB for a usual closed item, about 5 KB for an item with full lists, or about 20 KB for 100 epics.
 - Requests allow 12 fields, 10 docs and 500 characters per field value, option text or option reason. An add, update or new link caps an entry at 48 KiB of board JSON.
 - `--decision` accepts 2,000 characters and 40 lines. `decide read` shows the full text.
 - A full request with plain ASCII text adds about 21 KB to the log if `decide` records the answer. The 1 MiB log can hold 49 such rows. Most rows are smaller.
 - Rename a factory file such as `guide:plan.md` before you add a new request link. Old links stay valid.
 - If a request lacks a newly required field, give it with `--field` at the next update.
-- `decide ID OPTION` records an answer in any session and asks no question. `--made-by NAME` stores the name that you give in the row key `given_by`. With no name, the row has no such key, and the output says `not stated`.
-- `request close ID --decision TEXT` and `request log` also take `--made-by NAME`, with any name of one line. The flag `--relayed` is gone.
-- `decide read` shows each closed request, also a row of an earlier version. Its JSON has `state`, `given_by` and `decision`. The keys `proof`, `reason`, `node`, `root` and `decider` are gone.
-- The JSON of `request close` and `request log` has `given_by`. The keys `decider` and `relayed` are gone.
-- `init` asks no question about approval points. The flag `--approval` and the JSON key `approval` are gone. `doctor` has no check `delegations`.
-- The keys `approval` and `owner.prefix` have no effect. They stay in your files, and `start`, `doctor` and `upgrade` name them in one line. No command reads or deletes `owner-records.json` and `owner-decisions.json`.
-- An open merge packet of an earlier version is stale. Run `factory upgrade` to make it again.
+
+**For scripts**
+
+- Exit 4 is less common. Tracked private files, ignore rules and a folder with no Git repo give a warning. A wrong child id, a fault in a setup file and a reserved Git filter name are exit 1. A command that needs a yes and has no terminal window is exit 2.
+- `init`: the keys `approval` and `accepted` are gone.
+- `start`: a session that runs already gives no key `workers`.
+- `upgrade`: the keys `stateGuard`, `stateGuardAffectedPaths` and `stateGuardBackup` are gone. A row can have the action `remove` for a setup block.
+- `dismiss`: the keys `closed`, `askOwner` and `decision` are gone. Each worker has `branch`, `head`, `openItems` and `needsConsent`, and the document has `force`.
+- `decide`: `given_by` and `at` are new, and `outcome` is gone.
+- `decide read`: `state`, `title`, `question`, `options`, `given_by` and `decision` tell you the answer. The keys `proof`, `reason`, `node`, `root` and `decider` are gone.
+- `request close` and `request log`: `given_by` replaces `decider` and `relayed`.
+- `pr merge` and its event file: the keys `proof`, `request` and `decider` are gone. `check` has no key `offGuards`, and `worker relay` has no key `option`.
+- `packet apply`: `checks.ran` has no value `state-changes`, and `checks` has no key `off`.
+
+### Fixed
+
+- The token totals no longer show `?` when tokenmeter also reports Devin use. The limits no longer show `?` when it reports eight providers.
+- The message for a doc link to `factory.local.yaml` shows its full reason.
 
 ### Return to 0.7.0
 
