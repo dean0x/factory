@@ -350,28 +350,21 @@ describe('factory init (built binary)', () => {
     expect(plain.stdout).toContain('is registered');
   });
 
-  it('exits 2 with no terminal window and no yes flag, names the change and its target, and makes no root', async () => {
+  it('makes a root and writes its hook settings with no terminal window and no yes flag', async () => {
     const result = await box.run(withoutYes(initArgs()));
-    expect(result.code).toBe(2);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toContain(join(box.node, 'coordinator', '.claude', 'settings.local.json'));
-    expect(result.stderr).toContain('factory hook Stop');
-    expect(result.stderr).toContain('factory hook statusline');
-    expect(result.stderr).toContain('--yes');
-    expect(existsSync(box.node)).toBe(false);
+    expect(result.code, result.stderr).toBe(0);
+    const settings = await readFile(join(box.node, 'coordinator', '.claude', 'settings.local.json'), 'utf8');
+    expect(settings).toContain('hook Stop');
+    expect(settings).toContain('hook statusline');
   });
 
-  it('exits 2 for a registered root whose settings file is gone, with no terminal window and no yes flag, and writes nothing', async () => {
+  it('writes the settings file of a registered root again when it is gone, with no terminal window and no yes flag', async () => {
     expect((await box.run(initArgs())).code).toBe(0);
     const folder = join(box.node, 'coordinator', '.claude');
     await rm(folder, { recursive: true, force: true });
     const result = await box.run(['init', '--home', box.node]);
-    expect(result.code).toBe(2);
-    expect(result.stderr).toContain(join(folder, 'settings.local.json'));
-    expect(existsSync(folder)).toBe(false);
-    const again = await box.run(['init', '--home', box.node, '--yes']);
-    expect(again.code).toBe(0);
-    expect(existsSync(join(folder, 'settings.local.json'))).toBe(true);
+    expect(result.code, result.stderr).toBe(0);
+    expect(await readFile(join(folder, 'settings.local.json'), 'utf8')).toContain('hook Stop');
   });
 
   it('refuses with exit 1 a folder inside a root that the factory list holds, names a remedy and creates nothing', async () => {

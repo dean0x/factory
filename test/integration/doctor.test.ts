@@ -299,7 +299,7 @@ describe('the root checks of factory doctor and factory start (built binary)', (
     const start = await box.run(['start', '--dry-run', '--home', box.node]);
     expect(start.code).toBe(0);
     expect(start.stderr).toContain('git rm --cached');
-    expect(start.stderr).toContain('Then check the values in factory.local.yaml, because they can come from the commit.');
+    expect(start.stderr).toContain('First check the values in this file, because they can come from the commit.');
   });
 
   it('warns about a Claude settings path that the root repo tracks at any depth, and exits 0', async () => {
