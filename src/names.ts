@@ -1297,6 +1297,8 @@ const maxTokenChars = 40;
 
 export const boardLimits = {
   maxTokenChars,
+  /** The most characters of an owner field of the kind `text`. */
+  maxTextFieldChars: 200,
   tokenPattern: new RegExp(`^[A-Za-z0-9][A-Za-z0-9._-]{0,${maxTokenChars - 1}}$`),
   maxStates: 20,
   maxFields: 20,
@@ -2449,10 +2451,10 @@ export const values = {
   approvalModes: [roles.owner, 'delegated'],
   trackerLocal: 'local',
   trackerHosted: ['github', 'jira', 'linear'],
-  /** Where an owner field lives: on an item, or on a queue row. */
-  boardTargets: ['item', 'row'],
-  /** What an owner field holds: one value of a list, a flag, a free token or a parent item id. */
-  boardKinds: ['values', 'flag', 'token', 'item'],
+  /** Where an owner field lives: on an item, on a queue row, or in the field list of a request. */
+  boardTargets: ['item', 'row', 'request'],
+  /** What an owner field holds: one value of a list, a flag, a free token, a parent item id or one line of text. */
+  boardKinds: ['values', 'flag', 'token', 'item', 'text'],
   defaultWatchInterval: '5m',
   /** A worker at its prompt with no event for this time is idle. */
   defaultIdleAfter: '2h',

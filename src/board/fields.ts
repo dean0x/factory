@@ -2,8 +2,8 @@ import { usageError, type CliResult } from '../cli/errors.js';
 import type { BoardConfig, BoardField } from '../config/schema.js';
 import { ok } from '../core/result.js';
 import { boardIds, boardLimits, values } from '../names.js';
-import type { FieldValue, FieldValues } from './contract.js';
-import { shown } from './text.js';
+import type { FieldValue, FieldValues, RequestField } from './contract.js';
+import { lineIssue, shown, visibleLineIssue } from './text.js';
 
 /**
  * The owner fields of the setup (the `board` block of the config). The core has no default field and no default value: a field
@@ -18,7 +18,7 @@ export interface FieldInput {
 
 type Target = BoardField['target'];
 
-const [valuesKind, flagKind, tokenKind, itemKind] = values.boardKinds;
+const [valuesKind, flagKind, tokenKind, itemKind, textKind] = values.boardKinds;
 
 export const parentFieldOf = (board: BoardConfig | undefined) => board?.fields?.find((field) => field.kind === itemKind);
 
@@ -28,8 +28,8 @@ export const parentIdOf = (board: BoardConfig | undefined, fields: Readonly<Reco
   return typeof value === 'string' ? value : undefined;
 };
 
-/** The target of the fields of an item, and the target of the fields of a queue row. */
-export const [itemTarget, rowTarget] = values.boardTargets;
+/** The target of the fields of an item, of a queue row and of a request. */
+export const [itemTarget, rowTarget, requestTarget] = values.boardTargets;
 
 const FLAG_ON = 'true';
 const FLAG_OFF = 'false';
@@ -68,6 +68,11 @@ const valueOf = (field: BoardField, text: string): CliResult<FieldValue> => {
       return text === FLAG_ON || text === FLAG_OFF
         ? ok(text === FLAG_ON)
         : usageError(`the field ${field.name} takes ${FLAG_ON} or ${FLAG_OFF}`);
+    case textKind: {
+      // The check of the whole text comes before the trim, so a trim can not hide a line break.
+      const issue = visibleLineIssue(text) ?? lineIssue(text, boardLimits.maxTextFieldChars);
+      return issue === null ? ok(text.trim()) : usageError(`the text of the field ${field.name} ${issue}`);
+    }
     default: {
       const unreachable: never = field;
       return unreachable;
@@ -105,4 +110,26 @@ export const resolveFields = (
     if (missing !== undefined) return usageError(`the field ${missing.name} is required`);
   }
   return ok(given);
+};
+
+/** The names of the declared fields of the kind `text` for one target. Their text needs the checks of each new board text. */
+export const textFieldNames = (board: BoardConfig | undefined, target: Target): readonly string[] =>
+  declaredFields(board, target).flatMap((field) => (field.kind === textKind ? [field.name] : []));
+
+/**
+ * Check the field list of a request against the fields that the setup declares for a request. A label with the name of a declared field
+ * must hold a text that the field takes, and each required field must be there. Another label is free text. The list keeps the typed
+ * text, so this gives no value to store, and no field of a request can become a key of the entry.
+ */
+export const checkRequestFields = (board: BoardConfig | undefined, fields: readonly RequestField[]): CliResult<void> => {
+  for (const field of declaredFields(board, requestTarget)) {
+    const given = fields.find(({ label }) => label === field.name);
+    if (given === undefined) {
+      if (field.required) return usageError(`the field ${field.name} is required`);
+      continue;
+    }
+    const value = valueOf(field, given.text);
+    if (!value.ok) return value;
+  }
+  return ok(undefined);
 };

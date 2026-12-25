@@ -1021,7 +1021,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         multiple: true,
         placeholder: 'LABEL=TEXT',
         description:
-          `With ${requestCommands.add} and ${requestCommands.update}: a free label and its text, not a field of the ${roles.owner}. ` +
+          `With ${requestCommands.add} and ${requestCommands.update}: a label and its text. If the setup declares a field of this name for a ${requestWords.request}, its rule checks the text. Another label is a free label. ` +
           `With ${requestCommands.update}, the fields that you give replace all stored free fields. The fields of a link stay. ` +
           `Use no repeated label or reserved link label. A ${requestWords.request} has at most ${boardTextLimits.maxRequestFields} fields, and a link uses four. ` +
           `The label has 1 to ${boardTextLimits.maxFieldLabelChars} characters; the text has 1 to ${boardTextLimits.maxFieldTextChars}. ` +

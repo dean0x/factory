@@ -71,7 +71,7 @@ import type {
   RequestUpdated,
   TrackAddInput,
 } from './contract.js';
-import { declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
+import { checkRequestFields, declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
 import { linkEntryOf, type DocEntry } from './doc-entry.js';
 import type { DocCommand } from './doc-folders.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
@@ -1326,6 +1326,10 @@ const requestIssueOf = (record: Stored, link: RequestLink | null): string | null
   return checked.ok ? null : checked.error.message;
 };
 
+/** The fields of a request that passed `requestIssueOf`, against the fields that the setup declares for a request. */
+const ownFieldsIssue = (record: Stored, config: BoardConfig | undefined): CliResult<void> =>
+  checkRequestFields(config, (record[decisionKeys.fields] ?? []) as readonly RequestField[]);
+
 /** True for the form that only `dismiss` opens. The view of the owner builds commands from it, so no update makes or changes one. */
 const holdsReservedForm = (record: Stored): boolean => {
   const title = record[decisionKeys.title];
@@ -1339,11 +1343,12 @@ const holdsReservedForm = (record: Stored): boolean => {
 
 /**
  * Correct an open request. Each given part replaces the stored part, and every other key keeps its value and its place. The whole new
- * entry must pass the rules of a new request. A fault of a part that was not given is a failure (exit 1) that names the part.
+ * entry must pass the rules of a new request, and the setup rules (`config`) of its own fields. A fault of a part that was not given is a
+ * failure (exit 1) that names the part.
  * A linked approval request keeps its kind, its options and its link fields as they are stored. Equal content gives no top object.
  */
 export const updateRequestIn = (
-  waiting: WaitingDoc, id: string, patch: CheckedRequestPatch, at: string, rules: RequestLinkRules | undefined,
+  waiting: WaitingDoc, id: string, patch: CheckedRequestPatch, at: string, rules: RequestLinkRules | undefined, config: BoardConfig | undefined,
 ): CliResult<Edit<RequestUpdated>> => {
   const found = requestAt(waiting, id);
   if (!found.ok) return found;
@@ -1375,7 +1380,10 @@ export const updateRequestIn = (
   if (holdsReservedForm(next)) {
     return usageError(`the title or field label is reserved for a ${roles.worker} free ${requestWords.request}`);
   }
-  const issue = requestIssueOf(next, link.value);
+  const formIssue = requestIssueOf(next, link.value);
+  const own = formIssue === null ? ownFieldsIssue(next, config) : ok(undefined);
+  if (!own.ok && patch.fields !== undefined) return own;
+  const issue = own.ok ? formIssue : own.error.message;
   if (issue !== null) {
     return failure(
       `${files.waiting}: ${id}: ${issue}`,

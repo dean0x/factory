@@ -119,7 +119,8 @@ import {
   type BoardSetup,
   type Edit,
 } from './edit.js';
-import { parentFieldOf, parentIdOf } from './fields.js';
+import { checkRequestFields, itemTarget, parentFieldOf, parentIdOf, requestTarget, rowTarget, textFieldNames } from './fields.js';
+import { isReservedFreeForm } from './free-request.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
@@ -706,6 +707,19 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return checkItemTokens(text, guards, commandText(command), `the ${what} looks like a token`);
   };
 
+  /** The checks of new text on each given field of the kind `text`. `resolveFields` and `checkRequestFields` check the length. */
+  const checkTextFields = async (
+    target: Parameters<typeof textFieldNames>[1], given: readonly (readonly [string, unknown])[], command: CommandText,
+  ): Promise<CliResult<void>> => {
+    const names = textFieldNames(setup.config, target);
+    for (const [name, text] of given) {
+      if (!names.includes(name) || typeof text !== 'string') continue;
+      const safe = checkBoardText(`text of the field ${name}`, text, await nodeGuards(), command);
+      if (!safe.ok) return safe;
+    }
+    return ok(undefined);
+  };
+
   const checkParentText = async (
     input: { readonly parent?: string | undefined; readonly fields?: Readonly<Record<string, unknown>> }, command: CommandText,
   ) => {
@@ -795,6 +809,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         const safe = checkBoardText(what, text, await nodeGuards(), commandLines.itemAdd);
         if (!safe.ok) return safe;
       }
+      const own = await checkTextFields(itemTarget, Object.entries(input.fields ?? {}), commandLines.itemAdd);
+      if (!own.ok) return own;
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
       if (checked.value.issues.add.length > 0) {
@@ -812,6 +828,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       const parent = await checkParentText(patch, commandLines.itemUpdate);
       if (!parent.ok) return parent;
+      const own = await checkTextFields(itemTarget, Object.entries(patch.fields ?? {}), commandLines.itemUpdate);
+      if (!own.ok) return own;
       const guards = await nodeGuards();
       const changes = checkPatch(setup, id, patch, (what, text) => checkBoardText(what, text, guards, commandLines.itemUpdate));
       if (!changes.ok) return changes;
@@ -1045,6 +1063,14 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkDecision(input);
       if (!checked.ok) return checked;
+      // Only dismiss opens the worker request. Its six fixed fields are not the fields that the setup declares.
+      if (!isReservedFreeForm(checked.value.title, checked.value.fields)) {
+        const own = checkRequestFields(setup.config, checked.value.fields);
+        if (!own.ok) return own;
+        const typed = (input.fields ?? []).map(({ label, text }) => [label.trim(), text] as const);
+        const texts = await checkTextFields(requestTarget, typed, commandLines.requestAdd);
+        if (!texts.ok) return texts;
+      }
       const guards = await nodeGuards();
       for (const text of checked.value.docs) {
         const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, text, guards, commandLines.requestAdd);
@@ -1100,7 +1126,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const checked = checkRequestPatch(patch);
       if (!checked.ok) return checked;
       return changeRequest(id, commitMessages.updateRequest(id), (waiting) =>
-        updateRequestIn(waiting, id, checked.value, deps.now().toISOString(), options.requestLinkRules));
+        updateRequestIn(waiting, id, checked.value, deps.now().toISOString(), options.requestLinkRules, setup.config));
     },
 
     async rankRequest(id, place) {
@@ -1198,6 +1224,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async setQueueRow(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
+      const own = await checkTextFields(rowTarget, Object.entries(input.fields ?? {}), commandLines.queueSet);
+      if (!own.ok) return own;
       const checked = checkQueueRow(setup, input);
       if (!checked.ok) return checked;
       return boardWrite<QueueRowSet, QueueRowSet>({

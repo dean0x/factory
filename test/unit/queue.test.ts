@@ -9,6 +9,7 @@ import { recipes } from '../../src/recipes/index.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
+import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
@@ -177,6 +178,29 @@ describe('queue set', () => {
     const text = repo.textOf(fileNames.board) ?? '';
     expect(text).toContain('"name": "Caf\\u00e9 \\u65e5\\u672c\\u8a9e"');
     expect(text.endsWith('}\n')).toBe(true);
+  });
+});
+
+describe('queue set: a field of the kind text', () => {
+  const setup = sampleBoard();
+  const config = configWith({ ...setup, fields: [...(setup.fields ?? []), { name: 'reason', target: 'row', kind: 'text', required: false }] });
+
+  it('stores the text and shows it in the JSON of the queue', async () => {
+    const repo = await nodeWith(ROWS, config);
+    valueOf(await run(repo, { words: ['set', 'Docs'], fields: ['reason=Wait for the demo'] }));
+    expect(rowsOf(repo)[1]).toEqual({ ...ROWS[1], reason: 'Wait for the demo' });
+  });
+
+  it.each([
+    ['x '.repeat(101), 2, 'is longer than 200 characters'], ['two\nlines', 2, 'is not one line'], [FAKE_GITHUB_TOKEN, 4, 'looks like a token'],
+  ] as const)('refuses the text %j and changes no file', async (text, exit, reason) => {
+    const repo = await nodeWith(ROWS, config);
+    const before = new Map(repo.deps.files);
+    const error = errorOf(await run(repo, { words: ['set', 'Docs'], fields: [`reason=${text}`] }));
+    expect(exitCodeOf[error.kind]).toBe(exit);
+    expect(error.message).toContain(`the text of the field reason ${reason}`);
+    expect(repo.deps.files).toEqual(before);
+    expect(repo.commits).toEqual([]);
   });
 });
 

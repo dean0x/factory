@@ -222,7 +222,7 @@ const boardFieldName = boardToken.refine((name) => !reservedFieldNames.includes(
 });
 
 const [itemTarget] = values.boardTargets;
-const [valuesKind, flagKind, tokenKind, itemKind] = values.boardKinds;
+const [valuesKind, flagKind, tokenKind, itemKind, textKind] = values.boardKinds;
 
 const boardFieldBase = {
   [keys.boardField.name]: boardFieldName,
@@ -241,6 +241,7 @@ const boardFieldSchema = z.discriminatedUnion(
     }),
     z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(flagKind) }),
     z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(tokenKind) }),
+    z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(textKind) }),
     z.strictObject({
       ...boardFieldBase,
       [keys.boardField.kind]: z.literal(itemKind),

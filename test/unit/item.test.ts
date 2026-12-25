@@ -25,6 +25,7 @@ import { boardNode, boardText, itemRecord, type BoardNodeOptions } from '../help
 import { inPane } from '../helpers/coordinator-pane.js';
 import { BOARD_PATH, LAYOUT, LOG_PATH, WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
 import { exited, missingProgram, registerRoot, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
+import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { HOME, HOOK, STATE } from '../helpers/guard-fixture.js';
 import {
   FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, OTHER_NODE_ID, seedGuardedHome, withFirstConfigReadFault, withGuardsOff, type GuardedSetup,
@@ -310,6 +311,39 @@ describe('item: the fields of the setup', () => {
     expect(exitCodeOf[error.kind]).toBe(2);
     expect(error.message).toContain('colour');
     expectUntouched(repo, START);
+  });
+
+  describe('a field of the kind text', () => {
+    const setup = sampleBoard();
+    const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'remark', target: 'item', kind: 'text', required: false }] });
+    const ACTS = [['add', { words: ['add'], title: 'New' }], ['update', { words: ['update', 'B-1'] }]] as const;
+    const act = (repo: BoardRepo, given: (typeof ACTS)[number][1], text: string) => run(repo, { ...given, fields: ['priority=P1', `remark=${text}`] });
+
+    it.each(ACTS)('stores one line of 200 characters with item %s, and shows it in the list', async (_name, given) => {
+      const text = `${'plan '.repeat(39)}ready`;
+      expect(text).toHaveLength(200);
+      const repo = await boardNode({ board: START, config });
+      valueOf(await act(repo, given, ` ${text} `));
+      const items = valueOf(await run(repo, { words: ['list'], json: true })).json['items'] as { fields: Record<string, unknown> }[];
+      expect(items.map(({ fields }) => fields['remark'])).toContain(text);
+      expect(repo.commits).toHaveLength(1);
+      expect(repo.commits[0]?.message).not.toContain('plan');
+    });
+
+    it.each(ACTS)('refuses 201 characters, a line break, a hidden character, an empty text and a token with item %s', async (_name, given) => {
+      for (const [text, exit, reason] of [
+        ['x '.repeat(100) + 'x', 2, 'the text of the field remark is longer than 200 characters'], ['two\nlines', 2, 'line break'], ['end\n', 2, 'line break'],
+        [`a${String.fromCodePoint(0x200b)}b`, 2, 'does not show'], ['  ', 2, 'the text of the field remark is empty'],
+        [FAKE_GITHUB_TOKEN, 4, 'the text of the field remark looks like a token'],
+      ] as const) {
+        const repo = await boardNode({ board: START, config });
+        const error = errorOf(await act(repo, given, text));
+        expect(error.message).toContain(reason);
+        expect(exitCodeOf[error.kind]).toBe(exit);
+        expect(JSON.stringify(error)).not.toContain(FAKE_GITHUB_TOKEN);
+        expectUntouched(repo, START);
+      }
+    });
   });
 
   it('gives a new setup with no board block no field, and no state: add exits 2 and points to the examples', async () => {
