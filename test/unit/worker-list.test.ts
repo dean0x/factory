@@ -13,6 +13,7 @@ import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { boardText, itemRecord } from '../helpers/board-node.js';
 import { createFakeDeps, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { runWorker } from '../helpers/package-registry.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
@@ -64,7 +65,7 @@ const pane = (worker: string, change: Partial<PaneFixture> = {}): PaneFixture =>
 
 const make = async (setup: Setup = {}): Promise<Made> => {
   const { handler, log } = tmuxHandler({ sessions: { [NODE]: HOME }, panes: setup.panes ?? [], ...setup.tmux });
-  const deps = createFakeDeps({ cwd: '/w', os: 'darwin', env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: handler, ...(setup.links === undefined ? {} : { links: setup.links }) });
+  const deps = createFakeDeps({ cwd: '/w', os: 'darwin', env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, run: (call) => (call.command === 'ps' ? psPanes()(call) : handler(call)), ...(setup.links === undefined ? {} : { links: setup.links }) });
   const config = setup.config ?? sampleConfig();
   seedConfig(deps, HOME, config);
   registerRoot(deps, HOME, config.core.node.id);

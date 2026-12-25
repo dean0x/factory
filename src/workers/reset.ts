@@ -154,7 +154,7 @@ export const requireFreshSession = async (
 ): Promise<CliResult<number>> => {
   const start = await paneProcessStart(deps, pane.pid, again);
   if (!start.ok) return start;
-  const hooks = await requireOwnHooks(deps, { folder: record.workCopy, then: lineFor(commands.restart, record.id) });
+  const hooks = await requireOwnHooks(deps, { folder: record.workCopy, then: lineFor(commands.restart, record.id), worker: record.id });
   return hooks.ok ? start : hooks;
 };
 

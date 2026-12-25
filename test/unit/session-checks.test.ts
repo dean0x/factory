@@ -251,6 +251,25 @@ describe('the hook settings of a session folder', () => {
     expect((await requireOwnHooks(deps, request)).ok).toBe(true);
   });
 
+  it('settings that turn every hook off are exit 3 before the missing events, and name the file, the key and the step for the worker', async () => {
+    const deps = make();
+    for (const settings of [{ ...ownSettingsEntries, disableAllHooks: true }, { disableAllHooks: true }]) {
+      deps.seed(FILE, JSON.stringify(settings));
+      const error = errorOf(await requireOwnHooks(deps, { ...request, worker: 'alpha' }));
+      expect(exitCodeOf[error.kind]).toBe(3);
+      expect(error.message).toBe(`cannot tell what the session does: disableAllHooks is true in ${FILE}, so Claude Code runs no hook`);
+      expect(error.hint).toBe(
+        `Remove disableAllHooks from ${FILE}. When the worker waits at its prompt, end its pane. Then run "factory worker resume alpha".`);
+    }
+  });
+
+  it('names factory reboot for settings of the coordinator that turn every hook off', async () => {
+    const deps = make();
+    deps.seed(FILE, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    expect(errorOf(await requireOwnHooks(deps, request)).hint).toBe(
+      `Remove disableAllHooks from ${FILE}. Then run "factory reboot" outside the tmux session.`);
+  });
+
   it.each(hookNames.events)('settings without the event %s are exit 3, and the refusal names the event', async (event) => {
     const deps = make();
     deps.seed(FILE, withoutEvent(event));

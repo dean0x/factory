@@ -232,7 +232,7 @@ export const runRestart = async (
   const proxy = await requireProxies(deps, config, [workerProxyWish(config, id, again)], proxyAnswers);
   if (!proxy.ok) return proxy;
 
-  const stopped = await stopWorker(deps, { home, session, workerId: id, panes });
+  const stopped = await stopWorker(deps, { home, session, workerId: id, panes, again });
   if (!stopped.ok) return stopped;
   const launched = await resumeWorker(deps, {
     home,

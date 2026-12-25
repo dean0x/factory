@@ -468,7 +468,7 @@ describe('refresh runner', () => {
     expect(lab.deps.warned).toEqual([]);
   });
 
-  it('records one notice for a worker whose settings turn every hook off, and starts it', async () => {
+  it('never stops a worker whose settings turn every hook off, and names the setting and the step that works', async () => {
     const lab = await make();
     const file = settingsFileOf(COPY);
     lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
@@ -476,9 +476,14 @@ describe('refresh runner', () => {
     const record = await finish(lab);
 
     expect(record.outcomes).toEqual([
-      { role: 'worker', id: 'alpha', status: 'resumed', notices: [`The worker alpha gets no role text: disableAllHooks is true in ${file}.`] },
+      {
+        role: 'worker', id: 'alpha', status: 'fault',
+        warning: `worker alpha: cannot tell what the session does: disableAllHooks is true in ${file}, so Claude Code runs no hook`,
+        remedy: `Remove disableAllHooks from ${file}. When the worker waits at its prompt, end its pane. Then run "factory worker resume alpha".`,
+      },
       { role: 'coordinator', id: NODE, status: 'resumed' },
     ]);
+    expect(lab.deps.terminated).toEqual([COORDINATOR_PID]);
     expect(JSON.parse(lab.deps.files.get(file) ?? '{}')).toMatchObject({ disableAllHooks: true });
   });
 
@@ -669,6 +674,18 @@ describe('refresh runner', () => {
     expect(lab.deps.terminated).toEqual([]);
     expect(value(await readRefreshRun(lab.deps, HOME))).toMatchObject({ state: 'waiting', acting: null });
     expect(value(await cancelRefreshRun(lab.deps, HOME)).state).toBe('cancelled');
+  });
+
+  it('stops no coordinator whose settings turn every hook off during the action marker write', async () => {
+    const lab = await make({ events: {} });
+    value(await claimed(lab));
+    value(await updateRefreshRun(lab.deps, HOME, lab.request.token, { kind: 'wait-coordinator' }));
+    const file = settingsFileOf(layoutOf(HOME).coordinatorDir);
+    const deps = afterMarker(lab, async () => { lab.deps.seed(file, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true })); });
+    expect(value(await actCoordinator(deps, lab.request))).toMatchObject({
+      status: 'fault', warning: expect.stringContaining(`disableAllHooks is true in ${file}`), remedy: expect.stringContaining('factory reboot'),
+    });
+    expect(lab.deps.terminated).toEqual([]);
   });
 
   it('refuses a coordinator stop if a worker pointer already names its session id', async () => {

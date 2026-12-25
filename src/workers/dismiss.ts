@@ -34,6 +34,7 @@ import { withStateLock } from '../state/state-lock.js';
 import { removeLastSeen } from './last-seen.js';
 import { branchOf, removeWorkerRecord, workCopyOf } from './registry.js';
 import type { WorkerStatus } from './status.js';
+import { hooksOffReason } from './session-checks.js';
 import { stopWorker, type StopOutcome } from './stop.js';
 
 /**
@@ -221,7 +222,7 @@ export interface DismissStop {
 }
 
 /** The reason that the session of a worker may not end now, or ok. A worker with no live pane has no session to end. */
-export const requireEndable = ({ id, running, state, pane }: WorkerStatus): Result<void, DismissStop> => {
+export const requireEndable = ({ id, running, state, pane, hooksOffFile }: WorkerStatus): Result<void, DismissStop> => {
   if (!running) return ok(undefined);
   if (state === workerListWords.states.busy) {
     return err({ reason: `the ${roles.worker} ${id} is busy: its session works now`, remedy: 'Wait until it waits at its prompt.' });
@@ -232,10 +233,16 @@ export const requireEndable = ({ id, running, state, pane }: WorkerStatus): Resu
       remedy: `Look at the pane ${pane ?? ''} and answer the dialog. Wait until the session waits at its prompt.`,
     });
   }
+  if (state === workerListWords.states.unknown && hooksOffFile !== null) {
+    return err({
+      reason: `cannot tell if the ${roles.worker} ${id} waits at its prompt or works: ${hooksOffReason(hooksOffFile)}`,
+      remedy: `Look at the pane ${pane ?? ''}. When it waits at its prompt, end that pane.`,
+    });
+  }
   if (state === workerListWords.states.unknown) {
     return err({
       reason: `cannot tell if the ${roles.worker} ${id} waits at its prompt or works`,
-      remedy: `Look at the pane ${pane ?? ''}. When it waits at its prompt, wait for its next hook event.`,
+      remedy: `Look at the pane ${pane ?? ''}. When it waits at its prompt, wait for its next hook event or end that pane.`,
     });
   }
   return ok(undefined);

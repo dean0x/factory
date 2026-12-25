@@ -23,6 +23,7 @@ import { countReadsOf } from '../helpers/read-count.js';
 import { createFakeDeps, exited, registerRoot, type FakeDeps, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { FILE_MONITOR_OFF_WORD, gitHandler, type GitFixture, type GitLog } from '../helpers/git-fake.js';
 import { sampleConfig, sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { HOME, NODE, workerPane } from '../helpers/slot-fixture.js';
 import { tmuxHandler, type PaneFixture, type PaneView, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -52,6 +53,8 @@ interface Seed {
 }
 
 interface Setup {
+  /** The start of the process of each pane. Default: long before every event. Undefined: the process is gone. */
+  readonly startOf?: (pid: number) => number | undefined;
   readonly home?: string;
   readonly workers?: readonly Seed[];
   readonly git?: GitFixture;
@@ -117,6 +120,7 @@ const make = async (setup: Setup = {}): Promise<Made> => {
   const run: RunHandler = (call) => {
     if (call.command === 'git' && call.args[2] === 'worktree') events.push('worktree-remove');
     if (call.command === 'git' && call.args[2] === 'fetch') setup.atFetch?.(made);
+    if (call.command === 'ps') return psPanes(setup.startOf)(call);
     return call.command === 'git' ? git.handler(call) : tmux.handler(call);
   };
   const answer = setup.terminal?.answer;
@@ -246,6 +250,13 @@ const expectNothingChanged = async (made: Made, ids: readonly string[]): Promise
   expect(made.deps.terminated).toEqual([]);
   expect(removals(made)).toEqual([]);
   for (const id of ids) expect(await recordState(made, id)).toBe('valid');
+};
+
+/** The worker alpha is as it was: its pane, its line, its record and its work copy. */
+const expectKept = async (made: Made): Promise<void> => {
+  await expectNothingChanged(made, ['alpha']);
+  expect(hasPane(made, 'alpha')).toBe(true);
+  expect(lineExists(made, 'alpha')).toBe(true);
 };
 
 /** The title line and the first `count` rows of the table, each cut into its cells. A column is cut at two spaces or more. */
@@ -519,12 +530,6 @@ describe('dismiss ID: the work must be pushed', () => {
 
   const stuckOf = (output: CommandOutput): string =>
     output.lines.filter((line) => line.text.startsWith('STUCK:')).map((line) => line.text).join('\n');
-
-  const expectKept = async (made: Made): Promise<void> => {
-    await expectNothingChanged(made, ['alpha']);
-    expect(hasPane(made, 'alpha')).toBe(true);
-    expect(lineExists(made, 'alpha')).toBe(true);
-  };
 
   it.each(stops)('stops with every flag when %s', async (_name, git, reason) => {
     const made = await make({ workers: [{ id: 'alpha' }], git, terminal: { answer: 'y' } });
@@ -1743,6 +1748,56 @@ describe('the accepted heads of the pushed test', () => {
   it('does not clear a work copy with no commit', async () => {
     const made = await make({ workers: [{ id: 'alpha' }], git: { ...squashed, heads: {} } });
     expect(await reasonsOf(made, [HEAD])).toEqual(['the work copy has no commit']);
+  });
+});
+
+describe('dismiss: a session whose last event says nothing about it now', () => {
+  const settingsFile = `${copyOf('alpha')}/.claude/settings.local.json`;
+  const turnHooksOff = (made: Made): void => void made.deps.seed(settingsFile, '{"disableAllHooks":true}');
+  const free = portOf({ alpha: NONE });
+  const LATER = Date.parse('2030-01-02T04:00:00.000Z');
+
+  it('ends nothing with every hook off, and names the setting and the step that works', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }] });
+    turnHooksOff(made);
+    const output = await outputOf(made, { words: ['alpha'], yes: true, force: true }, free);
+    expect(output.exitCode).toBe(1);
+    expect(textOf(output)).toContain(`cannot tell if the worker alpha waits at its prompt or works: disableAllHooks is true in ${settingsFile}`);
+    expect(textOf(output)).toContain('When it waits at its prompt, end that pane.');
+    expect(textOf(output)).not.toContain('next hook event');
+    await expectKept(made);
+  });
+
+  it('ends nothing for an event of an earlier process', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], startOf: () => LATER });
+    const output = await outputOf(made, { words: ['alpha'], yes: true, force: true }, free);
+    expect(output.exitCode).toBe(1);
+    expect(textOf(output)).toContain('cannot tell if the worker alpha waits at its prompt or works');
+    await expectKept(made);
+  });
+
+  it('does not list the worker in the pick step', async () => {
+    const off = await make({ workers: [{ id: 'alpha' }] });
+    expect((await outputOf(off, { idle: true }, free)).json).toMatchObject({ workers: [{ id: 'alpha' }] });
+    turnHooksOff(off);
+    expect((await outputOf(off, { idle: true }, free)).json).toMatchObject({ workers: [] });
+    const old = await make({ workers: [{ id: 'alpha' }], startOf: () => LATER });
+    expect((await outputOf(old, { idle: true }, free)).json).toMatchObject({ workers: [] });
+  });
+
+  it('checks the settings again right before the signal', async () => {
+    const made = await make({ workers: [{ id: 'alpha' }], atFetch: turnHooksOff });
+    const error = await errorOf(made, { words: ['alpha'], yes: true }, free);
+    expect(exitCodeOf[error.kind]).toBe(3);
+    expect(error.message).toContain(`disableAllHooks is true in ${settingsFile}`);
+    await expectKept(made);
+  });
+
+  it('frees the worker after the step of the remedy: its pane ended', async () => {
+    const made = await make({ workers: [{ id: 'alpha', pane: false }] });
+    turnHooksOff(made);
+    expect((await outputOf(made, { words: ['alpha'], yes: true }, free)).failed).toBe(false);
+    expect(await recordState(made, 'alpha')).toBe('absent');
   });
 });
 

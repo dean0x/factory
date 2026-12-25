@@ -30,6 +30,7 @@ import { runWorker } from '../helpers/package-registry.js';
 import { FAULTY_SETUP_MESSAGE, seedFaultySetup, seedSetupText } from '../helpers/role-delivery.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { budgetRow, tokensOf } from '../helpers/token-budget.js';
 import { tmuxHandler, type PaneFixture, type TmuxFixture, type TmuxLog } from '../helpers/tmux-fake.js';
@@ -230,6 +231,7 @@ const make = (setup: Setup = {}): Made => {
         events.push(`tmux ${call.args[0]}`);
         return handler(call);
       }
+      if (call.command === 'ps') return psPanes()(call);
       events.push(`machine ${call.command}`);
       return machine(call);
     },

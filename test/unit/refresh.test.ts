@@ -380,6 +380,14 @@ describe('refresh', () => {
     await refuse(lab, 4, 'coordinator ended', 'start');
   });
 
+  it('shows a worker with every hook off as unknown, not idle', async () => {
+    const lab = await make();
+    expect((await lab.run('--dry-run', '--json')).out).toContain('"idle"');
+    lab.deps.seed(settingsFileOf(join(HOME, 'work-copies/web/alpha')), JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+    const { out } = await lab.run('--dry-run', '--json');
+    expect(JSON.parse(out)).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: 'alpha', state: 'unknown' })]) });
+  });
+
   it('checks the coordinator hooks', async () => {
     const lab = await make();
     const { hooks, ...settings } = ownSettingsEntries;

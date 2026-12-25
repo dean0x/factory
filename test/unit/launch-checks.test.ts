@@ -18,6 +18,7 @@ import { DEFAULT_GIT_VERSION, gitHandler, noGitFilters, withoutStateWords } from
 import { runReboot, runRestart, runStart, runUpgrade, runWorker } from '../helpers/package-registry.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { sampleConfig, seedConfig } from '../helpers/sample-config.js';
+import { psPanes } from '../helpers/ps-fake.js';
 import { captureSink } from '../helpers/sink.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 import { startsSessions, withProgram } from '../helpers/worker-program.js';
@@ -54,6 +55,7 @@ const make = async (config = sampleConfig(), running = true) => {
   const base = createFakeDeps({
     cwd: '/w', env: { PATH: '/bin', XDG_STATE_HOME: '/state' }, stdinIsTTY: true, stdoutIsTTY: true,
     run: (call) => {
+      if (call.command === 'ps') return psPanes()(call);
       if (call.command !== 'git') return handler(call);
       if (call.args[0] === '--version') return exited(0, DEFAULT_GIT_VERSION);
       const command = withoutStateWords(call.args).slice(2).join(' ');

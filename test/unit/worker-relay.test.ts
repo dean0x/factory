@@ -311,6 +311,12 @@ it('refuses a missing last-seen line before the final bind', async () => {
   expect(world.order.filter((event) => event === 'bind')).toHaveLength(1);
 });
 
+it('types nothing for a worker whose settings turn every hook off, though its last event is a stop', async () => {
+  const world = await validRelay();
+  world.deps.seed(SETTINGS, JSON.stringify({ ...ownSettingsEntries, disableAllHooks: true }));
+  await refuses(world, 3, `disableAllHooks is true in ${SETTINGS}`, 'factory worker resume alpha');
+});
+
 it('relays also when the settings file is newer than the session: the last-seen line proves the hooks', async () => {
   const world = await validRelay();
   world.deps.mtimes.set(SETTINGS, NOW);
