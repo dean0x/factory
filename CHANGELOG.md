@@ -115,9 +115,9 @@ A read or a command that makes no change keeps the old board bytes. Upgrade need
 3. Run `factory request close ID` without an answer for each open request with `changed_at`, a web link, a folder doc or no option. Also close each request over the older limits: six fields, five docs or 200 characters per field value, option text or option reason. To answer a request instead, use the current `factory decide`.
 4. Remove each field of kind `item` or `text` and each field with target `request` from the `board` block of `factory.yaml`.
 5. Remove `doc_folders` from `factory.local.yaml`. If `owner` has no `prefix` there, add one line of text that holds `{owner}`, for example `prefix: "[From {owner}]"`.
-6. Move `coordinator/CLAUDE.md` to a safe place outside the factory. This keeps any text you wrote outside the managed blocks.
-7. Switch the owner's terminal and all sessions to version 0.7.0 together. From the factory folder, run `factory upgrade --overwrite coordinator --overwrite safety --overwrite work-rules --overwrite context --overwrite setup`. This restores the state hook and creates a new coordinator file.
-8. Copy only your text from outside the managed blocks in the saved file. Paste it outside the blocks in the new `coordinator/CLAUDE.md`.
+6. Move `coordinator/CLAUDE.md` and `.factory/roles/worker.md` to a safe place outside the factory. This keeps any text you wrote outside the managed blocks. Then commit the move of the worker file: `git -C .factory commit -m "Move the worker file" -- roles/worker.md`.
+7. Switch the owner's terminal and all sessions to version 0.7.0 together. From the factory folder, in a terminal window, run `factory upgrade --overwrite coordinator --overwrite safety --overwrite work-rules --overwrite context --overwrite setup --overwrite worker --overwrite worker-context --overwrite setup-worker`. Answer yes to each question about the settings of Claude Code. This restores the state hook and makes the two files again.
+8. Copy only your text from outside the managed blocks in each saved file. Paste it outside the blocks in the new file.
 
 Version 0.7.0 ignores `issues` and `result` and hides web links. It treats a folder doc as a factory path to a missing file unless a file has that exact name. It ignores `given_by`. It does not count an answer of the current version as an owner answer, so ask again for each approval that it needs.
 
