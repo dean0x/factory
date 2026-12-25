@@ -194,10 +194,10 @@ describe('block templates', () => {
   });
 });
 
-describe('the approval points of the software recipe', () => {
-  const points = softwareRecipe.approvalPoints;
+describe('the request points of the software recipe', () => {
+  const points = softwareRecipe.requestPoints;
 
-  it('lists the approval points merge and release', () => {
+  it('lists the request points merge and release', () => {
     expect(points.map((point) => point.id)).toEqual(['merge', 'release']);
   });
 

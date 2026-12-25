@@ -727,7 +727,7 @@ const runWatch = async (
 /**
  * `worker mark ID parked|on-hold|none`: sets the hold word of the worker, or clears it with `none` (`writeHold`). The words are
  * checked first (exit 2), then the node, then the record of the worker (`requireRecord`). It writes only the hold file of the worker.
- * A hold word is no approval.
+ * No check of factory reads a hold word.
  */
 const runMark = async (
   deps: Deps,

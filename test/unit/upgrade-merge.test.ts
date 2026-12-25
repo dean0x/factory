@@ -127,7 +127,7 @@ describe('upgrade merge', () => {
     ['no terminal', false, false, false],
     ['session', false, true, false],
     ['with yes', false, false, true],
-  ] as const)('merges without consent in a %s', async (_label, terminal, session, yes) => {
+  ] as const)('merges and asks no question: %s', async (_label, terminal, session, yes) => {
     const deps = await editedNode(terminal);
     const output = valueOf(await upgrade({ ...deps, env: { ...deps.env, ...(session ? { [env.session]: '1' } : {}) } }, specWith(incoming), { yes }));
     const block = blockOf(read(deps, layout.claudeMd));

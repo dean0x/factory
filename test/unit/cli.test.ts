@@ -1273,9 +1273,9 @@ describe('the item and track commands in the command line', () => {
       const code = await runCli([...argv, '--home', BOARD_HOME], repo.deps, sink);
       return { code, out: sink.out.join(''), err: sink.errors.join('') };
     };
-    const logged = await runBoard(['request', 'log', '--title', 'Naming', '--made-by', 'delegate', '--decision', 'Use short names']);
+    const logged = await runBoard(['request', 'log', '--title', 'Naming', '--made-by', 'lead', '--decision', 'Use short names']);
     expect(logged.code).toBe(0);
-    expect(logged.out).toBe('Logged D-1: Naming (Given by: delegate)\n');
+    expect(logged.out).toBe('Logged D-1: Naming (Given by: lead)\n');
     expect(repo.commits).toHaveLength(1);
   });
 

@@ -9,8 +9,8 @@ import { readWorkerFile } from './registry.js';
 
 /**
  * The hold word of a worker (design 4.11): `parked` or `on-hold` in the file `hold-word` of the folder of the worker, or `none` with no
- * file. Only `worker mark` writes the file. The rows of `worker list --json` and `status --json` read it. A hold word is no approval:
- * no check of factory reads it.
+ * file. Only `worker mark` writes the file. The rows of `worker list --json` and `status --json` read it.
+ * No check of factory reads a hold word.
  */
 
 export type HoldWord = (typeof workerHold.words)[keyof typeof workerHold.words];

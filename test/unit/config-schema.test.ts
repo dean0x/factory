@@ -442,11 +442,11 @@ describe('config schema 2', () => {
       expect(message).not.toContain('recipe.projects');
     });
 
-    it('has one entry in the registry for each recipe id that the core accepts, with a parser and a list of approval points', () => {
+    it('has one entry in the registry for each recipe id that the core accepts, with a parser and a list of request points', () => {
       expect(recipes.map((entry) => entry.id)).toEqual([...values.recipes]);
       for (const entry of recipes) {
         expect(typeof entry.schema.safeParse).toBe('function');
-        expect(entry.approvalPoints.length).toBeGreaterThan(0);
+        expect(entry.requestPoints.length).toBeGreaterThan(0);
       }
     });
 

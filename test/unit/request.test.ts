@@ -194,9 +194,9 @@ describe('request add: context flags', () => {
     const repo = await boardNode();
     valueOf(await run(repo, { ...ADD, kind }));
     expect(waitingOf(repo).items[0]?.['kind']).toBe(kind);
-    const output = valueOf(await run(repo, { words: ['close', 'D-1'], madeBy: 'delegate', decision: 'Use plan A' }));
-    expect(output.json['given_by']).toBe('delegate');
-    expect(logOf(repo).rows[0]).toMatchObject({ given_by: 'delegate', decision: 'Use plan A' });
+    const output = valueOf(await run(repo, { words: ['close', 'D-1'], madeBy: 'lead', decision: 'Use plan A' }));
+    expect(output.json['given_by']).toBe('lead');
+    expect(logOf(repo).rows[0]).toMatchObject({ given_by: 'lead', decision: 'Use plan A' });
   });
 
   it('adds, lists and closes an information request with no options', async () => {
@@ -398,7 +398,7 @@ describe('request entry limits', () => {
   });
 });
 
-describe('request add: approval links', () => {
+describe('request add: the link of a request', () => {
   it('stores the link fields first, then the free fields in their order', async () => {
     const repo = await nodeWithItem();
     const result = await run(repo, { ...LINKED_ADD, fields: ['Scope=Web', 'Cost=Small'] });
@@ -1002,7 +1002,7 @@ describe('request close: linked requests', () => {
   it.each([
     [{ decision: undefined }, { decision: 'closed with no answer' }],
     [{}, { decision: 'approve' }],
-    [{ madeBy: 'delegate', decision: 'Use plan A' }, { decision: 'Use plan A', given_by: 'delegate' }],
+    [{ madeBy: 'lead', decision: 'Use plan A' }, { decision: 'Use plan A', given_by: 'lead' }],
   ] as const)('copies the link of a request that this command added (%j)', async (change, settlement) => {
     const repo = await nodeWithItem();
     valueOf(await run(repo, LINKED_ADD));

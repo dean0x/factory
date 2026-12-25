@@ -1438,7 +1438,7 @@ describe('doctor: idle compaction', () => {
     }
   });
 
-  it('clears the idle warning after upgrade writes the absent value with consent outside a factory session', async () => {
+  it('clears the idle warning after upgrade writes the absent value with the yes flag outside a factory session', async () => {
     const deps = await initialized();
     deps.seed(settingsFileOf(coordinator), JSON.stringify({ hooks: ownSettingsEntries.hooks }));
     expect(deps.env['FACTORY_SESSION']).toBeUndefined();

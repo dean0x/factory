@@ -5,13 +5,13 @@ import type { Deps } from '../../core/deps.js';
 import { parseGithubRepo } from '../../core/git.js';
 import { ok } from '../../core/result.js';
 import type { RecipeProject, WorkHost } from '../entry.js';
-import { softwareApprovalPoints } from './approval.js';
+import { softwareRequestPoints } from './request-points.js';
 import { checkSchema, countsOf, totalOf, type Counts } from './check-runs.js';
 import { compareBaseSchema, mergeCheck, runCompare, runPrView } from './github-pr.js';
 import { checkCount, checkReasons, checkRollupLimit, checkRollupReason, prWatchLabels, readinessKinds } from './words.js';
 
 const MAX_VIEW_CHARS = 262_144;
-const MERGE_POINT = softwareApprovalPoints[0].id;
+const MERGE_POINT = softwareRequestPoints[0].id;
 const prState = z.enum(['OPEN', 'CLOSED', 'MERGED']);
 
 /** Read only the fields the merge work uses. Check details not used by the classifier are stripped. */

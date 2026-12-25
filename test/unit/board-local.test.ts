@@ -3390,10 +3390,10 @@ describe('the local connector: log a decision', () => {
   it('writes only the decision log, with the name that the user states', async () => {
     const repo = await decideRepo();
     const before = new Map(repo.deps.files);
-    valueOf(await localOf(repo.deps).logDecision({ ...LOGGED, givenBy: 'delegate' }));
+    valueOf(await localOf(repo.deps).logDecision({ ...LOGGED, givenBy: 'lead' }));
     const changed = [...repo.deps.files.keys()].filter((path) => repo.deps.files.get(path) !== before.get(path));
     expect(changed).toEqual([LOG_PATH]);
-    expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows[0]?.record).toMatchObject({ given_by: 'delegate' });
+    expect(valueOf(parseDecisionLog(repo.textOf(fileNames.decisionLog) ?? '')).rows[0]?.record).toMatchObject({ given_by: 'lead' });
   });
 
   it.each([

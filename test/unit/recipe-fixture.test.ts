@@ -13,7 +13,7 @@ import { recipeGlossary } from '../../src/glossary.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { createFakeDeps, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler, type GitFixture } from '../helpers/git-fake.js';
-import { publishApprovalPoints, publishRecipe, publishRegistry, twoRecipeRegistry } from '../helpers/publish-recipe.js';
+import { publishRecipe, publishRegistry, publishRequestPoints, twoRecipeRegistry } from '../helpers/publish-recipe.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 import { softwareWordsIn } from '../helpers/software-words.js';
@@ -283,6 +283,6 @@ describe('factory help words with the fixture recipe', () => {
     const result = await run(createFakeDeps({ cwd: '/w', env: ENV }), publishRegistry);
     const lines = result.out.trimEnd().split('\n');
     expect(lines.slice(lines.indexOf(`${PUBLISHING} recipe`)).flatMap(softwareWordsIn)).toEqual([]);
-    expect(publishApprovalPoints.map((point) => point.id)).toEqual(['publish', 'send']);
+    expect(publishRequestPoints.map((point) => point.id)).toEqual(['publish', 'send']);
   });
 });

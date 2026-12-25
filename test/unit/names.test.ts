@@ -156,12 +156,12 @@ const EXACT_NAMES = new Set([
 ]);
 
 /**
- * The approval point ids of every recipe. They are config keys, so no file may hold one as a literal,
- * except the approval file and the words file of a recipe (`src/recipes/<id>/approval.ts` and `words.ts`),
+ * The request point ids of every recipe. The link of a request stores them, so no file may hold one as a literal,
+ * except the request points file and the words file of a recipe (`src/recipes/<id>/request-points.ts` and `words.ts`),
  * which own the names of their recipe.
  */
-const POINT_IDS = new Set(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
-const RECIPE_APPROVAL_FILE = /[\\/]recipes[\\/][^\\/]+[\\/](?:approval|words)\.ts$/;
+const POINT_IDS = new Set(recipes.flatMap((entry) => entry.requestPoints.map((point) => point.id)));
+const RECIPE_NAMES_FILE = /[\\/]recipes[\\/][^\\/]+[\\/](?:request-points|words)\.ts$/;
 
 /**
  * The project key and the values of a recipe. They are config names, so the same rule holds for them.
@@ -209,8 +209,8 @@ const violationsInText = (source: string, path: string): string[] => {
   const found: string[] = [];
   for (const literal of literalsOf(source)) {
     if (PATH_LITERAL.test(literal)) continue;
-    if (POINT_IDS.has(literal) && !RECIPE_APPROVAL_FILE.test(path)) found.push(`"${literal}" is an approval point id`);
-    if (RECIPE_NAMES.has(literal) && !RECIPE_APPROVAL_FILE.test(path)) found.push(`"${literal}" is a name of a recipe`);
+    if (POINT_IDS.has(literal) && !RECIPE_NAMES_FILE.test(path)) found.push(`"${literal}" is a request point id`);
+    if (RECIPE_NAMES.has(literal) && !RECIPE_NAMES_FILE.test(path)) found.push(`"${literal}" is a name of a recipe`);
     if (!GIT_VOCABULARY_FILES.has(path)) {
       if (EXACT_NAMES.has(literal)) found.push(`"${literal}" is a name`);
       for (const flag of flat(flags)) {
@@ -1070,13 +1070,13 @@ describe('template placeholders', () => {
   });
 });
 
-describe('the approval points of a recipe', () => {
+describe('the request points of a recipe', () => {
   const CORE_FOLDERS = ['core', 'config', 'templates'].map((folder) => join(SRC, folder));
-  const APPROVAL_FILE = join(SRC, 'recipes', 'software', 'approval.ts');
+  const POINTS_FILE = join(SRC, 'recipes', 'software', 'request-points.ts');
   /** The forms merge, merges, merged, release, releases and released, as whole words, in any case. */
   const RECIPE_WORD = /\b(?:merge[sd]?|release[sd]?)\b/gi;
-  /** An import of `approval.ts` inside a folder of a recipe, from any place. */
-  const APPROVAL_IMPORT = /(?:^|\/)[^/.][^/]*\/approval(?:\.js)?$/;
+  /** An import of `request-points.ts` inside a folder of a recipe, from any place. */
+  const POINTS_IMPORT = /(?:^|\/)[^/.][^/]*\/request-points(?:\.js)?$/;
 
   /** The lines of a source text that hold a recipe word, in a string or in a comment. */
   const recipeWordLines = (source: string): string[] =>
@@ -1105,31 +1105,31 @@ describe('the approval points of a recipe', () => {
     }
   });
 
-  it('lets no file of src/core or src/config import the approval file of a recipe', () => {
+  it('lets no file of src/core or src/config import the request points file of a recipe', () => {
     const found = filesIn([join(SRC, 'core'), join(SRC, 'config')]).filter((path) =>
-      importPathsOf(readFileSync(path, 'utf8')).some((importPath) => APPROVAL_IMPORT.test(importPath)),
+      importPathsOf(readFileSync(path, 'utf8')).some((importPath) => POINTS_IMPORT.test(importPath)),
     );
     expect(found.map((path) => relative(SRC, path))).toEqual([]);
   });
 
   it('reads the module path of each form of import', () => {
     const source = [
-      "import { a } from '../recipes/software/approval.js';",
-      "export { b } from '../recipes/software/approval';",
-      "const c = await import('../recipes/software/approval.js');",
-      "import '../recipes/software/approval.js';",
+      "import { a } from '../recipes/software/request-points.js';",
+      "export { b } from '../recipes/software/request-points';",
+      "const c = await import('../recipes/software/request-points.js');",
+      "import '../recipes/software/request-points.js';",
       "import { d } from '../recipes/index.js';",
     ].join('\n');
     const paths = importPathsOf(source);
     expect(paths).toHaveLength(5);
-    expect(paths.filter((path) => APPROVAL_IMPORT.test(path))).toHaveLength(4);
+    expect(paths.filter((path) => POINTS_IMPORT.test(path))).toHaveLength(4);
   });
 
-  it('keeps approval names in the recipe and the names file, and the entry file imports them', () => {
-    const imports = importPathsOf(readFileSync(APPROVAL_FILE, 'utf8'));
+  it('keeps the names of the request points in the recipe and the names file, and the entry file imports them', () => {
+    const imports = importPathsOf(readFileSync(POINTS_FILE, 'utf8'));
     expect(imports.filter((path) => !path.endsWith('/names.js'))).toEqual([]);
     const entry = readFileSync(join(SRC, 'recipes', 'software', 'entry.ts'), 'utf8');
-    expect(importPathsOf(entry)).toContain('./approval.js');
+    expect(importPathsOf(entry)).toContain('./request-points.js');
   });
 
   it('accepts the project key and the values of a recipe in its words file, and refuses them in other files', () => {
@@ -1142,21 +1142,21 @@ describe('the approval points of a recipe', () => {
     }
   });
 
-  it('accepts the approval point ids in the approval file of a recipe, and refuses them in other files', () => {
+  it('accepts the request point ids in the request points file of a recipe, and refuses them in other files', () => {
     const ids = [...POINT_IDS];
     expect(ids).toEqual(expect.arrayContaining(['merge', 'release']));
     for (const id of ids) {
-      expect(violationsInText(`const a = '${id}';`, APPROVAL_FILE)).toEqual([]);
+      expect(violationsInText(`const a = '${id}';`, POINTS_FILE)).toEqual([]);
       expect(violationsInText(`const a = '${id}';`, join(SRC, 'sample.ts'))).toEqual([
-        `sample.ts: "${id}" is an approval point id`,
+        `sample.ts: "${id}" is a request point id`,
       ]);
       expect(violationsInText(`const a = '${id}';`, join(SRC, 'recipes', 'software', 'recipe.ts'))).toHaveLength(1);
     }
   });
 
-  it('still scans the approval file for the other names', () => {
-    expect(violationsInText(`const a = '${commands.init}';`, APPROVAL_FILE)).toEqual([
-      'recipes/software/approval.ts: "init" is a name',
+  it('still scans the request points file for the other names', () => {
+    expect(violationsInText(`const a = '${commands.init}';`, POINTS_FILE)).toEqual([
+      'recipes/software/request-points.ts: "init" is a name',
     ]);
   });
 });

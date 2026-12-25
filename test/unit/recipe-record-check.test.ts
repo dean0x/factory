@@ -50,10 +50,10 @@ describe('the record check in the registry', () => {
     expect(entry?.recordCheck).toBe(softwareRecordCheck);
   });
 
-  it('names the merge approval point of the software recipe', () => {
+  it('names the merge request point of the software recipe', () => {
     const entry = recipes.find((candidate) => candidate.id === 'software');
     expect(entry?.recordCheck?.point).toBe('merge');
-    expect(entry?.approvalPoints.map(({ id }) => id)).toContain(entry?.recordCheck?.point);
+    expect(entry?.requestPoints.map(({ id }) => id)).toContain(entry?.recordCheck?.point);
   });
 
   it('is not held by a recipe that gives none', () => {

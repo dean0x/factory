@@ -208,7 +208,7 @@ describe('no import of a recipe folder from the core', () => {
       "import { a } from '../recipes/software/words.js';",
       "export { b } from '../recipes/software/config';",
       "const c = await import('../recipes/other/recipe.js');",
-      "import '../recipes/software/approval.js';",
+      "import '../recipes/software/request-points.js';",
       "import { d } from '../recipes/index.js';",
       "import { e } from '../config/schema.js';",
       "import { f } from 'zod';",
@@ -217,7 +217,7 @@ describe('no import of a recipe folder from the core', () => {
       join('recipes', 'software', 'words.js'),
       join('recipes', 'software', 'config'),
       join('recipes', 'other', 'recipe.js'),
-      join('recipes', 'software', 'approval.js'),
+      join('recipes', 'software', 'request-points.js'),
     ]);
   });
 });

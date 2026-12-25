@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { slug } from '../../src/config/primitives.js';
-import type { ApprovalPoint, RecipeBoard, RecipeEntry, RecipeRegistry, RecipeRoles } from '../../src/recipes/entry.js';
+import type { RecipeBoard, RecipeEntry, RecipeRegistry, RecipeRoles, RequestPoint } from '../../src/recipes/entry.js';
 import { blockNames, keys, layers, values } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { coordinatorValuesFor, fillTemplate } from '../../src/templates/fill.js';
@@ -8,9 +8,9 @@ import type { BlockInput, BlockTemplate } from '../../src/templates/types.js';
 
 /**
  * A recipe for a publishing house. It has no word of the software recipe. A test passes it in a registry to prove that the
- * core runs a recipe that it does not know: two approval points, one role text, and a project that has an id and a path.
+ * core runs a recipe that it does not know: two request points, one role text, and a project that has an id and a path.
  */
-export const publishApprovalPoints: readonly ApprovalPoint[] = [
+export const publishRequestPoints: readonly RequestPoint[] = [
   { id: 'publish' },
   { id: 'send' },
 ];
@@ -56,7 +56,7 @@ export const publishBoard: RecipeBoard = {
 export const publishRecipe: RecipeEntry = {
   id: publishRecipeId,
   schema: publishSchema,
-  approvalPoints: publishApprovalPoints,
+  requestPoints: publishRequestPoints,
   words: ['publish', 'send'],
   glossary: [{ term: 'book', text: 'In the publishing {{recipe}}, a project is one book. Its folder holds the pages of the book.' }],
   projectKeys: [],

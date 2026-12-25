@@ -9,7 +9,7 @@ import type { EventFileInput, EventWrite } from '../report/event-file.js';
 import type { BlockInput, BlockTemplate } from '../templates/types.js';
 
 /** A step of the work that the link of a request can name, as a recipe names it. */
-export interface ApprovalPoint {
+export interface RequestPoint {
   readonly id: string;
 }
 
@@ -156,7 +156,7 @@ export interface RecipeHost {
 /**
  * What the core needs from a recipe. The core reads no other file of a recipe: it gets the entry from the registry.
  * - `schema` parses the `recipe` block of the shared file.
- * - `approvalPoints` lists the steps that the link of a request can name.
+ * - `requestPoints` lists the steps that the link of a request can name.
  * - `words` lists the words that only this recipe uses. No core text holds one.
  * - `glossary` holds the plain description of each word of the recipe.
  * - `projectKeys` names the keys that the recipe adds to a project, in the order of the file.
@@ -171,7 +171,7 @@ export interface RecipeHost {
 export interface RecipeEntry {
   readonly id: string;
   readonly schema: z.ZodType<RecipeConfig>;
-  readonly approvalPoints: readonly ApprovalPoint[];
+  readonly requestPoints: readonly RequestPoint[];
   readonly words: readonly string[];
   readonly glossary: readonly GlossaryEntry[];
   readonly projectKeys: readonly string[];

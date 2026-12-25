@@ -1,6 +1,6 @@
 import { keys, values } from '../../names.js';
 import type { RecipeEntry } from '../entry.js';
-import { softwareApprovalPoints } from './approval.js';
+import { softwareRequestPoints } from './request-points.js';
 import { softwareBoard } from './board.js';
 import { checkCommandFor } from './check.js';
 import { softwareRecipeSchema } from './config.js';
@@ -14,11 +14,11 @@ import {
   softwareWordList,
 } from './words.js';
 
-/** The software recipe: its block parser, its approval points, its words, its roles, its board, its record check and its commands. */
+/** The software recipe: its block parser, its request points, its words, its roles, its board, its record check and its commands. */
 export const softwareRecipe: RecipeEntry = {
   id: values.recipes[0],
   schema: softwareRecipeSchema,
-  approvalPoints: softwareApprovalPoints,
+  requestPoints: softwareRequestPoints,
   words: softwareWordList,
   glossary: softwareGlossary,
   projectKeys: [softwareProjectKeys.mergeMethod],

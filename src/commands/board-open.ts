@@ -25,7 +25,7 @@ export interface OpenBoard extends OpenNodeConfig {
 export const requestLinkRulesOf = (config: FactoryConfig): RequestLinkRules | undefined => {
   const check = config.entry.recordCheck;
   return check === undefined ? undefined : {
-    points: config.entry.approvalPoints.map((point) => point.id),
+    points: config.entry.requestPoints.map((point) => point.id),
     parseRef: check.parseRef,
     parseHead: check.parseHead,
   };
