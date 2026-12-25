@@ -576,6 +576,36 @@ export const headOf = async (deps: Deps, dir: string, gitDir?: string): Promise<
   return ok(result.value.exitCode === 0 ? result.value.stdout.trim() : null);
 };
 
+/** The prefix of the full name of a local branch. */
+const BRANCH_REFS = 'refs/heads/';
+
+/** The exit code of `git symbolic-ref --quiet` for a HEAD that names a commit and no branch. */
+const DETACHED_EXIT = 1;
+
+/**
+ * The branch that HEAD names, or null when HEAD names a commit and no branch. A HEAD that git can not read is a failure, never a
+ * null. `gitDir` is the git folder that the repo of `dir` has; see `gitIn`.
+ */
+export const headBranchOf = async (deps: Deps, dir: string, gitDir: string): Promise<CliResult<string | null>> => {
+  const what = `read the branch of ${dir}`;
+  const result = await gitAt(deps, dir, { gitDir })(['symbolic-ref', '--quiet', HEAD_REV]);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  if (result.value.exitCode === DETACHED_EXIT) return ok(null);
+  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+  const ref = result.value.stdout.trim();
+  return ref.startsWith(BRANCH_REFS) ? ok(ref.slice(BRANCH_REFS.length)) : failure(`cannot ${what}: HEAD does not name a branch`);
+};
+
+/** True when a local branch, or the local copy of a remote branch, holds the commit in the repo of `dir`. */
+export const isOnBranch = async (deps: Deps, dir: string, commit: string): Promise<CliResult<boolean>> => {
+  if (!isObjectId(commit)) return failure('cannot look for the branches of a commit: the commit id is not valid');
+  const what = `look for the branches that hold the commit ${commit}`;
+  const result = await gitAt(deps, dir)(['for-each-ref', '--count=1', '--format=%(refname)', '--contains', commit, BRANCH_REFS, 'refs/remotes/']);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+  return ok(result.value.stdout.trim() !== '');
+};
+
 /** The exit code of `git rev-parse -q --verify` for a name that git does not find: the repo has no commit. */
 const GIT_NOT_FOUND_EXIT = 1;
 

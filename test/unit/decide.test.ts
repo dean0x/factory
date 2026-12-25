@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { freeRequestOf } from '../../src/board/free-request.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runCli } from '../../src/cli/run.js';
@@ -222,7 +221,12 @@ describe('decide: the record of an answer', () => {
       ],
     }, 'approve'],
     ['a dismissal request', {
-      id: 'D-1', ...freeRequestOf({ id: 'worker-1', project: 'app', closed: ['B-1'], head: 'a'.repeat(40), checkedAt: AT }), group: 'now',
+      id: 'D-1', title: 'Free the worker worker-1', question: 'Check the board. Is the worker free?', kind: 'command', group: 'now',
+      options: [{ key: 'done', text: 'The worker is free.' }, { key: 'kept', text: 'The worker stays.' }],
+      fields: [
+        { label: 'Worker to free', text: 'worker-1' }, { label: 'Project', text: 'app' }, { label: 'Closed items', text: 'B-1' },
+        { label: 'Pushed head', text: 'a'.repeat(40) }, { label: 'Checks passed', text: 'dismiss-pushed' }, { label: 'Checked at', text: AT },
+      ],
     }, 'done'],
   ])('answers %s that an earlier version opened', async (_name, entry, option) => {
     const repo = await nodeOf({ waiting: waitingOf(entry) });

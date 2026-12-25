@@ -15,8 +15,8 @@ export interface WorkItemDisplay {
 
 /**
  * What the board proves of the work of a worker that it knows: the work item in progress that is assigned to the worker (`item`),
- * where null means that the worker has no open work, and the evidence that a dismiss reads. `closed` holds the closed items whose
- * worker field holds the id of the worker. `parked` holds the items that are not closed and whose list of former workers holds the
+ * where null means that the worker has no open work, and the evidence that a dismiss reads. `open` holds the items that are not
+ * closed, and `closed` the closed items, whose worker field holds the id of the worker. `parked` holds the items that are not closed and whose list of former workers holds the
  * id. `mergedPrHeads` holds the recorded heads of the closed items of the worker that are a full commit id. Each list is in the
  * order of the board, and only a fact that the board proves fills one. `display` is the display data of the item in progress, and it is
  * there only when the worker has one. It is never proof: a check of a worker, and a dismiss, read the evidence and never `display`.
@@ -24,6 +24,7 @@ export interface WorkItemDisplay {
 export interface KnownWorkItem {
   readonly state: 'known';
   readonly item: string | null;
+  readonly open: readonly string[];
   readonly closed: readonly string[];
   readonly parked: readonly string[];
   readonly mergedPrHeads: readonly string[];

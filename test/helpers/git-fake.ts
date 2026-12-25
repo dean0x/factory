@@ -64,6 +64,10 @@ export interface GitFixture {
   readonly noWorkTree?: readonly string[];
   /** The commit id that `git rev-parse --verify HEAD` prints, by folder. It wins over `committed`. */
   readonly heads?: Readonly<Record<string, string>>;
+  /** The branch that HEAD names, by folder, or null for a HEAD that names no branch. A folder with no entry is on `worker/<its name>`. */
+  readonly headBranches?: Readonly<Record<string, string | null>>;
+  /** The commits that a local or remote branch holds, for `for-each-ref --contains`. */
+  readonly onBranches?: readonly string[];
   /** The remote branches of a repo, by the folder that git runs in. A folder with no entry has no remote branch. */
   readonly remotes?: Readonly<Record<string, FakeRemote>>;
   /** The commits below another commit, by the commit above them. The count of `rev-list` is 0 for the same commit too. */
@@ -304,6 +308,14 @@ export const gitHandler = (fixture: GitFixture = {}): { handler: RunHandler; log
       const remote = fixture.remotes?.[dir];
       const copy = remote === undefined ? undefined : copiesOf(dir, remote).find(([name]) => name === branch);
       return copy === undefined ? exited(1) : exited(0, `${copy[1]}\n`);
+    }
+    if (rest === 'symbolic-ref --quiet HEAD') {
+      const branch = fixture.headBranches?.[dir];
+      return branch === null ? exited(1) : exited(0, `refs/heads/${branch ?? `worker/${posix.basename(dir)}`}\n`);
+    }
+    if (args[2] === 'for-each-ref') {
+      const commit = args[args.indexOf('--contains') + 1] ?? '';
+      return exited(0, fixture.onBranches?.includes(commit) === true ? 'refs/heads/kept\n' : '');
     }
     if (args[2] === 'rev-list' && args[3] === '--count') {
       const [descendant = '', ancestor = ''] = (args[4] ?? '').split('..');

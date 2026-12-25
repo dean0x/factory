@@ -10,9 +10,11 @@ import {
   fetchBranches,
   forceRemoveWorkTreeLine,
   GIT_ENTRY,
+  headBranchOf,
   headOf,
   ignoredFilesOf,
   isAncestor,
+  isOnBranch,
   isWorkTreeRoot,
   remoteBranchHeadOf,
   removeWorkTree,
@@ -21,14 +23,12 @@ import {
   unlockWorkTreeLine,
   type IgnoredList,
 } from '../core/git.js';
-import { err, ok } from '../core/result.js';
+import { err, ok, type Result } from '../core/result.js';
 import { requireNoLinks } from '../core/root-paths.js';
 import { LINK_REMEDY } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
-import { allOn, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import type { PaneRow } from '../launch/tmux.js';
-import { commands, commandText, dirs, dismissStopCases, dismissWords, guardIds, roles, workCopyGit, workerListWords } from '../names.js';
+import { commands, commandText, dirs, dismissStopCases, dismissWords, roles, workCopyGit, workerListWords } from '../names.js';
 import { layoutOf, workerPathsOf } from '../state/layout.js';
 import { withStateLock } from '../state/state-lock.js';
 import { removeLastSeen } from './last-seen.js';
@@ -38,8 +38,9 @@ import { stopWorker, type StopOutcome } from './stop.js';
 
 /**
  * The checks and the steps of `dismiss` (design 4.11, "Dismiss"). A worker is freed in one order: the checks of the path, the state
- * of the session and the pushed test read and change nothing; then the pane ends, the work copy is removed with the plain git
- * command (never with force), and the last-seen line and the record are deleted together. The branch stays.
+ * of the session and the check of the work read and change nothing; then the pane ends. Under the state lock the work is checked
+ * again, the work copy is removed with the plain git command (never with force), and the last-seen line and the record are deleted
+ * together. The branch stays.
  */
 
 /** What names a worker for the checks: the id and the project of its record. */
@@ -75,7 +76,7 @@ export interface PlanWords {
 }
 
 /** The words of `dismiss` for the worker with this id. */
-export const dismissPlanWords = (id: string): PlanWords => ({ again: dismissLine(id), command: commands.dismiss, verb: 'free' });
+const dismissPlanWords = (id: string): PlanWords => ({ again: dismissLine(id), command: commands.dismiss, verb: 'free' });
 
 const runAgain = (again: string): string => `Run "${commandText(again)}" again.`;
 
@@ -213,34 +214,29 @@ export const planDismiss = async (
   });
 };
 
-/**
- * The reason that a worker may not end now, or ok. The caller gives the command that a person runs again. While the dismiss guard is
- * off, a worker may end in any state; the stop of its pane keeps its own rules.
- */
-export const requireEndable = (entry: WorkerStatus, again: string, guards: GuardValues = allOn): CliResult<void> => {
-  if (!isGuardOn(guards, guardIds.dismiss)) return ok(undefined);
-  const { id, workItem, running, state, pane } = entry;
-  if (workItem.state === 'known' && workItem.item !== null) {
-    return failure(
-      `the ${roles.worker} ${id} has open work: ${workItem.item}`,
-      `Finish the work item, or give it to another ${roles.worker}. ${runAgain(again)}`,
-    );
-  }
+/** A reason that stops a free with every flag, as a clause, and the step that clears it, as whole sentences. */
+export interface DismissStop {
+  readonly reason: string;
+  readonly remedy: string;
+}
+
+/** The reason that the session of a worker may not end now, or ok. A worker with no live pane has no session to end. */
+export const requireEndable = ({ id, running, state, pane }: WorkerStatus): Result<void, DismissStop> => {
   if (!running) return ok(undefined);
   if (state === workerListWords.states.busy) {
-    return failure(`the ${roles.worker} ${id} is busy: its session works now`, `Wait until it waits at its prompt. ${runAgain(again)}`);
+    return err({ reason: `the ${roles.worker} ${id} is busy: its session works now`, remedy: 'Wait until it waits at its prompt.' });
   }
   if (state === workerListWords.states.waits) {
-    return failure(
-      `the ${roles.worker} ${id} waits for an answer: a dialog is open in its session`,
-      `Look at the pane ${pane ?? ''} and answer the dialog. Wait until the session waits at its prompt. ${runAgain(again)}`,
-    );
+    return err({
+      reason: `the ${roles.worker} ${id} waits for an answer: a dialog is open in its session`,
+      remedy: `Look at the pane ${pane ?? ''} and answer the dialog. Wait until the session waits at its prompt.`,
+    });
   }
   if (state === workerListWords.states.unknown) {
-    return failure(
-      `cannot tell if the ${roles.worker} ${id} waits at its prompt or works`,
-      `Look at the pane ${pane ?? ''}. When it waits at its prompt, run "${commandText(again)}" again after its next hook event.`,
-    );
+    return err({
+      reason: `cannot tell if the ${roles.worker} ${id} waits at its prompt or works`,
+      remedy: `Look at the pane ${pane ?? ''}. When it waits at its prompt, wait for its next hook event.`,
+    });
   }
   return ok(undefined);
 };
@@ -290,69 +286,111 @@ const missingCommits = async (deps: Deps, plan: DismissPlan, head: string): Prom
   return ok(`the branch ${branch} has commits that ${remote}/${branch} does not hold${also}`);
 };
 
-/** What the pushed test saw: the head that it tested, and the reasons that the work is not pushed. */
+/** What the check of the work saw in one read of the work copy. */
 export interface PushedCheck {
-  /** The one read of HEAD that the test judged, or null when the work copy has no commit. */
+  /** The one read of HEAD that the check judged, or null when the work copy has no commit. */
   readonly head: string | null;
-  readonly reasons: readonly string[];
-  /** False when the dismiss guard is off: the test did not run, so the empty list of reasons says nothing about the work. */
-  readonly checked: boolean;
+  /** The branch that HEAD names, or null when it names none. */
+  readonly branch: string | null;
+  /** The reasons for which the removal of the work copy would lose work: no flag passes them. */
+  readonly stops: readonly DismissStop[];
+  /** The reason that the commits are not known to be on the remote, or null when they are on it. The branch keeps them. */
+  readonly unpushed: string | null;
 }
 
-/**
- * The pushed test, with the head that it tested. The caller fetched the clone first (`fetchClone`). The work is pushed when the head
- * of the branch is on the remote branch of the worker or on the default branch of the clone (the head is that commit or below it),
- * and the work copy has no changed file, no untracked file and no stash entry. The reasons are an empty list when it is. A git
- * command that fails is a failure, never a reason. HEAD is read once, and the test judges that read: a caller that names the head
- * of a decision names the head of this value, never a second read that could see another commit.
- *
- * A head that equals one of `acceptedHeads` passes the test of the remote too: the caller names the commits that it has proof for,
- * for example the head that the board recorded for a closed item. The owner path names none. An accepted head never clears the
- * test of the work copy and of the stash.
- *
- * While the dismiss guard is off, the test reads only HEAD and gives no reason. The removal of the work copy still uses the plain git
- * command, which refuses a changed or untracked file, and the branch and the stash of the repo stay.
- */
-export const checkPushed = async (
-  deps: Deps,
-  plan: DismissPlan,
-  acceptedHeads: readonly string[] = [],
-  guards: GuardValues = allOn,
-): Promise<CliResult<PushedCheck>> => {
-  const { workCopy, gitDir } = plan;
-  const reasons: string[] = [];
-  const head = await headOf(deps, workCopy, gitDir);
-  if (!head.ok) return head;
-  if (!isGuardOn(guards, guardIds.dismiss)) return ok({ head: head.value, reasons: [], checked: false });
-  if (head.value === null) {
-    reasons.push('the work copy has no commit');
-  } else if (!acceptedHeads.includes(head.value)) {
-    const missing = await missingCommits(deps, plan, head.value);
-    if (!missing.ok) return missing;
-    if (missing.value !== null) reasons.push(missing.value);
-  }
-  const status = await statusOf(deps, workCopy, gitDir);
-  if (!status.ok) return status;
-  if (status.value.length > 0) {
-    const count = status.value.length;
-    reasons.push(`the work copy has ${count} changed or untracked ${count === 1 ? 'file' : 'files'}: ${namedFiles(status.value.map((entry) => entry.path))}`);
-  }
-  const stash = await stashCountOf(deps, plan.clone);
-  if (!stash.ok) return stash;
-  if (stash.value > 0) {
-    reasons.push(`the stash of the repo holds ${stash.value} ${stash.value === 1 ? 'entry' : 'entries'}, and every work copy of the project shares it`);
-  }
-  return ok({ head: head.value, reasons, checked: true });
+/** What a caller knows of the work before the check reads it. */
+export interface KnownWork {
+  /** The commits that the caller has proof for, for example the head that the board recorded for a closed item. They count as pushed. */
+  readonly acceptedHeads?: readonly string[];
+  /** The cause of a fetch that failed. The local copies of the remote branches are then an old answer, and the check reads none. */
+  readonly remoteFault?: string | null;
+}
+
+/** The reason and the step for the changed and untracked files of a work copy, or an empty list for a clean work copy. */
+const changedFiles = (paths: readonly string[]): readonly DismissStop[] => {
+  if (paths.length === 0) return [];
+  const one = paths.length === 1;
+  return [
+    {
+      reason: `${paths.length} ${one ? 'file is' : 'files are'} changed and not saved in Git: ${namedFiles(paths)}`,
+      remedy: one ? 'Commit it, or delete it yourself.' : 'Commit them, or delete them yourself.',
+    },
+  ];
 };
 
-/** The reasons that the work of a worker is not pushed, or an empty list when it is: the reasons of `checkPushed`. */
-export const unpushedReasons = async (
-  deps: Deps,
-  plan: DismissPlan,
-  acceptedHeads: readonly string[] = [],
-): Promise<CliResult<readonly string[]>> => {
-  const checked = await checkPushed(deps, plan, acceptedHeads);
-  return checked.ok ? ok(checked.value.reasons) : checked;
+/** The most signs of a commit id that a reason names. */
+const SHORT_ID_CHARS = 12;
+
+/**
+ * The commits that no branch holds: HEAD names a commit and no branch, and no local or remote branch of the clone holds that commit.
+ * The removal of the work copy would lose them.
+ */
+const commitsOnNoBranch = async (deps: Deps, plan: DismissPlan, head: string): Promise<CliResult<readonly DismissStop[]>> => {
+  const held = await isOnBranch(deps, plan.clone, head);
+  if (!held.ok) return held;
+  return ok(
+    held.value
+      ? []
+      : [
+          {
+            reason: `the commit ${head.slice(0, SHORT_ID_CHARS)} is on no branch`,
+            remedy: `Put it on a branch with "git -C ${shellWord(plan.workCopy)} switch -c NAME".`,
+          },
+        ],
+  );
+};
+
+/** The reason that the head is not known to be on the remote, or null. An accepted head needs no read of the remote. */
+const unpushedReason = async (deps: Deps, plan: DismissPlan, head: string, known: KnownWork): Promise<CliResult<string | null>> => {
+  const { acceptedHeads = [], remoteFault = null } = known;
+  if (acceptedHeads.includes(head)) return ok(null);
+  return remoteFault === null ? missingCommits(deps, plan, head) : ok(`cannot check the remote: ${remoteFault}`);
+};
+
+/**
+ * The check of the work, with the head that it judged. The caller fetched the clone first (`fetchClone`) and gives the cause of a
+ * fetch that failed. The work is pushed when the head is on the remote branch of the worker or on the default branch of the clone
+ * (the head is that commit or below it), or when it is an accepted head. An accepted head never clears a stop: a changed or untracked
+ * file, a commit on no branch, or a work copy with no commit. A git command that fails is a failure, never a reason. HEAD is read
+ * once, and the check judges that read: a caller that names the head names the head of this value, never a second read that could
+ * see another commit.
+ */
+export const checkPushed = async (deps: Deps, plan: DismissPlan, known: KnownWork = {}): Promise<CliResult<PushedCheck>> => {
+  const { workCopy, gitDir } = plan;
+  const head = await headOf(deps, workCopy, gitDir);
+  if (!head.ok) return head;
+  const branch = await headBranchOf(deps, workCopy, gitDir);
+  if (!branch.ok) return branch;
+  const status = await statusOf(deps, workCopy, gitDir);
+  if (!status.ok) return status;
+  const files = changedFiles(status.value.map((entry) => entry.path));
+  if (head.value === null) {
+    const noCommit: DismissStop = { reason: 'the work copy has no commit', remedy: `Check it with "git -C ${shellWord(workCopy)} status".` };
+    return ok({ head: null, branch: branch.value, stops: [noCommit, ...files], unpushed: null });
+  }
+  const loose = branch.value === null ? await commitsOnNoBranch(deps, plan, head.value) : ok([]);
+  if (!loose.ok) return loose;
+  const unpushed = await unpushedReason(deps, plan, head.value, known);
+  if (!unpushed.ok) return unpushed;
+  return ok({ head: head.value, branch: branch.value, stops: [...files, ...loose.value], unpushed: unpushed.value });
+};
+
+/** What the stash of the repo holds, or null for an empty stash. Every work copy of the project shares it, and a free never changes it. */
+export const stashNoteOf = async (deps: Deps, plan: DismissPlan): Promise<CliResult<string | null>> => {
+  const stash = await stashCountOf(deps, plan.clone);
+  if (!stash.ok) return stash;
+  if (stash.value === 0) return ok(null);
+  return ok(`the stash of the repo holds ${stash.value} ${stash.value === 1 ? 'entry' : 'entries'}, and every work copy of the project shares it`);
+};
+
+/** The reasons that the work of a worker is not saved on the remote, or an empty list when it is: `checkPushed`, and an entry of the stash. */
+export const unpushedReasons = async (deps: Deps, plan: DismissPlan): Promise<CliResult<readonly string[]>> => {
+  const checked = await checkPushed(deps, plan);
+  if (!checked.ok) return checked;
+  const stash = await stashNoteOf(deps, plan);
+  if (!stash.ok) return stash;
+  const { stops, unpushed } = checked.value;
+  return ok([...stops.map(({ reason }) => reason), ...[unpushed, stash.value].filter((reason) => reason !== null)]);
 };
 
 /** The capped list of ignored files that the removal deletes and that no commit holds. */
@@ -402,19 +440,10 @@ export interface FreeRequest {
   /** The session whose last-seen line this worker owns, or null when no line is known to be its own. */
   readonly lineSession: string | null;
   /**
-   * A check that runs after the pane ended and before the work copy is removed. An error stops the free with the work copy and the
-   * record kept, and the error says what ended before it. The owner path gives none.
+   * The check that runs under the state lock, after the pane ended and before the work copy is removed. An error stops the free with
+   * the work copy and the record kept, and the error says what ended before it. The lock is not re-entrant: the check takes no lock.
    */
-  readonly beforeRemoval?: () => Promise<CliResult<void>>;
-  /**
-   * True to hold the state lock from the check (`beforeRemoval`) to the delete of the record, so that no board write comes between
-   * the check and the delete. The caller then holds the state lock nowhere and takes it in no step that it runs here: the lock is not
-   * re-entrant. A lock that another process holds stops the free before the check, with the work copy and the record kept. The
-   * owner path gives false.
-   */
-  readonly holdStateLock?: boolean;
-  /** The remedy for a removal that git refuses, when the default remedy (the steps of the owner) is not for this caller. */
-  readonly removalRemedy?: string;
+  readonly beforeRemoval: () => Promise<CliResult<void>>;
 }
 
 export interface FreedWorker {
@@ -436,18 +465,18 @@ const afterSteps = (error: CliError, id: string, done: readonly string[], leftBy
 };
 
 /**
- * The remedy of the owner path for a removal that git refuses: the steps are for the owner, who runs `dismiss ID --yes` in a terminal
- * window. A free that a coordinator runs gives its own remedy (`FreeRequest.removalRemedy`). Git also refuses a work copy that is locked, and one that holds submodules, and
- * `dismiss` run again gets the same answer for both. A locked work copy is unlocked first. For submodules, the checks of `dismiss`
- * passed, so the work is pushed, and git removes the work copy only with force. After that removal, `dismiss` can not run for the
- * worker again, so the remedy names the paths to delete by hand.
+ * The remedy for a removal that git refuses. Git also refuses a work copy that is locked, and one that holds submodules, and
+ * `dismiss` run again gets the same answer for both. A locked work copy is unlocked first. For submodules, git removes the work copy
+ * only with force, and the checks of `dismiss` do not read the commits of a submodule, so the user checks them first. After that
+ * removal, `dismiss` can not run for the worker again, so the remedy names the paths to delete by hand.
  */
 const removalHint = (home: string, plan: DismissPlan, lineSession: string | null): string => {
   const leftByHand = [...(lineSession === null ? [] : [join(layoutOf(home).heartbeatDir, lineSession)]), workerPathsOf(home, plan.id).dir];
   return (
     `Git also refuses a work copy that is locked or that holds submodules. ` +
     `If it is locked, run "${unlockWorkTreeLine(plan.clone, plan.workCopy)}". Then run "${commandText(dismissLine(plan.id))}" again. ` +
-    `If it holds submodules, run "${forceRemoveWorkTreeLine(plan.clone, plan.workCopy)}": the checks of ${commands.dismiss} passed, so its work is pushed. ` +
+    `If it holds submodules, check each submodule for changed files and for commits that are not pushed: the removal deletes them. ` +
+    `Then run "${forceRemoveWorkTreeLine(plan.clone, plan.workCopy)}". ` +
     `Then delete ${leftByHand.map(shellWord).join(' and ')} by hand.`
   );
 };
@@ -469,15 +498,14 @@ const stoppedStep = (stopped: StopOutcome): readonly string[] => {
 
 /**
  * Frees a worker after every check passed. In order: the pane ends (`stopWorker`, which sends TERM and never KILL, and refuses a
- * session that works now, also when it turned busy after the checks read its state); the check of the request, when it has one
- * (`beforeRemoval`); the work copy is removed with the plain git command, which refuses a changed or untracked file and has no
- * force; the last-seen line and the record folder are deleted together. The branch stays. A fault names what was done before it. Up
- * to the removal of the work copy, `dismiss` run again does the steps that are left. A fault after it names the paths to delete by
- * hand (`afterSteps`). With `holdStateLock`, the check and every step after it run under the state lock, and the pane ends before the
- * lock is taken.
+ * session that works now, also when it turned busy after the checks read its state). Then, under the state lock, so that no board
+ * write comes between the check and the delete: the check of the request (`beforeRemoval`); the work copy is removed with the plain
+ * git command, which refuses a changed or untracked file and has no force; the last-seen line and the record folder are deleted
+ * together. The branch stays. A fault names what was done before it, also when another process holds the lock. Up to the removal of
+ * the work copy, `dismiss` run again does the steps that are left. A fault after it names the paths to delete by hand (`afterSteps`).
  */
 export const freeWorker = async (deps: Deps, request: FreeRequest): Promise<CliResult<FreedWorker>> => {
-  const { home, session, plan, panes, lineSession, beforeRemoval, holdStateLock = false, removalRemedy } = request;
+  const { home, session, plan, panes, lineSession, beforeRemoval } = request;
   const done: string[] = [];
   const stopped: CliResult<StopOutcome> =
     panes === null
@@ -486,13 +514,11 @@ export const freeWorker = async (deps: Deps, request: FreeRequest): Promise<CliR
   if (!stopped.ok) return err(afterSteps(stopped.error, plan.id, done));
   done.push(...stoppedStep(stopped.value));
   const removeSteps = async (): Promise<CliResult<void>> => {
-    if (beforeRemoval !== undefined) {
-      const checked = await beforeRemoval();
-      if (!checked.ok) return err(afterSteps(checked.error, plan.id, done));
-    }
+    const checked = await beforeRemoval();
+    if (!checked.ok) return err(afterSteps(checked.error, plan.id, done));
     const removed = await removeWorkTree(deps, plan.clone, plan.workCopy);
     if (!removed.ok) {
-      return err(afterSteps({ ...removed.error, hint: removed.error.hint ?? removalRemedy ?? removalHint(home, plan, lineSession) }, plan.id, done));
+      return err(afterSteps({ ...removed.error, hint: removed.error.hint ?? removalHint(home, plan, lineSession) }, plan.id, done));
     }
     done.push(`removed the work copy ${plan.workCopy}`);
     const recordDir = workerPathsOf(home, plan.id).dir;
@@ -505,7 +531,7 @@ export const freeWorker = async (deps: Deps, request: FreeRequest): Promise<CliR
     return record.ok ? ok(undefined) : err(afterSteps(record.error, plan.id, done, [recordDir]));
   };
   // The value of the lock call holds the result of the steps, so a fault of the lock and a fault of the steps stay apart.
-  const steps = holdStateLock ? await withStateLock(deps, layoutOf(home), async () => ok(await removeSteps())) : ok(await removeSteps());
+  const steps = await withStateLock(deps, layoutOf(home), async () => ok(await removeSteps()));
   if (!steps.ok) return err(afterSteps(steps.error, plan.id, done));
   return steps.value.ok ? ok({ stopped: stopped.value }) : steps.value;
 };

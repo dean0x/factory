@@ -19,7 +19,7 @@ import { displayOf } from './item-display.js';
  * decides an item, a list of evidence or a state. The item in progress also gives the display data of the worker (`displayOf`), and
  * the read of that data is in its own file, so this file reads neither a stage nor a track. A worker with no open item has none.
  *
- * The answer also holds the evidence that a dismiss reads: the closed items of the worker, the items that are not closed and carry
+ * The answer also holds the evidence that a dismiss reads: the open and the closed items of the worker, the items that are not closed and carry
  * the unassign mark of the worker, and the recorded heads of its closed items. Only a fact that the board proves fills a list.
  *
  * The answer fails closed. A setup that does not name the two roles and the worker field gives every worker an unknown item (the
@@ -90,6 +90,7 @@ const workItemOf = (assigned: readonly BoardItem[], parked: readonly string[], r
   return {
     state: 'known',
     item: current?.id ?? null,
+    open: open.map((item) => item.id),
     closed: closed.map((item) => item.id),
     parked,
     mergedPrHeads: closed.flatMap(headOf),

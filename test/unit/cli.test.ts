@@ -105,27 +105,25 @@ describe('runCli', () => {
   });
 });
 
-describe('the owner request form of dismiss', () => {
-  it('shows the form and says it frees nothing', async () => {
+describe('the forms of dismiss', () => {
+  it('shows the two forms in the help', async () => {
     const result = await run(['dismiss', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory dismiss ID --closed --ask-owner [--home DIR]');
-    expect(result.out).toMatch(/^\s+--ask-owner\s+.*Free nothing\./m);
+    expect(result.out).toContain('factory dismiss ID [--home DIR] [--yes [--force]]');
+    expect(result.out).toContain('factory dismiss --idle [--home DIR]');
+    expect(result.out).not.toMatch(/--closed|--ask-owner|owner/);
   });
 
   it.each([
-    [['alpha', '--ask-owner'], 'requires the form --closed --ask-owner'],
-    [['alpha', '--closed', '--ask-owner', '--yes'], 'takes no other mode flag'],
-    [['alpha', '--closed', '--ask-owner', '--idle'], 'takes no other mode flag'],
-    [['--closed', '--ask-owner'], 'takes one argument'],
-    [['alpha', 'beta', '--closed', '--ask-owner'], 'takes one argument'],
+    [['alpha', '--closed'], '--closed'],
+    [['alpha', '--ask-owner'], '--ask-owner'],
+    [['--idle', '--force'], '--idle takes no --force'],
   ])('refuses %j before any read', async (argv, message) => {
     const calls: string[] = [];
     const deps = withFsWatch(createFakeDeps(), (method) => calls.push(method));
     const sink = captureSink();
     expect(await runCli(['dismiss', ...argv], deps, sink)).toBe(2);
     expect(sink.errors.join('')).toContain(message);
-    expect(sink.errors.join('')).not.toMatch(/--yes|--closed(?! --ask-owner)|run .+ again/i);
     expect(calls).toEqual([]);
   });
 });

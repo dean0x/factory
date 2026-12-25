@@ -113,7 +113,6 @@ import {
   type Edit,
 } from './edit.js';
 import { checkRequestFields, itemTarget, parentFieldOf, parentIdOf, requestTarget, rowTarget, textFieldNames } from './fields.js';
-import { isReservedFreeForm } from './free-request.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
@@ -883,14 +882,11 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const checked = checkDecision(input);
       if (!checked.ok) return checked;
-      // Only dismiss opens the worker request. Its six fixed fields are not the fields that the setup declares.
-      if (!isReservedFreeForm(checked.value.title, checked.value.fields)) {
-        const own = checkRequestFields(setup.config, checked.value.fields);
-        if (!own.ok) return own;
-        const typed = (input.fields ?? []).map(({ label, text }) => [label.trim(), text] as const);
-        const texts = await checkTextFields(requestTarget, typed, commandLines.requestAdd);
-        if (!texts.ok) return texts;
-      }
+      const own = checkRequestFields(setup.config, checked.value.fields);
+      if (!own.ok) return own;
+      const typed = (input.fields ?? []).map(({ label, text }) => [label.trim(), text] as const);
+      const texts = await checkTextFields(requestTarget, typed, commandLines.requestAdd);
+      if (!texts.ok) return texts;
       const guards = await nodeGuards();
       for (const text of checked.value.docs) {
         const link = await checkDocLink(deps, layout.home, options.docFolders ?? {}, text, guards, commandLines.requestAdd);

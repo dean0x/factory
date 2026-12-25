@@ -4,6 +4,7 @@ import type { KnownWorkItem, WorkItem, WorkItemDisplay } from '../../src/workers
 export const knownItem = (item: string | null, evidence: Partial<Omit<KnownWorkItem, 'state' | 'item'>> = {}): WorkItem => ({
   state: 'known',
   item,
+  open: item === null ? [] : [item],
   closed: [],
   parked: [],
   mergedPrHeads: [],

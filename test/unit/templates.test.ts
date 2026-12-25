@@ -39,13 +39,13 @@ it('keeps the text and the version of each block', () => {
     .map(({ name, version, target, body }) => [name, version, target, createHash('sha256').update(body).digest('hex')]));
   expect(pins).toEqual([
     [
-      ['coordinator', 14, 'claudeFile', 'b69e2be6a88734769222d4882383d8422cf97cc86a035775dd57fd27afc1c52b'],
+      ['coordinator', 14, 'claudeFile', 'f6bd6db44ad17ad9239b6ca566e51ad11716dac89e0277f42fb70c9260b162b2'],
       ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
       ['worker', 9, 'workerFile', 'd4986022d9b4511ff28d75c526642f22d6cf92fe907f8604b45b9bbebd827b8f'],
       ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
     ],
     [
-      ['manager', 6, 'claudeFile', '5ad3715d6fcae7c9648632239ea06e3a6438dd42e768a2f9653eaade50beadaf'],
+      ['manager', 6, 'claudeFile', '814078347f6e99bcf8bc34b97dcf496cac2e08fd32069d2157f95049ef88e890'],
       ['context', 2, 'claudeFile', '7410b16dc2e99f50ef6c99f012e4e14873c039c2fb84ffcbbd83a71810191ab0'],
       ['worker', 9, 'workerFile', '7daee641085af8d65f4dc4e7e4acb847c8784b3c652969d9631ef7cea364b793'],
       ['worker-context', 2, 'workerFile', '4de06743b37b2a93193b192087e98281ff4a09571a65ea445e6c55ae5617272e'],
@@ -317,6 +317,9 @@ describe('the text of the kept rules', () => {
     'gives the dry run of a dismiss, the copy of the review files and the trust question in the %s text', (_name, body) => {
       const workers = sectionOf(body, 'Workers');
       expect(workers).toContain('`factory dismiss <id>` is a dry run. It lists the files that the free deletes.');
+      expect(workers).toContain(
+        '`factory dismiss <id> --yes --force` also frees a worker with commits that are not pushed or with an open item. It never deletes changed files.',
+      );
       expect(workers).toContain('First copy each review file that the worker named from `../.factory/workers/<id>/inbox/` to `../.factory/reviews/`.');
       expect(workers).toContain('If its output names a trust question, tell the owner which pane waits.');
     },

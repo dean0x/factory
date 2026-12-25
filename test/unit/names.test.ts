@@ -128,11 +128,11 @@ const flat = (...groups: readonly Record<string, unknown>[]): string[] =>
 
 /**
  * Flags that are plain words too, which the source uses for other things: `text` is the level of a line of output, `title`
- * and `stage` are keys of an item, `file` is the kind of an entry in a folder, `closed` is a state of an item and of a pane, and
- * `after` is a side of a file change. The CLI uses `usage` for its error kind. A literal that equals one of these words is valid.
+ * and `stage` are keys of an item, `file` is the kind of an entry in a folder, and `after` is a side of a file change. The CLI uses
+ * `usage` for its error kind. A literal that equals one of these words is valid.
  * A literal with two dashes (`--text`) still fails the flag check below.
  */
-const PLAIN_WORD_FLAGS: ReadonlySet<string> = new Set([flags.text, flags.title, flags.stage, flags.file, flags.closed, flags.remove, flags.after, flags.usage]);
+const PLAIN_WORD_FLAGS: ReadonlySet<string> = new Set([flags.text, flags.title, flags.stage, flags.file, flags.remove, flags.after, flags.usage]);
 
 /** Subcommands that are plain words too: `tree` is also the kind of an entry in a git tree. A literal that equals one of them is no breach. */
 const PLAIN_WORD_SUBCOMMANDS: ReadonlySet<string> = new Set([nodeCommands.tree]);
@@ -1345,9 +1345,7 @@ describe('the work item port is a required parameter', () => {
     const lastArguments = (file: string, name: string): (string | undefined)[] =>
       callsOf(readFileSync(join(SRC, file), 'utf8'), name).map((args) => args.at(-1)?.trim());
     expect(lastArguments('cli/table.ts', 'runStatus')).toEqual(['boardWorkItems(registry)']);
-    const dismissPorts = callsOf(readFileSync(join(SRC, 'cli/table.ts'), 'utf8'), 'runDismiss')
-      .map((args) => args.slice(-2).map((arg) => arg.trim()));
-    expect(dismissPorts).toEqual([['boardWorkItems(registry)', 'boardRequests']]);
+    expect(lastArguments('cli/table.ts', 'runDismiss')).toEqual(['boardWorkItems(registry)']);
     expect(lastArguments('commands/worker.ts', 'runWorkerList')).toEqual(['boardWorkItems(registry)']);
   });
 
@@ -1941,10 +1939,10 @@ describe('the names of the role text delivery', () => {
 });
 
 describe('the names of the guards', () => {
-  it('holds the 26 core guard ids as slugs, once each, and no id of an approval point', () => {
+  it('holds the 25 core guard ids as slugs, once each, and no id of an approval point', () => {
     const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(26);
-    expect(new Set(ids).size).toBe(26);
+    expect(ids).toHaveLength(25);
+    expect(new Set(ids).size).toBe(25);
     expect(ids.every(isSlug)).toBe(true);
     const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
     expect(ids.filter((id) => taken.has(id))).toEqual([]);

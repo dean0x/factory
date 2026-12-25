@@ -19,6 +19,7 @@ export const WORKER_SECTION_LINES: readonly string[] = [
   '- A new watch stops the older watch at its next check. The older watch reports `{{replacedWord}}`.',
   '- A `{{paneGoneWord}}` report for a {{worker}} that you dismissed is expected.',
   '- `{{dismissCommand}} <id>` is a dry run. It lists the files that the free deletes. `{{dismissCommand}} <id> {{yesFlag}}` frees the {{worker}}. The branch stays.',
+  `- \`{{dismissCommand}} <id> {{yesFlag}} ${flagText(flags.force)}\` also frees a {{worker}} with commits that are not pushed or with an open item. It never deletes changed files.`,
   '- The free deletes the inbox of the {{worker}}. First copy each review file that the {{worker}} named from `{{workersDir}}<id>/inbox/` to `{{reviewsDir}}`.',
 ];
 

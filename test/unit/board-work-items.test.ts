@@ -61,7 +61,7 @@ describe('the work item port of the board', () => {
       owned('B-5', 'gamma', 'done'),
     ]);
     expect(await answersOf(repo, ['alpha', 'beta', 'gamma'])).toEqual([
-      ['alpha', knownItem('B-2', { display: sampleDisplay('B-2', 'doing') })],
+      ['alpha', knownItem('B-2', { open: ['B-1', 'B-2'], display: sampleDisplay('B-2', 'doing') })],
       ['beta', knownItem('B-3', { closed: ['B-4'], display: sampleDisplay('B-3', 'blocked') })],
       ['gamma', knownItem(null, { closed: ['B-5'] })],
     ]);

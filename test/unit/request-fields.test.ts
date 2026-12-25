@@ -2,10 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { strictRequestOf } from '../../src/board/decide.js';
 import { checkRequestFields } from '../../src/board/fields.js';
 import { parseWaiting } from '../../src/board/files.js';
-import { freeRequestOf } from '../../src/board/free-request.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
-import { boardRequests } from '../../src/commands/board-open.js';
 import { runRequest, type RequestOptions } from '../../src/commands/request.js';
 import type { BoardConfig, BoardField, FactoryConfig } from '../../src/config/schema.js';
 import { files as fileNames } from '../../src/names.js';
@@ -158,23 +156,5 @@ describe('the own fields of a request', () => {
     expect(Object.keys(written)).toEqual(['id', 'title', 'question', 'options', 'opened_at', 'group', 'kind', 'fields']);
     const request = valueOf(strictRequestOf(valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? '')), 'D-2'));
     expect(request.canonical).toContain('"fields":[{"label":"risk","text":"low"},{"label":"options","text":"None left"},{"label":"kind","text":"Rare"}]');
-  });
-});
-
-describe('the worker request of dismiss', () => {
-  const input = freeRequestOf({ id: 'alpha', project: 'two words', closed: ['B-1'], head: 'a'.repeat(40), checkedAt: '2030-01-02T03:04:05.678Z' });
-
-  it('needs no field that the setup declares, also when a field has the name of one of its labels', async () => {
-    const config = configWith(RISK, { name: 'Project', target: 'request', kind: 'token', required: true });
-    const repo = await nodeWith(config);
-    expect(valueOf(await boardRequests.ask(repo.deps, HOME, config, input))).toBe('D-2');
-    expect(writtenOf(repo)['fields']).toEqual(input.fields);
-    expect(repo.commits).toHaveLength(1);
-  });
-
-  it('is the only request with no check of the own fields', async () => {
-    const repo = await nodeWith();
-    const { title: _title, fields: _fields, ...plain } = input;
-    await expectRefusal(repo, () => boardRequests.ask(repo.deps, HOME, OWNED, { ...plain, title: 'Other' }), 2, 'the field risk is required');
   });
 });

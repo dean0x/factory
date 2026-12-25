@@ -1,6 +1,5 @@
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { boardWorkItems } from '../board/work-items.js';
-import { boardDecisionLog, boardRequests } from '../commands/board-open.js';
 import { runBoard } from '../commands/board.js';
 import { runDecideRead } from '../commands/decide-read.js';
 import { runDecide } from '../commands/decide.js';
@@ -386,13 +385,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   {
     name: commands.dismiss,
     summary:
-      `End a ${roles.worker} and free its work copy, when its work is pushed. It changes nothing until ${flagText(flags.yes)}. ` +
-      `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss. ` +
-      `With ${flagText(flags.closed)}, the ${roles.coordinator} frees a finished ${roles.worker} in its ${places.session}.`,
+      `End a ${roles.worker} and free its work copy. Its branch stays. It changes nothing until ${flagText(flags.yes)}. ` +
+      `Changed files stop it. Work that is not pushed and an open item need your consent. ` +
+      `With ${flagText(flags.idle)}, list the idle ${roles.worker}s and pick which to dismiss.`,
     usage: [
-      `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)}]`,
-      `${commandText(commands.dismiss)} ID ${flagText(flags.closed)} [${flagText(flags.home)} DIR]`,
-      `${commandText(commands.dismiss)} ID ${flagText(flags.closed)} ${flagText(flags.askOwner)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commands.dismiss)} ID [${flagText(flags.home)} DIR] [${flagText(flags.yes)} [${flagText(flags.force)}]]`,
       `${commandText(commands.dismiss)} ${flagText(flags.idle)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
@@ -400,21 +397,17 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.home]: foundHomeOption,
       [flags.idle]: {
         type: 'boolean',
-        description: `List the idle ${roles.worker}s, and let you pick in a terminal window. The pick step stops inside a ${places.session}.`,
+        description: `List the idle ${roles.worker}s, and pick in a terminal window or on the standard input.`,
       },
       [flags.yes]: {
         type: 'boolean',
-        description: `Free the ${roles.worker}: end its pane, remove its work copy, and delete its record. Not allowed inside a ${places.session}.`,
-      },
-      [flags.closed]: {
-        type: 'boolean',
         description:
-          `Free the ${roles.worker} in the pane of the ${roles.coordinator}, only when an item of the ${roles.worker} is closed, no other item names it, ` +
-          `its branch is pushed and its work copy is clean. It logs one decision first. Every other case is a step of the ${roles.owner}.`,
+          `Free the ${roles.worker}: end its pane, remove its work copy, and delete its record. ` +
+          `It asks one question in a terminal window when a reason needs your consent.`,
       },
-      [flags.askOwner]: {
+      [flags.force]: {
         type: 'boolean',
-        description: `With ${flagText(flags.closed)}: check the ${roles.worker} and open a ${requestWords.request} for the ${roles.owner}. Free nothing.`,
+        description: `With ${flagText(flags.yes)}: free the ${roles.worker} with no question, also when its work is not pushed or an item is open.`,
       },
     },
     run: (given, deps) =>
@@ -425,13 +418,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           words: given.positionals(),
           idle: given.bool(flags.idle),
           yes: given.bool(flags.yes),
-          closed: given.bool(flags.closed),
-          askOwner: given.bool(flags.askOwner),
+          force: given.bool(flags.force),
+          json: given.bool(flags.json),
         },
         registry,
-        boardDecisionLog,
         boardWorkItems(registry),
-        boardRequests,
       ),
   },
   {
