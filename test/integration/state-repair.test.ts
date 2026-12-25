@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, readdir, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
@@ -505,9 +505,7 @@ it('restores the committed mode without copying a file with equal text', async (
   expect(await copies()).toEqual([]);
 });
 
-it('names repair when a board write finds the file from a stopped save', async () => {
-  const previous = await text(BOARD);
-  const head = await git('rev-parse', 'HEAD');
+it('commits the file from a stopped save with the next board write, and names it in a warning', async () => {
   const words = ['item', 'add', '--title', 'A task', '--home', box.node];
   const target = { ...deps, fs: { ...deps.fs, writeTextAtomic: async (...args: Parameters<Deps['fs']['writeTextAtomic']>) => {
     const done = await deps.fs.writeTextAtomic(...args);
@@ -515,14 +513,24 @@ it('names repair when a board write finds the file from a stopped save', async (
     return done;
   } } };
   await expect(call(words, target)).rejects.toBeInstanceOf(Stop);
-  const before = await snapshot();
-  expect(before.head).toBe(head);
-  const result = await call(words);
-  expect(result).toMatchObject({ code: 1, err: expect.stringContaining('factory state repair') });
-  expect(await snapshot()).toEqual(before);
-  await unlink(path(BOARD));
-  expect(await repair(true)).toMatchObject({ code: 0 });
+  expect(await git('status', '--porcelain')).toBe(` M ${BOARD}\n`);
+  const warned: string[] = [];
+  const result = await call(words, { ...deps, warn: (message) => { warned.push(message); } });
+  expect(result.code, result.err).toBe(0);
+  expect(JSON.parse(await git('show', `HEAD:${BOARD}`))).toMatchObject({ items: [{ id: 'B-1' }, { id: 'B-2' }] });
+  expect(warned).toEqual([`The commit also holds earlier changes of these files: ${BOARD}. Use "git -C .factory show" to see them.`]);
+  expect(await git('status', '--porcelain')).toBe('');
+});
+
+it('puts the board back with an undo when the git config of the folder has a filter driver', async () => {
+  const previous = await text(BOARD);
+  await dirtyPair();
+  await git('config', 'filter.lfs.clean', 'git-lfs clean -- %f');
+  await git('config', 'filter.lfs.required', 'true');
+  const result = await repair(true);
+  expect(result.code, result.err).toBe(0);
   expect(await text(BOARD)).toBe(previous);
+  expect(await git('status', '--porcelain')).toBe('');
 });
 
 const ask = async () => {

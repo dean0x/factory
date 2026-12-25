@@ -106,7 +106,7 @@ import {
 } from '../upgrade/plan.js';
 import { applyHookSettings, hookPlanLines, keptSettingsLine, planHookSettings } from '../upgrade/hook-settings.js';
 import { specFor, type UpgradeSpec } from '../upgrade/spec.js';
-import { checkTemplateFileBytes, planTemplateFiles, templateFileReadyHint, type TemplateFileChange } from '../upgrade/template-files.js';
+import { checkTemplateFileBytes, planTemplateFiles, type TemplateFileChange } from '../upgrade/template-files.js';
 import { roleTextSizeWarning } from '../workers/role-text.js';
 import { registrationFault, runActionTree, treeConfigFault, treeFaultOf, withoutTreePrompt, type TreeFault, type TreeNodeResult, type TreeTarget } from './tree-run.js';
 
@@ -549,9 +549,7 @@ const upgradeAt = async (
   };
   const applyChanges = async (checkLock: CheckLock = noLock): Promise<CliResult<Applied | UpgradeOutput>> => {
     const ready = touched.length > 0
-      ? await requireStateRepoCommit(deps, layout.stateDir, touched, 'the upgrade', commands.upgrade, {
-          folderMoves: stateMoves, allowDirty: stopped.value.map(({ path }) => relative(layout.stateDir, path)), dirtyHint: templateFileReadyHint(layout.stateDir, upgrade.templateFiles, options.overwrite, onOpenEdit),
-        })
+      ? await requireStateRepoCommit(deps, layout.stateDir, touched, commands.upgrade, { folderMoves: stateMoves })
       : ok(null);
     if (!ready.ok) return ready;
     if (ready.value !== null) {

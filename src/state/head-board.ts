@@ -2,12 +2,9 @@ import { failure, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { isFileMode, requireGitAccepts, stateBlobTextOf, stateEntriesAt, type TreeEntry } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { dirs, files, maxFileBytes } from '../names.js';
+import { files, maxFileBytes } from '../names.js';
 
 const BOARD = files.board;
-
-/** The git command that puts the board file of an older commit back, in the work tree and in the index. A commit then keeps it. */
-export const BOARD_RESTORE_COMMAND = `git -C ${dirs.state} restore --source=<commit> --staged --worktree -- ${BOARD}`;
 
 /** Why a board file can not be read: the reasons that a message shows. */
 const BOARD_NOT_PLAIN = 'it is not a plain file';
@@ -40,7 +37,7 @@ const headBoardEntry = async (deps: Deps, dir: string, hasCommit: boolean): Prom
  * The board file of an entry. The kind, the mode and the size of the entry are checked before the file is read. A read of git that
  * fails is an error. The read runs with the hooks off.
  */
-export const boardOfEntry = async (deps: Deps, dir: string, entry: TreeEntry | null): Promise<CliResult<BoardAtCommit>> => {
+const boardOfEntry = async (deps: Deps, dir: string, entry: TreeEntry | null): Promise<CliResult<BoardAtCommit>> => {
   if (entry === null) return ok(ABSENT);
   if (entry.kind !== 'blob' || !isFileMode(entry.mode)) return ok({ kind: 'unreadable', reason: BOARD_NOT_PLAIN });
   if (entry.size === null || entry.size > maxFileBytes) return ok({ kind: 'unreadable', reason: BOARD_TOO_LARGE });

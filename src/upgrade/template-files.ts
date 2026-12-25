@@ -4,7 +4,7 @@ import { diffText, mergeText } from '../blocks/merge-text.js';
 import { asSentence, failure, type CliResult } from '../cli/errors.js';
 import { displayLine, printable, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
-import { readStateIndex, sameEntry, stateBlobId, type StateReadyOptions, type StateRepoReady } from '../core/git.js';
+import { readStateIndex, sameEntry, stateBlobId, type StateRepoReady } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { shellWord } from '../core/shell-word.js';
 import { blockMergeActions, commands, commandText, dirs, flags, flagText, helpTopics, program, roles, templateFileNames } from '../names.js';
@@ -159,18 +159,6 @@ const templateEditHint = (stateDir: string, path: string, absent: boolean, stage
 
 const tryUpgradeAgain = (overwrite: readonly string[]): string =>
   ` Then run "${commandText(commands.upgrade)}${overwrite.map((name) => ` ${flagText(flags.overwrite)} ${name}`).join('')}" again.`;
-
-export const templateFileReadyHint = (
-  stateDir: string, templates: readonly TemplateFile[], overwrite: readonly string[], onOpenEdit?: (notice: string) => void,
-): NonNullable<StateReadyOptions['dirtyHint']> => (entries, message) => {
-  // A staged removal can hide a recreated file that Git ignores. A rename or copy can also name another path.
-  if (entries.some(({ path, index, tree }) => !templates.some((file) => file.path === path) ||
-    ['D', 'R', 'C'].includes(index) || ['R', 'C'].includes(tree))) return undefined;
-  const hint = entries.map(({ path, index, tree }) => templateEditHint(stateDir, path, tree === 'D', index !== ' ' && index !== '?' && tree !== ' '))
-    .join(' ') + tryUpgradeAgain(overwrite);
-  onOpenEdit?.(`${message}. ${hint}`);
-  return hint;
-};
 
 /** Check the plan and the last state commit before the run prepares any writes. */
 export const checkTemplateFileBytes = async (

@@ -1,21 +1,16 @@
 import { dirname, join, relative } from 'node:path';
-import { asSentence, failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
+import { asSentence, failure, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
   advanceStateHead, buildStateCommit, changeStateIndex, GIT_ENTRY, lockFileIn, readStateIndex, sameEntry, stateBlobId, stateEntriesForCommit,
-  stateHeadOf, type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
+  stateHeadOf, type IndexEntry, type StateEntries, type StateRepoReady,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
-import { namedItems, requireNoLinks, shownPath } from '../core/root-paths.js';
+import { requireNoLinks, shownPath } from '../core/root-paths.js';
 import { noLock, type CheckLock } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
-import { guardOn } from '../guards/effective.js';
-import { commandText, commands, dirs, files, guardIds, maxFileBytes, stateLandStop, stateSaveWords, type CommandText } from '../names.js';
+import { commandText, commands, dirs, maxFileBytes, stateLandStop, stateSaveWords, type CommandText } from '../names.js';
 import { applyMoves, readSaveText, removeComparedFile, restoreWithOutcome, writeAll, type Moved, type NewFile, type Written } from '../upgrade/apply.js';
-import { BOARD_RESTORE_COMMAND, boardOfEntry } from './head-board.js';
-import { lostItemIds } from './item-ids.js';
-
-const BOARD = files.board;
 
 const SIZE_REMEDY = `Move old text out of the file. "${commandText(commands.doctor)}" shows how full the board files are.`;
 
@@ -30,39 +25,6 @@ export const requireWithinCap = (updates: ReadonlyMap<string, string | null>): C
     }
   }
   return ok(undefined);
-};
-
-/**
- * No item id of the board at the last commit may be missing from the new board text. A closed item keeps its id. A board that can
- * not be read, on either side, stops the change: the check fails closed. The remedy for a board at the last commit that can not be
- * read is a normal commit of a repair.
- */
-const lostIdsCheck = async (
-  deps: Deps,
-  stateDir: string,
-  oldBoard: TreeEntry | null,
-  newBoard: string | null,
-  command: CommandText,
-): Promise<CliResult<void>> => {
-  const head = await boardOfEntry(deps, stateDir, oldBoard);
-  if (!head.ok) return head;
-  const again = `then run "${commandText(command)}" again.`;
-  const repair = `Repair ${BOARD}, or restore it from an older commit with "${BOARD_RESTORE_COMMAND}", commit it, ${again}`;
-  if (head.value.kind === 'unreadable') {
-    return failure(`cannot read ${BOARD} of the last commit: ${head.value.reason}`, repair);
-  }
-  const lost = lostItemIds(head.value.kind === 'text' ? head.value.text : null, newBoard);
-  if (!lost.ok) {
-    return lost.error.side === 'before'
-      ? failure(`cannot read ${BOARD} of the last commit: ${lost.error.reason}`, repair)
-      : failure(`cannot commit ${BOARD}: ${lost.error.reason}`, `Fix the change, ${again}`);
-  }
-  if (lost.value.length === 0) return ok(undefined);
-  const many = lost.value.length > 1;
-  return safetyRefusal(
-    `this change removes ${many ? 'the item ids' : 'the item id'} ${namedItems(lost.value.map(shownPath))} from ${BOARD}`,
-    `Mark ${many ? 'the items' : 'the item'} closed, never remove ${many ? 'them' : 'it'}, ${again}`,
-  );
 };
 
 export type SaveFile = { readonly path: string; readonly expected: string | null } & (
@@ -90,7 +52,7 @@ export interface PreparedSave extends SaveInput {
 
 /** Make the whole commit from the checked texts, without a change to any state file. */
 export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: CheckLock = noLock): Promise<CliResult<PreparedSave>> => {
-  const { stateDir, ready, files, moves = [], message, command } = input;
+  const { stateDir, ready, files, moves = [], message } = input;
   const checked = new Set(ready.paths);
   const entries = new Map<string, IndexEntry | null>();
   const texts = new Map<string, string | null>();
@@ -128,18 +90,6 @@ export const prepareSave = async (deps: Deps, input: SaveInput, checkLock: Check
     if (buildCommit ? sameEntry(entry, old) : entry?.id === old?.id) entries.delete(path);
   }
   if (!buildCommit || entries.size === 0) return ok({ ...input, entries, commit: null });
-  if (entries.has(BOARD)) {
-    const entry = entries.get(BOARD);
-    let board = texts.get(BOARD) ?? null;
-    if (!texts.has(BOARD) && entry != null) {
-      const moved = await boardOfEntry(deps, stateDir, [...ready.oldEntries.values()].find((old) => sameEntry(old, entry)) ?? null);
-      if (!moved.ok) return moved;
-      if (moved.value.kind !== 'text') return failure(`cannot save ${BOARD}: it is not a readable plain file`);
-      board = moved.value.text;
-    }
-    const kept = await lostIdsCheck(deps, stateDir, ready.oldEntries.get(BOARD) ?? null, board, command);
-    if (!kept.ok && await guardOn(deps, guardIds.deleteGuard)) return kept;
-  }
   const indexFile = join(stateDir, dirs.locks, 'save-index');
   const clean = async (): Promise<CliResult<void>> => {
     const plain = await requireNoLinks(deps, dirname(stateDir), [dirname(indexFile)]);

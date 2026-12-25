@@ -30,9 +30,8 @@ import {
   remoteBranchHeadOf,
   remoteDefaultBranchOf,
   removeWorkTree,
-  requireCleanStatePath,
   requireStateConfigListable,
-  requireStateConfigSafe,
+  requireNoReservedFilterNames,
   requireStateRepoCommit,
   requireStateRepoReady,
   requireWorkTreeTop,
@@ -49,7 +48,6 @@ import {
 } from '../../src/core/git.js';
 import { commands, commandText, trackedFiles } from '../../src/names.js';
 import { boardAtHead } from '../../src/state/head-board.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { createFakeDeps, exited, withFsWatch, type FakeDeps, type RunHandler } from '../helpers/fake-deps.js';
 import {
   FILE_MONITOR_OFF_WORD,
@@ -611,8 +609,8 @@ describe('git: every git step in a state folder runs with hooks off', () => {
     ['stateStatusOf', (deps) => stateStatusOf(deps, STATE_DIR)],
     ['unsetStateConfig', (deps) => unsetStateConfig(deps, STATE_DIR, 'core.hooksPath')],
     ['stateHeadOf', (deps) => stateHeadOf(deps, STATE_DIR)],
-    ['requireStateConfigSafe', (deps) => requireStateConfigSafe(deps, STATE_DIR, commands.upgrade)],
-    ['requireStateRepoReady', (deps) => requireStateRepoReady(deps, STATE_DIR, [], 'the upgrade', commands.upgrade)],
+    ['requireNoReservedFilterNames', (deps) => requireNoReservedFilterNames(deps, STATE_DIR, commands.upgrade)],
+    ['requireStateRepoReady', (deps) => requireStateRepoReady(deps, STATE_DIR, [], commands.upgrade)],
   ];
 
   it.each(steps)('%s: each git call has the hooks off and the file monitor off', async (_name, step) => {
@@ -635,10 +633,8 @@ describe('git: every git step in a state folder runs with hooks off', () => {
 describe('A save stops in a state folder that Git itself refuses', () => {
   const dir = '/w/node/.factory';
   const steps: readonly (readonly [string, (deps: FakeDeps) => Promise<CliResult<unknown>>, string?])[] = [
-    ['a save', (deps) => requireStateRepoCommit(deps, dir, ['node.json'], 'the upgrade', commands.upgrade),
+    ['a save', (deps) => requireStateRepoCommit(deps, dir, ['node.json'], commands.upgrade),
       'Check the folder with "git -C .factory status", then run "factory upgrade" again.'],
-    ['a save of the ignore file', (deps) => requireCleanStatePath(deps, dir, '.gitignore', commands.start),
-      'Check the folder with "git -C .factory status", then run "factory start" again.'],
     ['a read of the committed board', (deps) => boardAtHead(deps, dir, true)],
   ];
   const answers = [
@@ -733,102 +729,56 @@ describe('git: one setting of a state folder', () => {
   });
 });
 
-describe('git: a state repo whose local config names a program', () => {
+describe('git: the reserved filter names in the config of a state repo', () => {
   const STATE_DIR = '/w/node/.factory';
   /** The list as git prints it with `-z`: for each setting the scope, a NUL, the key, a line break, the value and a NUL. */
   const listOf = (...settings: readonly (readonly [scope: string, key: string, value?: string])[]): string =>
     settings.map(([scope, key, value]) => `${scope}\0${key}${value === undefined ? '' : `\n${value}`}\0`).join('');
   const checked = (configList: string) => {
     const { handler, log } = gitHandler({ configList: { [STATE_DIR]: configList } });
-    return { result: requireStateConfigSafe(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, commands.upgrade), log };
+    return { result: requireNoReservedFilterNames(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, commands.upgrade), log };
   };
 
   it.each([
-    ['a filter driver of the local config', 'local', 'filter.lfs.clean'],
-    ['a filter driver of the config of the work tree', 'worktree', 'filter.lfs.smudge'],
-    ['a config hook', 'local', 'hook.pre-commit.command'],
-    ['a key in capital letters', 'local', 'Filter.x.process'],
-  ])('refuses %s with exit 4, names the key and the remedy', async (_name, scope, key) => {
+    ['local', 'filter.unset.clean'],
+    ['worktree', 'filter.unspecified.smudge'],
+    ['command', 'filter.unset.process'],
+    ['global', 'filter.unspecified.clean'],
+    ['system', 'filter.unset.required'],
+    ['local', 'Filter.Unset.clean'],
+  ])('refuses the %s key %s with exit 1, and names the key and the command that the person runs again', async (scope, key) => {
     const { result } = checked(listOf(['local', 'core.bare', 'false'], [scope, key, 'cat']));
     expect(await result).toMatchObject({
       ok: false,
-      error: {
-        kind: 'safety',
-        message: expect.stringContaining(key),
-        hint: expect.stringContaining(`git -C .factory config --unset ${key}`),
-      },
+      error: { kind: 'failure', message: expect.stringContaining(key), hint: expect.stringContaining(`, then run "${commandText(commands.upgrade)}" again.`) },
     });
   });
 
-  it.each(['filter.x.clean', 'hook.x.command'])('names both config variables and the command key %s', async (key) => {
-    const result = await checked(listOf(['command', key, 'example'])).result;
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(key) } });
-    if (result.ok) return;
-    const text = `${result.error.message} ${result.error.hint}`;
-    expect(text).toContain('GIT_CONFIG_COUNT');
-    expect(text).toContain('GIT_CONFIG_PARAMETERS');
-    expect(text).not.toMatch(/local git config|config --unset/);
-  });
-
-  it('names a local key first when the parent command also sets a program key', async () => {
-    const result = await checked(listOf(['command', 'filter.a.clean', 'example'], ['local', 'hook.b.command', 'example'])).result;
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringMatching(/hook\.b\.command.*filter\.a\.clean/) } });
-  });
-
-  it('permits a command key without the save check, except for the strict check', async () => {
-    const { handler } = gitHandler({
-      repos: { [STATE_DIR]: {} }, configList: { [STATE_DIR]: listOf(['command', 'hook.x.command', 'example']) },
-    });
-    const base = createFakeDeps({ cwd: WS, run: handler });
-    base.seedDir(`${STATE_DIR}/.git`);
-    const deps = withChecksOff(base, ['git-safety']);
-    expect(await requireStateRepoReady(deps, STATE_DIR, [], 'the upgrade', commands.upgrade)).toMatchObject({ ok: true });
-    expect(await requireCleanStatePath(deps, STATE_DIR, '.gitignore', commands.upgrade)).toMatchObject({
-      ok: false, error: { kind: 'safety', message: expect.stringContaining('hook.x.command') },
+  it('refuses a key with no value, and names every such key', async () => {
+    expect(await checked(listOf(['local', 'filter.unset.clean'], ['global', 'filter.unspecified.clean', 'x'])).result).toMatchObject({
+      ok: false, error: { kind: 'failure', message: expect.stringMatching(/filter\.unset\.clean.*filter\.unspecified\.clean/) },
     });
   });
 
-  it('names the command that the person runs again in the remedy of each case', async () => {
-    const one = await checked(listOf(['local', 'filter.a.clean', 'x'])).result;
-    const many = await checked(listOf(['local', 'filter.a.clean', 'x'], ['local', 'hook.b.command', 'y'])).result;
-    const unreadable = await checked('local\0core.bare\nfalse\0local\0').result;
-    for (const result of [one, many, unreadable]) {
-      expect(result).toMatchObject({
-        ok: false,
-        error: { hint: expect.stringContaining(`, then run "${commandText(commands.upgrade)}" again.`) },
-      });
-    }
-  });
-
-  it('refuses a key with no value, and quotes a key with a space in the remedy', async () => {
-    expect(await checked(listOf(['local', 'filter.a.clean'])).result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-    expect(await checked(listOf(['local', 'filter.My Driver.clean', 'cat'])).result).toMatchObject({
-      ok: false,
-      error: { hint: expect.stringContaining("config --unset 'filter.My Driver.clean'") },
+  it('names at most 5 keys', async () => {
+    const keys = Array.from({ length: 8 }, (_, index) => ['local', `filter.unset.key${index}`] as const);
+    expect(await checked(listOf(...keys)).result).toMatchObject({
+      ok: false, error: { message: expect.stringMatching(/: filter\.unset\.key0, .*filter\.unset\.key4 and 3 more$/) },
     });
   });
 
-  it('names every such key, up to a limit', async () => {
-    const { result } = checked(listOf(['local', 'filter.a.clean', 'x'], ['local', 'hook.b.command', 'y']));
-    expect(await result).toMatchObject({
-      ok: false,
-      error: { message: expect.stringMatching(/filter\.a\.clean.*hook\.b\.command/) },
-    });
-  });
-
-  it('accepts the same keys in the global and the system config, and other keys in every scope', async () => {
+  it('accepts other filter drivers, config hooks and other keys in every scope', async () => {
     const list = listOf(
-      ['system', 'filter.lfs.clean', 'git-lfs clean'],
-      ['global', 'hook.pre-commit.command', 'x'],
+      ...(['system', 'global', 'local', 'worktree', 'command'] as const).flatMap((scope) =>
+        [[scope, 'filter.lfs.clean', 'git-lfs clean'], [scope, 'hook.pre-commit.command', 'x'], [scope, 'filter.unsettled.clean', 'x']] as const),
       ['local', 'core.hooksPath', '/g/factory-guard'],
-      ['local', 'filterx.y', 'z'],
       ['command', 'core.hooksPath', '/dev/null'],
     );
     expect(await checked(list).result).toEqual({ ok: true, value: undefined });
   });
 
   it('reads a value with a line break as one value, so that a line in a value is no key', async () => {
-    expect(await checked(listOf(['local', 'core.note', 'one\nfilter.x.clean\ntwo'])).result).toEqual({ ok: true, value: undefined });
+    expect(await checked(listOf(['local', 'core.note', 'one\nfilter.unset.clean\ntwo'])).result).toEqual({ ok: true, value: undefined });
   });
 
   it('accepts a config with no setting at all', async () => {
@@ -836,22 +786,24 @@ describe('git: a state repo whose local config names a program', () => {
   });
 
   it('is a failure when the list ends inside a setting, never an accept', async () => {
-    expect(await checked('local\0core.bare\nfalse\0local\0').result).toMatchObject({ ok: false, error: { kind: 'failure' } });
+    expect(await checked('local\0core.bare\nfalse\0local\0').result).toMatchObject({
+      ok: false, error: { kind: 'failure', hint: expect.stringContaining(`, then run "${commandText(commands.upgrade)}" again.`) },
+    });
   });
 
-  it('stops requireStateRepoCommit with exit 4 before the status call and before any write', async () => {
-    const { handler, log } = gitHandler({ configList: { [STATE_DIR]: listOf(['local', 'filter.lfs.clean', 'x']) } });
+  it('stops requireStateRepoCommit before the status call and before any write', async () => {
+    const { handler, log } = gitHandler({ configList: { [STATE_DIR]: listOf(['local', 'filter.unset.clean', 'x']) } });
     const deps = createFakeDeps({ cwd: WS, run: handler });
     deps.seedDir(`${STATE_DIR}/.git`);
-    const result = await requireStateRepoCommit(deps, STATE_DIR, ['node.json'], 'the upgrade', commands.upgrade);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
+    const result = await requireStateRepoCommit(deps, STATE_DIR, ['node.json'], commands.upgrade);
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
     expect(log.commands().some((command) => command.includes('status'))).toBe(false);
     expect(log.commands().some((command) => /\b(add|rm|reset|commit)\b/.test(command))).toBe(false);
   });
 
   it('checks HEAD, config, filters and merge state before status', async () => {
     const { handler, log } = gitHandler();
-    await requireStateRepoReady(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, ['board.json'], 'the upgrade', commands.upgrade);
+    await requireStateRepoReady(createFakeDeps({ cwd: WS, run: handler }), STATE_DIR, ['board.json'], commands.upgrade);
     expect(log.rawCommands()).toEqual([
       `${STATE_GIT} rev-parse -q --verify HEAD`,
       `${STATE_GIT} config --list --show-scope --includes -z`,
@@ -879,8 +831,8 @@ describe('git: the state paths of a save', () => {
     deps.seedDir(`${dir}/.git`);
     return deps;
   };
-  const ready = (deps: FakeDeps, allowDirty: readonly string[] = []) =>
-    requireStateRepoReady(deps, dir, [path], 'the init', commands.init, { allowDirty });
+  const ready = (deps: FakeDeps, repair = false) =>
+    requireStateRepoReady(deps, dir, [path], commands.init, { repair });
   const inspect = (result: Awaited<ReturnType<typeof ready>>, namedPath: string) => {
     expect(result).toMatchObject({ ok: false });
     if (result.ok) return;
@@ -907,16 +859,20 @@ describe('git: the state paths of a save', () => {
     expect(deps.calls.some(({ args }) => args.includes('status'))).toBe(false);
   });
 
-  it.each(['AA', 'DD', 'AU', 'UA', 'UD', 'DU', 'UU'])('refuses a %s conflict even on a path that can be dirty', async (code) => {
-    const allowed = await ready(testDeps(` M ${path}\0`), [path]);
-    expect(allowed).toMatchObject({ ok: true });
-    const result = await ready(testDeps(`${code} ${path}\0`), [path]);
+  it.each(['AA', 'DD', 'AU', 'UA', 'UD', 'DU', 'UU'])('refuses a %s conflict on a path of the save', async (code) => {
+    const result = await ready(testDeps(`${code} ${path}\0`));
     expect(result).toMatchObject({ ok: false, error: { hint: expect.stringContaining('Finish the merge') } });
     inspect(result, path);
   });
 
+  it('stops for a conflict on another path only in a repair', async () => {
+    const status = 'UU notes.md\0';
+    expect(await ready(testDeps(status))).toMatchObject({ ok: true });
+    inspect(await ready(testDeps(status), true), 'notes.md');
+  });
+
   it('stops before status when Git cannot read the index of a moved folder', async () => {
-    const check = (deps: FakeDeps) => requireStateRepoReady(deps, dir, [path], 'the upgrade', commands.upgrade, {
+    const check = (deps: FakeDeps) => requireStateRepoReady(deps, dir, [path], commands.upgrade, {
       folderMoves: [{ from: 'briefs', to: 'notes' }],
     });
     const { handler, log } = gitHandler();
@@ -938,22 +894,17 @@ describe('git: the state paths of a save', () => {
     inspect(result, path);
   });
 
-  it.each(['M  notes.md\0', ` M ${path}\0`])('gives a remedy that keeps the text for status %j', async (status) => {
-    expect(await ready(testDeps())).toMatchObject({ ok: true });
-    inspect(await ready(testDeps(status)), status.slice(3, -1));
-  });
-
-  it.each(['M  notes.md\0', ` M ${path}\0`])('gives a remedy that keeps the text for strict status %j', async (status) => {
-    const strict = (deps: FakeDeps) => requireCleanStatePath(deps, dir, path, commands.init);
-    expect(await strict(testDeps())).toMatchObject({ ok: true });
-    inspect(await strict(testDeps(status)), status.slice(3, -1));
-  });
+  it.each(['M  notes.md\0', 'A  notes.md\0', `M  ${path}\0`, ` M ${path}\0`, `MM ${path}\0`, `D  ${path}\0`, `?? ${path}\0`])(
+    'goes on for an owner change with the status %j', async (status) => {
+      for (const repair of [false, true]) expect(await ready(testDeps(status), repair)).toMatchObject({ ok: true, value: { paths: [path] } });
+    },
+  );
 });
 
 describe('git: the minimum version of git', () => {
   const STATE_DIR = '/w/node/.factory';
   const ready = (run: RunHandler) =>
-    requireStateRepoReady(createFakeDeps({ cwd: WS, run }), STATE_DIR, [], 'the upgrade', commands.upgrade);
+    requireStateRepoReady(createFakeDeps({ cwd: WS, run }), STATE_DIR, [], commands.upgrade);
 
   it('fails with exit 1, names git 2.26 and carries the code when git does not know the option of the list (exit 129)', async () => {
     const { handler } = gitHandler({ configListExit: 129 });
@@ -1015,10 +966,10 @@ describe('git: the minimum version of git', () => {
       });
     });
 
-    it('goes on for every other fault of the list, for a key that names a program, and for a clean list', async () => {
-      const program = 'local\0filter.lfs.clean\ncat\0';
+    it('goes on for every other fault of the list, for a reserved filter name, and for a clean list', async () => {
+      const reserved = 'local\0filter.unset.clean\ncat\0';
       expect(await listable({ configListExit: 128 }).result).toEqual({ ok: true, value: undefined });
-      expect(await listable({ configList: { [STATE_DIR]: program } }).result).toEqual({ ok: true, value: undefined });
+      expect(await listable({ configList: { [STATE_DIR]: reserved } }).result).toEqual({ ok: true, value: undefined });
       expect(await listable({}).result).toEqual({ ok: true, value: undefined });
     });
 

@@ -105,8 +105,7 @@ const checkTexts = {
   'draft-text': 'the draft text',
   'block-order': 'the block order',
   'packet-files': 'the packet and draft files',
-  'state-repo': 'the state repo and its Git identity',
-  'state-changes': `the staged changes, ${files.nodeState} changes and program keys of the state repo`,
+  'state-repo': 'the state repo with its Git identity, its merge state and its filters',
 } as const;
 
 export type ApplyCheck = keyof typeof checkTexts;

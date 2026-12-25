@@ -134,7 +134,7 @@ type ApplyOutcome = Applied | { readonly kind: 'commit-unknown'; readonly error:
 
 /** Name the checks of one apply. The checks of the state repo run only when the apply commits in it. */
 const applyChecksOf = (checkedStateRepo: boolean): readonly ApplyCheck[] => [
-  'packet-binding', 'draft-text', 'block-order', 'packet-files', ...(checkedStateRepo ? ['state-repo', 'state-changes'] as const : []),
+  'packet-binding', 'draft-text', 'block-order', 'packet-files', ...(checkedStateRepo ? ['state-repo'] as const : []),
 ];
 
 /** The lock covers the fresh proof, the writes, the close and the state commit. */
@@ -159,7 +159,7 @@ const applyLocked = async (
   if (!state.ok) return state;
   const prepared = await (async () => {
     if (state.value === null) return ok(null);
-    const ready = await requireStateRepoCommit(deps, stateDir, [files.nodeState], 'the apply command', command);
+    const ready = await requireStateRepoCommit(deps, stateDir, [files.nodeState], command);
     if (!ready.ok) return err(withErrorFacts({ ...ready.error, message: 'the state repository is not ready for the apply commit' },
       [], [ready.error.message]));
     return prepareSave(deps, { stateDir, ready: ready.value, files: [{ ...state.value, path: files.nodeState }],

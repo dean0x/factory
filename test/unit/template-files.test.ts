@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
-import { requireStateRepoCommit } from '../../src/core/git.js';
+import { changeStateIndex, requireStateRepoCommit, stateBlobId } from '../../src/core/git.js';
 import { commands, maxFileBytes, mergeLimits } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { BLOCK_NAME_PATTERN } from '../../src/state/schema.js';
 import { templateFiles, type TemplateFile } from '../../src/templates/index.js';
 import { stateFileText } from '../../src/upgrade/apply.js';
-import { planTemplateFiles, templateFileReadyHint, type TemplatePlanOptions } from '../../src/upgrade/template-files.js';
+import { checkTemplateFileBytes, planTemplateFiles, type TemplatePlanOptions } from '../../src/upgrade/template-files.js';
 import { allBlocks } from '../helpers/blocks.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
@@ -274,23 +274,36 @@ const diff = `Review the staged edit with "${git} diff --cached -- decision-prof
 const again = ' Then run "factory upgrade" again.';
 
 it.each([
-  [' M decision-profile/README-format.md\0', `${add}.${again}`],
-  [' D decision-profile/README-format.md\0', `${commit}.${again}`],
-  ['MM decision-profile/README-format.md\0', `${diff}${again}`],
-  [' M decision-profile/README-format.md\0 D roadmaps/README.md\0', `${add}. Run "${git} commit -m 'Keep my edit' -- roadmaps/README.md".${again}`],
-  ['M  decision-profile/README-format.md\0', `${add}.${again}`],
-  ['MM decision-profile/README-format.md\0M  unrelated\0', null],
-  ['D  decision-profile/README-format.md\0', null],
-  ['R  decision-profile/README-format.md\0board.md\0', null],
-  [' M decision-profile/README-format.md\0', `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\uFE0F/.factory'],
-] as const)('uses the ready hint for status %j', async (status, hint, stateDir: string = repo) => {
-  const fixture = gitHandler({ status: { [stateDir]: status } });
+  ['an edit', 'edit\n', null, `${add}.${again}`],
+  ['a removed file', null, null, `${commit}.${again}`],
+  ['an edit with another staged edit', 'edit\n', 'staged\n', `${diff}${again}`],
+  ['a staged edit', 'edit\n', 'edit\n', `${add}.${again}`],
+  ['an edit in a folder with a hidden character', 'edit\n', null,
+    `Go to the folder of this node. ${add.replaceAll(git, 'git -C .factory --work-tree=.')}.${again}`, '/node\uFE0F/.factory'],
+] as const)('names the step that keeps %s', async (_name, disk, staged, hint, stateDir: string = repo) => {
+  const saved = 'committed\n';
+  const fixture = gitHandler({ saves: { [stateDir]: { files: { [profile.path]: saved } } } });
   const deps = createFakeDeps({ cwd: dirname(stateDir), run: fixture.handler });
   deps.seedDir(join(stateDir, '.git'));
-  expect(await requireStateRepoCommit(deps, stateDir, [profile.path, 'roadmaps/README.md'], 'the upgrade', commands.upgrade, {
-    dirtyHint: templateFileReadyHint(stateDir, templateFiles, []),
-  })).toMatchObject({ ok: false, error: { hint: hint ??
-    'In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.' } });
+  const layout = layoutOf(dirname(stateDir));
+  const check = async (original: string | null) => {
+    if (original === null) deps.files.delete(join(stateDir, profile.path));
+    else deps.seed(join(stateDir, profile.path), original);
+    const ready = await requireStateRepoCommit(deps, stateDir, [profile.path], commands.upgrade);
+    if (!ready.ok) throw new Error(ready.error.message);
+    const notices: string[] = [];
+    const result = await checkTemplateFileBytes(deps, layout, [{ action: 'replace', template: second, original, text: second.text }],
+      ready.value, [], (notice) => { notices.push(notice); });
+    return { result, notices };
+  };
+  expect(await check(saved)).toEqual({ result: { ok: true, value: undefined }, notices: [] });
+  if (staged !== null) {
+    const id = await stateBlobId(deps, stateDir, staged, true);
+    if (!id.ok) throw new Error(id.error.message);
+    expect(await changeStateIndex(deps, stateDir, new Map([[profile.path, { mode: '100644', id: id.value }]]), null)).toMatchObject({ ok: true });
+  }
+  const message = '.factory/decision-profile/README-format.md has uncommitted changes';
+  expect(await check(disk)).toEqual({ result: { ok: false, error: { kind: 'failure', message, hint } }, notices: [`${message}. ${hint}`] });
 });
 
 it('does not show owner text when the edit limit prevents a merge', async () => {

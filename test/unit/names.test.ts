@@ -1890,10 +1890,10 @@ describe('the names of the role text delivery', () => {
 });
 
 describe('the names of the guards', () => {
-  it('holds the 11 core guard ids as slugs, once each, and no id of an approval point', () => {
+  it('holds the 8 core guard ids as slugs, once each, and no id of an approval point', () => {
     const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(11);
-    expect(new Set(ids).size).toBe(11);
+    expect(ids).toHaveLength(8);
+    expect(new Set(ids).size).toBe(8);
     expect(ids.every(isSlug)).toBe(true);
     const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
     expect(ids.filter((id) => taken.has(id))).toEqual([]);

@@ -14,7 +14,7 @@ import { CONFIG_SCHEMA_VERSION, mixConfigValue } from '../../src/config/schema.j
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { stateConfigValue } from '../../src/core/git.js';
 import {
-  applyRecords, blockNames, boardKeys, commands, env, files, guardIds, guardKeys, hookNames, roleText, setupBlockNames,
+  applyRecords, blockNames, boardKeys, commands, env, files, guardKeys, hookNames, roleText, setupBlockNames,
   maxFileBytes, mergeLimits, stateLock,
 } from '../../src/names.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
@@ -44,7 +44,6 @@ import {
   type RunCall,
   type RunHandler,
 } from '../helpers/fake-deps.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { captureSink } from '../helpers/sink.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
 import { composeRoleText } from '../../src/workers/role-text.js';
@@ -691,8 +690,8 @@ describe('upgrade: the Git hook of an earlier version in the state repo', () => 
     };
 
     it('when the ready check of the state repo refuses', async () => {
-      const error = await refused({ run: (inner) => (call) => (call.args.includes('status') ? exited(0, 'M  board.md\0') : inner(call)) });
-      expect(error.message).toContain('staged changes');
+      const error = await refused({ run: (inner) => (call) => (call.args.includes('status') ? exited(0, 'UU node.json\0') : inner(call)) });
+      expect(error.message).toContain('has an unfinished merge for these paths: node.json');
     });
 
     it('when a link appears at a path of the factory folder after the plan, and names the link', async () => {
@@ -706,11 +705,11 @@ describe('upgrade: the Git hook of an earlier version in the state repo', () => 
       expect(error.message).toContain('is a link');
     });
 
-    it('when the local git config names a program, and names the key', async () => {
+    it('when the git config has a reserved filter name, and names the key', async () => {
       const error = await refused({ run: (inner) => (call) =>
-        call.args.includes('--show-scope') ? exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0') : inner(call) });
-      expect(exitCodeOf[error.kind]).toBe(4);
-      expect(error.message).toContain('filter.lfs.clean');
+        call.args.includes('--show-scope') ? exited(0, 'local\0filter.unset.clean\ngit-lfs clean\0') : inner(call) });
+      expect(exitCodeOf[error.kind]).toBe(1);
+      expect(error.message).toContain('filter.unset.clean');
     });
   });
 });
@@ -1163,18 +1162,14 @@ describe('upgrade: the .gitignore of the state repo', () => {
     expect(gitSince().filter(notAHookRead)).toEqual([]);
   });
 
-  it('exits 1 for a .gitignore with a change that is not committed, and writes nothing', async () => {
-    const dirty = (inner: RunHandler): RunHandler => (call) =>
-      call.args[0] === '-C' && call.args[1] === STATE_DIR && withoutStateWords(call.args)[2] === 'status'
-        ? exited(0, ' M .gitignore\0')
-        : inner(call);
-    const { deps } = await makeNode({ run: dirty });
+  it('adds its lines to a .gitignore with a change that is not committed, and commits the change too', async () => {
+    const { deps, gitSince } = await makeNode({ run: (inner) => (call) =>
+      call.args[1] === STATE_DIR && call.args.includes('status') ? exited(0, ' M .gitignore\0') : inner(call) });
     deps.files.set(STATE_IGNORE, `${BEFORE_WORKERS}!mine\n`);
-    const before = wholeState(deps);
-    const error = refusal(await upgrade(deps));
-    expect(error.kind).toBe('failure');
-    expect(error.message).toContain('.gitignore');
-    expect(wholeState(deps)).toEqual(before);
+    success(await upgrade(deps));
+    expect(text(deps, STATE_IGNORE)).toContain('!mine\n');
+    expect(text(deps, STATE_IGNORE)).not.toBe(`${BEFORE_WORKERS}!mine\n`);
+    expect(gitWrites(gitSince())).toEqual(['update-index .gitignore', COMMIT]);
   });
 
   it('puts the file back when a later write fails', async () => {
@@ -1372,28 +1367,16 @@ describe('upgrade: the queue key of the board', () => {
     expect(deps.files.has(LOCK_FILE)).toBe(false);
   });
 
-  it('stops with exit 4 and changes no file when the new board text drops an item id that the last commit holds', async () => {
-    const { deps, gitSince } = await makeNode(withHeadBoard(boardWith('queue', ['B-1', 'B-2'])));
+  it.each([
+    ['lacks an item id that the last commit holds', boardWith('queue', ['B-1', 'B-2'])],
+    ['follows a board that cannot be read', 'not json{'],
+  ])('goes on when the board on disk %s', async (_name, saved) => {
+    const { deps, gitSince } = await makeNode(withHeadBoard(saved));
     deps.files.set(BOARD, boardWith('queue', ['B-1']));
-    const before = wholeState(deps);
-    const error = refusal(await upgrade(deps, NEW_WORKER_TEXT));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe('this change removes the item id B-2 from board.json');
-    expect(error.hint).toBe('Mark the item closed, never remove it, then run "factory upgrade" again.');
-    expect(wholeState(deps)).toEqual(before);
-    expect(stagesAndCommits(gitSince())).toEqual([]);
-    expect(deps.files.has(LOCK_FILE)).toBe(false);
-  });
-
-  it('stops with exit 1 when the board of the last commit cannot be read, and changes no file', async () => {
-    const { deps, gitSince } = await makeNode(withHeadBoard('not json{'));
-    deps.files.set(BOARD, boardWith('queue', ['B-1']));
-    const before = wholeState(deps);
-    const error = refusal(await upgrade(deps));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toBe('cannot read board.json of the last commit: the text is not valid JSON');
-    expect(wholeState(deps)).toEqual(before);
-    expect(stagesAndCommits(gitSince())).toEqual([]);
+    expect(success(await upgrade(deps)).json).toMatchObject({ boardQueueKey: 'rename', committed: true });
+    expect(text(deps, BOARD)).toBe(boardWith(softwareQueueKey, ['B-1']));
+    expect(text(deps, BOARD_BACKUP)).toBe(boardWith('queue', ['B-1']));
+    expect(stagesAndCommits(gitSince())).toEqual([expect.stringContaining('board.json'), expect.stringContaining('update-ref')]);
   });
 });
 
@@ -2493,45 +2476,15 @@ describe('upgrade: when the state repo holds changes of the owner', () => {
     (call) =>
       call.args.includes('status') ? exited(0, entries.map((entry) => `${entry}\0`).join('')) : inner(call);
 
-  const refusedWith = async (entries: readonly string[], spec: UpgradeSpec = newer) => {
-    const { deps, gitSince } = await makeNode({ run: statusIs(...entries) });
-    const before = snapshot(deps);
-    const error = refusal(await upgrade(deps, spec));
-    expect(snapshot(deps)).toEqual(before);
-    expect(gitWrites(gitSince())).toEqual([]);
-    return error;
-  };
-
-  it('refuses before any change when a change is staged, and names the file', async () => {
-    const error = await refusedWith(['M  board.md']);
-    expect(error.kind).toBe('failure');
-    expect(error.message).toBe('.factory has staged changes: board.md');
-    expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files before you commit. Then run "factory upgrade" again.');
-  });
-
-  it('refuses when a new file is staged', async () => {
-    expect((await refusedWith(['A  notes.md'])).message).toBe('.factory has staged changes: notes.md');
-  });
-
   it.each([
-    ['a file with a change that is not staged', ' M node.json'],
-    ['a file that git does not track', '?? node.json'],
-    ['a file that the owner deleted', ' D node.json'],
-  ])('refuses before any change for %s, when the upgrade changes that file', async (_name, entry) => {
-    const error = await refusedWith([entry]);
-    expect(error.message).toBe('.factory has changes in files that the upgrade changes: node.json');
-    expect(error.hint).toContain('factory upgrade');
-  });
-
-  it('shows at most 5 paths', async () => {
-    const entries = Array.from({ length: 8 }, (_, index) => `M  file${index}.md`);
-    expect((await refusedWith(entries)).message).toBe(
-      '.factory has staged changes: file0.md, file1.md, file2.md, file3.md, file4.md and 3 more',
-    );
-  });
-
-  it('does not take a change that the upgrade does not touch, and commits only its own files', async () => {
-    const { deps, gitSince } = await makeNode({ run: statusIs(' M board.md', '?? notes/idea.md') });
+    ['another file is staged', 'M  board.md'],
+    ['a new file is staged', 'A  notes.md'],
+    ['a file of the upgrade is staged', 'M  node.json'],
+    ['a file of the upgrade has a change that is not staged', ' M node.json'],
+    ['git does not track a file of the upgrade', '?? node.json'],
+    ['other files have changes that the upgrade does not touch', ' M board.md', '?? notes/idea.md'],
+  ])('goes on when %s, and commits only its own files', async (_name, ...entries) => {
+    const { deps, gitSince } = await makeNode({ run: statusIs(...entries) });
     const output = success(await upgrade(deps, newer));
     expect(output.json).toMatchObject({ committed: true });
     expect(gitWrites(gitSince())).toEqual([
@@ -2635,7 +2588,7 @@ describe('upgrade: template files', () => {
   });
 
   it.each([
-    ...['dirty', 'dirty without the save check', 'ignored', 'record only', 'late edit', 'blob fault', 'index fault'].map((fault) => [fault, [], ''] as const),
+    ...['dirty', 'ignored', 'record only', 'late edit', 'blob fault', 'index fault'].map((fault) => [fault, [], ''] as const),
     ['absent', ['profile-format'], ' --overwrite profile-format'], ['late creation', ['profile-format'], ''],
     ['dirty overwrite', ['roadmaps-readme', 'profile-format'], ' --overwrite roadmaps-readme --overwrite profile-format'],
     ['named overwrite', ['profile-format'], ' --overwrite profile-format'], ['second file edit', [], ''], ['second file late edit', [], ''],
@@ -2656,15 +2609,12 @@ describe('upgrade: template files', () => {
         return dirty ? exited(0, ` M ${path}\0`) : inner(call);
       }, checked === road ? base : undefined);
       target = deps;
-      const uncheckedSave = fault === 'dirty without the save check' || fault === 'named overwrite' || checked === road || late;
       if (absent) deps.files.delete(file);
       if (dirty || fault === 'ignored' || fault === 'record only' || fault === 'index fault' || fault === 'named overwrite' || fault === 'second file edit') deps.seed(file, owner);
       const before = snapshot(deps);
       const input = fault === 'record only' ? { ...spec, templateFiles: spec.templateFiles.map((item) => item.name === 'profile-format'
         ? { ...item, text: 'New rule.\nShared line.\nOld end.\nLast line.\n' } : item) } : spec;
-      const error = refusal(await upgrade(
-        uncheckedSave ? withChecksOff(deps, [guardIds.gitSafety]) : deps, checked === road ? both : input, { overwrite: [...overwrite] },
-      ));
+      const error = refusal(await upgrade(deps, checked === road ? both : input, { overwrite: [...overwrite] }));
       if (late) {
         expect(error.message).toBe(`${label} changed during the run`);
         expect(error.hint).toBe('In .factory, use "git status", "git diff" and "git diff --cached" to check the files. Run "factory upgrade" again.');
@@ -2675,7 +2625,7 @@ describe('upgrade: template files', () => {
         expect(error.message).toBe(`${label}: cannot get the id of the state text: git printed an invalid object id`);
         expect(error.hint).toBeUndefined();
       } else {
-        expect(error.message).toBe(fault === 'dirty' || fault === 'dirty overwrite' ? `.factory has changes in files that the upgrade changes: ${path}` : `${label} has uncommitted changes`);
+        expect(error.message).toBe(`${label} has uncommitted changes`);
         expect(error.hint).toBe(`Run "${absent ? '' : `${command} add -f -- ${checked} && `}${command} commit -m 'Keep my edit' -- ${checked}". Then run "factory upgrade${retryFlags}" again.`);
       }
       if (late) before.set(file, owner);
@@ -2809,16 +2759,10 @@ describe('upgrade: a node of schema 1', () => {
     return { deps, gitSince: () => deps.calls.slice(first).map((call) => gitLine(call)) };
   };
 
-  /**
-   * The files of the node, without the backups and without the git folder of the state repo. A refusal before the first
-   * change compares the git folder apart, with `gitFolderOf`.
-   */
+  /** The files of the node, without the backups and without the git folder of the state repo. */
   const live = (deps: FakeDeps): Map<string, string> =>
     new Map([...deps.files].filter(([path]) => !path.startsWith(BACKUPS_DIR) && !path.startsWith(`${HOME}/.factory/.git/`)));
 
-  /** The files of the git folder of the state repo, which `live` leaves out. */
-  const gitFolderOf = (deps: FakeDeps): Map<string, string> =>
-    new Map([...deps.files].filter(([path]) => path.startsWith(`${HOME}/.factory/.git/`)));
   it.each(['briefs', 'orders'])('refuses a filter on a moved file at %s before status', async (folder) => {
     const path = `${folder}/.gitkeep`;
     const { deps, gitSince } = makeOldNode({ run: (inner) => (call) => {
@@ -3240,20 +3184,6 @@ describe('upgrade: a node of schema 1', () => {
       expect(output.warnings).toEqual([savedMigrationWarning]);
     });
 
-    it('refuses before any change when git reports a change in the file that the upgrade replaces', async () => {
-      const { deps, gitSince } = makeOldNode({
-        run: (inner) => (call) => (call.args.includes('status') ? exited(0, ' M roadmaps/README.md\0') : inner(call)),
-      });
-      const before = live(deps);
-      const gitBefore = gitFolderOf(deps);
-      const error = refusal(await upgrade(deps));
-      expect(error.message).toBe('.factory has changes in files that the upgrade changes: roadmaps/README.md');
-      expect(live(deps)).toEqual(before);
-      expect(gitFolderOf(deps)).toEqual(gitBefore);
-      expect(gitWrites(gitSince())).toEqual([]);
-      expect(settingWrites(gitSince())).toEqual([]);
-    });
-
     it('does not stop for a change in the file when the owner edited it, because the upgrade leaves it', async () => {
       const { deps } = makeOldNode({
         run: (inner) => (call) => (call.args.includes('status') ? exited(0, ' M roadmaps/README.md\0') : inner(call)),
@@ -3264,21 +3194,16 @@ describe('upgrade: a node of schema 1', () => {
     });
   });
 
-  it.each([
-    ['a file that moves', ' M protocol.md', 'protocol.md'],
-    ['a file below a folder that moves', '?? briefs/today.md', 'briefs/today.md'],
-  ])('refuses before any change for a change in %s', async (_name, entry, path) => {
-    const { deps, gitSince } = makeOldNode({
-      run: (inner) => (call) => (call.args.includes('status') ? exited(0, `${entry}\0 M board.md\0`) : inner(call)),
-    });
-    const before = live(deps);
-    const gitBefore = gitFolderOf(deps);
-    const error = refusal(await upgrade(deps));
-    expect(error.message).toBe(`.factory has changes in files that the upgrade changes: ${path}`);
-    expect(live(deps)).toEqual(before);
-    expect(gitFolderOf(deps)).toEqual(gitBefore);
-    expect(gitWrites(gitSince())).toEqual([]);
-    expect(settingWrites(gitSince())).toEqual([]);
+  it('moves a file with an edit that no commit holds, and commits only the file that git has', async () => {
+    const { deps, gitSince } = makeOldNode();
+    const [keep, today] = [`${HOME}/.factory/briefs/.gitkeep`, `${HOME}/.factory/briefs/today.md`];
+    deps.seed(keep, 'my edit\n');
+    deps.seed(today, 'my new file\n');
+    success(await upgrade(deps));
+    expect(text(deps, ORDERS_KEEP)).toBe('my edit\n');
+    expect(text(deps, `${HOME}/.factory/orders/today.md`)).toBe('my new file\n');
+    expect([deps.files.has(keep), deps.files.has(today)]).toEqual([false, false]);
+    expect(gitWrites(gitSince())[0]).not.toContain('today.md');
   });
 
   describe('the home index', () => {

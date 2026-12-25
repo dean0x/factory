@@ -1455,28 +1455,16 @@ describe('the local connector: a file that cannot be read', () => {
   });
 });
 
-describe('the local connector: the lost-id check', () => {
-  it('refuses with exit 4 a write on a board that lost an item id since the last commit, and writes nothing', async () => {
+describe('the local connector: the item ids of the last commit', () => {
+  it('writes to a board that lacks an item of the last commit, and keeps the text on disk', async () => {
     const head = boardWith([item('B-1'), item('B-2')]);
-    const board = boardWith([item('B-1')]);
-    const repo = await boardRepo({ board, head });
-    const error = errorOf(await connectorOf(repo).addTrack({ id: 'core', name: 'Core', roadmap: true }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('B-2');
-    expectUntouched(repo, board);
+    const repo = await boardRepo({ board: boardWith([item('B-1')]), head });
+    expect(await connectorOf(repo).addTrack({ id: 'core', name: 'Core', roadmap: true })).toMatchObject({ ok: true });
+    expect(JSON.parse(repo.textOf(fileNames.board) ?? '')).toMatchObject({ items: [{ id: 'B-1' }] });
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
   });
 
-  it('refuses with exit 4 a write on a board where an item id differs in case from the last commit', async () => {
-    const head = boardWith([{ id: 'b-1', title: 'Old form', status: 'open' }]);
-    const board = boardWith([item('B-1')]);
-    const repo = await boardRepo({ board, head });
-    const error = errorOf(await connectorOf(repo).addTrack({ id: 'core', name: 'Core', roadmap: true }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toContain('b-1');
-    expectUntouched(repo, board);
-  });
-
-  it('lets a track add, a state move and a stage move pass, because they keep every item id', async () => {
+  it('lets a track add, a state move and a stage move pass', async () => {
     const board = boardWith([item('B-1'), item('B-2')]);
     const repo = await boardRepo({ board });
     const connector = connectorOf(repo);
@@ -2717,17 +2705,13 @@ describe('the local connector: record an answer', () => {
       expect(repo.deps.files.has(LOCK_FILE)).toBe(false);
     });
 
-    it('names log.md and stops before the first write when it has a change that is not committed', async () => {
+    it('commits a change of log.md that is not committed with the new row, and names the file', async () => {
       const repo = await decideRepo({ profileLog: '# Decision log\n' });
-      const dirty = {
-        ...repo.deps,
-        run: async (command: string, args: readonly string[], options?: Parameters<Deps['run']>[2]) =>
-          args.includes('status') ? exited(0, ` M ${stateRel.profileLog}\0`) : repo.deps.run(command, args, options),
-      };
-        const error = errorOf(await localOf(dirty).recordDecision(callOf()));
-      expect(exitCodeOf[error.kind]).toBe(1);
-      expect(error.message).toContain(stateRel.profileLog);
-      expect(repo.commits).toEqual([]);
+      repo.deps.seed(PROFILE_LOG_PATH, '# Decision log\n\nMy note.\n');
+      expect(await localOf(repo.deps).recordDecision(callOf())).toMatchObject({ ok: true });
+      expect(repo.textOf(stateRel.profileLog)).toContain('My note.\n');
+      expect(repo.commits.at(-1)?.staged).toContain(stateRel.profileLog);
+      expect(repo.deps.warned).toEqual([expect.stringContaining(`earlier changes of these files: ${stateRel.profileLog}.`)]);
     });
   });
 

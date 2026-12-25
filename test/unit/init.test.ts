@@ -1272,35 +1272,24 @@ describe('init: the state repository', () => {
     expect(deps.files.get(`${HOME}/.factory/note.txt`)).toBe('Owner text.');
   });
 
-  describe('a git template that copied a program key into the config of the new repository', () => {
+  describe('the git config of the new repository', () => {
     const staging = `${HOME}/.factory.tmp-4242`;
     const copied = (key: string) => setup({ configList: { [staging]: `local\0${key}\ncat\0` } });
 
-    it.each(['filter.x.clean', 'hook.x.command'])('stops with exit 4 for %s, names the key, and stages and commits nothing', async (key) => {
-      const { deps, log } = copied(key);
+    it.each(['filter.x.clean', 'hook.x.command'])('makes the first commit with %s from the git template', async (key) => {
+      const { deps } = copied(key);
       const result = await runInit(deps, options());
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety', message: expect.stringContaining(key) } });
+      expect(result.ok && result.value.json['committed']).toBe(true);
+      expect(deps.files.has(`${HOME}/.factory/node.json`)).toBe(true);
+    });
+
+    it('stops with exit 1 for a reserved filter name, names the key, and stages and commits nothing', async () => {
+      const { deps, log } = copied('filter.unset.clean');
+      const result = await runInit(deps, options());
+      expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('filter.unset.clean') } });
+      expect(messageOf(result)).toContain('then run "factory init" again.');
       expect(log.commands().filter((line) => /^(add|update-index|update-ref) /.test(line) || line.includes('commit -q'))).toEqual([]);
       expect(deps.files.has(`${HOME}/.factory/node.json`)).toBe(false);
-    });
-
-    it('tells the person to clean the git template, because the new repository is removed', async () => {
-      const { deps } = copied('filter.x.clean');
-      const result = await runInit(deps, options());
-      expect(messageOf(result)).toContain('git template');
-      expect(messageOf(result)).toContain('Then run "factory init" again.');
-    });
-
-    it('keeps the remedy for a program key from command config', async () => {
-      const key = 'filter.x.clean';
-      const { deps } = setup({ configList: { [staging]: `command\0${key}\ncat\0` } });
-      const result = await runInit(deps, options());
-      expect(result).toMatchObject({ ok: false, error: { kind: 'safety' } });
-      const text = messageOf(result);
-      expect(text).toContain(key);
-      expect(text).toContain('GIT_CONFIG_COUNT');
-      expect(text).toContain('GIT_CONFIG_PARAMETERS');
-      expect(text).not.toMatch(/git template|local git config|config --unset/);
     });
 
     it('checks the config after the work tree check and before a file is staged', async () => {

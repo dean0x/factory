@@ -7,9 +7,8 @@ import type { Deps } from '../../src/core/deps.js';
 import { hasStateIdentity, requireStateRepoReady } from '../../src/core/git.js';
 import { landSave, prepareSave, saveState, undoSave, writeSave, type SaveJournal } from '../../src/state/save.js';
 import { ok } from '../../src/core/result.js';
-import { commands, guardIds, stateLock } from '../../src/names.js';
+import { commands, stateLock } from '../../src/names.js';
 import { withStateLock } from '../../src/state/state-lock.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 import { makeSandbox, removeOpenSandboxes, type Sandbox } from './harness.js';
 
@@ -65,7 +64,7 @@ const init = async (files = [file('note')]) => {
   await git('add', '-A');
   await git('commit', '-qm', 'first');
 };
-const ready = (paths: string[], target = deps) => requireStateRepoReady(target, stateDir, paths, 'the save', commands.upgrade);
+const ready = (paths: string[], target = deps) => requireStateRepoReady(target, stateDir, paths, commands.upgrade);
 const prepare = async (files: ReturnType<typeof file>[], target = deps) => {
   const checked = get(await ready(files.map(({ path }) => path), target));
   const input = { stateDir, ready: checked, files, message: 'save notes', command: commands.upgrade };
@@ -75,7 +74,7 @@ const prepare = async (files: ReturnType<typeof file>[], target = deps) => {
 it.each(['lock', 'HEAD'] as const)('keeps the new parent after a failed move loses its %s check', async (fault) => {
   await init([file('note'), file('second')]);
   const moves = [{ from: 'note', to: 'first/note' }, { from: 'second', to: 'next/second' }];
-  const checked = get(await requireStateRepoReady(deps, stateDir, [], 'the save', commands.upgrade, { folderMoves: moves }));
+  const checked = get(await requireStateRepoReady(deps, stateDir, [], commands.upgrade, { folderMoves: moves }));
   let failed = false;
   let refused = false;
   const target: Deps = { ...deps, fs: { ...deps.fs, rename: async (from, to) => {
@@ -102,7 +101,7 @@ it('makes no commit and preserves a staged file when no path is named', async ()
   await writeFile(join(stateDir, 'note'), 'owner\n');
   await git('add', 'note');
   const head = await git('rev-parse', 'HEAD');
-  const checked = get(await ready([], withoutSaveChecks()));
+  const checked = get(await ready([]));
   expect(await saveState(deps, { stateDir, ready: checked, files: [], message: 'save notes', command: commands.upgrade }))
     .toMatchObject({ kind: 'saved', committed: false });
   expect(await git('rev-parse', 'HEAD')).toBe(head);
@@ -130,14 +129,11 @@ it('builds a commit from the requested text without changing HEAD, files or the 
   expect(await git('show', `HEAD:${name}`)).toBe('new\n');
 });
 
-it.each([
-  ['lost item', '{"items":[{"id":"keep"}]}\n', '{"items":[]}\n', 'removes the item id'],
-  ['unreadable board', 'not json\n', '{"items":[]}\n', 'not valid JSON'],
-  ['large text', '{"items":[]}\n', 'x'.repeat(1024 * 1024 + 1), 'larger than'],
-])('refuses %s before it changes the repo', async (_case, old, next, reason) => {
+it('refuses a text over the size cap before it changes the repo', async () => {
+  const old = '{"items":[]}\n';
   await init([file('board.json', old)]);
   const head = await git('rev-parse', 'HEAD');
-  expect(await prepare([file('board.json', old, next)])).toMatchObject({ ok: false, error: { message: expect.stringContaining(reason) } });
+  expect(await prepare([file('board.json', old, 'x'.repeat(1024 * 1024 + 1))])).toMatchObject({ ok: false, error: { message: expect.stringContaining('larger than') } });
   expect(await git('rev-parse', 'HEAD')).toBe(head);
   expect(await git('status', '--porcelain')).toBe('');
 });
@@ -155,20 +151,17 @@ it.each([
   for (const words of setup) await git(...words.map((word) => word.replace('ID', id)));
   const state = async () => [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage'), await readdir(stateDir)];
   const before = await state();
-  for (const target of [deps, withoutSaveChecks()]) {
-    const result = await ready(['board.json'], target);
-    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('Board.json (expected: board.json)') } });
-    const hint = result.ok ? '' : result.error.hint ?? '';
-    expect(hint.match(/git -C \.factory [^"]+/g) ?? []).toEqual(steps.map((words) => `git -C .factory ${words.join(' ')}`));
-    expect(hint).not.toContain('reset');
-    expect(hint).toContain(`${CHECK_FIRST} Then run "factory upgrade" again.`);
-  }
+  const result = await ready(['board.json']);
+  expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('Board.json (expected: board.json)') } });
+  const hint = result.ok ? '' : result.error.hint ?? '';
+  expect(hint.match(/git -C \.factory [^"]+/g) ?? []).toEqual(steps.map((words) => `git -C .factory ${words.join(' ')}`));
+  expect(hint).not.toContain('reset');
+  expect(hint).toContain(`${CHECK_FIRST} Then run "factory upgrade" again.`);
   expect(await state()).toEqual(before);
 
   for (const words of [...steps, ...ownerSteps]) await git(...words.map((word) => word.replace('ID', id)));
   await git('commit', '-qm', 'use the expected name');
   await writeFile(join(stateDir, 'board.json'), BOARD_TEXT);
-  expect(await prepare([file('board.json', BOARD_TEXT, '{"items":[]}\n')])).toMatchObject({ ok: false, error: { message: expect.stringContaining('removes the item id') } });
   const next = '{"items":[{"id":"keep"},{"id":"new"}]}\n';
   expect(await saveState(deps, await inputFor([file('board.json', BOARD_TEXT, next)]))).toMatchObject({ kind: 'saved', committed: true });
   expect(await git('ls-tree', '--name-only', 'HEAD')).toBe('board.json\n');
@@ -181,7 +174,7 @@ it('A save stops if Git tracks a state file under another letter case below a mo
   await init([file('Briefs/first.md')]);
   const head = await git('rev-parse', 'HEAD');
   const folderMoves = [{ from: 'briefs', to: 'orders' }];
-  expect(await requireStateRepoReady(deps, stateDir, [], 'the save', commands.upgrade, { folderMoves })).toMatchObject({
+  expect(await requireStateRepoReady(deps, stateDir, [], commands.upgrade, { folderMoves })).toMatchObject({
     ok: false, error: { kind: 'failure', message: expect.stringContaining('Briefs/first.md (expected: briefs/first.md)') },
   });
   expect(await git('rev-parse', 'HEAD')).toBe(head);
@@ -199,25 +192,18 @@ it.each([
   expect(await git('status', '--porcelain')).toBe('');
   const state = async () => [await git('rev-parse', 'HEAD'), await git('ls-files', '--stage'), await git('ls-files', '-v')];
   const before = await state();
-  for (const target of [deps, withoutSaveChecks()]) {
-    const result = await ready(['note'], target);
-    expect(result).toMatchObject({ ok: false, error: {
-      kind: 'failure', message: 'an index mark in .factory hides the edits of these files: note', hint: expect.stringContaining(CHECK_FIRST),
-    } });
-    expect((result.ok ? '' : result.error.hint ?? '').match(/git -C \.factory [^"]+/g))
-      .toEqual(remedies.map((option) => `git -C .factory update-index ${option} note`));
-  }
+  const result = await ready(['note']);
+  expect(result).toMatchObject({ ok: false, error: {
+    kind: 'failure', message: 'an index mark in .factory hides the edits of these files: note', hint: expect.stringContaining(CHECK_FIRST),
+  } });
+  expect((result.ok ? '' : result.error.hint ?? '').match(/git -C \.factory [^"]+/g))
+    .toEqual(remedies.map((option) => `git -C .factory update-index ${option} note`));
   expect(await state()).toEqual(before);
   expect(await readFile(join(stateDir, 'note'), 'utf8')).toBe('owner\n');
   expect(await ready(['keep'])).toMatchObject({ ok: true });
 
   for (const option of remedies) await git('update-index', option, 'note');
-  expect(await ready(['note'])).toMatchObject({ ok: false, error: { message: '.factory has changes in files that the save changes: note' } });
-});
-
-it('does not read a broken board when its entry stays the same', async () => {
-  await init([file('board.json', 'not json\n')]);
-  expect(get(await prepare([file('board.json', 'not json\n', 'not json\n')])).commit).toBeNull();
+  expect(await ready(['note'])).toMatchObject({ ok: true });
 });
 
 it('refuses a commit with an extra changed path', async () => {
@@ -661,7 +647,7 @@ it.for(['remove', 'move'] as const)('can %s a file and undo it in a repo with SH
   const moves = kind === 'move' ? [{ from: 'old', to: 'next' }] : [];
   const files = kind === 'move' ? [] : [{ path: 'old/note', expected: 'old\n', remove: true } as const];
   const save = async (target: Deps) => saveState(target, { stateDir, files, moves, message: 'save notes', command: commands.upgrade,
-    ready: get(await requireStateRepoReady(deps, stateDir, files.map(({ path }) => path), 'the save', commands.upgrade, { folderMoves: moves })) });
+    ready: get(await requireStateRepoReady(deps, stateDir, files.map(({ path }) => path), commands.upgrade, { folderMoves: moves })) });
   const index = await git('ls-files', '--stage');
   expect(await save(runAt('update-ref', () => Promise.resolve(stopped('branch step failed'))))).toMatchObject({ kind: 'restored' });
   expect(await git('ls-files', '--stage')).toBe(index);
@@ -809,7 +795,7 @@ it.each([['LF under a line-end rule', '100644'], ['executable', '100755'], ['lin
       await unlink(path);
       await writeFile(path, 'old\n');
     }
-    const checked = get(await requireStateRepoReady(deps, stateDir, ['note'], 'the save', commands.upgrade, { allowDirty: ['note'] }));
+    const checked = get(await requireStateRepoReady(deps, stateDir, ['note'], commands.upgrade));
     expect(await saveState(deps, { ...await inputFor([]), ready: checked, files: [file('note')] })).toMatchObject({ kind: 'saved' });
     expect(await git('show', 'HEAD:note')).toBe('new\n');
     expect(await git('ls-tree', 'HEAD', '--', 'note')).toMatch(new RegExp(`^${mode} blob `));
@@ -817,14 +803,41 @@ it.each([['LF under a line-end rule', '100644'], ['executable', '100755'], ['lin
   },
 );
 
-const withoutSaveChecks = (): Deps => withChecksOff(deps, [guardIds.gitSafety, guardIds.deleteGuard]);
+it('commits only the files of the save, keeps every staged entry, and warns about a staged entry of a saved file', async () => {
+  await init([file('note'), file('keep'), file('gone')]);
+  await writeFile(join(stateDir, 'note'), 'owner\n');
+  await writeFile(join(stateDir, 'new'), 'owner\n');
+  await writeFile(join(stateDir, 'keep'), 'owner\n');
+  await git('add', 'note', 'new', 'keep');
+  await git('rm', '-q', 'gone');
+  const staged = await git('ls-files', '--stage');
 
-it('allows lost item IDs without the delete check but still refuses oversize text', async () => {
-  const old = '{"items":[{"id":"keep"}]}\n', next = '{"items":[]}\n';
-  await init([file('board.json', old)]);
-  const target = withoutSaveChecks();
-  expect(await saveState(target, await inputFor([file('board.json', old, 'x'.repeat(1024 * 1024 + 1))], target)))
-    .toMatchObject({ kind: 'refused', error: { message: expect.stringContaining('larger than') } });
-  expect(await saveState(target, await inputFor([file('board.json', old, next)], target))).toMatchObject({ kind: 'saved' });
-  expect(await git('show', 'HEAD:board.json')).toBe(next);
+  const warned: string[] = [];
+  const saved = await saveState({ ...deps, warn: (message) => { warned.push(message); } }, await inputFor([file('note', 'owner\n', 'owner\nnew\n')]));
+
+  expect(saved).toMatchObject({ kind: 'saved', committed: true });
+  expect(await git('show', '--format=', '--name-status', 'HEAD')).toBe('M\tnote\n');
+  expect(await git('show', 'HEAD:note')).toBe('owner\nnew\n');
+  expect(await git('ls-files', '--stage')).toBe(staged);
+  expect(warned).toEqual(['The staged entry for note stays. Use "git diff --cached" in .factory.']);
+});
+
+it('moves a folder with edits of the owner, and keeps each edit on disk and each staged entry', async () => {
+  await mkdir(join(stateDir, 'briefs'));
+  const names = ['open.md', 'staged.md', 'same.md'];
+  await init(names.map((name) => file(`briefs/${name}`)));
+  for (const name of ['open.md', 'staged.md', 'new.md']) await writeFile(join(stateDir, 'briefs', name), `owner ${name}\n`);
+  await git('add', 'briefs/staged.md');
+  const moves = [{ from: 'briefs', to: 'orders' }];
+  const checked = get(await requireStateRepoReady(deps, stateDir, [], commands.upgrade, { folderMoves: moves }));
+
+  expect(await saveState(deps, { stateDir, ready: checked, files: [], moves, message: 'move', command: commands.upgrade }))
+    .toMatchObject({ kind: 'saved', committed: true });
+
+  for (const name of ['open.md', 'staged.md', 'new.md']) {
+    expect(await readFile(join(stateDir, 'orders', name), 'utf8')).toBe(`owner ${name}\n`);
+  }
+  expect(await git('ls-tree', '-r', '--name-only', 'HEAD')).toBe('orders/open.md\norders/same.md\norders/staged.md\n');
+  expect(await git('show', 'HEAD:orders/staged.md')).toBe('old\n');
+  expect(await git('show', ':briefs/staged.md')).toBe('owner staged.md\n');
 });

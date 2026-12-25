@@ -2,7 +2,7 @@ import { join, relative } from 'node:path';
 import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
-  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoStateFilters, requireStateConfigSafe,
+  GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoReservedFilterNames, requireNoStateFilters,
   requireStateRepoReady, sameEntry, stateBlobId, stateBlobTextOf, stateEntriesForCommit, stateFileBlobId, stateFileBlobIds, stateHeadOf, stateRepairStatusOf,
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
@@ -116,8 +116,8 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   const dir = layout.stateDir;
   const git = await requireGitAccepts(deps, dir, commandLines.stateRepair);
   if (!git.ok) return git;
-  const config = await requireStateConfigSafe(deps, dir, commandLines.stateRepair, true);
-  if (!config.ok) return config;
+  const filterNames = await requireNoReservedFilterNames(deps, dir, commandLines.stateRepair);
+  if (!filterNames.ok) return filterNames;
   const head = await stateHeadOf(deps, dir);
   if (!head.ok) return head;
   const tree = await stateEntriesForCommit(deps, dir, head.value, [...repairPaths.fixed, repairPaths.recordFolder]);
@@ -356,10 +356,9 @@ export const undoRepair = async (deps: Deps, layout: Layout, findLost: FindLostA
   return withStateLock(deps, layout, async (held) => {
     const survey = await surveyRepair(deps, layout);
     if (!survey.ok) return survey;
-    const { changed, head, other } = survey.value;
+    const { changed, head } = survey.value;
     const paths = changed.map(({ path }) => path);
-    const ready = await requireStateRepoReady(deps, layout.stateDir, [...new Set([...repairPaths.fixed, ...paths])], 'the repair', commandLines.stateRepairUndo,
-      { allowDirty: paths, allowStaged: [...paths, ...other] });
+    const ready = await requireStateRepoReady(deps, layout.stateDir, [...new Set([...repairPaths.fixed, ...paths])], commandLines.stateRepairUndo, { repair: true });
     if (!ready.ok) return ready;
     if (ready.value.head !== head) return failure('The last state commit changed before the repair.');
     for (const path of repairPaths.required) {

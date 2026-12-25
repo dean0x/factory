@@ -1254,8 +1254,6 @@ describe('start:the recovery after a kill of the server and the mark of the acti
   interface Made {
     readonly deps: FakeDeps;
     readonly tmux: TmuxLog;
-    /** For each warning, in order: how many times `split-window` had run when it was printed. */
-    readonly splitsAtWarnings: readonly number[];
   }
 
   const must = (result: { readonly ok: boolean; readonly error?: { readonly message: string } }): void => {
@@ -1323,15 +1321,7 @@ describe('start:the recovery after a kill of the server and the mark of the acti
     }
     if (seed.mark !== undefined) deps.seed(MARK_FILE, seed.mark);
     deps.warned.splice(0);
-    const splitsAtWarnings: number[] = [];
-    const noted: FakeDeps = {
-      ...deps,
-      warn: (message) => {
-        splitsAtWarnings.push(splitsOf(deps));
-        deps.warn(message);
-      },
-    };
-    return { deps: withProgram(noted, tmux, seed.program ?? startsSessions(HOME, byResume)), tmux, splitsAtWarnings };
+    return { deps: withProgram(deps, tmux, seed.program ?? startsSessions(HOME, byResume)), tmux };
   };
 
   describe('the workers', () => {
@@ -1459,13 +1449,12 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(made.deps.warned).toEqual([]);
     });
 
-    it('claims the mark that names another machine, and warns about the machine before it warns about the workers', async () => {
+    it('claims the mark that names another machine, and warns only about the workers', async () => {
       const made = await seeded({ workers: ['alpha'], mark: markText(OTHER_MACHINE), tmux: { sessions: RUNNING } });
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: true, value: { failed: false } });
-      expect(made.deps.warned).toHaveLength(2);
-      expect(made.deps.warned[0]).toContain(OTHER_MACHINE);
-      expect(made.deps.warned[1]).toContain('"factory worker resume alpha"');
+      expect(made.deps.warned).toHaveLength(1);
+      expect(made.deps.warned[0]).toContain('"factory worker resume alpha"');
       expect(markedMachine(made.deps)).toBe((made.deps.files.get(MACHINE_ID_FILE) ?? '').trim());
       expect(workerPanes(made.tmux)).toEqual([]);
     });
@@ -1658,16 +1647,11 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(markedMachine(made.deps)).toBe(OWN_MACHINE);
     });
 
-    it('warns once, before the first worker resumes, when the mark names another machine, and exits 0', async () => {
+    it('takes the mark of another machine with no warning, resumes the workers and exits 0', async () => {
       const made = await seeded({ mark: markText(OTHER_MACHINE) });
       const result = await startFactory(made.deps);
       expect(result).toMatchObject({ ok: true, value: { failed: false } });
-      expect(made.deps.warned).toHaveLength(1);
-      expect(made.deps.warned[0]).toContain(OTHER_MACHINE);
-      expect(made.deps.warned[0]).toContain(OTHER_AT);
-      expect(made.deps.warned[0]).toContain('factory shutdown');
-      // Only the split of the view window had run: no worker had a pane yet.
-      expect(made.splitsAtWarnings).toEqual([1]);
+      expect(made.deps.warned).toEqual([]);
       expect(splitsOf(made.deps)).toBe(1 + IDS.length);
       expect(resumesOf(made.tmux)).toEqual(SESSION);
       expect(markedMachine(made.deps)).not.toBe(OTHER_MACHINE);
@@ -1683,15 +1667,14 @@ describe('start:the recovery after a kill of the server and the mark of the acti
       expect(resumesOf(made.tmux)).toEqual(SESSION);
     });
 
-    it.each(['D ', ' D'])('handles a removed mark with status %s after earlier checks pass', async (removed) => {
+    it.each(['D ', ' D'])('writes a new mark when the owner removed the file, with status %s', async (removed) => {
       const stateRepo = { status: `${removed} ${files.activeMachine}\0`, mark: markText(OTHER_MACHINE) };
       const made = await seeded({ stateRepo });
       const sink = captureSink();
       expect(await runCli([commands.start, '--home', HOME], made.deps, sink), sink.errors.join('')).toBe(0);
-      expect(made.deps.warned.join(' ')).not.toContain('another machine');
-      expect(made.deps.warned.join(' ')).toContain(`${files.activeMachine}`);
-      expect(made.deps.files.has(MARK_FILE)).toBe(false);
-      expect(stateWrites(made.deps).some((call) => call.startsWith('update-ref'))).toBe(false);
+      expect(made.deps.warned).toEqual([]);
+      expect(markedMachine(made.deps)).toBe((made.deps.files.get(MACHINE_ID_FILE) ?? '').trim());
+      expect(stateWrites(made.deps).some((call) => call.startsWith('update-ref'))).toBe(true);
     });
 
     describe('git that can not list the config scopes', () => {
@@ -2280,13 +2263,13 @@ describe('start: the setup text', () => {
       expect(writesOf(stateGit(made.deps))).toEqual([]);
     });
 
-    it('stops with the command to run again, and writes and commits nothing, when the owner changed the worker file', async () => {
+    it('renders and commits the worker file with an edit of the owner outside the block', async () => {
       const made = changedWorker({ stateRepo: { status: ' M roles/worker.md\0' } });
-      const before = [made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)];
-      const result = await startFactory(made.deps);
-      expect(result).toMatchObject({ ok: false, error: { hint: expect.stringContaining('Then run "factory start" again.') } });
-      expect([made.deps.files.get(CLAUDE_FILE), made.deps.files.get(WORKER_FILE)]).toEqual(before);
-      expect(writesOf(stateGit(made.deps))).toEqual([]);
+      made.deps.seed(WORKER_FILE, `${made.deps.files.get(WORKER_FILE) ?? ''}A note of the owner.\n`);
+      await succeeded(made.deps);
+      expect(made.deps.files.get(WORKER_FILE)).toContain('Second worker rules.');
+      expect(made.deps.files.get(WORKER_FILE)).toMatch(/A note of the owner\.\n$/);
+      expect(writesOf(stateGit(made.deps)).some((call) => call.startsWith('update-ref'))).toBe(true);
     });
 
     it('puts the coordinator file back when the worker file cannot be written', async () => {
@@ -2447,7 +2430,7 @@ describe('start: a setup file with no text', () => {
   });
 
   it('adds and removes a coordinator block when the state repo takes no commit, and says that the record did not change', async () => {
-    const made = make({ origin: 'own', stateRepo: { status: 'M  other.json\0' } });
+    const made = make({ origin: 'own', stateRepo: { status: 'UU node.json\0' } });
     made.deps.seed(NODE_JSON, nodeText({ coordinator: 14, setup: 1 }));
     const before = made.deps.files.get(CLAUDE_FILE);
     const state = made.deps.files.get(NODE_JSON);

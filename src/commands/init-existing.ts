@@ -95,8 +95,7 @@ const standingOf = async (deps: Deps, home: string, registry: RecipeRegistry): P
 };
 
 const markerRepoReady = (deps: Deps, layout: Layout) =>
-  requireStateRepoReady(deps, layout.stateDir, [stateRel.nodeJson], commandText(commands.init), commands.init,
-    { allowDirty: [stateRel.nodeJson] });
+  requireStateRepoReady(deps, layout.stateDir, [stateRel.nodeJson], commands.init);
 
 /** The marker path is a file or it is absent, and the marker is not from a newer version. */
 const repairOf = async (deps: Deps, layout: Layout): Promise<CliResult<Repair>> => {

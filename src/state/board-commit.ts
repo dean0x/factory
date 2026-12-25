@@ -1,22 +1,21 @@
 import { join } from 'node:path';
 import { failure, safetyRefusal, type CliError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { isPlainPath, requireStateRepoCommit } from '../core/git.js';
+import { isPlainPath, requireStateRepoCommit, stateBlobId, type StateRepoReady } from '../core/git.js';
 import { err, ok, type Result } from '../core/result.js';
-import { LINK_REMEDY } from '../core/root-paths.js';
+import { LINK_REMEDY, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { commandLines, commandText, dirs, maxFileBytes, type CommandText } from '../names.js';
+import { dirs, maxFileBytes, type CommandText } from '../names.js';
 import { readCheckedFile, type NamedPath } from '../workers/registry.js';
-import { isRepairPath } from './repair.js';
 import { saveState, type SaveFile, type UndoKind } from './save.js';
 import type { Layout } from './layout.js';
 import { withStateLock } from './state-lock.js';
 
 /**
  * The board commit helper: the one way that a command changes files of the state repo that hold the board. It runs
- * the change of the caller on the text that it commits, checks that each new text is within the size cap and that
- * no item id is lost, writes the files and makes exactly one commit of them. The caller does not write or commit these files by
- * itself. A reader of these files uses `readBoardFiles`, which takes no lock.
+ * the change of the caller on the text that it commits, checks that each new text is within the size cap, writes the files and
+ * makes exactly one commit of them. The caller does not write or commit these files by itself. A reader of these files uses
+ * `readBoardFiles`, which takes no lock.
  */
 
 /** The text of each file of a change, by its path relative to the state folder. A file that is not there has the text null. */
@@ -37,9 +36,9 @@ export interface BoardChange {
    */
   readonly change: (texts: BoardTexts) => Promise<CliResult<BoardTexts>>;
   /**
-   * A step that runs inside the state lock, after every check of the helper (the size of each new text and the item ids) and before the
-   * first file write. It gets the files that really change. A failure stops the helper before any file write, and the error reaches the
-   * caller as it is, with no outcome field. The step does not run when no file changes. It calls no step that takes the state lock.
+   * A step that runs inside the state lock, after every check of the helper and before the first file write. It gets the files
+   * that really change. A failure stops the helper before any file write, and the error reaches the caller as it is, with no
+   * outcome field. The step does not run when no file changes. It calls no step that takes the state lock.
    */
   readonly beforeWrite?: (updates: BoardTexts) => Promise<CliResult<void>>;
 }
@@ -121,6 +120,29 @@ const updatesOf = (now: BoardTexts, changed: BoardTexts): CliResult<BoardTexts> 
   return ok(updates);
 };
 
+/** The files of the new commit whose text on disk was not in the last commit before this command. */
+const editedBefore = async (
+  deps: Deps, stateDir: string, ready: StateRepoReady, now: BoardTexts, updates: BoardTexts,
+): Promise<CliResult<readonly string[]>> => {
+  const idOf = async (text: string | null) => text === null ? ok(null) : stateBlobId(deps, stateDir, text, false);
+  const edited: string[] = [];
+  for (const [path, text] of updates) {
+    const committed = ready.oldEntries.get(path)?.id ?? null;
+    const before = await idOf(now.get(path) ?? null);
+    if (!before.ok) return before;
+    if (before.value === committed) continue;
+    const after = await idOf(text);
+    if (!after.ok) return after;
+    // The commit does not hold a file that goes back to its text in the last commit.
+    if (after.value !== committed) edited.push(path);
+  }
+  return ok(edited);
+};
+
+const earlierChangesWarning = (paths: readonly string[]): string =>
+  `The commit also holds earlier changes of these files: ${paths.map(shownPath).join(', ')}. ` +
+  `Use "git -C ${dirs.state} show" to see them.`;
+
 const commitLocked = async (
   deps: Deps,
   layout: Layout,
@@ -129,10 +151,7 @@ const commitLocked = async (
   checkLock: CheckLock,
 ): Promise<BoardCommitResult> => {
   const { command, message } = request;
-  const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, 'the board change', command, {
-    dirtyHint: (entries) => entries.some(({ path }) => isRepairPath(path))
-      ? `Run "${commandText(commandLines.stateRepair)}" to check the changed board files.` : undefined,
-  });
+  const ready = await requireStateRepoCommit(deps, layout.stateDir, touched, command);
   if (!ready.ok) return ready;
   const now = await currentTexts(deps, layout, touched);
   if (!now.ok) return now;
@@ -148,10 +167,15 @@ const commitLocked = async (
     if (text !== null) files.push({ path, expected, text });
     else if (expected !== null) files.push({ path, expected, remove: true });
   }
+  const edited = await editedBefore(deps, layout.stateDir, ready.value, now.value, updates.value);
+  if (!edited.ok) return edited;
   const { beforeWrite } = request;
   const saved = await saveState(deps, { stateDir: layout.stateDir, ready: ready.value, files, command, message }, checkLock,
     beforeWrite === undefined ? {} : { beforeWrite: () => beforeWrite(updates.value), restoredText: 'The board files are as they were.' });
-  if (saved.kind === 'saved') return ok({ committed: saved.committed });
+  if (saved.kind === 'saved') {
+    if (saved.committed && edited.value.length > 0) deps.warn(earlierChangesWarning(edited.value));
+    return ok({ committed: saved.committed });
+  }
   return err(saved.kind === 'refused' ? saved.error : { ...saved.error, commitOutcome: saved.kind });
 };
 

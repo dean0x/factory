@@ -97,7 +97,7 @@ const packetNode = async ({ rename, controlInOwner, ownerExtra = '', beforeBlock
   deps.seed(draftPath, draft);
   if (!noStateChange && !rename) {
     const state = JSON.parse(read(deps, layout.nodeJson));
-    const ready = valueOf(await requireStateRepoCommit(deps, layout.stateDir, ['node.json'], 'the fixture', commands.upgrade));
+    const ready = valueOf(await requireStateRepoCommit(deps, layout.stateDir, ['node.json'], commands.upgrade));
     const previous = read(deps, layout.nodeJson);
     const saved = await saveState(deps, { stateDir: layout.stateDir, ready, command: commands.upgrade, message: 'test marker',
       files: [{ path: 'node.json', expected: previous, text: JSON.stringify({ ...state, blocks: { ...state.blocks, [target]: packet.binding.to + 1 } }) }],
@@ -999,11 +999,10 @@ describe('packet apply', () => {
 
   const alwaysChecked = ['packet-binding', 'draft-text', 'block-order', 'packet-files'];
   const alwaysText = 'the packet binding, the draft text, the block order, the packet and draft files';
-  const repoText = 'the state repo and its Git identity';
-  const changesText = 'the staged changes, node.json changes and program keys of the state repo';
+  const repoText = 'the state repo with its Git identity, its merge state and its filters';
 
   it.each([
-    { state: 'with a commit', fixture: {}, ran: ['state-repo', 'state-changes'], texts: [repoText, changesText] },
+    { state: 'with a commit', fixture: {}, ran: ['state-repo'], texts: [repoText] },
     { state: 'with no commit', fixture: { noStateChange: true }, ran: [], texts: [] },
   ])('names the checks that ran $state', async ({ fixture, ran, texts }) => {
     const applied = async (words: readonly string[]) => {

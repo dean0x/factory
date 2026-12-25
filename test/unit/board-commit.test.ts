@@ -13,7 +13,7 @@ import {
 } from '../../src/state/board-commit.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { exited, withFailingWrites, type FakeDeps, type RunCall } from '../helpers/fake-deps.js';
-import { gitHandler, withoutStateWords, type GitFixture } from '../helpers/git-fake.js';
+import { gitHandler, withoutStateWords, type GitFixture, type SaveTranscript } from '../helpers/git-fake.js';
 import { HOME, make, STATE } from '../helpers/state-repo.js';
 import { expectPartSaveOutput } from '../helpers/part-save-output.js';
 
@@ -34,7 +34,6 @@ interface Repo {
   readonly commitExit?: number;
   readonly landsAnyway?: boolean;
   readonly headFailsAfterCommit?: boolean;
-  readonly headMode?: string;
 }
 
 /** A state repo with the saved texts in the Git fixture. */
@@ -60,15 +59,15 @@ const setup = async (config: Repo = {}, fixture: GitFixture = {}) => {
     }
     const result = handler(call);
     if (command.startsWith('update-index ') && call.stateRepo?.indexFile === undefined) seen.push(`index ${call.input}`);
-    if (config.headMode !== undefined && command.includes('ls-tree ') && result.ok) {
-      return exited(result.value.exitCode, result.value.stdout.replace('100644 blob', `${config.headMode} blob`));
-    }
     return result;
   };
   const { deps } = make({ answer });
   for (const [path, text] of Object.entries(initial)) deps.seed(join(STATE, path), text);
   return { deps, seen, saved: () => log.saves(STATE) };
 };
+
+/** The text of a file in the last commit. */
+const inHead = (saved: SaveTranscript | undefined, path: string) => saved?.commits.get(saved.head ?? '')?.get(path);
 
 const writesOf = (seen: readonly string[]): string[] => seen.filter((command) => /^(index|update-ref) /.test(command));
 
@@ -127,7 +126,7 @@ describe('the board commit helper: a change that passes', () => {
     expect(got).toEqual([texts({ 'board.json': board(['B-1', 'B-2']), 'waiting.json': null })]);
   });
 
-  it('passes a change that closes an item, because the item keeps its id', async () => {
+  it('passes a change that closes an item', async () => {
     const { deps } = await setup();
     const { change } = changing(ok(texts({ 'board.json': board(['B-1', 'B-2'], { status: 'closed' }) })));
     expect(await commitBoardChange(deps, LAYOUT, request({ change }))).toEqual({ ok: true, value: { committed: true } });
@@ -176,83 +175,65 @@ describe('the board commit helper: a change that passes', () => {
   });
 });
 
-describe('the board commit helper: a change that loses an item id', () => {
-  it('refuses with exit 4 and a remedy that names the command, names the id, and writes nothing', async () => {
-    const { deps, seen } = await setup();
-    const before = stateFiles(deps);
-    const { change } = changing(ok(texts({ 'board.json': board(['B-1']) })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(error.message).toBe('this change removes the item id B-2 from board.json');
-    expect(error.hint).toBe('Mark the item closed, never remove it, then run "factory start" again.');
-    expect(stateFiles(deps)).toEqual(before);
-    expect(writesOf(seen)).toEqual([]);
-    expect(deps.files.has(LOCK_FILE)).toBe(false);
+describe('the board commit helper: a file with a change that no commit holds', () => {
+  const EDITED = board(['B-1', 'B-2'], { note: 'my edit' });
+  const NEXT = board(['B-1', 'B-2', 'B-3'], { note: 'my edit' });
+  const warning = (paths: string) =>
+    `The commit also holds earlier changes of these files: ${paths}. Use "git -C .factory show" to see them.`;
+
+  it('runs the change on the edited text, commits it, and names the file in one warning', async () => {
+    const { deps, saved } = await setup({}, { status: { [STATE]: ' M board.json\0' } });
+    deps.seed(BOARD, EDITED);
+    const { change, got } = changing(ok(texts({ 'board.json': NEXT })));
+    expect(await commitBoardChange(deps, LAYOUT, request({ change }))).toEqual({ ok: true, value: { committed: true } });
+    expect(got[0]?.get('board.json')).toBe(EDITED);
+    expect(inHead(saved(), 'board.json')).toBe(NEXT);
+    expect(deps.warned).toEqual([warning('board.json')]);
   });
 
-  it('names every lost id', async () => {
-    const { deps } = await setup();
-    const { change } = changing(ok(texts({ 'board.json': board([]) })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(error.message).toBe('this change removes the item ids B-1, B-2 from board.json');
-  });
-
-  it('shows an id with a control character as an escape', async () => {
-    const odd = 'B-\u001b[31m9';
-    const { deps } = await setup({ board: board(['B-1', odd]) });
-    const { change } = changing(ok(texts({ 'board.json': board(['B-1']) })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(error.message).not.toContain('\u001b');
-    expect(error.message).toContain('B-');
-  });
-
-  it('refuses a change that removes board.json, and writes nothing', async () => {
-    const { deps, seen } = await setup();
-    const { change } = changing(ok(texts({ 'board.json': null })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(error.message).toContain('the file is removed');
-    expect(deps.files.get(BOARD)).toBe(board(['B-1', 'B-2']));
-    expect(writesOf(seen)).toEqual([]);
-  });
-
-  it('refuses a new board text that is not a board, with exit 1 and a remedy that names the command, and writes nothing', async () => {
-    const { deps, seen } = await setup();
-    const { change } = changing(ok(texts({ 'board.json': '{"items": [' })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toBe('cannot commit board.json: the text is not valid JSON');
-    expect(error.hint).toBe('Fix the change, then run "factory start" again.');
-    expect(deps.files.get(BOARD)).toBe(board(['B-1', 'B-2']));
-    expect(writesOf(seen)).toEqual([]);
-  });
-
-  it('refuses a board at the last commit that cannot be read, with exit 1 and a remedy, and writes nothing', async () => {
-    const { deps, seen } = await setup({ board: 'not json\n' });
-    const { change } = changing(ok(texts({ 'board.json': board(['B-1']) })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toBe('cannot read board.json of the last commit: the text is not valid JSON');
-    expect(error.hint).toContain('git -C .factory restore --source=<commit> --staged --worktree -- board.json');
-    expect(error.hint).not.toContain('--no-verify');
-    expect(error.hint).toContain('"factory start"');
-    expect(deps.files.get(BOARD)).toBe('not json\n');
-    expect(writesOf(seen)).toEqual([]);
-  });
-
-  it('refuses a board at the last commit that is not a plain file, and writes nothing', async () => {
-    const { deps, seen } = await setup({ headMode: '120000' });
-    const { change } = changing(ok(texts({ 'board.json': board(['B-1', 'B-2', 'B-3']) })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(error.message).toBe('cannot read board.json of the last commit: it is not a plain file');
-    expect(writesOf(seen)).toEqual([]);
-  });
-
-  it('does not check the ids of a change that leaves board.json alone', async () => {
-    const { deps } = await setup({ board: 'not json\n' });
+  it('names a new file that no commit held, and leaves out an edited file that the change does not write', async () => {
+    const { deps, saved } = await setup();
+    deps.seed(BOARD, EDITED);
     deps.seed(WAITING, '{"rows":[]}\n');
     const { change } = changing(ok(texts({ 'waiting.json': '{"rows":[1]}\n' })));
-    const result = await commitBoardChange(deps, LAYOUT, request({ touched: ['waiting.json'], change }));
-    expect(result).toEqual({ ok: true, value: { committed: true } });
+    expect(await commitBoardChange(deps, LAYOUT, request({ touched: ['board.json', 'waiting.json'], change }))).toMatchObject({ ok: true });
+    expect(inHead(saved(), 'board.json')).toBe(board(['B-1', 'B-2']));
+    expect(deps.files.get(BOARD)).toBe(EDITED);
+    expect(deps.warned).toEqual([warning('waiting.json')]);
+  });
+
+  it.each([
+    ['the file is as the last commit has it', board(['B-1', 'B-2']), NEXT, true],
+    ['the change leaves the edit as it is', EDITED, EDITED, false],
+    ['the change goes back to the text of the last commit', EDITED, board(['B-1', 'B-2']), false],
+  ])('gives no warning when %s', async (_name, disk, next, committed) => {
+    const { deps } = await setup();
+    deps.seed(BOARD, disk);
+    const { change } = changing(ok(texts({ 'board.json': next })));
+    expect(await commitBoardChange(deps, LAYOUT, request({ change }))).toEqual({ ok: true, value: { committed } });
+    expect(deps.files.get(BOARD)).toBe(next);
+    expect(deps.warned).toEqual([]);
+  });
+
+  it('puts the edit back and gives no such warning when the commit fails', async () => {
+    const { deps } = await setup({ commitExit: 1 });
+    deps.seed(BOARD, EDITED);
+    const { change } = changing(ok(texts({ 'board.json': NEXT })));
+    expect((await commitBoardChange(deps, LAYOUT, request({ change }))).ok).toBe(false);
+    expect(deps.files.get(BOARD)).toBe(EDITED);
+    expect(deps.warned).toEqual([]);
+  });
+});
+
+describe('the board commit helper: the board of the last commit is not read', () => {
+  it.each([
+    ['cannot be parsed', { board: 'not json\n' }],
+    ['holds an item that the new text lacks', { board: board(['B-1', 'B-9']) }],
+  ])('commits the change when that board %s', async (_name, config) => {
+    const { deps, saved } = await setup(config);
+    const { change } = changing(ok(texts({ 'board.json': board(['B-1']) })));
+    expect(await commitBoardChange(deps, LAYOUT, request({ change }))).toEqual({ ok: true, value: { committed: true } });
+    expect(inHead(saved(), 'board.json')).toBe(board(['B-1']));
   });
 });
 
@@ -297,15 +278,6 @@ describe('the board commit helper: a change that stops before any write', () => 
     expect(got).toEqual([]);
     expect(seen).toEqual([]);
     expect(deps.files.has(LOCK_FILE)).toBe(false);
-  });
-
-  it('stops when the owner has a change in a touched file, before the change runs', async () => {
-    const { deps, seen } = await setup({}, { status: { [STATE]: ' M board.json\0' } });
-    const { change, got } = changing(ok(texts({})));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(error.message).toContain('board.json');
-    expect(got).toEqual([]);
-    expect(writesOf(seen)).toEqual([]);
   });
 
   it('stops with exit 4 and a remedy when a touched file is a link, before the change runs', async () => {
@@ -433,15 +405,6 @@ describe('the board commit helper: the beforeWrite step', () => {
     expect(calls).toEqual([]);
   });
 
-  it('does not run when the change loses an item id', async () => {
-    const { deps, seen } = await setup();
-    const { calls, beforeWrite } = stepping(deps, seen);
-    const { change } = changing(ok(texts({ 'board.json': board(['B-1']) })));
-    const error = await failureOf(deps, request({ change, beforeWrite }));
-    expect(exitCodeOf[error.kind]).toBe(4);
-    expect(calls).toEqual([]);
-  });
-
   it('stops on a failed step with its error, writes nothing, and lets the lock go', async () => {
     const { deps, seen } = await setup();
     const before = stateFiles(deps);
@@ -516,8 +479,6 @@ describe('the board commit helper: the typed outcome after the first file write'
     const { deps } = await setup();
     const sized = changing(ok(texts({ 'waiting.json': OVER })));
     expect((await failureOf(deps, request({ touched: ['waiting.json'], change: sized.change }))).commitOutcome).toBeUndefined();
-    const lost = changing(ok(texts({ 'board.json': board(['B-1']) })));
-    expect((await failureOf(deps, request({ change: lost.change }))).commitOutcome).toBeUndefined();
     const failed = changing(failure('the request changed'));
     expect((await failureOf(deps, request({ change: failed.change }))).commitOutcome).toBeUndefined();
   });
@@ -608,14 +569,6 @@ describe('the board commit helper: the size of the new text', () => {
     expect(error.message).toContain('waiting.json');
     expect(stateFiles(deps)).toEqual(before);
     expect(writesOf(seen)).toEqual([]);
-  });
-
-  it('stops on the size before the lost-id check, so a board over the cap that drops an id exits 1', async () => {
-    const { deps } = await setup();
-    const { change } = changing(ok(texts({ 'board.json': boardOfSize(maxFileBytes + 1, ['B-1']) })));
-    const error = errorOf(await commitBoardChange(deps, LAYOUT, request({ change })));
-    expect(exitCodeOf[error.kind]).toBe(1);
-    expect(error.message).toContain(String(maxFileBytes));
   });
 
   it('counts bytes and not characters', async () => {

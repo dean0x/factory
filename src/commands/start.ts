@@ -219,10 +219,10 @@ const planStart = async (
 type Recovery = RecoveryReport | null;
 
 /**
- * What `start` does after it made the session, and only then: the mark of the active machine, then each recorded worker. The mark
- * comes first, so the warning about another active machine shows before any worker runs. A fault is a warning and the exit code
- * stays 0, with one exception: a git that can not list its config scopes stops the run (exit 1) before any worker runs. `runStart`
- * makes that check before it makes the session, so the claim meets the fault only for a caller that did not.
+ * What `start` does after it made the session, and only then: the mark of the active machine, then each recorded worker. A fault
+ * is a warning and the exit code stays 0, with one exception: a git that can not list its config scopes stops the run (exit 1)
+ * before any worker runs. `runStart` makes that check before it makes the session, so the claim meets the fault only for a caller
+ * that did not.
  */
 const recoverSession = async (deps: Deps, home: string, config: FactoryConfig, answers: ProxyAnswers): Promise<CliResult<RecoveryRun | null>> => {
   const claimed = await claimActiveMachine(deps, home);

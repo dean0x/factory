@@ -81,41 +81,44 @@ const expectUntouched = (repo: BoardRepo, board: string): void => {
   expect(repo.deps.files.has(join(LOCKS, `${stateLock.name}${stateLock.lock.suffix}`))).toBe(false);
 };
 
-describe.each(FOLDER_ORIGINS)('item add in %s on a board file that lost an item id since the last commit', (_folder, origin) => {
+describe('item add on a state repo with changes of the owner', () => {
   const HEAD = boardText([itemRecord('B-1', { stage: 'ticket' }), itemRecord('B-2', { stage: 'ticket' })], TRACKS);
-  const LOST = boardText([itemRecord('B-2', { stage: 'ticket' })], TRACKS);
+  const EDITED = boardText([itemRecord('B-2', { stage: 'ticket', title: 'My own title' })], TRACKS);
 
-  it('stops with exit 4 and no commit', async () => {
+  const addWith = async (options: { readonly board: string; readonly status: string }) => {
     const config = sampleConfigWithBoard();
-    const repo = await boardNode({ board: LOST, head: HEAD, config });
-    registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
+    const repo = await boardNode({ board: options.board, head: HEAD, config });
+    registerRoot(repo.deps, HOME, config.core.node.id);
+    const run: FakeDeps['run'] = (command, args, runOptions) => args[1] === STATE && args.includes('--untracked-files=all')
+      ? Promise.resolve(exited(0, options.status)) : repo.deps.run(command, args, runOptions);
     const sink = captureSink();
-    const code = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], repo.deps, sink);
-    expect(code, sink.errors.join('')).toBe(4);
-    expect(sink.errors.join('').includes('this change removes the item id B-1')).toBe(true);
-    expect(repo.commits).toHaveLength(0);
+    const code = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], { ...repo.deps, run }, sink);
+    return { code, repo, errors: sink.errors.join(''), warned: repo.deps.warned };
+  };
+
+  it('keeps a manual edit of the board in the commit, also without an item of the last commit, and says so once', async () => {
+    const { code, repo, errors, warned } = await addWith({ board: EDITED, status: ' M board.json\0' });
+    expect(code, errors).toBe(0);
+    const items = z.object({ items: z.array(z.object({ title: z.string() })) }).parse(JSON.parse(repo.textOf(fileNames.board) ?? '')).items;
+    expect(items.map(({ title }) => title)).toEqual(['My own title', 'New']);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+    expect(warned.filter((line) => line.includes('earlier changes'))).toEqual([
+      'The commit also holds earlier changes of these files: board.json. Use "git -C .factory show" to see them.',
+    ]);
   });
-});
 
-describe.each(FOLDER_ORIGINS)('item add in %s with a state repo that is not clean', (_folder, origin) => {
-  const CASES = [
-    ['a staged change of the owner', '--untracked-files=all', exited(0, 'M  owner.json\0'), 1, 'has staged changes: owner.json'],
-    ['a git config that names a program', '--show-scope', exited(0, 'local\0filter.lfs.clean\ngit-lfs clean\0'), 4, 'filter.lfs.clean'],
-  ] as const;
+  it('goes on with no such warning when only another file is staged', async () => {
+    const { code, repo, errors, warned } = await addWith({ board: HEAD, status: 'M  owner.json\0' });
+    expect(code, errors).toBe(0);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+    expect(warned.join('')).not.toContain('earlier changes');
+  });
 
-  describe.each(CASES)('on a state repo with %s', (_case, word, answer, code, text) => {
-    it('stops with no commit', async () => {
-      const config = sampleConfigWithBoard();
-      const repo = await boardNode({ config });
-      registerRoot(repo.deps, HOME, config.core.node.id, [], origin);
-      const run: FakeDeps['run'] = (command, args, options) =>
-        args[1] === STATE && args.includes(word) ? Promise.resolve(answer) : repo.deps.run(command, args, options);
-      const sink = captureSink();
-      const exit = await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME], { ...repo.deps, run }, sink);
-      expect(exit, sink.errors.join('')).toBe(code);
-      expect(sink.errors.join('').includes(text)).toBe(true);
-      expect(repo.commits).toHaveLength(0);
-    });
+  it('stops with exit 1 and no commit when the board has a conflict', async () => {
+    const { code, repo, errors } = await addWith({ board: HEAD, status: 'UU board.json\0' });
+    expect(code).toBe(1);
+    expect(errors).toContain('has an unfinished merge for these paths: board.json');
+    expectUntouched(repo, HEAD);
   });
 });
 

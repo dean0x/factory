@@ -421,10 +421,10 @@ describe.each(FOLDER_ORIGINS)('init: the git config and the state folder of a re
     return { code, errors: sink.errors.join(''), deps };
   };
 
-  it('writes no marker into a state repo whose git config names a program', async () => {
-    const { code, errors, deps } = await initWith({ state: 'no-marker', fixture: { configList: { [STATE]: 'local\0filter.lfs.clean\ngit-lfs clean\0' } } }, true);
-    expect(code, errors).toBe(4);
-    expect(errors).toContain('filter.lfs.clean');
+  it('writes no marker into a state repo whose git config has a reserved filter name', async () => {
+    const { code, errors, deps } = await initWith({ state: 'no-marker', fixture: { configList: { [STATE]: 'local\0filter.unset.clean\ngit-lfs clean\0' } } }, true);
+    expect(code, errors).toBe(1);
+    expect(errors).toContain('filter.unset.clean');
     expect(deps.files.has(MARKER)).toBe(false);
   });
 
@@ -1029,15 +1029,15 @@ describe('init: a root whose state folder has a missing or broken marker', () =>
     expect(stateGit(log).some((command) => command.startsWith('update-ref') || command.startsWith('add'))).toBe(false);
   });
 
-  it('exits 1 and writes nothing when the state repo holds a staged change that the commit would take', async () => {
+  it('exits 1 and writes nothing when the state repo has a conflict in the marker', async () => {
     const { handler } = gitHandler({ repos: { [ROOT]: {}, [STATE]: {} }, tracked: { [ROOT]: TRACKED_SETUP } });
     const { deps } = existing({ state: 'no-marker' }, {
-      run: (call) => (call.args[1] === STATE && call.args.includes('status') ? exited(0, 'A  other.json\0') : handler(call)),
+      run: (call) => (call.args[1] === STATE && call.args.includes('status') ? exited(0, 'UU node.json\0') : handler(call)),
     });
     const before = snapshot(deps);
     const result = await runInit(deps, options({ yes: true }));
     expect(result).toMatchObject({ ok: false, error: { kind: 'failure' } });
-    expect(messageOf(result)).toContain('other.json');
+    expect(messageOf(result)).toContain('has an unfinished merge for these paths: node.json');
     expect(snapshot(deps)).toBe(before);
   });
 

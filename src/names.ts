@@ -2524,10 +2524,7 @@ export const usageOptionHints = {
  * guards. No id is the id of an approval point.
  */
 export const guardIds = {
-  boardEdits: 'board-edits',
   cloneRules: 'clone-rules',
-  deleteGuard: 'delete-guard',
-  gitSafety: 'git-safety',
   hookRuntime: 'hook-runtime',
   launchCommands: 'launch-commands',
   paneSafety: 'pane-safety',

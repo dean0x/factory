@@ -1,12 +1,12 @@
-import { relative } from 'node:path';
+import { join, relative } from 'node:path';
 import { blockRecordsOf, inspectBlocks } from '../blocks/status.js';
-import { withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
+import { safetyRefusal, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
-import { requireCleanStatePath, requireStateRepoCommit } from '../core/git.js';
+import { GIT_ENTRY, requireStateRepoCommit } from '../core/git.js';
 import { err, ok } from '../core/result.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { dirs, files, mergeBlockNames, setupBlockNames, shareListLabel, type CommandName } from '../names.js';
+import { commands, commandText, dirs, files, mergeBlockNames, setupBlockNames, shareListLabel, type CommandName } from '../names.js';
 import { MERGE_GITIGNORE_LINE, SHARE_LIST_END, SHARE_LIST_PART } from '../state/files.js';
 import { rootGitignoreOf } from '../state/gitignore.js';
 import { layoutOf, type Layout } from '../state/layout.js';
@@ -38,7 +38,13 @@ const writeMergeIgnore = async (
   if (!plan.ok) return plan;
   const { added, original, text } = plan.value;
   if (text === null || (original !== null && !added.includes(MERGE_GITIGNORE_LINE))) return ok(false);
-  const ready = await requireCleanStatePath(deps, layout.stateDir, files.gitignore, command, paths);
+  const repo = await deps.fs.lstat(join(layout.stateDir, GIT_ENTRY));
+  if (!repo.ok) return repo;
+  if (repo.value !== null && repo.value !== 'dir') {
+    return safetyRefusal(`${dirs.state}/${GIT_ENTRY} is not a plain folder`, `Keep the state folder. Check Git with "${commandText(commands.doctor)}".`);
+  }
+  // The paths of the render are checked too, so a render that can not go on makes no commit of the ignore file.
+  const ready = await requireStateRepoCommit(deps, layout.stateDir, [files.gitignore, ...paths], command);
   if (!ready.ok) return ready;
   const saved = await saveState(deps, {
     stateDir: layout.stateDir, ready: ready.value, command, message: IGNORE_COMMIT_MESSAGE, stopsCommand: true,
@@ -67,7 +73,7 @@ const usableRecord = async (
   deps: Deps, layout: Layout, node: readonly NewFile[], blockTexts: readonly NewFile[], command: CommandName,
 ): Promise<readonly NewFile[]> => {
   if (node.length === 0 || inStateRepo(layout, blockTexts.map((file) => file.path)).length > 0) return node;
-  const ready = await requireStateRepoCommit(deps, layout.stateDir, inStateRepo(layout, node.map((file) => file.path)), 'the render', command);
+  const ready = await requireStateRepoCommit(deps, layout.stateDir, inStateRepo(layout, node.map((file) => file.path)), command);
   if (ready.ok) return node;
   deps.warn(`${dirs.state}/${files.nodeState} does not record the change of the setup block: ${ready.error.message}.`);
   return [];
@@ -102,7 +108,7 @@ const writeAndCommit = async (
   const prepared = await (async () => {
     if (touched.length === 0) return ok(null);
     const { stateDir } = layout;
-    const ready = await requireStateRepoCommit(deps, stateDir, touched, 'the render', command);
+    const ready = await requireStateRepoCommit(deps, stateDir, touched, command);
     if (!ready.ok) return ready;
     const files = texts.value.flatMap((file) => {
       const path = relative(stateDir, file.path);
