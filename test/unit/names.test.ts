@@ -1867,7 +1867,7 @@ describe('the names of the role text delivery', () => {
 
   it('has one reason of one line for each fault of a setup file, and no two are the same', () => {
     const reasons = Object.values(setupFaults);
-    expect(Object.keys(setupFaults).sort()).toEqual(['blockMarker', 'notUtf8', 'readFailed', 'tooLarge']);
+    expect(Object.keys(setupFaults).sort()).toEqual(['blockMarker', 'claudeFolder', 'notUtf8', 'readFailed', 'tooLarge']);
     expect(new Set(reasons).size).toBe(reasons.length);
     for (const reason of reasons) expect(reason).toMatch(/^[^\r\n]+$/);
   });
