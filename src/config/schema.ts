@@ -276,6 +276,8 @@ const boardSchema = z
       ctx.addIssue({ code: 'custom', message: `names a field that is not in ${keys.board.fields}`, path: [keys.board.workerField] });
     } else if (declared.target !== itemTarget) {
       ctx.addIssue({ code: 'custom', message: `must name a field of an ${itemTarget}`, path: [keys.board.workerField] });
+    } else if (declared.kind === itemKind) {
+      ctx.addIssue({ code: 'custom', message: 'must not name the parent field', path: [keys.board.workerField] });
     }
   });
 

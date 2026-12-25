@@ -47,6 +47,11 @@ describe('the parent field', () => {
     expect(renderConfig(config).shared).toContain('      target: item\n      kind: item\n      required: false\n');
   });
 
+  it('keeps the parent ID separate from a worker assignment', () => {
+    const message = check((raw) => { raw['board'] = { fields: [parent], worker_field: 'part-of' }; });
+    expect(message).toContain('board.worker_field: must not name the parent field');
+  });
+
   it.each([
     [[parent, { ...parent, name: 'other' }], 'only one parent field'],
     [[{ ...parent, required: true }], 'required'],
