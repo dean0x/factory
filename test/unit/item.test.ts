@@ -861,7 +861,9 @@ describe('item doc: link a file to an item', () => {
     repo.deps.seed(join(HOME, path), 'x');
     const result = await run(repo, { words: ['doc', 'B-1', path] });
     expect(exitOf(result)).toBe(4);
-    expect(errorOf(result).message).toContain('is refused: factory.local.yaml holds the settings of');
+    expect(errorOf(result).message).toBe(
+      'the path "FACTORY.LOCAL.YAML" is refused: factory.local.yaml holds the settings of one person on one machine',
+    );
     expect(errorOf(result).hint).toBe('Do not link the factory.local.yaml of the factory folder. Run "factory item doc" again with another file.');
     expectUntouched(repo, START);
   });

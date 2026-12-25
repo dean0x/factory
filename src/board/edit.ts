@@ -496,7 +496,7 @@ export const checkRequestPatch = (patch: RequestPatch): CliResult<CheckedRequest
 /**
  * Why a path can not be linked. A `form` fault is a path that is no plain path of the factory folder (a usage error, exit 2). A
  * `place` fault is a plain path that the place rule refuses (a security stop, exit 4). The reason is a phrase for a message
- * ("the path ... <reason>"). It holds no more of the path than one part, cut to the width of an echo.
+ * ("the path ... <reason>"). It holds no text of the path.
  */
 interface DocPathIssue {
   readonly kind: 'form' | 'place';
@@ -531,7 +531,7 @@ const docPathIssue = (path: string): DocPathIssue | null => {
   const fault = plainPathFault(path);
   if (fault !== null) return { kind: 'form', reason: fault };
   const place = localConfigReason(path);
-  return place === null ? null : { kind: 'place', reason: `is refused: ${displayLine(place, maxEchoChars)}` };
+  return place === null ? null : { kind: 'place', reason: `is refused: ${place}` };
 };
 
 /**
