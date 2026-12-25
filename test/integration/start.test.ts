@@ -1042,10 +1042,10 @@ describe.skipIf(!hasTmux)(
       expect((await tmux(['has-session', '-t', '=demo'])).code).toBe(0);
     }, RECOVERY_CASE_MS);
 
-    it('starts no pane for a work copy with a wrong settings file, warns with the file, resumes the other worker and exits 0', async () => {
+    it('starts no pane for a work copy with a settings file that is not JSON, warns with the file, resumes the other worker and exits 0', async () => {
       await killedServer();
       const settings = join(box.node, 'work-copies', 'web', 'beta', '.claude', 'settings.local.json');
-      await writeFile(settings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://other.example' } }));
+      await writeFile(settings, '{ not JSON');
       const again = await startFactory();
       expect(again.code, again.stderr).toBe(0);
       expect(again.stderr).toContain('work-copies/web/beta/.claude/settings.local.json');

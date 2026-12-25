@@ -301,7 +301,11 @@ describe('the remedy line of every stop in the source', () => {
     expect(sweep.calls).toBeGreaterThanOrEqual(180);
     expect(sweep.checked).toBeGreaterThanOrEqual(60);
     expect(sweep.missing).toEqual([]);
-    expect([...sweep.forwarded].sort()).toEqual([]);
+    // These two name the flag to correct. More than one command takes the flag, so they name no command.
+    expect([...sweep.forwarded].sort()).toEqual([
+      'workers/usage-target.ts: usageOptionHints.dataDir',
+      'workers/usage-target.ts: usageOptionHints.program',
+    ]);
   });
 
   it('finds a remedy line with no command, and a call with a message only', () => {
