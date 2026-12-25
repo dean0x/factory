@@ -261,7 +261,7 @@ describe('file steps', () => {
 
   it('recognizes the roadmap README of version 0.1.0', () => {
     const file = templateFiles.find(({ name }) => name === 'roadmaps-readme');
-    expect(file).toMatchObject({ path: 'roadmaps/README.md', oldHashes: [sha256Hex(OLD_ROADMAPS_README)] });
+    expect(file).toMatchObject({ path: 'roadmaps/README.md', oldHashes: expect.arrayContaining([sha256Hex(OLD_ROADMAPS_README)]) });
     expect(file?.text).not.toBe(OLD_ROADMAPS_README);
   });
 

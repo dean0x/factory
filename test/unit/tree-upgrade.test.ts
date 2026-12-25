@@ -118,7 +118,7 @@ describe('upgrade --tree', () => {
       return git.handler({ command, args, cwd: options?.cwd, ...options });
     } };
     const spec = { ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) => file.name === 'roadmaps-readme'
-      ? { ...file, version: 2, bases: [OLD_ROADMAPS_README] } : file) };
+      ? { ...file, version: 3, bases: [file.text, OLD_ROADMAPS_README] } : file) };
     const mock = vi.spyOn(upgradeSpec, 'specFor').mockReturnValueOnce(spec);
     const { exitCode, stdout } = await cli(tracked, kept ? '--quiet' : '--yes');
     mock.mockRestore();
@@ -157,7 +157,7 @@ describe('upgrade --tree', () => {
     const spec = (version: number, text: string, bases: string[]) => ({ ...currentSpec, templateFiles: currentSpec.templateFiles.map((file) =>
       file.name === 'roadmaps-readme' ? { ...file, version, text, bases } : file) });
     const options = { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true };
-    const later = spec(2, next, [base]);
+    const later = spec(3, next, [base, base]);
     const tree = await runUpgrade(tracked, options, later);
     if (!tree.ok) throw new Error(tree.error.message);
     expect(tree.value.json).toMatchObject({ ok: true, nodes: [{ id: 'root' }, { id: 'branch' },
