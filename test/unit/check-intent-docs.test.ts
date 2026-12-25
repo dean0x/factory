@@ -1337,7 +1337,7 @@ describe('docs of the owner store record and decide', () => {
     expect(session).toContain('or `decide` when `CLAUDECODE` is set');
     expect(session).toContain('inside a factory session');
     const hosted = lineStarting(design, '| Stop (exit 4): a board write with a tracker kind other than `local`');
-    expect(hosted).toContain('`request add\\|close`, `queue set`, `decide`');
+    expect(hosted).toContain('`request add\\|close\\|log\\|doc\\|update\\|rank`, `queue set`, `decide`');
     const commands = part(design, '### 4.2 Commands', '### 4.3 ');
     const decide = lineStarting(commands, 'factory decide <D-n> <option>');
     expect(decide).toContain('for `local`; a hosted kind refuses until FAC-M11 and FAC-M3; the owner store record is the proof');
