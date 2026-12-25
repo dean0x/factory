@@ -154,6 +154,7 @@ const unreadSiteExceptions: readonly { readonly row: string; readonly path: stri
   { row: 'delegation-warning', path: 'src/commands/root-content.ts', symbol: 'delegationFindings', reason: 'Lists the unmatched points of delegationReport, which reads the value and gives none when the guard is off.' },
   { row: 'board-flow-stages', path: 'src/board/edit.ts', symbol: 'checkMove', reason: boardValuesReason('requireSettableStage') },
   { row: 'board-flow-stages', path: 'src/board/edit.ts', symbol: 'changeItemIn', reason: boardValuesReason('checkMove') },
+  { row: 'board-hosted-refusal', path: 'src/commands/epic.ts', symbol: 'execute', reason: localWriteReason },
   { row: 'board-hosted-refusal', path: 'src/commands/track.ts', symbol: 'execute', reason: localWriteReason },
   { row: 'board-hosted-refusal', path: 'src/commands/queue.ts', symbol: 'execute', reason: localWriteReason },
   { row: 'board-doc-place', path: 'src/board/edit.ts', symbol: 'checkDocPath', reason: boardValuesReason('docPathIssue') },
@@ -1330,6 +1331,9 @@ describe('the rows of the registry', () => {
     expect(row?.applies).toContain(commandLines.itemDoc);
     expect(row?.applies).toContain(commandLines.itemNote);
     expect(row?.applies).toContain(`${commandLines.itemClose} with a reason`);
+    for (const command of ['epic add', 'epic update', 'item list', 'track update', 'queue remove']) {
+      expect(row?.applies).toContain(command);
+    }
     expect(row?.sites).toContainEqual({ path: 'src/board/local.ts', symbol: 'checkItemTokens' });
   });
 

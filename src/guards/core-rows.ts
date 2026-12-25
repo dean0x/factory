@@ -118,10 +118,11 @@ const boardEditRows: readonly GuardRow[] = [
     id: 'board-hosted-refusal',
     guard: guardIds.boardEdits,
     name: 'A write of board data goes only to a local board and never to an outside account',
-    applies: `Item, track, ${commands.request}, queue and decision writes, with ${commandLines.itemDoc}`,
+    applies: `Item, track, ${commands.epic}, ${commands.request}, queue and decision writes, with ${commandLines.itemDoc}`,
     harm: true,
     sites: [
       ...at('src/board/local.ts', 'requireLocalKind'),
+      ...at('src/commands/epic.ts', 'execute'),
       ...at('src/commands/track.ts', 'execute'),
       ...at('src/commands/queue.ts', 'execute'),
     ],

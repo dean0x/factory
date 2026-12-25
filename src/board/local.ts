@@ -1082,6 +1082,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async removeQueueRow(name) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
+      const safe = checkBoardText('queue row name', name, await nodeGuards());
+      if (!safe.ok) return safe;
       return boardWrite({
         message: 'chore: remove a queue row',
         edit: (doc) => removeRowIn(doc, name),

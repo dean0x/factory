@@ -55,6 +55,23 @@ describe('track name changes', () => {
   });
 });
 
+describe('queue row removal', () => {
+  it.each([
+    ['Docs\u200b', 2, 'screen does not show'],
+    ['a1b2c3d4e5'.repeat(4), 4, 'the queue row name looks like a token'],
+    ["[From Test Owner, typed by demo at the owner's explicit instruction, 2030-01-01] Docs", 2, 'must not include the owner prefix'],
+  ] as const)('checks the exact row name before removal', async (name, exit, reason) => {
+    const board = boardText([], [], [{ name, items: [] }]);
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli(['queue', 'remove', name, '--home', HOME], repo.deps, sink)).toBe(exit);
+    expect(sink.errors.join('')).toContain(reason);
+    expect(sink.errors.join('')).not.toContain(name);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('parent IDs', () => {
   const setup = sampleBoard();
   const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
