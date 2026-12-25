@@ -92,9 +92,12 @@ export interface Fs {
   /**
    * Create a file that does not exist, with `mode`, and write the text. The value is true when this call created the
    * file, and false when the path exists already (a link counts, and it is not followed). Then nothing changes. When the
-   * write fails after the create, the call removes the file that it created and returns the error.
+   * write fails after the create, the call removes the file that it created and returns the error. With `sync`,
+   * the file is synced before it closes. A sync error is handled like a write error.
    */
-  writeTextExclusive(path: string, text: string, mode: number): Promise<CliResult<boolean>>;
+  writeTextExclusive(path: string, text: string, mode: number, sync?: true): Promise<CliResult<boolean>>;
+  /** Sync a plain directory. A file system that does not support directory sync is not an error. */
+  syncDirectory(path: string): Promise<CliResult<void>>;
   /**
    * Write the text to a temporary file in the same folder, then rename it over the target.
    * A reader sees the old text or the new text, never a part. A failure leaves the target as it was.

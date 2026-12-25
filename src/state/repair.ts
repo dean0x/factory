@@ -3,13 +3,13 @@ import { failure, safetyRefusal, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import {
   GIT_ENTRY, changeStateIndex, isFileMode, readStateIndex, requireGitAccepts, requireNoStateFilters, requireStateConfigSafe,
-  requireStateRepoReady, sameEntry, stateBlobId, stateBlobTextOf, stateEntriesForCommit, stateFileBlobId, stateHeadOf, stateRepairStatusOf,
+  requireStateRepoReady, sameEntry, stateBlobId, stateBlobTextOf, stateEntriesForCommit, stateFileBlobId, stateFileBlobIds, stateHeadOf, stateRepairStatusOf,
   type IndexEntry, type StateEntries, type StateRepoReady, type TreeEntry,
 } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { LINK_REMEDY, requireNoLinks, shownPath } from '../core/root-paths.js';
 import type { CheckLock } from '../core/safe-write.js';
-import { commandLines, dirs, keptTexts, maxFileBytes, stateRepair } from '../names.js';
+import { commandLines, commandText, dirs, keptTexts, maxFileBytes, stateRepair } from '../names.js';
 import { decisionRecordIdOf } from './decision-path.js';
 import { keepText, pruneKeptTexts } from './kept-texts.js';
 import { repairPaths, type Layout } from './layout.js';
@@ -38,12 +38,15 @@ const checkFolders = async (deps: Deps, layout: Layout): Promise<CliResult<void>
 const badFile = (path: string, reason: string): CliResult<never> => failure(`cannot repair ${shownPath(path)}: ${reason}`);
 const tooLarge = (path: string) => badFile(path, `the text is larger than ${maxFileBytes} bytes`);
 
-interface DiskEntry extends IndexEntry {
+interface DiskInfo {
+  readonly mode: string;
   readonly size: number;
   readonly permissions: number;
 }
 
-const diskEntryOf = async (deps: Deps, layout: Layout, name: string): Promise<CliResult<DiskEntry | null>> => {
+type DiskEntry = DiskInfo & IndexEntry;
+
+const diskInfoOf = async (deps: Deps, layout: Layout, name: string): Promise<CliResult<DiskInfo | null>> => {
   const path = join(layout.stateDir, name);
   const plain = await requireNoLinks(deps, layout.home, [path]);
   if (!plain.ok) return plain;
@@ -52,8 +55,32 @@ const diskEntryOf = async (deps: Deps, layout: Layout, name: string): Promise<Cl
   if (found.value.kind !== 'file') return badFile(name, 'it is not a plain file');
   const { mode, size } = found.value;
   if (size > maxFileBytes) return tooLarge(name);
+  return ok({ mode: (mode & 0o100) !== 0 ? '100755' : '100644', size, permissions: mode });
+};
+
+const diskEntryOf = async (deps: Deps, layout: Layout, name: string): Promise<CliResult<DiskEntry | null>> => {
+  const info = await diskInfoOf(deps, layout, name);
+  if (!info.ok || info.value === null) return info.ok ? ok(null) : info;
   const id = await stateFileBlobId(deps, layout.stateDir, name);
-  return id.ok ? ok({ id: id.value, mode: (mode & 0o100) !== 0 ? '100755' : '100644', size, permissions: mode }) : id;
+  return id.ok ? ok({ ...info.value, id: id.value }) : id;
+};
+
+const diskEntriesOf = async (deps: Deps, layout: Layout, names: readonly string[]): Promise<CliResult<ReadonlyMap<string, DiskEntry>>> => {
+  const onDisk = new Map<string, DiskInfo>();
+  for (const name of names) {
+    const info = await diskInfoOf(deps, layout, name);
+    if (!info.ok) return info;
+    if (info.value !== null) onDisk.set(name, info.value);
+  }
+  const ids = await stateFileBlobIds(deps, layout.stateDir, [...onDisk.keys()]);
+  if (!ids.ok) return ids;
+  const entries = new Map<string, DiskEntry>();
+  for (const [name, info] of onDisk) {
+    const id = ids.value.get(name);
+    if (id === undefined) return badFile(name, 'Git gave no object id for the file');
+    entries.set(name, { ...info, id });
+  }
+  return ok(entries);
 };
 
 interface RepairEntry {
@@ -70,13 +97,16 @@ interface RepairSurvey {
   readonly entries: readonly RepairEntry[];
 }
 
-const namesIn = async (deps: Deps, layout: Layout, dir: string): Promise<CliResult<readonly string[]>> => {
+const recordNames = async (deps: Deps, layout: Layout): Promise<CliResult<readonly string[]>> => {
+  const dir = repairPaths.recordFolder;
   const folder = join(layout.stateDir, dir);
   const kind = await deps.fs.lstat(folder);
   if (!kind.ok) return kind;
   if (kind.value === null) return ok([]);
-  const entries = await deps.fs.list(folder);
-  return entries.ok ? ok(entries.value.map((name) => `${dir}/${name}`)) : entries;
+  const entries = await deps.fs.listLimited(folder, stateRepair.maxRecords + 1);
+  if (!entries.ok) return entries;
+  if (entries.value.length > stateRepair.maxRecords) return badFile(dir, `the folder has more than ${stateRepair.maxRecords} entries`);
+  return ok(entries.value.map((name) => `${dir}/${name}`));
 };
 
 /** Git omits ignored work tree records. Join the names in Git with the names in the records folder. */
@@ -92,7 +122,7 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   if (!head.ok) return head;
   const tree = await stateEntriesForCommit(deps, dir, head.value, [...repairPaths.fixed, repairPaths.recordFolder]);
   if (!tree.ok) return tree;
-  const records = await namesIn(deps, layout, repairPaths.recordFolder);
+  const records = await recordNames(deps, layout);
   if (!records.ok) return records;
   const known = [...repairPaths.fixed, ...tree.value.keys(), ...records.value];
   const plain = await requireNoStateFilters(deps, dir, new Set(known.filter(isRepairPath)), commandLines.stateRepair);
@@ -105,20 +135,21 @@ const surveyRepair = async (deps: Deps, layout: Layout): Promise<CliResult<Repai
   const targets = names.filter(isRepairPath);
   const inIndex = await readStateIndex(deps, dir, targets);
   if (!inIndex.ok) return inIndex;
+  const workTree = await diskEntriesOf(deps, layout, targets);
+  if (!workTree.ok) return workTree;
   const changed: RepairEntry[] = [];
   const entries: RepairEntry[] = [];
   let total = 0;
   for (const path of targets) {
     const headEntry = tree.value.get(path) ?? null;
     const index = inIndex.value.get(path) ?? null;
-    const disk = await diskEntryOf(deps, layout, path);
-    if (!disk.ok) return disk;
-    const entry = { path, head: headEntry, index, disk: disk.value };
+    const disk = workTree.value.get(path) ?? null;
+    const entry = { path, head: headEntry, index, disk };
     entries.push(entry);
-    if (sameEntry(headEntry, index) && sameEntry(headEntry, disk.value)) continue;
+    if (sameEntry(headEntry, index) && sameEntry(headEntry, disk)) continue;
     if (changed.length === stateRepair.maxChanged) return failure(`more than ${stateRepair.maxChanged} changed board files`);
     if ((headEntry?.size ?? 0) > maxFileBytes) return tooLarge(path);
-    total += (headEntry?.size ?? 0) + (disk.value?.size ?? 0);
+    total += (headEntry?.size ?? 0) + (disk?.size ?? 0);
     if (total > stateRepair.maxTotalBytes) return failure(`the repair texts exceed ${stateRepair.maxTotalBytes} bytes`);
     changed.push(entry);
   }
@@ -235,8 +266,17 @@ const saveFilesOf = (texts: readonly RepairText[]): SaveFile[] => texts.flatMap<
   if (after === null) return before === null ? [] : [{ path, expected: before, remove: true }];
   const permissions = disk?.permissions ?? 0o644;
   const mode = head?.mode === '100755' ? permissions | 0o100 : permissions & ~0o111;
-  return [{ path, expected: before, text: after, mode }];
+  return [{ path, expected: before, text: after, mode, modeOnEqualText: head?.mode !== disk?.mode }];
 });
+
+const indexLocked = () => failure(`The state index is locked (${dirs.state}/${GIT_ENTRY}/index.lock). ` +
+  `Wait for Git to finish. If no Git process runs, remove that file. Then run "${commandText(commandLines.stateRepairUndo)}" again.`);
+
+const requireIndexUnlocked = async (deps: Deps, layout: Layout): Promise<CliResult<void>> => {
+  const lock = await deps.fs.lstat(join(layout.stateDir, GIT_ENTRY, 'index.lock'));
+  if (!lock.ok) return lock;
+  return lock.value === null ? ok(undefined) : indexLocked();
+};
 
 const indexOverlap = (index: StateEntries, path: string): boolean =>
   [...index.keys()].some((name) => name.startsWith(`${path}/`) || path.startsWith(`${name}/`));
@@ -249,10 +289,8 @@ const resetIndex = async (
   const head = await stateHeadOf(deps, layout.stateDir);
   if (!head.ok) return head;
   if (head.value !== ready.head) return failure('The last state commit changed before the index reset.');
-  const locked = () => failure(`The state index is locked (${dirs.state}/${GIT_ENTRY}/index.lock).`);
-  const indexLock = await deps.fs.lstat(join(layout.stateDir, GIT_ENTRY, 'index.lock'));
-  if (!indexLock.ok) return indexLock;
-  if (indexLock.value !== null) return locked();
+  const unlocked = await requireIndexUnlocked(deps, layout);
+  if (!unlocked.ok) return unlocked;
   const current = await readStateIndex(deps, layout.stateDir, texts.map(({ path }) => path));
   if (!current.ok) return current;
   const changes = new Map<string, IndexEntry | null>();
@@ -263,7 +301,7 @@ const resetIndex = async (
   }
   const reset = await changeStateIndex(deps, layout.stateDir, changes, ready.head);
   if (!reset.ok) return reset;
-  return reset.value === 'locked' ? locked() : ok(undefined);
+  return reset.value === 'locked' ? indexLocked() : ok(undefined);
 };
 
 const copyAndSave = async (
@@ -273,15 +311,22 @@ const copyAndSave = async (
   const suffix = deps.randomHex(8);
   if (!suffix.ok) return suffix;
   for (const [slot, file] of texts.entries()) {
-    if (file.before === null) continue;
+    if (file.before === null || file.before === file.after) continue;
     const held = await checkLock();
     if (!held.ok) return held;
     const plain = await requireNoLinks(deps, layout.home, [layout.backupsDir]);
     if (!plain.ok) return plain;
     const copied = await keepText(deps, layout.home, `${keptTexts.repair}-${suffix.value}-${slot + 1}-${file.path.replaceAll('/', '_')}`,
-      file.before, commandLines.stateRepairUndo);
+      file.before, commandLines.stateRepairUndo, true);
     if (!copied.ok) return copied;
     copies.push(relative(layout.home, copied.value));
+  }
+  if (copies.length > 0) {
+    // Sync the parent too, so the backups folder itself stays if this run made it.
+    for (const folder of [layout.backupsDir, layout.stateDir]) {
+      const synced = await deps.fs.syncDirectory(folder);
+      if (!synced.ok) return synced;
+    }
   }
   const reset = await resetIndex(deps, layout, texts, ready, checkLock);
   if (!reset.ok) return reset;
@@ -333,6 +378,10 @@ export const undoRepair = async (deps: Deps, layout: Layout, check: CheckRepair)
     if (!texts.ok) return texts;
     const answers = await check(repairFilesOf(deps, layout, survey.value.entries, texts.value), true);
     if (!answers.ok) return answers;
+    if (texts.value.length > 0) {
+      const unlocked = await requireIndexUnlocked(deps, layout);
+      if (!unlocked.ok) return unlocked;
+    }
     const copies: string[] = [];
     const done = await copyAndSave(deps, layout, texts.value, ready.value, copies, held);
     const result = await finishUndo(deps, layout, survey.value, copies, done, answers.value);

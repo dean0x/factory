@@ -311,6 +311,10 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
         modes.set(path, mode);
         return ok(true);
       },
+      syncDirectory: async (path) => {
+        if (Object.hasOwn(options.links ?? {}, path) || files.has(path)) return failure(`cannot sync ${path}: ENOTDIR`);
+        return dirs.has(path) ? ok(undefined) : enoent('sync', path);
+      },
       writeTextAtomic: async (path, text, within, mode) => {
         // The same refusals as the real write: a link at the target, and a real path outside the folder.
         if (Object.hasOwn(options.links ?? {}, path)) return failure(`cannot write ${path}: it is a link`);

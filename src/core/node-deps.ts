@@ -386,7 +386,7 @@ const removeCreated = async (path: string, created: Stats | undefined): Promise<
  * Create the file with the flag `wx` and write the text. The value is false when the path exists already. A write that
  * fails after the create (a full disk, an I/O error) closes the file and removes it, so the failure leaves no part of a file.
  */
-const createExclusive = async (path: string, text: string, mode: number): Promise<boolean> => {
+const createExclusive = async (path: string, text: string, mode: number, sync?: true): Promise<boolean> => {
   let handle: FileHandle;
   try {
     handle = await open(path, 'wx', mode);
@@ -398,12 +398,26 @@ const createExclusive = async (path: string, text: string, mode: number): Promis
   try {
     created = await handle.stat();
     await handle.writeFile(text, 'utf8');
+    if (sync === true) await handle.sync();
     await handle.close();
     return true;
   } catch (cause) {
     await handle.close().catch(() => undefined);
     await removeCreated(path, created);
     throw cause;
+  }
+};
+
+/** Some file systems reject directory sync. An open error or a failed sync for any other reason is still an error. */
+const syncDirectory = async (path: string): Promise<void> => {
+  const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    await handle.sync();
+  } catch (cause) {
+    const code = errorCode(cause);
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EOPNOTSUPP') throw cause;
+  } finally {
+    await handle.close();
   }
 };
 
@@ -455,7 +469,8 @@ const nodeFs: Fs = {
     }
   }),
   writeText: (path, text) => guard('write', path, () => writeFile(path, text, 'utf8')),
-  writeTextExclusive: (path, text, mode) => guard('write', path, () => createExclusive(path, text, mode)),
+  writeTextExclusive: (path, text, mode, sync) => guard('write', path, () => createExclusive(path, text, mode, sync)),
+  syncDirectory: (path) => guard('sync', path, () => syncDirectory(path)),
   writeTextAtomic: (path, text, within, mode) => writeAtomic(path, text, within, mode),
   stat: async (path) => {
     const info = await statInfo(path);

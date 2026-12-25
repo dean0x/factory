@@ -9,6 +9,7 @@ import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { ok } from '../../src/core/result.js';
+import { pruneKeptTexts } from '../../src/state/kept-texts.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { undoRepair } from '../../src/state/repair.js';
 import { captureSink } from '../helpers/sink.js';
@@ -54,6 +55,13 @@ const dirtyPair = async () => {
   await stage(BOARD, `${PROFILE}/log.md`);
 };
 const inCopy = (name: string) => name.startsWith(`${path('backups')}/`);
+const dirtyRecords = async (count: number): Promise<string[]> => {
+  await mkdir(path(`${PROFILE}/decisions`), { recursive: true });
+  const edits = Array.from({ length: count }, (_, i) => `record ${i + 1}\n`);
+  for (const [i, edit] of edits.entries()) await put(`${PROFILE}/decisions/2026-02-01-d-${i + 1}.md`, edit);
+  return edits;
+};
+const copyTexts = async () => Promise.all((await copies()).map((name) => text(`backups/${name}`)));
 
 beforeEach(async () => {
   box = await makeSandbox();
@@ -89,6 +97,50 @@ it('lists an ignored record, a staged record and an unrelated path without a wri
   expect(await readFile(path('.git/index'))).toEqual(index);
   expect(await text(RECORD)).toBe('ignored\n');
   expect(await text(STAGED_RECORD)).toBe('staged\n');
+});
+
+it('hashes the existing repair paths in one Git call without line feeds in path names', async () => {
+  await dirtyRecords(2);
+  const unrelated = 'not\na-record';
+  await put(unrelated, 'other\n');
+  const hashes: { readonly args: readonly string[]; readonly input: string | undefined }[] = [];
+  const target: Deps = { ...deps, run: (command, args, options) => {
+    if (args.includes('hash-object')) hashes.push({ args, input: options?.input });
+    return deps.run(command, args, options);
+  } };
+  const listed = await repair(false, target);
+  expect(listed.code, listed.err).toBe(0);
+  expect(JSON.parse(listed.out)).toMatchObject({ changed: [RECORD, `${PROFILE}/decisions/2026-02-01-d-2.md`], other: [unrelated] });
+  expect(hashes).toEqual([{ args: expect.arrayContaining(['--no-filters', '--stdin-paths']), input: expect.any(String) }]);
+  const paths = hashes[0]?.input?.trimEnd().split('\n');
+  expect(paths).toEqual(expect.arrayContaining([BOARD, RECORD, `${PROFILE}/decisions/2026-02-01-d-2.md`]));
+  expect(paths).not.toContain('not');
+  expect(paths).not.toContain('a-record');
+});
+
+it('refuses a batch with too few Git object ids before the first copy', async () => {
+  await dirtyPair();
+  const before = await snapshot();
+  const target: Deps = { ...deps, run: async (command, args, options) => {
+    const result = await deps.run(command, args, options);
+    if (!args.includes('--stdin-paths') || !result.ok || result.value.exitCode !== 0) return result;
+    return ok({ ...result.value, stdout: result.value.stdout.replace(/^[^\n]*\n/, '') });
+  } };
+  const result = await repair(true, target);
+  expect(result).toMatchObject({ code: 1, err: expect.stringMatching(/(wrong|unexpected) number of (Git )?object ids/i) });
+  expect(await snapshot()).toEqual(before);
+});
+
+it('refuses a records folder with more than ten thousand entries before the first copy', async () => {
+  await dirtyRecords(1);
+  const before = await snapshot();
+  const target: Deps = { ...deps, fs: { ...deps.fs, listLimited: (folder, limit) => folder === path(`${PROFILE}/decisions`)
+    ? Promise.resolve(ok(Array.from({ length: Math.min(limit, 10_001) }, (_, i) => `entry-${i}`)))
+    : deps.fs.listLimited(folder, limit) } };
+  const result = await repair(true, target);
+  expect(result).toMatchObject({ code: 1, err: expect.stringMatching(/decisions.*more than 10000|more than 10000.*decisions/) });
+  expect(await snapshot()).toEqual(before);
+  expect(await text(RECORD)).toBe('record 1\n');
 });
 
 it('restores staged state with one private copy per file and keeps other edits and HEAD', async () => {
@@ -179,9 +231,9 @@ it('keeps a late staged entry and reports the copies without a work tree change'
   await put('late', 'new staged entry\n');
   const late = (await git('hash-object', '-w', 'late')).trim();
   let count = 0;
-  const target = { ...deps, fs: { ...deps.fs, writeTextExclusive: async (name: string, value: string, mode: number) => {
-    const created = await deps.fs.writeTextExclusive(name, value, mode);
-    if (inCopy(name) && ++count === 2) await git('update-index', '--cacheinfo', `100644,${late},${BOARD}`);
+  const target = { ...deps, fs: { ...deps.fs, writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) => {
+    const created = await deps.fs.writeTextExclusive(...args);
+    if (inCopy(args[0]) && ++count === 2) await git('update-index', '--cacheinfo', `100644,${late},${BOARD}`);
     return created;
   } } };
   const result = await repair(true, target);
@@ -197,9 +249,9 @@ it('keeps a late staged entry and reports the copies without a work tree change'
 it('does not overwrite a file that changes after the copies and completes on the next run', async () => {
   await dirtyPair();
   let count = 0;
-  const target = { ...deps, fs: { ...deps.fs, writeTextExclusive: async (name: string, value: string, mode: number) => {
-    const created = await deps.fs.writeTextExclusive(name, value, mode);
-    if (inCopy(name) && ++count === 2) await put(BOARD, 'late work tree edit\n');
+  const target = { ...deps, fs: { ...deps.fs, writeTextExclusive: async (...args: Parameters<Deps['fs']['writeTextExclusive']>) => {
+    const created = await deps.fs.writeTextExclusive(...args);
+    if (inCopy(args[0]) && ++count === 2) await put(BOARD, 'late work tree edit\n');
     return created;
   } } };
   const result = await repair(true, target);
@@ -215,8 +267,8 @@ it('does not reset the index if the second private copy fails', async () => {
   await dirtyPair();
   const before = await snapshot();
   let count = 0;
-  const target = { ...deps, fs: { ...deps.fs, writeTextExclusive: (name: string, value: string, mode: number) =>
-    inCopy(name) && ++count === 2 ? Promise.resolve(failure('copy failed')) : deps.fs.writeTextExclusive(name, value, mode) } };
+  const target = { ...deps, fs: { ...deps.fs, writeTextExclusive: (...args: Parameters<Deps['fs']['writeTextExclusive']>) =>
+    inCopy(args[0]) && ++count === 2 ? Promise.resolve(failure('copy failed')) : deps.fs.writeTextExclusive(...args) } };
   const result = await repair(true, target);
   expect(result.code).toBe(1);
   const output = JSON.parse(result.out);
@@ -226,15 +278,60 @@ it('does not reset the index if the second private copy fails', async () => {
   expect(await text(output.copies[0].replace(/^\.factory\//, ''))).toBe(BOARD_EDIT);
 });
 
-it.each(['staged', 'unstaged'])('reports the index lock and keeps %s files as they were', async (kind) => {
+it.each(['none', 'copy', 'folder'] as const)('requires durable backups before an index or file change (sync failure: %s)', async (fault) => {
+  await dirtyPair();
+  const before = await snapshot();
+  const index = await digest('.git/index');
+  const actions: string[] = [];
+  const fs = {
+    ...deps.fs,
+    writeTextExclusive: (...args: Parameters<Deps['fs']['writeTextExclusive']>) => {
+      if (inCopy(args[0]) && args[3] === true) {
+        actions.push('copy sync');
+        if (fault === 'copy') return Promise.resolve(failure('copy sync failed'));
+      }
+      return deps.fs.writeTextExclusive(...args);
+    },
+    syncDirectory: async (name: string) => {
+      if (name !== state) expect(name).toBe(path('backups'));
+      actions.push(name === state ? 'parent sync' : 'folder sync');
+      return fault === 'folder' ? failure('folder sync failed') : deps.fs.syncDirectory(name);
+    },
+    writeTextAtomic: (...args: Parameters<Deps['fs']['writeTextAtomic']>) => {
+      if (args[0] === path(BOARD)) actions.push('restore');
+      return deps.fs.writeTextAtomic(...args);
+    },
+  };
+  const target: Deps = { ...deps, fs, run: (command, args, options) => {
+    if (args.includes('--index-info')) actions.push('reset');
+    return deps.run(command, args, options);
+  } };
+  const result = await call(['state', 'repair', '--undo', '--home', box.node], target);
+  if (fault === 'none') {
+    expect(result.code, result.err).toBe(0);
+    expect(actions).toEqual(['copy sync', 'copy sync', 'folder sync', 'parent sync', 'reset', 'restore']);
+  } else {
+    expect(result.code).toBe(1);
+    expect(result.out + result.err).toContain(`${fault} sync failed`);
+    expect(await snapshot()).toEqual({ ...before, copies: await copies() });
+    expect(await digest('.git/index')).toBe(index);
+    expect(await text(`${PROFILE}/log.md`)).toBe(LOG_EDIT);
+  }
+});
+
+it.each(['staged', 'unstaged'])('refuses undo with an index lock before it copies %s files', async (kind) => {
   await put(BOARD, BOARD_EDIT);
   if (kind === 'staged') await stage(BOARD);
   await put('.git/index.lock', 'another process\n');
   const before = await snapshot();
+  const index = await digest('.git/index');
   const result = await call(['state', 'repair', '--undo', '--home', box.node]);
   expect(result.code).toBe(1);
-  expect(result.out).toContain('.factory/.git/index.lock');
-  expect(await snapshot()).toEqual({ ...before, copies: await copies() });
+  const message = result.out + result.err;
+  expect(message).toContain('.factory/.git/index.lock');
+  expect(message).toContain('Wait for Git to finish. If no Git process runs, remove that file. Then run "factory state repair --undo" again.');
+  expect(await snapshot()).toEqual(before);
+  expect(await digest('.git/index')).toBe(index);
   expect(await text('.git/index.lock')).toBe('another process\n');
 });
 
@@ -247,9 +344,9 @@ it.each(['first copy', 'second copy', 'index reset', 'first file'] as const)('co
   let count = 0;
   const target: Deps = { ...deps, fs: {
     ...deps.fs,
-    writeTextExclusive: async (name, value, mode) => {
-      const result = await deps.fs.writeTextExclusive(name, value, mode);
-      if (inCopy(name) && (boundary === 'first copy' && ++count === 1 || boundary === 'second copy' && ++count === 2)) throw new Stop();
+    writeTextExclusive: async (...args) => {
+      const result = await deps.fs.writeTextExclusive(...args);
+      if (inCopy(args[0]) && (boundary === 'first copy' && ++count === 1 || boundary === 'second copy' && ++count === 2)) throw new Stop();
       return result;
     },
     writeTextAtomic: async (...args) => {
@@ -276,13 +373,59 @@ it.each(['first copy', 'second copy', 'index reset', 'first file'] as const)('co
   expect(await Promise.all(cut.copies.map((name) => text(`backups/${name}`)))).toContain(BOARD_EDIT);
 });
 
-it('reports a work tree mode difference that the text save does not change', async () => {
+it('keeps every edit when a second undo follows a stop after the first restore', async () => {
+  const original = await text(BOARD);
+  await put(BOARD, BOARD_EDIT);
+  const records = await dirtyRecords(5);
+  const stopped: Deps = { ...deps, now: () => new Date('2026-02-01T00:00:00Z'), fs: {
+    ...deps.fs,
+    writeTextAtomic: async (...args) => {
+      const result = await deps.fs.writeTextAtomic(...args);
+      if (result.ok && args[0] === path(BOARD)) throw new Stop();
+      return result;
+    },
+  } };
+  await expect(repair(true, stopped)).rejects.toBeInstanceOf(Stop);
+  expect(await text(BOARD)).toBe(original);
+  expect(await copies()).toHaveLength(6);
+
+  const next = { ...deps, now: () => new Date('2026-02-02T00:00:00Z') };
+  expect(await repair(true, next)).toMatchObject({ code: 0 });
+  expect(await copyTexts()).toEqual(expect.arrayContaining([BOARD_EDIT, ...records]));
+});
+
+it('keeps all twelve records from one undo when a later prune has no current copies', async () => {
+  const records = await dirtyRecords(12);
+  expect(await repair(true)).toMatchObject({ code: 0 });
+  expect(await pruneKeptTexts(deps, box.node, [])).toEqual([]);
+  expect((await copyTexts()).sort()).toEqual(records.sort());
+});
+
+it.each(['oldest', 'none'] as const)('prunes whole undo runs and keeps the present run: %s', async (present) => {
+  await mkdir(path('backups'), { recursive: true });
+  const runs: string[][] = [];
+  for (let day = 1; day <= 11; day += 1) {
+    const date = String(day).padStart(2, '0');
+    const id = String(day).padStart(16, '0');
+    const prefix = `2026-02-${date}T00-00-00-000Z-state-repair-${id}`;
+    const names = [`${prefix}-1-board.json`, `${prefix}-2-waiting.json`];
+    for (const name of names) await put(`backups/${name}`, 'old edit\n');
+    runs.push(names);
+  }
+  const current = present === 'oldest' ? [`.factory/backups/${runs[0]?.[0]}`] : [];
+  expect(await pruneKeptTexts(deps, box.node, current)).toEqual([]);
+  expect((await copies()).sort()).toEqual(runs.slice(present === 'oldest' ? 0 : 1).flat().sort());
+});
+
+it('restores the committed mode without copying a file with equal text', async () => {
+  const original = await text(BOARD);
   await chmod(path(BOARD), 0o755);
   const result = await repair(true);
-  expect(result.code).toBe(1);
-  expect(JSON.parse(result.out)).toMatchObject({ restored: [], left: [BOARD], copies: [expect.any(String)] });
-  await chmod(path(BOARD), 0o644);
-  expect(await repair(true)).toMatchObject({ code: 0 });
+  expect(result.code, result.err).toBe(0);
+  expect(JSON.parse(result.out)).toMatchObject({ restored: [BOARD], left: [], copies: [] });
+  expect((await stat(path(BOARD))).mode & 0o777).toBe(0o644);
+  expect(await text(BOARD)).toBe(original);
+  expect(await copies()).toEqual([]);
 });
 
 it('names repair when a board write finds the file from a stopped save', async () => {

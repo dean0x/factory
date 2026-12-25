@@ -179,6 +179,7 @@ export const selfCommands = { reset: 'reset' } as const;
 export const stateCommands = { guard: 'guard', repair: 'repair' } as const;
 
 export const stateRepair = {
+  maxRecords: 10_000,
   maxChanged: 100,
   maxTotalBytes: 16 * 1024 * 1024,
   list: 'list',

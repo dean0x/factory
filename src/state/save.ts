@@ -11,7 +11,7 @@ import { noLock, type CheckLock } from '../core/safe-write.js';
 import { shellWord } from '../core/shell-word.js';
 import { guardOn } from '../guards/effective.js';
 import { commandText, commands, dirs, files, guardIds, maxFileBytes, stateLandStop, stateSaveWords, type CommandText } from '../names.js';
-import { applyMoves, readSaveText, removeComparedFile, restoreWithOutcome, writeAll, type Moved, type Written } from '../upgrade/apply.js';
+import { applyMoves, readSaveText, removeComparedFile, restoreWithOutcome, writeAll, type Moved, type NewFile, type Written } from '../upgrade/apply.js';
 import { BOARD_RESTORE_COMMAND, boardOfEntry } from './head-board.js';
 import { lostItemIds } from './item-ids.js';
 
@@ -66,7 +66,7 @@ const lostIdsCheck = async (
 };
 
 export type SaveFile = { readonly path: string; readonly expected: string | null } & (
-  | { readonly text: string; readonly mode?: number }
+  | Pick<NewFile, 'text' | 'mode' | 'modeOnEqualText'>
   | { readonly remove: true; readonly expected: string }
 );
 

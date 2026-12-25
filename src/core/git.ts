@@ -931,6 +931,25 @@ export const stateBlobId = (deps: Deps, dir: string, input: string, store: boole
 export const stateFileBlobId = (deps: Deps, dir: string, path: string): Promise<CliResult<string>> =>
   objectFrom(saveGit(deps, dir), ['hash-object', '--no-filters', '--', path], 'get the id of the state file');
 
+/** Hash plain work tree files without decoding them or applying Git filters. */
+export const stateFileBlobIds = async (deps: Deps, dir: string, paths: readonly string[]): Promise<CliResult<ReadonlyMap<string, string>>> => {
+  if (paths.length === 0) return ok(new Map());
+  if (paths.some((path) => path.includes('\n'))) return failure('A state path contains a line feed.');
+  const what = 'get the ids of the state files';
+  const result = await saveGit(deps, dir, { input: `${paths.join('\n')}\n` })(['hash-object', '--no-filters', '--stdin-paths']);
+  if (!result.ok) return failure(`cannot ${what}: ${result.error.message}`);
+  if (result.value.exitCode !== 0) return exitFailure(what, result.value.exitCode, result.value.stderr);
+  const ids = result.value.stdout.replace(/\n$/, '').split('\n');
+  if (ids.length !== paths.length) return failure(`cannot ${what}: Git printed an unexpected number of object ids`);
+  const entries = new Map<string, string>();
+  for (const [index, path] of paths.entries()) {
+    const id = ids[index];
+    if (id === undefined || !isObjectId(id)) return failure(`cannot ${what}: Git printed an invalid object id`);
+    entries.set(path, id);
+  }
+  return ok(entries);
+};
+
 /** A row that removes a path has zeros as long as the ids of the repo. `knownId` gives that length; with no commit there is no path to remove. */
 export const changeStateIndex = async (
   deps: Deps, dir: string, entries: StateEntries, knownId: string | null, indexFile?: string,
