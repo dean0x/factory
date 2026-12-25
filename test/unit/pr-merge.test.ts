@@ -143,6 +143,12 @@ describe('pr merge', () => {
     expect(world.written).toEqual([]);
   });
 
+  it('prints no state line with --quiet', async () => {
+    const world = setup();
+    expect(await output(world.run, { quiet: true })).toMatchObject({ exitCode: 0 });
+    expect(world.written).toEqual([]);
+  });
+
   it('shows the head before the merge call, then records the merge', async () => {
     const seen: string[] = [];
     const world = setup({ merge: () => { seen.push(...world.written); return exited(0); } });

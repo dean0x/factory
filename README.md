@@ -1056,7 +1056,7 @@ factory pr merge 123 --head 0123456789abcdef0123456789abcdef01234567
 - **The method.** The merge method comes from the project in `factory.yaml`.
 - **A stop.** If factory can not read the pull request, or finds no single board item for it, it merges nothing.
 
-Factory checks that its tracker permits the board write before it contacts GitHub. It makes at most one merge call. If GitHub refuses the merge, the output gives the message of `gh`. The confirmation and the board record must both match the head. A repeat at an already merged head does not merge again. It only adds a missing record. If the result is `MERGED NOT RECORDED`, run `factory item record ID --ref PR` instead.
+Factory checks that the board names a closed state before it contacts GitHub. It makes at most one merge call. If GitHub refuses the merge, the output gives the message of `gh`. The confirmation and the board record must both match the head. A repeat at an already merged head does not merge again. It only adds a missing record. If the result is `MERGED NOT RECORDED`, run the `factory item record` command of the output instead.
 
 If GitHub puts the PR in a merge queue, the result is `NOT MERGED` while it stays open. After GitHub merges it, use `factory item record`. If the merge call fails and the PR stays open, check the PR state before a new merge call.
 

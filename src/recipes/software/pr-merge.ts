@@ -35,7 +35,8 @@ interface MergeArgs {
   /** The pin of the user, or undefined for the head that the read gives. */
   readonly head: string | undefined;
   readonly admin: boolean;
-  readonly json: boolean;
+  /** True when the state line of a clean PR goes to stdout: not with `--json` or `--quiet`. */
+  readonly showsState: boolean;
   readonly home: string | undefined;
   readonly project: string | undefined;
 }
@@ -50,7 +51,7 @@ const parseMerge = (words: readonly string[], given: Given): CliResult<MergeArgs
     return usageError(`${flagText(prFlags.head)}: must be a full commit id of 40 lowercase hex digits`, USAGE_HINT);
   }
   return ok({
-    number: number.value, head, admin: given.bool(prFlags.admin), json: given.bool(flags.json),
+    number: number.value, head, admin: given.bool(prFlags.admin), showsState: !given.bool(flags.json) && !given.bool(flags.quiet),
     home: given.string(flags.home), project: given.string(flags.project),
   });
 };
@@ -153,10 +154,10 @@ const finishMerge = async (deps: Deps, work: WorkHost, args: MergeArgs, read: Me
   }
   const method = mergeMethodOf(project);
   if (method === undefined) return failure('The project merge method is invalid.', checkRemedies.node);
-  // Show the head before the call, even if the call fails. JSON keeps stdout for the result document.
+  // Show the head before the call, even if the call fails.
   if (!read.clean) {
     for (const line of state) deps.warn(line);
-  } else if (!args.json) {
+  } else if (args.showsState) {
     const shown = await deps.writeStdout(`${state.join('\n')}\n`);
     if (!shown.ok) return shown;
   }
