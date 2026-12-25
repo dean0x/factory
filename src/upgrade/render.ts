@@ -1,5 +1,5 @@
 import { relative } from 'node:path';
-import { inspectBlocks } from '../blocks/status.js';
+import { blockRecordsOf, inspectBlocks } from '../blocks/status.js';
 import { withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
@@ -14,9 +14,11 @@ import { beforeSaveWrite, landSave, prepareSave, saveState, saveUndoCheck, undoS
 import { withStateLock } from '../state/state-lock.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
-import { blockFileTexts, inStateRepo, writeAll } from './apply.js';
+import { blockFileTexts, inStateRepo, stateFileText, writeAll, type NewFile } from './apply.js';
 import { baseFilesFor, mergeStoreRemedy } from './merge-store.js';
-import { planBlock, planStateGitignore, type BlockPlan } from './plan.js';
+import { planBlock, planFile, planStateGitignore, type BlockPlan } from './plan.js';
+import { planTextlessSetup, type KeptSetupBlock, type RetiredBlock } from './retired-blocks.js';
+import { stateUpgradeFile } from './spec.js';
 
 /** These actions need no note: the block is current, holds owner text with no update, or is not there. */
 const QUIET: readonly BlockPlan['action'][] = ['current', 'owner-text', 'skip-missing'];
@@ -49,6 +51,14 @@ const writeMergeIgnore = async (
   return ok(true);
 };
 
+/** The setup blocks that a render removes, and the node state with the records of the setup blocks after the render. */
+interface SetupExtras {
+  readonly removals: readonly RetiredBlock[];
+  readonly node: readonly NewFile[];
+}
+
+const NO_EXTRAS: SetupExtras = { removals: [], node: [] };
+
 /**
  * Read and write the texts under the state lock. Only changes to tracked state need a ready check and a commit.
  */
@@ -59,9 +69,13 @@ const writeAndCommit = async (
   changes: readonly BlockPlan[],
   command: CommandName,
   checkLock: CheckLock,
+  { removals, node }: SetupExtras,
 ): Promise<CliResult<boolean>> => {
-  const texts = await blockFileTexts(deps, home, changes, [], command);
-  if (!texts.ok) return texts;
+  const blockTexts = await blockFileTexts(deps, home, changes, [], command, undefined, removals);
+  if (!blockTexts.ok) return blockTexts;
+  // A record can name a block that is not in its file: the next run adds the block, or it has nothing to remove. A block with no
+  // record stays for ever, so a new record is written before the blocks, and a record goes after its block.
+  const texts = ok(removals.length === 0 ? [...node, ...blockTexts.value] : [...blockTexts.value, ...node]);
   const touched = inStateRepo(layout, texts.value.map((file) => file.path));
   const templates = changes.map(({ template }) => template);
   const keptPaths: string[] = [];
@@ -123,10 +137,11 @@ export const writeBlockPlans = (
   home: string,
   changes: readonly BlockPlan[],
   command: CommandName,
+  extras: SetupExtras = NO_EXTRAS,
 ): Promise<CliResult<boolean>> => {
-  if (changes.length === 0) return Promise.resolve(ok(false));
+  if (changes.length + extras.removals.length === 0) return Promise.resolve(ok(false));
   const layout = layoutOf(home);
-  return withStateLock(deps, layout, (checkLock) => writeAndCommit(deps, home, layout, changes, command, checkLock), command);
+  return withStateLock(deps, layout, (checkLock) => writeAndCommit(deps, home, layout, changes, command, checkLock, extras), command);
 };
 
 interface IgnoreRepair {
@@ -188,12 +203,18 @@ interface SetupRender {
   readonly changed: readonly string[];
   /** The names of the blocks that the render leaves as they are: edited, malformed, or of an older version. */
   readonly kept: readonly string[];
+  /** The names of the setup blocks that go, because their setup file has no text. */
+  readonly removed: readonly string[];
+  /** The setup blocks that stay although their setup file has no text. */
+  readonly textless: readonly KeptSetupBlock[];
 }
 
 /**
  * Render the setup blocks from the texts of the setup files: the coordinator text and the worker text. A block that holds its text
  * already is not written, and a dry run writes nothing. A setup block that a person edited stays as it is, and the result names
- * it, because `upgrade` puts the text back and keeps the edit in a backup file.
+ * it, because `upgrade` puts the text back and keeps the edit in a backup file. A setup block whose setup file has no text goes when
+ * it is not edited (`planTextlessSetup`). The node state records each block that the render adds, and only a record that changes is
+ * written. A node state that is not valid, or of an older version, gives no record and is not written.
  */
 export const renderSetupText = async (
   deps: Deps,
@@ -207,6 +228,19 @@ export const renderSetupText = async (
   const namesOf = (some: readonly BlockPlan[]): readonly string[] => some.map((plan) => plan.template.name);
   const kept = namesOf(plans.filter((plan) => ![...QUIET, ...SETUP_WRITES].includes(plan.action)));
   const changes = plans.filter((plan) => SETUP_WRITES.includes(plan.action));
-  const wrote = dryRun ? ok(false) : await writeBlockPlans(deps, home, changes, command);
-  return wrote.ok ? ok({ changed: namesOf(changes), kept }) : wrote;
+  const layout = layoutOf(home);
+  const read = await planFile(deps, layout.nodeJson, stateUpgradeFile);
+  const state = read.ok && read.value.kind === 'current' ? read.value : null;
+  const records = blockRecordsOf(state?.raw) ?? {};
+  const textless = await planTextlessSetup(deps, layout, texts, records);
+  const removals = textless.removals.filter(({ block }) => block !== null);
+  const unrecorded = changes.filter(({ template }) => records[template.name] !== template.version);
+  const stateText = state === null ? ok(null) : stateFileText(state, { state: stateUpgradeFile }, unrecorded, [], removals);
+  if (!stateText.ok) return stateText;
+  const node = state === null || stateText.value === null
+    ? []
+    : [{ path: layout.nodeJson, text: stateText.value, expected: state.text }];
+  const wrote = dryRun ? ok(false) : await writeBlockPlans(deps, home, changes, command, { removals, node });
+  if (!wrote.ok) return wrote;
+  return ok({ changed: namesOf(changes), kept, removed: removals.map(({ name }) => name), textless: textless.kept });
 };

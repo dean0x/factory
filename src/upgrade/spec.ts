@@ -100,6 +100,14 @@ const sharedPartSchema = (registry: RecipeRegistry): SchemaParser<SharedConfig> 
   return { safeParse: (raw) => schema.safeParse(splitConfigValue(raw).shared) };
 };
 
+/** How the node state is read and written. It needs no recipe. */
+export const stateUpgradeFile: UpgradeFile = {
+  spec: STATE_SPEC,
+  parse: parseJsonText,
+  migrations: stateMigrations,
+  finish: finisher(nodeStateSchema, jsonText),
+};
+
 /** How `upgrade` handles the files of a node. The registry sets the recipes that the shared file can name. */
 export const specFor = (registry: RecipeRegistry): UpgradeSpec => ({
   config: {
@@ -114,12 +122,7 @@ export const specFor = (registry: RecipeRegistry): UpgradeSpec => ({
     migrations: [],
     finish: finisher(localConfigSchema, renderLocalConfig),
   },
-  state: {
-    spec: STATE_SPEC,
-    parse: parseJsonText,
-    migrations: stateMigrations,
-    finish: finisher(nodeStateSchema, jsonText),
-  },
+  state: stateUpgradeFile,
   templateFiles,
   files: fileSteps,
   rootMoves,

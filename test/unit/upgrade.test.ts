@@ -4945,7 +4945,9 @@ describe('upgrade: the setup text', () => {
     const claude = text(absent.deps, CLAUDE);
     absent.deps.files.set(CLAUDE, claude.slice(0, claude.indexOf('<!-- factory:begin setup')));
     const none = success(await upgrade(absent.deps));
-    expect(lineTexts(none).filter((line) => line.startsWith('block setup'))).toEqual(['block setup-worker: version 1 is current']);
+    expect(lineTexts(none).filter((line) => line.startsWith('block setup'))).toEqual([
+      'block setup-worker: version 1 is current', 'block setup: remove its record from node.json',
+    ]);
     expect(text(absent.deps, CLAUDE)).not.toContain('factory:begin setup');
 
     const empty = await makeNode();
@@ -4995,6 +4997,62 @@ describe('upgrade: the setup text', () => {
     await deps.fs.remove(`${HOME}/.factory/backups`);
     const second = success(await upgrade(deps));
     expect(second.lines.at(-1)?.text).toBe('Nothing to upgrade.');
+  });
+});
+
+describe('upgrade: a setup file with no text', () => {
+  const recordOf = (deps: FakeDeps): string[] => Object.keys(JSON.parse(text(deps, NODE_JSON)).blocks);
+  const FILES = [
+    { name: 'setup', path: CLAUDE, shown: 'coordinator/CLAUDE.md', source: 'setup/coordinator.md' },
+    { name: 'setup-worker', path: WORKER, shown: '.factory/roles/worker.md', source: 'setup/roles/worker.md' },
+  ] as const;
+
+  describe.each(FILES)('$source', ({ name, path, shown, source }) => {
+    it.each([['deleted', null], ['empty', '\n \n']])('that is %s removes the block and its record, and keeps the text of the person', async (_case, content) => {
+      const { deps } = await makeNode();
+      const block = `\n\n${cutBlock(deps, path, name)}`;
+      const plain = text(deps, path).trimEnd();
+      deps.files.set(path, `Mine above.\r\n\n${plain}${block}\nMine below.  \n# no line end`);
+      if (content === null) deps.files.delete(`${HOME}/${source}`);
+      else deps.files.set(`${HOME}/${source}`, content);
+      const dry = snapshot(deps);
+      const known = recordOf(deps);
+      const planned = `block ${name}: remove it from ${shown}, because ${source} has no text`;
+      expect(lineTexts(success(await upgrade(deps, currentSpec, { dryRun: true })))).toContain(planned);
+      expect(snapshot(deps)).toEqual(dry);
+      const output = success(await upgrade(deps));
+      expect(lineTexts(output)).toContain(planned);
+      expect(text(deps, path)).toBe(`Mine above.\r\n\n${plain}\nMine below.  \n# no line end`);
+      expect(recordOf(deps)).toEqual(known.filter((entry) => entry !== name));
+      expect(output.json).toMatchObject({
+        changed: true, blocks: expect.arrayContaining([{ name, action: 'remove', from: 1, to: null, renamedFrom: null }]),
+      });
+      await deps.fs.remove(`${HOME}/.factory/backups`);
+      const after = snapshot(deps);
+      expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
+      expect(snapshot(deps)).toEqual(after);
+    });
+
+    it('keeps an edited block with its bytes, and says so', async () => {
+      const { deps } = await makeNode();
+      edit(deps, path, `<!-- factory:end ${name} -->`, `My edit.\n<!-- factory:end ${name} -->`);
+      deps.files.delete(`${HOME}/${source}`);
+      const before = snapshot(deps);
+      const output = success(await upgrade(deps));
+      expect(snapshot(deps)).toEqual(before);
+      expect(output.warnings).toEqual([
+        `The block ${name} is still in ${shown}, but ${source} has no text. It stays, because it was edited. ` +
+          `Delete the block ${name} from ${shown}, or put your text in ${source}.`,
+      ]);
+    });
+
+    it('that is not UTF-8 removes nothing', async () => {
+      const { deps } = await makeNode();
+      deps.invalidUtf8.add(`${HOME}/${source}`);
+      const before = snapshot(deps);
+      expect(refusal(await upgrade(deps)).message).toBe(`${source} is not UTF-8 text`);
+      expect(snapshot(deps)).toEqual(before);
+    });
   });
 });
 

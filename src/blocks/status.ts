@@ -39,15 +39,20 @@ export const NO_PENDING_FILES: PendingFiles = { moves: [], renames: [] };
 export const renamedFromOf = (status: BlockStatus): string | undefined =>
   status.kind === 'intact' || status.kind === 'edited' ? status.renamedFrom : undefined;
 
+/** The map of the block versions in a node state, or null when the state holds no usable map. */
+export const blockRecordsOf = (raw: unknown): Readonly<Record<string, unknown>> | null => {
+  const blocks = isRecord(raw) ? raw[stateKeys.blocks] : null;
+  return isRecord(blocks) ? blocks : null;
+};
+
 /**
  * The names of the blocks that the node state records, or null when the state holds no usable map of them. A block counts
  * as recorded when its own name is in the map, or when the map holds a name that the block replaced (`renames`). A caller
  * that gets null counts every block as recorded.
  */
 export const recordedBlockNames = (raw: unknown, renames: readonly BlockRename[]): ReadonlySet<string> | null => {
-  if (!isRecord(raw)) return null;
-  const blocks = raw[stateKeys.blocks];
-  if (!isRecord(blocks)) return null;
+  const blocks = blockRecordsOf(raw);
+  if (blocks === null) return null;
   const own = Object.keys(blocks);
   return new Set([...own, ...renames.filter((rename) => own.includes(rename.from)).map((rename) => rename.to)]);
 };

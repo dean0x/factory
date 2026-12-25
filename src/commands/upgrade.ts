@@ -79,7 +79,7 @@ import {
 import {
   closedPacketLine, dryPacketLines, packetSummaryOf, planMerge, planMerges, planPacketChanges, type PacketInputs,
 } from '../upgrade/merge-plan.js';
-import { planRetiredBlocks, retiredBlockLines } from '../upgrade/retired-blocks.js';
+import { fileOfRetired, keptSetupLine, planRetiredBlocks, planTextlessSetup, retiredBlockLines } from '../upgrade/retired-blocks.js';
 import { stoppedRunFiles } from '../upgrade/stopped-run.js';
 import {
   baseFilesFor, checkBaseFolders, checkPacketFolders, clearClosedPackets, closePacket, inputHashOf,
@@ -415,9 +415,11 @@ const upgradeAt = async (
   if (!guard.ok) return guard;
 
   const changes = blocks.filter(isChange);
-  const retiredPlan = await planRetiredBlocks(deps, layout, checkedState.data?.[stateKeys.blocks] ?? {}, files.moves);
+  const records = checkedState.data?.[stateKeys.blocks] ?? {};
+  const retiredPlan = await planRetiredBlocks(deps, layout, records, files.moves);
   if (!retiredPlan.ok) return retiredPlan;
-  const retired = retiredPlan.value;
+  const textless = await planTextlessSetup(deps, layout, setupTexts.value, records, files.moves);
+  const retired = [...retiredPlan.value, ...textless.removals];
   const preview = await blockFileTexts(deps, home, changes, files.moves, commands.upgrade, undefined, retired);
   if (!preview.ok) return preview;
   const stopped = await stoppedRunFiles(deps, layout, state.value.text, blockSet.value.templates, templatePlans);
@@ -438,7 +440,7 @@ const upgradeAt = async (
 
   // The new texts come from pure functions. The dry run makes them too, so that it reports what the real run refuses.
   // With a retired block, the record also gets the version of each block that a stopped run wrote before the record.
-  const written = retired.length === 0 ? [] : blocks.filter(({ action }) => action === 'current').map(({ template }) => template);
+  const written = retiredPlan.value.length === 0 ? [] : blocks.filter(({ action }) => action === 'current').map(({ template }) => template);
   const stateText = stateFileText(state.value, upgrade, changes, [...written, ...fileChanges.map(({ template }) => template)], retired);
   if (!stateText.ok) return stateText;
   const valueFiles = [
@@ -459,6 +461,7 @@ const upgradeAt = async (
     ...planLines(config.value, local.value, state.value, files, templatePlans, stateGitignore.value, boardKey.value,
       guard.value, root.value, blocks, upgrade, !tree, options.dryRun),
     ...retiredBlockLines(retired),
+    ...textless.kept.map((block): OutLine => ({ level: 'warn', text: keptSetupLine(block) })),
     ...(stoppedPaths === '' ? [] : [{ level: 'text' as const, text: `commit the files of an upgrade that stopped: ${stoppedPaths}` }]),
     ...(options.dryRun ? dryPacketLines(packetChanges) : []),
     ...resumeLines(changes),
@@ -586,6 +589,7 @@ const upgradeAt = async (
     ...(boardKey.value.text === null ? [] : [boardKey.value.filePath]),
     ...(stateText.value === null ? [] : [layout.nodeJson]),
     ...changes.map((change) => fileOfTarget(layout, change.template.target)),
+    ...retired.flatMap(({ name, block }) => (block === null ? [] : [fileOfRetired(layout, name)])),
     ...stopped.value.map(({ path }) => path),
   ]);
 

@@ -29,7 +29,7 @@ import { sharedRootPaths } from '../state/files.js';
 import { keepText, STAMP_PATTERN, timestampOf } from '../state/kept-texts.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { planFile, type BlockPlan, type FilePlan, type LocalPlan, type MovePlan } from './plan.js';
-import { isEditedRetired, withoutRetiredBlocks, type RetiredBlock } from './retired-blocks.js';
+import { fileOfRetired, isEditedRetired, withoutRetiredBlocks, type RetiredBlock } from './retired-blocks.js';
 import type { UpgradeFile, UpgradeSpec } from './spec.js';
 
 /** Report only mismatches proved by the current marker and block reads. */
@@ -553,7 +553,7 @@ export const blockFileTexts = async (
 ): Promise<CliResult<readonly NewFile[]>> => {
   const layout = layoutOf(home);
   const paths = [...new Set([
-    ...(retired.some(({ block }) => block !== null) ? [layout.claudeMd] : []),
+    ...retired.flatMap(({ name, block }) => (block === null ? [] : [fileOfRetired(layout, name)])),
     ...changes.map((change) => fileOfTarget(layout, change.template.target)),
   ])];
   const result: NewFile[] = [];
@@ -561,8 +561,8 @@ export const blockFileTexts = async (
     const source = moves.find((move) => move.toPath === path)?.fromPath ?? path;
     const text = await readIfFile(deps, source);
     if (!text.ok) return text;
-    const kept = path === layout.claudeMd ? withoutRetiredBlocks(text.value ?? '', retired) : text.value;
-    if (path === layout.claudeMd && kept === null) return changedDuringRun(relative(home, path), command);
+    const kept = withoutRetiredBlocks(text.value ?? '', retired.filter(({ name }) => fileOfRetired(layout, name) === path));
+    if (kept === null) return changedDuringRun(relative(home, path), command);
     const edited = await blockFileText(kept,
       changes.filter((change) => fileOfTarget(layout, change.template.target) === path),
       path, relative(home, path), command, remerge);
@@ -573,7 +573,7 @@ export const blockFileTexts = async (
 };
 
 export const stateFileText = (
-  state: FilePlan, upgrade: UpgradeSpec, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
+  state: FilePlan, upgrade: Pick<UpgradeSpec, 'state'>, changes: readonly BlockPlan[], files: FileVersions = [], retired: readonly RetiredBlock[] = [],
 ): CliResult<string | null> => {
   if (state.kind === 'current' && changes.length === 0 && files.length === 0 && retired.length === 0) return ok(null);
   const migrated = state.kind === 'migrate' ? runMigrations(state.raw, state.steps) : ok(state.raw);

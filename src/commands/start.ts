@@ -41,6 +41,7 @@ import type { RecipeRegistry } from '../recipes/index.js';
 import { blockInputOf, blockTemplatesFor } from '../templates/index.js';
 import type { SetupTexts } from '../templates/types.js';
 import { renderSetupText, repairRootIgnore } from '../upgrade/render.js';
+import { keptSetupLine, removedSetupLine } from '../upgrade/retired-blocks.js';
 import { chooseProxy, newProxyAnswers, sessionProxyWish, type ProxyAnswers, type ProxyChoice } from '../workers/launch.js';
 import {
   coordinatorResumeOf,
@@ -103,7 +104,7 @@ const commandLine = (args: TmuxArgs): string => [toolNames.tmux, ...args].map(sh
 
 /**
  * Render the setup blocks from the setup files. An unchanged text writes nothing. A setup block that a person edited stays, and a
- * note names the command that puts the text back. The value is the notes, which a real run prints as warnings.
+ * note names the command that puts the text back. A setup block with no text in its setup file goes when it is not edited. The value is the notes, which a real run prints as warnings.
  */
 const renderSetupBlocks = async (
   deps: Deps,
@@ -123,6 +124,8 @@ const renderSetupBlocks = async (
     ...rendered.value.kept.map((name) =>
       `The block ${name} differs from ${setupFileOf(name)}, and ${program} kept it. ` +
         `Run "${commandText(commands.upgrade)}" to put the text of the file back. It keeps the old text in a backup file.`),
+    ...rendered.value.removed.map((name) => removedSetupLine(name, dryRun)),
+    ...rendered.value.textless.map(keptSetupLine),
     ...(size === null ? [] : [size]),
   ];
   if (!dryRun) for (const note of notes) deps.warn(note);

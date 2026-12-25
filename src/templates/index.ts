@@ -24,9 +24,12 @@ const workerContextFor = (input: BlockInput): BlockTemplate => ({
   body: fillTemplate(WORKER_CONTEXT_LINES, workerValuesFor(input)),
 });
 
+/** The version of each setup block. Its text is the text of the setup file. */
+export const SETUP_BLOCK_VERSION = 1;
+
 /** The block of a setup text, or none when the text is absent or empty. The body is the text as it is. */
 const setupBlock = (name: string, target: BlockTemplate['target'], text: string | null): readonly BlockTemplate[] =>
-  text === null ? [] : [{ name, version: 1, target, body: text }];
+  text === null ? [] : [{ name, version: SETUP_BLOCK_VERSION, target, body: text }];
 
 /**
  * Each node has a context block. The role block follows the layer.

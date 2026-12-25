@@ -6,6 +6,7 @@ import { readBoard, type BoardDoc } from '../board/files.js';
 
 import { linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
 import {
+  blockRecordsOf,
   inspectBlocks,
   isAddedAsNewBlock,
   isBlockRecorded,
@@ -89,6 +90,7 @@ import { blockInputOf, blockTemplatesFor, roleBlockRenames, workerFileTemplatesF
 import { inputHashOf } from '../upgrade/packet-data.js';
 import { openPacketRemedy, readPacketStatus, type CurrentInputs, type PacketReport } from '../upgrade/packet-status.js';
 import { planBlock } from '../upgrade/plan.js';
+import { keptSetupRemedy, planTextlessSetup, textlessPlace, type TextlessSetup } from '../upgrade/retired-blocks.js';
 import { resumeLine } from '../workers/launch.js';
 import { listWorkerRecords, workCopyOf, workerHasId, type WorkerRecord } from '../workers/registry.js';
 import { readRoleText, roleFaultError, type RoleRead } from '../workers/role-text.js';
@@ -477,17 +479,30 @@ const describeBlockProblem = (status: BlockStatus, recorded: ReadonlySet<string>
   }
 };
 
+/** The setup blocks whose setup file has no text: the next `start` removes one, or a person decides about it. */
+const textlessProblems = ({ removals, kept }: TextlessSetup): readonly BlockProblem[] => [
+  ...removals.flatMap(({ name, block }) => (block === null
+    ? []
+    : [{ text: `${name} (${textlessPlace(name)})`, remedy: `Run "${commandText(commands.start)}" to remove it.` }])),
+  ...kept.map((entry) => ({ text: `${entry.name} (${textlessPlace(entry.name)}, and ${entry.reason})`, remedy: keptSetupRemedy(entry.name) })),
+];
+
 /**
  * A block problem is a warning. A block that can not be read is a failure, because `start` stops there. `recorded` holds the
  * names that the node state records. With null, every block counts as recorded.
- * `openPackets` holds the names of the blocks whose packet `packet apply` can use now.
+ * `openPackets` holds the names of the blocks whose packet `packet apply` can use now. `textless` holds the setup blocks whose setup
+ * file has no text.
  */
 export const checkBlocks = (
   statuses: readonly BlockStatus[],
   recorded: ReadonlySet<string> | null = null,
   openPackets: ReadonlySet<string> = new Set(),
+  textless: TextlessSetup = { removals: [], kept: [] },
 ): CheckResult => {
-  const problems = statuses.flatMap((status) => describeBlockProblem(status, recorded, openPackets));
+  const problems = [
+    ...statuses.flatMap((status) => describeBlockProblem(status, recorded, openPackets)),
+    ...textlessProblems(textless),
+  ];
   if (problems.length === 0) {
     const verdict = statuses.some(({ kind }) => kind === 'edited') ? 'need no update' : 'are intact';
     return check(checkIds.blocks, 'ok', `${statuses.length} managed blocks ${verdict}`);
@@ -516,6 +531,7 @@ const failedFrom = (id: string, error: CliError): CheckResult =>
 interface NodeBlocks {
   readonly statuses: readonly BlockStatus[];
   readonly recorded: ReadonlySet<string> | null;
+  readonly textless: TextlessSetup;
 }
 
 const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig): Promise<CliResult<NodeBlocks>> => {
@@ -525,8 +541,12 @@ const readNodeBlocks = async (deps: Deps, home: string, config: FactoryConfig): 
   const pending = { ...NO_PENDING_FILES, renames: [...blockRenamesOf(fileSteps), ...roleBlockRenames(input.recipe, input.layer)] };
   // A node state that is not valid gives no record, and every block then counts as recorded.
   const nodeState = await inspectState(deps, home);
-  const recorded = nodeState.kind === 'valid' ? recordedBlockNames(nodeState.raw, pending.renames) : null;
-  return ok({ statuses: await inspectBlocks(deps, home, blockTemplatesFor(input), pending), recorded });
+  const raw = nodeState.kind === 'valid' ? nodeState.raw : null;
+  return ok({
+    statuses: await inspectBlocks(deps, home, blockTemplatesFor(input), pending),
+    recorded: recordedBlockNames(raw, pending.renames),
+    textless: await planTextlessSetup(deps, layoutOf(home), setup.value, blockRecordsOf(raw) ?? {}),
+  });
 };
 
 /**
@@ -544,7 +564,7 @@ export const checkNodeBlocks = async (
   if (!plain.ok) return failedFrom(checkIds.blocks, plain.error);
   const blocks = await readNodeBlocks(deps, home, state.value);
   if (!blocks.ok) return failedFrom(checkIds.blocks, blocks.error);
-  return checkBlocks(blocks.value.statuses, blocks.value.recorded, openPackets);
+  return checkBlocks(blocks.value.statuses, blocks.value.recorded, openPackets, blocks.value.textless);
 };
 
 /**

@@ -2274,6 +2274,7 @@ describe('start: the setup text', () => {
 
     it('makes no commit when only a file outside the state repo changes', async () => {
       const made = changed({ stateRepo: {} });
+      made.deps.seed(`${STATE_DIR}/node.json`, `${JSON.stringify({ schema_version: 2, created_with: '0.7.0', blocks: { setup: 1 } })}\n`);
       await succeeded(made.deps);
       expect(made.deps.files.get(CLAUDE_FILE)).toContain('Second rules.');
       expect(writesOf(stateGit(made.deps))).toEqual([]);
@@ -2306,7 +2307,153 @@ describe('start: the setup text', () => {
       expect(stateGit(made.deps).filter((call) => call.startsWith('update-index '))).toHaveLength(3);
     });
   });
+});
 
+describe('start: a setup file with no text', () => {
+  const NODE_JSON = `${STATE_DIR}/node.json`;
+  const WORKER_FILE = `${STATE_DIR}/roles/worker.md`;
+  const TEXTS = { coordinator: 'My rules.\n', worker: 'My worker rules.\n' };
+  const ABOVE = 'Mine above.\r\n\n';
+  const BELOW = '\n\nMine below, café.  \n\n# no line end';
+  const RECORDS = { coordinator: 14, setup: 1, 'setup-worker': 1 };
+  const CASES = [
+    { name: 'setup', path: CLAUDE_FILE, shown: 'coordinator/CLAUDE.md', source: 'setup/coordinator.md', body: 'My rules.', fileText: claudeFileText },
+    { name: 'setup-worker', path: WORKER_FILE, shown: '.factory/roles/worker.md', source: 'setup/roles/worker.md', body: 'My worker rules.', fileText: workerFileText },
+  ] as const;
+
+  const nodeText = (blocks: Readonly<Record<string, number>>): string =>
+    `${JSON.stringify({ schema_version: 2, created_with: '0.7.0', blocks }, null, 2)}\n`;
+  const recordsOf = (deps: FakeDeps): unknown => (JSON.parse(deps.files.get(NODE_JSON) ?? '{}') as { blocks?: unknown }).blocks;
+
+  /** A home whose two files hold the setup blocks between texts of the person, and whose setup files hold the same texts. */
+  const filled = (blocks: Readonly<Record<string, number>> = RECORDS) => {
+    const made = make({ origin: 'own', stateRepo: {} });
+    made.deps.seed(NODE_JSON, nodeText(blocks));
+    for (const { path, source, body, fileText } of CASES) {
+      made.deps.seed(path, `${ABOVE}${fileText(sampleConfig(), TEXTS).trimEnd()}${BELOW}`);
+      made.deps.seed(`${HOME}/${source}`, `${body}\n`);
+    }
+    return made;
+  };
+  const withoutBlock = ({ fileText }: (typeof CASES)[number]): string => `${ABOVE}${fileText(sampleConfig(), noSetupTexts).trimEnd()}${BELOW}`;
+  const filesOf = (deps: FakeDeps) => CASES.map(({ path }) => deps.files.get(path));
+
+  describe.each(CASES)('$source', (entry) => {
+    const { name, path, shown, source } = entry;
+    const removedLine = `Removed the block ${name} from ${shown}, because ${source} has no text.`;
+
+    it.each([['deleted', null], ['empty', ''], ['white space only', ' \n\t\n']])(
+      'that is %s removes the block and its record, and keeps each byte of the person', async (_case, text) => {
+        const { deps } = filled();
+        if (text === null) deps.files.delete(`${HOME}/${source}`);
+        else deps.seed(`${HOME}/${source}`, text);
+        const other = CASES.filter((some) => some !== entry).map((some) => deps.files.get(some.path));
+        expect((await succeeded(deps)).json).toMatchObject({ started: true });
+        expect(deps.files.get(path)).toBe(withoutBlock(entry));
+        expect(recordsOf(deps)).toEqual(Object.fromEntries(Object.entries(RECORDS).filter(([key]) => key !== name)));
+        expect(CASES.filter((some) => some !== entry).map((some) => deps.files.get(some.path))).toEqual(other);
+        expect(deps.warned).toEqual([removedLine]);
+      });
+
+    it('writes nothing at the second start', async () => {
+      const { deps } = filled();
+      deps.files.delete(`${HOME}/${source}`);
+      await succeeded(deps);
+      const before = [...filesOf(deps), deps.files.get(NODE_JSON)];
+      deps.atomicWrites.length = 0;
+      deps.warned.length = 0;
+      await succeeded(deps);
+      expect(deps.atomicWrites.filter((file) => [CLAUDE_FILE, WORKER_FILE, NODE_JSON].includes(file))).toEqual([]);
+      expect([...filesOf(deps), deps.files.get(NODE_JSON)]).toEqual(before);
+      expect(deps.warned).toEqual([]);
+    });
+
+    it('only names the block in a dry run', async () => {
+      const { deps } = filled();
+      deps.files.delete(`${HOME}/${source}`);
+      const before = new Map(deps.files);
+      const output = await succeeded(deps, { dryRun: true });
+      expect(output.warnings).toContain(`A real run removes the block ${name} from ${shown}, because ${source} has no text.`);
+      expect(deps.files).toEqual(before);
+    });
+
+    it('gives the block and its record again when the text comes back', async () => {
+      const { deps } = filled();
+      deps.files.delete(`${HOME}/${source}`);
+      await succeeded(deps);
+      deps.seed(`${HOME}/${source}`, 'New rules.\n');
+      await succeeded(deps);
+      const after = deps.files.get(path) ?? '';
+      expect(after.startsWith(withoutBlock(entry))).toBe(true);
+      expect(after.slice(withoutBlock(entry).length)).toMatch(new RegExp(`^\\n\\n<!-- factory:begin ${name} v1 .*-->\\nNew rules\\.\\n\\n<!-- factory:end ${name} -->\\n$`));
+      expect(recordsOf(deps)).toEqual(RECORDS);
+      deps.files.delete(`${HOME}/${source}`);
+      await succeeded(deps);
+      expect(deps.files.get(path)).not.toContain('New rules.');
+    });
+
+    it('keeps an edited block with its bytes, and says so', async () => {
+      const { deps } = filled();
+      const edited = (deps.files.get(path) ?? '').replace(`\n${entry.body}\n`, `\n${entry.body}\nMy edit.\n`);
+      deps.seed(path, edited);
+      deps.files.delete(`${HOME}/${source}`);
+      expect((await succeeded(deps)).json).toMatchObject({ started: true });
+      expect(deps.files.get(path)).toBe(edited);
+      expect(recordsOf(deps)).toEqual(RECORDS);
+      expect(deps.warned).toEqual([
+        `The block ${name} is still in ${shown}, but ${source} has no text. It stays, because it was edited. ` +
+          `Delete the block ${name} from ${shown}, or put your text in ${source}.`,
+      ]);
+    });
+
+    it.each([
+      ['has no record', { coordinator: 14 }, 'v1', '.factory/node.json gives no record of it'],
+      ['a newer version wrote', { ...RECORDS, [name]: 2 }, 'v2', 'a newer version of factory wrote it'],
+    ])('keeps a block that %s', async (_case, blocks, version, reason) => {
+      const { deps } = filled(blocks);
+      deps.seed(path, (deps.files.get(path) ?? '').replace(`<!-- factory:begin ${name} v1 `, `<!-- factory:begin ${name} ${version} `));
+      const before = filesOf(deps);
+      deps.files.delete(`${HOME}/${source}`);
+      await succeeded(deps);
+      expect(filesOf(deps)).toEqual(before);
+      expect(deps.warned.join(' ')).toContain(`It stays, because ${reason}.`);
+    });
+
+    it.each(['not UTF-8', 'a block marker', 'a failed read'] as const)('that gives no text for another reason (%s) removes nothing', async (fault) => {
+      const { deps } = filled();
+      const file = `${HOME}/${source}`;
+      if (fault === 'not UTF-8') deps.invalidUtf8.add(file);
+      if (fault === 'a block marker') deps.seed(file, '<!-- factory:begin safety v1 sha256=abc -->\n');
+      const before = new Map(deps.files);
+      const broken: FakeDeps = fault === 'a failed read'
+        ? { ...deps, fs: { ...deps.fs, statInfo: async (of) => (of === file ? failure(`cannot stat ${of}: EACCES`) : deps.fs.statInfo(of)) } }
+        : deps;
+      expect(await startFactory(broken)).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(source) } });
+      expect(deps.files).toEqual(before);
+    });
+  });
+
+  it('records a block that it adds, so that a later start can remove it', async () => {
+    const made = make({ origin: 'own', stateRepo: {} });
+    made.deps.seed(NODE_JSON, nodeText({ coordinator: 14 }));
+    const before = made.deps.files.get(CLAUDE_FILE);
+    made.deps.seed(`${HOME}/setup/coordinator.md`, 'New rules.\n');
+    await succeeded(made.deps);
+    expect(recordsOf(made.deps)).toEqual({ coordinator: 14, setup: 1 });
+    made.deps.files.delete(`${HOME}/setup/coordinator.md`);
+    await succeeded(made.deps);
+    expect(recordsOf(made.deps)).toEqual({ coordinator: 14 });
+    expect(made.deps.files.get(CLAUDE_FILE)).toBe(before);
+  });
+
+  it('puts every file back when the node state can not be written', async () => {
+    const { deps } = filled();
+    deps.files.delete(`${HOME}/setup/coordinator.md`);
+    const before = [...filesOf(deps), deps.files.get(NODE_JSON)];
+    const result = await startFactory(withFailingWrites(deps, (file, attempt) => file === NODE_JSON && attempt === 1));
+    expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining('disk full') } });
+    expect([...filesOf(deps), deps.files.get(NODE_JSON)]).toEqual(before);
+  });
 });
 
 describe('start: the coordinator folder', () => {

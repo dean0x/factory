@@ -432,6 +432,29 @@ describe('doctor: the blocks of a layer', () => {
     expect(await nodeBlocks(deps)).toMatchObject({ id: 'blocks', level: 'ok', text: '6 managed blocks are intact' });
   });
 
+  describe.each([
+    { name: 'setup', path: `${HOME}/coordinator/CLAUDE.md`, shown: 'coordinator/CLAUDE.md', source: 'setup/coordinator.md' },
+    { name: 'setup-worker', path: `${HOME}/.factory/roles/worker.md`, shown: '.factory/roles/worker.md', source: 'setup/roles/worker.md' },
+  ])('a setup file $source with no text', ({ name, path, shown, source }) => {
+    it('gives a warning that names the block and the start that removes it', async () => {
+      const deps = await initialized();
+      deps.files.set(`${HOME}/${source}`, '\n');
+      expect(await nodeBlocks(deps)).toMatchObject({
+        level: 'warn', text: `${name} (in ${shown}, but ${source} has no text). Run "factory start" to remove it.`,
+      });
+    });
+
+    it('gives a warning with the step by hand for an edited block', async () => {
+      const deps = await initialized();
+      deps.files.delete(`${HOME}/${source}`);
+      deps.files.set(path, (deps.files.get(path) ?? '').replace(`<!-- factory:end ${name} -->`, `Mine.\n<!-- factory:end ${name} -->`));
+      expect(await nodeBlocks(deps)).toMatchObject({
+        level: 'warn',
+        text: `${name} (in ${shown}, but ${source} has no text, and it was edited). Delete the block ${name} from ${shown}, or put your text in ${source}.`,
+      });
+    });
+  });
+
   it('warns that the role block does not match when the layer was changed by hand', async () => {
     const deps = await initialized();
     setLayer(deps, 2);
