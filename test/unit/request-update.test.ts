@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { LocalBoard } from '../../src/board/contract.js';
+import { strictRequestOf } from '../../src/board/decide.js';
+import { parseWaiting } from '../../src/board/files.js';
 import { createLocalBoard } from '../../src/board/local.js';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
@@ -463,5 +465,91 @@ describe('the change time of a request', () => {
   it('stops when no later time can be written', async () => {
     const repo = await nodeWith({ ...ENTRY, changed_at: '9999-12-31T23:59:59.999Z' });
     await expectRefusal(repo, () => update(repo, { title: 'New' }), 1, 'the next time of D-1 is after the year 9999');
+  });
+});
+
+describe('request rank', () => {
+  const OTHER: Entry = { ...ENTRY, id: 'D-3', title: 'Pick a \u00e9 name', changed_at: '2030-01-01T10:00:00.000Z' };
+  const START = [ENTRY, DECOY, OTHER];
+  const rankNode = (entries: readonly Entry[] = START): Promise<BoardRepo> => nodeWith(ENTRY, { waiting: waitingText(...entries) });
+  const idsOf = (repo: BoardRepo): unknown[] => entriesOf(repo).map((item) => item['id']);
+  const hashOf = (repo: BoardRepo, id: string): string => {
+    const waiting = valueOf(parseWaiting(repo.textOf(fileNames.waiting) ?? ''));
+    return valueOf(strictRequestOf(waiting, id)).hash;
+  };
+  /** The text of each entry as the file holds it, by id. */
+  const blocksOf = (repo: BoardRepo): Readonly<Record<string, string>> => {
+    const text = repo.textOf(fileNames.waiting) ?? '';
+    const list = text.slice(text.indexOf('"items": [') + '"items": [\n'.length, text.lastIndexOf('\n  ]'));
+    return Object.fromEntries(list.split(/,\n(?= {4}\{)/).map((block) => [/"id": "(D-\d+)"/.exec(block)?.[1] ?? '', block]));
+  };
+
+  it.each<[string, string, Partial<RequestOptions>, readonly string[], Entry]>([
+    ['--first', 'D-3', { first: true }, ['D-3', 'D-1', 'D-2'], { after: null, place: 'first' }],
+    ['--last', 'D-1', { last: true }, ['D-2', 'D-3', 'D-1'], { after: null, place: 'last' }],
+    ['--after, down the list', 'D-1', { after: 'D-2' }, ['D-2', 'D-1', 'D-3'], { after: 'D-2', place: 'after' }],
+    ['--after, up the list', 'D-3', { after: 'D-1' }, ['D-1', 'D-3', 'D-2'], { after: 'D-1', place: 'after' }],
+  ])('moves one request with %s and keeps the value, the bytes and the hash of each entry', async (_name, id, place, order, json) => {
+    // The file text has the form that factory writes, so the bytes of each entry can stay.
+    const written = waitingText(...START).replace('\u00e9', '\\u00e9');
+    const repo = await nodeWith(ENTRY, { waiting: written });
+    const blocks = blocksOf(repo);
+    const hashes = [hashOf(repo, 'D-1'), hashOf(repo, 'D-3')];
+    const output = valueOf(await update(repo, { words: ['rank', id], ...place }));
+    expect(idsOf(repo)).toEqual(order);
+    expect(entriesOf(repo)).toEqual(order.map((name) => START.find((item) => item['id'] === name)));
+    expect(Object.keys(blocks)).toEqual(['D-1', 'D-2', 'D-3']);
+    expect(blocksOf(repo)).toEqual(blocks);
+    expect([hashOf(repo, 'D-1'), hashOf(repo, 'D-3')]).toEqual(hashes);
+    expect(repo.commits).toEqual([{ message: `chore: rank request ${id}`, staged: ['waiting.json'] }]);
+    expect(output.json).toEqual({ schema: 'factory.request/v1', action: 'rank', id, ...json, changed: true });
+    expect(plainText(output)).toBe(`${id} rank: ${json['place']}${json['after'] === null ? '' : ` ${String(json['after'])}`}\n`);
+  });
+
+  it.each<[string, string, Partial<RequestOptions>]>([
+    ['the first place', 'D-1', { first: true }], ['the last place', 'D-3', { last: true }], ['the place after its neighbor', 'D-2', { after: 'D-1' }],
+  ])('makes no commit and keeps the bytes for a request that has %s', async (_name, id, place) => {
+    const repo = await rankNode();
+    const before = repo.textOf(fileNames.waiting);
+    const output = valueOf(await update(repo, { words: ['rank', id], ...place }));
+    expect(output.json).toMatchObject({ id, changed: false });
+    expect(plainText(output)).toContain('(no change)');
+    expect(repo.textOf(fileNames.waiting)).toBe(before);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('moves a request that the owner answered and a worker request, because no value changes', async () => {
+    const worker = { ...ENTRY, id: 'D-3', title: 'Free the worker w-1' };
+    const repo = await rankNode([ENTRY, DECOY, worker]);
+    repo.deps.seed(STORE_PATH, storeText());
+    valueOf(await update(repo, { words: ['rank', 'D-3'], first: true }));
+    valueOf(await update(repo, { words: ['rank', 'D-1'], last: true }));
+    expect(entriesOf(repo)).toEqual([worker, DECOY, ENTRY]);
+  });
+
+  it('shows the new order in request list, also from the command line', async () => {
+    const repo = await rankNode();
+    expect(await runCli(['request', 'rank', 'D-3', '--after', 'D-1', '--home', HOME], repo.deps, captureSink())).toBe(0);
+    expect(await runCli(['request', 'rank', 'D-2', '--first', '--home', HOME], repo.deps, captureSink())).toBe(0);
+    expect(await runCli(['request', 'rank', 'D-1', '--last', '--home', HOME], repo.deps, captureSink())).toBe(0);
+    const { requests } = valueOf(await update(repo, { words: ['list'] })).json as unknown as { requests: { id: string }[] };
+    expect(requests.map(({ id }) => id)).toEqual(['D-2', 'D-3', 'D-1']);
+  });
+
+  it.each<[string, readonly string[], Partial<RequestOptions>, string]>([
+    ['no place', ['rank', 'D-1'], {}, 'rank needs one of --after, --first and --last'],
+    ['two places', ['rank', 'D-1'], { first: true, last: true }, 'rank takes one of --after, --first and --last, not more than one'],
+    ['a place and an empty target', ['rank', 'D-1'], { last: true, after: '' }, 'not more than one'],
+    ['no id', ['rank'], { last: true }, 'rank takes one argument'],
+    ['a bad id', ['rank', 'B-1'], { last: true }, 'B-1'],
+    ['an unknown id', ['rank', 'D-9'], { last: true }, 'waiting.json has no request "D-9"'],
+    ['a bad target', ['rank', 'D-1'], { after: 'B-1' }, 'B-1'],
+    ['an unknown target', ['rank', 'D-1'], { after: 'D-9' }, 'waiting.json has no request "D-9"'],
+    ['itself as the target', ['rank', 'D-1'], { after: 'D-1' }, 'the request "D-1" can not go after itself'],
+    ['a flag of update', ['rank', 'D-1'], { last: true, title: 'New' }, '--title is not for'],
+    ['a place for update', ['update', 'D-1'], { title: 'New', first: true }, '--first is not for'],
+  ])('refuses %s with exit 2 and changes nothing', async (_name, words, change, reason) => {
+    const repo = await rankNode();
+    await expectRefusal(repo, () => update(repo, { words, ...change }), 2, reason);
   });
 });

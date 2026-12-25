@@ -1767,7 +1767,7 @@ describe('the names of the board records', () => {
   });
 
   it('adds the newer subcommands of request after the older ones', () => {
-    expect(Object.values(requestCommands)).toEqual(['add', 'list', 'close', 'log', 'doc', 'update']);
+    expect(Object.values(requestCommands)).toEqual(['add', 'list', 'close', 'log', 'doc', 'update', 'rank']);
   });
 
   it('names request context and its write limits', () => {

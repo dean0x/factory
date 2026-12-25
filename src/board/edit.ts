@@ -320,14 +320,20 @@ export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues
  * The input check of a rank, before the lock: a target id has the form of an item id, and an item does not go after itself. The
  * check of the subject id is the caller's. No guard setting covers these checks.
  */
-export const checkRankPlace = (id: string, place: ItemPlace): CliResult<ItemPlace> => {
+export const checkRankPlace = (id: string, place: ItemPlace): CliResult<ItemPlace> => checkPlaceOf(commands.item, checkItemId, id, place);
+
+/** The same check for a rank of an open request. */
+export const checkRequestPlace = (id: string, place: ItemPlace): CliResult<ItemPlace> =>
+  checkPlaceOf(requestWords.request, checkRequestId, id, place);
+
+const checkPlaceOf = (what: string, checkId: (id: string) => CliResult<string>, id: string, place: ItemPlace): CliResult<ItemPlace> => {
   if (!('after' in place)) return ok(place);
-  const target = checkItemId(place.after);
+  const target = checkId(place.after);
   if (!target.ok) return target;
   return place.after === id
     ? usageError(
-        `the item ${shown(id)} can not go after itself`,
-        `Give the id of another item to ${flagText(flags.after)}, or use ${flagText(flags.first)} or ${flagText(flags.last)}.`,
+        `the ${what} ${shown(id)} can not go after itself`,
+        `Give the id of another ${what} to ${flagText(flags.after)}, or use ${flagText(flags.first)} or ${flagText(flags.last)}.`,
       )
     : ok(place);
 };
@@ -831,7 +837,9 @@ const rankIndexIn = (doc: BoardDoc, others: readonly BoardItem[], place: ItemPla
  * record of the old list, so no record is rebuilt, changed, lost or doubled. A mismatch is a failure (exit 1), and nothing is
  * written. No guard setting covers this check.
  */
-export const checkSameItems = (before: readonly BoardItem[], after: readonly BoardItem[]): CliResult<void> => {
+export const checkSameItems = (
+  before: readonly WaitingItem[], after: readonly WaitingItem[], what: string = boardKeys.items, file: string = files.board,
+): CliResult<void> => {
   const records = new Set(before.map((item) => item.record));
   const ids = new Set(before.map((item) => item.id));
   const kept =
@@ -839,7 +847,7 @@ export const checkSameItems = (before: readonly BoardItem[], after: readonly Boa
     new Set(after.map((item) => item.record)).size === records.size &&
     new Set(after.map((item) => item.id)).size === ids.size &&
     after.every((item) => records.has(item.record) && ids.has(item.id));
-  return kept ? ok(undefined) : failure(`the new order of the items in ${files.board} does not keep the same items, so the rank writes nothing`);
+  return kept ? ok(undefined) : failure(`the new order of the ${what} in ${file} does not keep the same ${what}, so the rank writes nothing`);
 };
 
 /**
@@ -1467,6 +1475,28 @@ export const checkRequestClose = (
     if (!optionKeysOf(found).includes(settlement.decision)) return usageError(`the relayed decision for ${id} must be an option key of the ${requestWords.request}`);
   }
   return ok({ entry: found, link: link.value, settlement });
+};
+
+/**
+ * Move one open request to a new place in the file order, as `rankItemIn` moves an item. Only the order changes: the new list holds
+ * the same entry objects, and no change time is set. A rank that changes no index gives no top object.
+ */
+export const rankRequestIn = (waiting: WaitingDoc, id: string, place: ItemPlace): CliResult<Edit<ItemRanked>> => {
+  const subject = requestAt(waiting, id);
+  if (!subject.ok) return subject;
+  const target = 'after' in place ? requestAt(waiting, place.after) : ok(null);
+  if (!target.ok) return target;
+  const others = waiting.items.filter((entry) => entry !== subject.value);
+  const last = 'edge' in place && place.edge === flags.last;
+  const at = target.value === null ? (last ? others.length : 0) : others.indexOf(target.value) + 1;
+  const next = [...others.slice(0, at), subject.value, ...others.slice(at)];
+  const same = checkSameItems(waiting.items, next, requestWords.requests, files.waiting);
+  if (!same.ok) return same;
+  const changed = next.some((entry, index) => entry !== waiting.items[index]);
+  return ok({
+    top: changed ? { ...waiting.top, [waitingKeys.items]: next.map((entry) => entry.record) } : null,
+    value: { id, place, changed },
+  });
 };
 
 /** Move the checked request to the log. Copy its link, if present. The row never holds the owner key `by`. */

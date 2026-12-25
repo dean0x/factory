@@ -90,6 +90,7 @@ import {
   checkRequestId,
   checkRequestClose,
   checkRequestPatch,
+  checkRequestPlace,
   checkSettlement,
   checkWorkerField,
   closeItemIn,
@@ -103,6 +104,7 @@ import {
   moveItemIn,
   noteItemIn,
   rankItemIn,
+  rankRequestIn,
   recordCheckedIn,
   recordMessage,
   requireTrack,
@@ -174,6 +176,7 @@ const commitMessages = {
   askDecision: 'chore: add a decision to the board',
   linkRequestDoc: (id: string): string => `chore: link a file to ${requestWords.request} ${id}`,
   updateRequest: (id: string): string => `chore: change ${requestWords.request} ${id}`,
+  rankRequest: (id: string): string => `chore: rank ${requestWords.request} ${id}`,
   logDecision: 'chore: log a decision',
   closeDecision: (id: string): string => `chore: close decision ${id}`,
   recordDecision: (id: string): string => `chore: record decision ${id}`,
@@ -483,6 +486,14 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       : ok(undefined);
   };
 
+  /** The new text of the waiting file after an edit, or no text for an edit that changes nothing. */
+  const waitingChange = <T>(edited: CliResult<Edit<T>>): CliResult<Applied<T>> => {
+    if (!edited.ok) return edited;
+    if (edited.value.top === null) return ok({ texts: new Map(), value: edited.value.value });
+    const written = newText(files.waiting, edited.value.top, parseWaiting);
+    return written.ok ? ok({ texts: new Map([[files.waiting, written.value.text]]), value: edited.value.value }) : written;
+  };
+
   /** One change of the text of an open request, in one commit. */
   const changeRequest = async <T>(id: string, message: string, edit: (waiting: WaitingDoc) => CliResult<Edit<T>>): Promise<CliResult<T>> => {
     const place = await decisionPlaceOf(deps, layout.home, options.node);
@@ -492,11 +503,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!read.ok) return read;
       const open = await requireNoAnswer(place.value, id);
       if (!open.ok) return open;
-      const edited = edit(read.value.waiting);
-      if (!edited.ok) return edited;
-      if (edited.value.top === null) return ok({ texts: new Map(), value: edited.value.value });
-      const written = newText(files.waiting, edited.value.top, parseWaiting);
-      return written.ok ? ok({ texts: new Map([[files.waiting, written.value.text]]), value: edited.value.value }) : written;
+      return waitingChange(edit(read.value.waiting));
     });
   };
 
@@ -1065,6 +1072,19 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!checked.ok) return checked;
       return changeRequest(id, commitMessages.updateRequest(id), (waiting) =>
         updateRequestIn(waiting, id, checked.value, deps.now().toISOString(), options.requestLinkRules));
+    },
+
+    async rankRequest(id, place) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const valid = checkRequestId(id);
+      if (!valid.ok) return valid;
+      const checked = checkRequestPlace(id, place);
+      if (!checked.ok) return checked;
+      return commit(decisionFiles, commitMessages.rankRequest(id), async (texts) => {
+        const read = decisionDocsOf(texts);
+        return read.ok ? waitingChange(rankRequestIn(read.value.waiting, id, checked.value)) : read;
+      });
     },
 
     async logDecision(input) {

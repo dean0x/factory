@@ -968,7 +968,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.request,
     summary:
       `Add a ${requestWords.request} for the ${roles.owner}, list the open ${requestWords.requests}, close a ${requestWords.request} with no answer or with a decision that the ${requestDeciders.coordinator} or a ${requestDeciders.delegate} made, ` +
-      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, link a file to an open ${requestWords.request}, or correct one.`,
+      `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, link a file to an open ${requestWords.request}, correct one, or move one in the list.`,
     usage: [
       `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} PATH]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestList)} [${flagText(flags.home)} DIR]`,
@@ -977,6 +977,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `${commandText(commandLines.requestLog)} ${flagText(flags.title)} TEXT ${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestDoc)} ID PATH [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.question)} TEXT] [${flagText(flags.kind)} KIND] [${flagText(flags.now)} | ${flagText(flags.later)}] [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestRank)} ID ${flagText(flags.after)} ID|${flagText(flags.first)}|${flagText(flags.last)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
     options: {
@@ -1105,6 +1106,19 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           `Copy "${requestRowKeys.changedAt}" from "${commandText(commandLines.requestList)} ${flagText(flags.json)}", or "${requestRowKeys.openedAt}" if the ${requestWords.request} never changed. ` +
           `A ${requestWords.request} that changed needs it. If the ${requestWords.request} changed after that time, the relay stops.`,
       },
+      [flags.after]: {
+        type: 'string',
+        placeholder: 'ID',
+        description: `With ${requestCommands.rank}: put the ${requestWords.request} directly after this open ${requestWords.request}. A rank changes only the order.`,
+      },
+      [flags.first]: {
+        type: 'boolean',
+        description: `With ${requestCommands.rank}: put the ${requestWords.request} at the start of the list.`,
+      },
+      [flags.last]: {
+        type: 'boolean',
+        description: `With ${requestCommands.rank}: put the ${requestWords.request} at the end of the list.`,
+      },
     },
     run: (given, deps) =>
       runRequest(
@@ -1126,6 +1140,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           later: given.bool(flags.later),
           now: given.bool(flags.now),
           since: given.string(flags.since),
+          after: given.string(flags.after),
+          first: given.bool(flags.first),
+          last: given.bool(flags.last),
           item: given.string(flags.item),
           ref: given.string(flags.ref),
           head: given.string(flags.head),

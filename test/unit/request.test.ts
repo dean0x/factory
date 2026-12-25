@@ -1725,6 +1725,8 @@ describe('request with a hosted tracker kind', () => {
     ['add', ADD],
     ['close', { words: ['close', 'D-1'] }],
     ['log', LOG],
+    ['update', { words: ['update', 'D-1'], title: 'New' }],
+    ['rank', { words: ['rank', 'D-1'], last: true }],
   ] as const)('refuses request %s with exit 4 and writes nothing, and request list still works', async (_name, overrides) => {
     const repo = await hosted();
     const before = filesOf(repo);

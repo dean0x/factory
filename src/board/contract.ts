@@ -126,7 +126,7 @@ export interface ItemMoved {
  */
 export type ItemPlace = { readonly after: string } | { readonly edge: typeof flags.first | typeof flags.last };
 
-/** What a rank did: the id, the place that it asked for, and whether the board order changed. */
+/** What a rank of an item or of an open request did: the id, the place that it asked for, and whether the order changed. */
 export interface ItemRanked {
   readonly id: string;
   readonly place: ItemPlace;
@@ -503,6 +503,8 @@ export interface LocalBoard extends BoardConnector {
    * kind of a linked approval request stay, and so do its link fields.
    */
   updateRequest(id: string, patch: RequestPatch): Promise<CliResult<RequestUpdated>>;
+  /** Move one open request to a new place in the file order. No entry changes, so each hash and each change time stays. */
+  rankRequest(id: string, place: ItemPlace): Promise<CliResult<ItemRanked>>;
   /**
    * Take a request off the waiting file and add a row for it to the decision log, in one commit. The row names no owner who answered,
    * so it is no owner answer, and the number of the request is never given again. With a settlement, the row holds the decision text

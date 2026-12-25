@@ -3,6 +3,8 @@ import type {
   DecisionAskInput,
   DecisionLogInput,
   DecisionOption,
+  ItemPlace,
+  ItemRanked,
   RequestClosed,
   RequestDecider,
   RequestField,
@@ -70,6 +72,12 @@ export interface RequestOptions {
   readonly now?: boolean | undefined;
   /** With a relayed close: the time of the request text that the owner answered. An empty value counts as given. */
   readonly since?: string | undefined;
+  /** With rank: the id of the request that the ranked request goes directly after. An empty value counts as given. */
+  readonly after?: string | undefined;
+  /** With rank: put the request at the start of the list. */
+  readonly first?: boolean | undefined;
+  /** With rank: put the request at the end of the list. */
+  readonly last?: boolean | undefined;
   /** With add: all three flags bind the request to the record point of the recipe. */
   readonly item?: string | undefined;
   readonly ref?: string | undefined;
@@ -86,13 +94,14 @@ type Action =
   | { readonly kind: typeof requestCommands.close; readonly id: string; readonly settlement: RequestSettlement | undefined }
   | { readonly kind: typeof requestCommands.log; readonly input: DecisionLogInput }
   | { readonly kind: typeof requestCommands.doc; readonly id: string; readonly path: string }
-  | { readonly kind: typeof requestCommands.update; readonly id: string; readonly patch: RequestPatch };
+  | { readonly kind: typeof requestCommands.update; readonly id: string; readonly patch: RequestPatch }
+  | { readonly kind: typeof requestCommands.rank; readonly id: string; readonly place: ItemPlace };
 
 const SUBCOMMANDS = Object.values(requestCommands).join(', ');
 
 /**
  * The flags that each subcommand takes, besides the flags that every command takes. A flag of another subcommand is a usage error.
- * Only doc and update change an open request.
+ * Only doc and update change an open request, and rank changes only the order.
  */
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [requestCommands.add]: [
@@ -106,6 +115,7 @@ const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [requestCommands.update]: [
     flags.title, flags.question, flags.kind, flags.now, flags.later, flags.option, flags.recommend, flags.why, flags.field,
   ],
+  [requestCommands.rank]: [flags.after, flags.first, flags.last],
 };
 
 const needsUsage = usageFor(commands.request);
@@ -124,6 +134,9 @@ const refuseStrayFlags = (subcommand: Subcommand, options: RequestOptions): CliR
     [flags.later, options.later],
     [flags.now, options.now === true],
     [flags.since, options.since !== undefined],
+    [flags.after, options.after !== undefined],
+    [flags.first, options.first === true],
+    [flags.last, options.last === true],
     [flags.kind, options.kind !== undefined],
     [flags.field, options.fields.length > 0],
     [flags.why, options.whys.length > 0],
@@ -250,6 +263,20 @@ const parsePatch = (options: RequestOptions): CliResult<RequestPatch> => {
   return Object.keys(patch).length === 0 ? needsUsage(`${requestCommands.update} needs one or more of ${UPDATE_FLAGS}`) : ok(patch);
 };
 
+const PLACE_FLAGS = `${flagText(flags.after)}, ${flagText(flags.first)} and ${flagText(flags.last)}`;
+
+/** The one place of a rank. The connector checks the id of the target after the check of the tracker kind. */
+const parsePlace = (options: RequestOptions): CliResult<ItemPlace> => {
+  const places: readonly ItemPlace[] = [
+    ...(options.after === undefined ? [] : [{ after: options.after }]),
+    ...(options.first === true ? [{ edge: flags.first }] : []),
+    ...(options.last === true ? [{ edge: flags.last }] : []),
+  ];
+  const [place, ...more] = places;
+  if (place === undefined) return needsUsage(`${requestCommands.rank} needs one of ${PLACE_FLAGS}`);
+  return more.length === 0 ? ok(place) : needsUsage(`${requestCommands.rank} takes one of ${PLACE_FLAGS}, not more than one`);
+};
+
 /** Check the words and the flags. A usage error (exit 2) from here comes before the node is found and before any lock. */
 const parseAction = (options: RequestOptions): CliResult<Action> => {
   const [word, ...args] = options.words;
@@ -315,6 +342,12 @@ const parseAction = (options: RequestOptions): CliResult<Action> => {
       const patch = parsePatch(options);
       return patch.ok ? ok({ kind: subcommand, id, patch: patch.value }) : patch;
     }
+    case requestCommands.rank: {
+      const [id, ...rest] = args;
+      if (id === undefined || rest.length > 0) return needsUsage(`${subcommand} takes one argument: the id of a ${requestWords.request}`);
+      const place = parsePlace(options);
+      return place.ok ? ok({ kind: subcommand, id, place: place.value }) : place;
+    }
     default: {
       const unreachable: never = subcommand;
       return unreachable;
@@ -364,6 +397,16 @@ const updateAnswer = ({ id, title, changedAt, changed }: RequestUpdated): Comman
   answer(`${changed ? 'Updated' : 'No change to'} ${withTitle(id, title)}`, {
     schema: schemaIds.request, action: requestCommands.update, id, title, [requestRowKeys.changedAt]: changedAt, changed,
   });
+
+/** The line and the document have the form of `item rank`: `after` is the id of the target, or null for an edge. */
+const rankAnswer = ({ id, place, changed }: ItemRanked): CommandOutput => {
+  const after = 'after' in place ? place.after : null;
+  const word = 'after' in place ? flags.after : place.edge;
+  const where = after === null ? word : `${word} ${displayLine(after)}`;
+  return answer(`${displayLine(id)} ${requestCommands.rank}: ${where}${changed ? '' : ' (no change)'}`, {
+    schema: schemaIds.request, action: requestCommands.rank, id, after, place: word, changed,
+  });
+};
 
 export const requestRowsOf = (requests: readonly BoardRequest[]) => requests.map(({ id, title, options, openedAt, group, kind, question, changedAt }) => ({
   id,
@@ -467,6 +510,10 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
       const updated = await connector.updateRequest(action.id, action.patch);
       return updated.ok ? ok(updateAnswer(updated.value)) : updated;
     }
+    case requestCommands.rank: {
+      const ranked = await connector.rankRequest(action.id, action.place);
+      return ranked.ok ? ok(rankAnswer(ranked.value)) : ranked;
+    }
     default: {
       const unreachable: never = action;
       return unreachable;
@@ -476,10 +523,12 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
 
 /**
  * `request`: add a request for the owner, list the open requests, close one with no answer or with a decision, or log a decision that
- * no request asked for. The doc action adds a file path to an open request, and the update action corrects its other parts. The words and flags are checked first (exit 2).
+ * no request asked for. The doc action adds a file path to an open request, the update action corrects its other parts, and the rank
+ * action changes only the order. The words and flags are checked first (exit 2).
  * Then the node is found and the connector runs the action. A relayed close passes on an answer of the owner.
  * Both a relayed close and a doc link run only in the pane of the coordinator, after the id check and before the connector.
- * Each write is one state commit through the connector; a repeated doc link and an update with the stored values make none. The connector refuses hosted tracker writes.
+ * Each write is one state commit through the connector. A repeated doc link, an update with the stored values and a rank to the same
+ * place make none. The connector refuses hosted tracker writes.
  * The number of a new request or of a logged decision is one more than the highest number in the waiting file,
  * in the decision log and in the owner store, found under the lock.
  */

@@ -162,9 +162,9 @@ export const epicCommands = { add: 'add', update: 'update', list: 'list', remove
 
 /**
  * The subcommands of `request`. `log` records a decision that no request asked for. `doc` adds a path and `update`
- * corrects the other parts, both before the owner answers.
+ * corrects the other parts, both before the owner answers. `rank` changes only the order of the open requests.
  */
-export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc', update: 'update' } as const;
+export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc', update: 'update', rank: 'rank' } as const;
 
 /** The subcommands of `queue`. */
 export const queueCommands = { set: 'set', show: 'show', remove: 'remove' } as const;
@@ -228,6 +228,7 @@ export const commandLines = {
   requestLog: `${commands.request} ${requestCommands.log}`,
   requestDoc: `${commands.request} ${requestCommands.doc}`,
   requestUpdate: `${commands.request} ${requestCommands.update}`,
+  requestRank: `${commands.request} ${requestCommands.rank}`,
   queueSet: `${commands.queue} ${queueCommands.set}`,
   queueShow: `${commands.queue} ${queueCommands.show}`,
   queueRemove: `${commands.queue} ${queueCommands.remove}`,

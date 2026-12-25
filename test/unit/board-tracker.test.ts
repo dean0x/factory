@@ -31,8 +31,8 @@ const START_BOARD = `${JSON.stringify(
   2,
 )}\n`;
 
-/** A waiting file that holds one request, so a close has a request to take off. */
-const START_WAITING = `${JSON.stringify({ intro: '', groups: [], items: [{ id: 'D-1', title: 'Open', question: 'Why?', options: [{ key: 'a', text: 'Yes' }] }] }, null, 2)}\n`;
+/** A waiting file that holds two requests, so a close has a request to take off and a rank has an order to change. */
+const START_WAITING = `${JSON.stringify({ intro: '', groups: [], items: ['D-1', 'D-2'].map((id) => ({ id, title: 'Open', question: 'Why?', options: [{ key: 'a', text: 'Yes' }] })) }, null, 2)}\n`;
 
 const DECISION: DecisionAskInput = {
   title: 'Pick a plan',
@@ -105,6 +105,7 @@ const WRITES: readonly (readonly [string, Write])[] = [
     return c.linkRequestDoc({ id: 'D-1', path: DOC_PATH });
   }],
   ['request update', (c) => c.updateRequest('D-1', { title: 'Changed' })],
+  ['request rank', (c) => c.rankRequest('D-2', { edge: flags.first })],
   ['request close', (c) => c.closeRequest('D-1')],
   ['queue set', (c) => c.setQueueRow({ name: 'Docs', items: ['B-1'] })],
   ['queue set with a release group', (c) => c.setQueueRow({ name: 'Docs', items: ['B-1'], releaseGroup: 'Release 2' })],
@@ -290,9 +291,8 @@ describe('a hosted tracker kind reads the local files; the local kind writes', (
     expect(connector.kind).toBe(kind);
     expect(valueOf(await connector.listItems({ all: true })).map((item) => item.id)).toEqual(['B-1', 'B-2']);
     expect(valueOf(await connector.listTracks())).toEqual([]);
-    expect(valueOf(await connector.listRequests())).toEqual([
-      { id: 'D-1', title: 'Open', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'Why?', changedAt: null },
-    ]);
+    const request = { title: 'Open', options: ['a'], openedAt: null, group: 'now', kind: 'decision', question: 'Why?', changedAt: null };
+    expect(valueOf(await connector.listRequests())).toEqual([{ id: 'D-1', ...request }, { id: 'D-2', ...request }]);
     expect(valueOf(await connector.listQueue())).toEqual([]);
     expect(valueOf(await connector.readChanges(null))).toEqual({ events: [], cursor: null });
     expect(repo.deps.warned).toEqual([]);
