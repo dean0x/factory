@@ -35,6 +35,26 @@ describe('the owner prefix in item text', () => {
   });
 });
 
+describe('track name changes', () => {
+  const board = boardText([], [{ id: 'core', name: 'Core', roadmap: false }]);
+  const token = `ghp_${'a'.repeat(36)}`;
+
+  it.each([
+    ['Core\u200b', 2, 'screen does not show'],
+    [token, 4, 'the track name looks like a token'],
+    ['[From Test Owner, typed by demo at the owner\'s explicit instruction, 2030-01-01] Name', 2, 'must not include the owner prefix'],
+  ] as const)('refuses unsafe track names without a write', async (name, code, reason) => {
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli(['track', 'update', 'core', '--name', name, '--home', HOME], repo.deps, sink)).toBe(code);
+    const error = sink.errors.join('');
+    expect(error).toContain(reason);
+    expect(error).not.toContain(name);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('new issue text', () => {
   const ordinary = 'Repo#12';
   const token = 'a1b2c3d4e5'.repeat(4);

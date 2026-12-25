@@ -47,6 +47,30 @@ const ROWS = [
 
 const configWith = (board: BoardConfig): ReturnType<typeof sampleConfigWithBoard> => sampleConfigWithBoard(board);
 
+describe('queue remove', () => {
+  it('removes only the row with the exact name and commits once', async () => {
+    const rows = [row('docs'), row('Docs ', { note: 'Keep this note' }), row('Docs')];
+    const repo = await nodeWith(rows);
+    const removed = valueOf(await run(repo, { words: ['remove', 'Docs'] }));
+    expect(removed.json).toMatchObject({ schema: 'factory.queue/v1', action: 'remove', row: { name: 'Docs' } });
+    expect(rowsOf(repo)).toEqual(rows.slice(0, 2));
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+  });
+
+  it('refuses an unknown or ambiguous name without a change', async () => {
+    const repo = await nodeWith([row('Docs'), row('Docs'), row('Other')]);
+    const before = new Map(repo.deps.files);
+    const unknown = errorOf(await run(repo, { words: ['remove', 'docs'] }));
+    expect(exitCodeOf[unknown.kind]).toBe(2);
+    expect(unknown.message).toContain('no row with that exact name');
+    const ambiguous = errorOf(await run(repo, { words: ['remove', 'Docs'] }));
+    expect(exitCodeOf[ambiguous.kind]).toBe(2);
+    expect(ambiguous.message).toContain('two rows with that exact name');
+    expect(repo.deps.files).toEqual(before);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('queue set', () => {
   it('adds a row at the end with its name, items and note, prints one line, and makes one commit that holds only the board file', async () => {
     const repo = await nodeWith(ROWS);
@@ -271,7 +295,9 @@ describe('queue set: the rules of the input', () => {
 describe('the words and the flags of queue', () => {
   const BAD: readonly (readonly [string, Partial<QueueOptions>, string])[] = [
     ['no subcommand', { words: [] }, 'needs a subcommand'],
-    ['an unknown subcommand', { words: ['remove', 'Docs'] }, 'unknown subcommand'],
+    ['an unknown subcommand', { words: ['rotate', 'Docs'] }, 'unknown subcommand'],
+    ['remove with no name', { words: ['remove'] }, 'one argument'],
+    ['remove with a set flag', { words: ['remove', 'Docs'], position: '1' }, '--position is not for'],
     ['set with no name', { words: ['set'] }, 'one argument'],
     ['set with two names', { words: ['set', 'One', 'Two'] }, 'one argument'],
     ['set with a position that is not a number', { words: ['set', 'Docs'], position: 'x' }, '--position'],
@@ -295,9 +321,9 @@ describe('the words and the flags of queue', () => {
     expect(touched).toEqual([]);
   });
 
-  it('lists set and show for an unknown subcommand', async () => {
+  it('lists the available subcommands for an unknown subcommand', async () => {
     const repo = await nodeWith(ROWS);
-    expect(errorOf(await run(repo, { words: ['remove'] })).message).toContain(Object.values(queueCommands).join(', '));
+    expect(errorOf(await run(repo, { words: ['rotate'] })).message).toContain(Object.values(queueCommands).join(', '));
   });
 });
 

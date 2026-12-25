@@ -456,6 +456,9 @@ export interface LocalBoard extends BoardConnector {
   updateEpic(id: string, patch: EpicInput): Promise<CliResult<{ readonly epic: BoardEpic; readonly changed: boolean }>>;
   removeEpic(id: string): Promise<CliResult<{ readonly id: string; readonly freeText: boolean }>>;
   listEpics(): Promise<CliResult<EpicList>>;
+  updateTrack(id: string, name: string): Promise<CliResult<{ readonly track: BoardTrack; readonly changed: boolean }>>;
+  removeTrack(id: string): Promise<CliResult<string>>;
+  removeQueueRow(name: string): Promise<CliResult<string>>;
   /** The requests of the waiting file, in file order. */
   listRequests(): Promise<CliResult<readonly BoardRequest[]>>;
   /** Add a doc path before the owner answers. True means a new path; false means no change and no commit. */

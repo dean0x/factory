@@ -30,7 +30,8 @@ type Subcommand = (typeof queueCommands)[keyof typeof queueCommands];
 
 type Action =
   | { readonly kind: typeof queueCommands.set; readonly input: QueueRowInput }
-  | { readonly kind: typeof queueCommands.show };
+  | { readonly kind: typeof queueCommands.show }
+  | { readonly kind: typeof queueCommands.remove; readonly name: string };
 
 const SUBCOMMANDS = Object.values(queueCommands).join(', ');
 
@@ -38,6 +39,7 @@ const SUBCOMMANDS = Object.values(queueCommands).join(', ');
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
   [queueCommands.set]: [flags.item, flags.note, flags.releaseGroup, flags.field, flags.position],
   [queueCommands.show]: [],
+  [queueCommands.remove]: [],
 };
 
 const needsUsage = usageFor(commands.queue);
@@ -91,6 +93,11 @@ const parseAction = (options: QueueOptions): CliResult<Action> => {
     }
     case queueCommands.show:
       return args.length > 0 ? needsUsage(`${subcommand} takes no argument`) : ok({ kind: subcommand });
+    case queueCommands.remove: {
+      const [name, ...rest] = args;
+      if (name === undefined || rest.length > 0) return needsUsage(`${subcommand} takes one argument: the name of a ${queueWords.row}`);
+      return ok({ kind: subcommand, name });
+    }
     default: {
       const unreachable: never = subcommand;
       return unreachable;
@@ -142,14 +149,21 @@ const execute = async (connector: LocalBoard, declared: readonly BoardField[], a
     const rows = await connector.listQueue();
     return rows.ok ? ok(showAnswer(rows.value, declared)) : rows;
   }
+  if (action.kind === queueCommands.remove) {
+    const removed = await connector.removeQueueRow(action.name);
+    if (!removed.ok) return removed;
+    const name = removed.value;
+    return ok(answer(`Removed the ${queueWords.row} from the ${queueWords.queue}: ${displayLine(name, queueWords.maxCellChars)}`, {
+      schema: schemaIds.queue, action: action.kind, row: { name },
+    }));
+  }
   const set = await connector.setQueueRow(action.input);
   return set.ok ? ok(setAnswer(set.value)) : set;
 };
 
 /**
- * `queue`: add a row to the queue, change or move a row, or show the rows. The words and the flags are checked first (exit 2), then
- * the node is found and the connector runs the action. A write is one state commit through the connector, and the connector
- * refuses it for a hosted tracker kind. `show` reads the local file with no lock.
+ * `queue`: add, change, move, remove or show rows. Check the words and flags before the node lookup.
+ * The connector commits a change once and checks the tracker kind first. `show` reads the local file with no lock.
  */
 export const runQueue = async (deps: Deps, options: QueueOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const action = parseAction(options);

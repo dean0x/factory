@@ -153,10 +153,14 @@ describe('a hosted tracker kind refuses new board writes before any state read',
     ['epic add', (c) => c.addEpic({ title: 'Launch' })],
     ['epic update', (c) => c.updateEpic('E-1', { title: 'Release' })],
     ['epic remove', (c) => c.removeEpic('E-1')],
+    ['epic add from label', (c) => c.addEpic({ fromLabel: 'Launch' })],
+    ['track update', (c) => c.updateTrack('core', 'Release')],
+    ['track remove', (c) => c.removeTrack('core')],
+    ['queue remove', (c) => c.removeQueueRow('Docs')],
   ];
 
   it.each(cases)('%s exits 4 and leaves the board as it was', async (_name, write) => {
-    const board = JSON.stringify({ merge: [{ name: 'Docs' }], items: [], tracks: [{ id: 'core', name: 'Core', roadmap: true }], epics: [{ id: 'E-1', title: 'Launch' }] });
+    const board = JSON.stringify({ merge: [{ name: 'Docs' }], items: [{ id: 'B-1', title: 'First', status: 'open', epic: 'Launch' }], tracks: [{ id: 'core', name: 'Core', roadmap: true }], epics: [{ id: 'E-1', title: 'Launch' }] });
     const repo = await boardRepo({ board });
     const before = new Map(repo.deps.files);
     const touched: string[] = [];

@@ -2,13 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { exitCodeOf, type CliError, type CliResult } from '../../src/cli/errors.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runTrack, type TrackOptions } from '../../src/commands/track.js';
-import { commands, commandText, files as fileNames, trackCommands, trackLimits } from '../../src/names.js';
+import { commands, commandText, files as fileNames, trackLimits } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import type { BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
-import { sampleConfigWithBoard } from '../helpers/sample-config.js';
+import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { plainText } from '../helpers/short-output.js';
 
 const BASE: TrackOptions = { home: HOME, words: [], name: undefined, roadmap: false };
@@ -57,6 +57,45 @@ describe('track add and track list', () => {
     expect(repo.commits).toEqual([]);
     valueOf(await run(repo, ADD));
     expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+  });
+});
+
+describe('track update and remove', () => {
+  it('changes only the name, then removes the last track and keeps the list', async () => {
+    const closed = itemRecord('B-1', { track: 'core', status: 'done' });
+    const board = boardText([closed], [{ ...track('core', 'Core', true), detail: 'Keep this' }]);
+    const repo = await boardNode({ board });
+    const update = { words: ['update', 'core'], name: 'Release' };
+    expect(linesOf(await run(repo, update))).toEqual(['Saved the track core: Release']);
+    expect(JSON.parse(repo.textOf(fileNames.board) ?? '')).toMatchObject({ tracks: [{ name: 'Release', roadmap: true, detail: 'Keep this' }] });
+    expect(linesOf(await run(repo, update))).toEqual(['Track core: Release (no change)']);
+    expect(linesOf(await run(repo, { words: ['remove', 'core'] }))).toEqual(['Removed the track core.']);
+    expect(repo.textOf(fileNames.board)).toBe(boardText([closed], []));
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board], [fileNames.board]]);
+  });
+
+  it.each([false, true])('refuses to remove a track with an open item (no closed state: %s)', async (noClosed) => {
+    const board = boardText([itemRecord('B-1'), itemRecord('B-2', { track: 'core', status: noClosed ? 'done' : 'open' })], [track('core')]);
+    const { closed: _closed, ...setup } = sampleBoard();
+    const config = noClosed ? sampleConfigWithBoard(setup) : sampleConfigWithBoard();
+    const repo = await boardNode({ board, config });
+    const error = errorOf(await run(repo, { words: ['remove', 'core'] }));
+    expect(exitCodeOf[error.kind]).toBe(1);
+    expect(error.message).toContain('open item B-2 names the track core');
+    expect(repo.textOf(fileNames.board)).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('refuses an unknown track id on update or remove', async () => {
+    const board = boardText([], [track('core')]);
+    const repo = await boardNode({ board });
+    for (const options of [{ words: ['update', 'unknown'], name: 'Release' }, { words: ['remove', 'unknown'] }]) {
+      const error = errorOf(await run(repo, options));
+      expect(exitCodeOf[error.kind]).toBe(2);
+      expect(error.message).toContain('the tracks are: core');
+    }
+    expect(repo.textOf(fileNames.board)).toBe(board);
+    expect(repo.commits).toEqual([]);
   });
 });
 
@@ -130,11 +169,13 @@ describe('the rules of a track id and a track name', () => {
 });
 
 describe('the words and the flags of track', () => {
-  it('has no remove subcommand: it exits 2 and lists add and list', async () => {
-    const repo = await boardNode({ board: boardText([], [track('core')]) });
-    const error = errorOf(await run(repo, { words: ['remove', 'core'] }));
+  it('refuses an unknown subcommand without a write', async () => {
+    const board = boardText([], [track('core')]);
+    const repo = await boardNode({ board });
+    const error = errorOf(await run(repo, { words: ['rename', 'core'], name: 'Release' }));
     expect(exitCodeOf[error.kind]).toBe(2);
-    expect(error.message).toContain(Object.values(trackCommands).join(', '));
+    expect(error.message).toContain('The subcommands are: add, list, update, remove');
+    expect(repo.textOf(fileNames.board)).toBe(board);
     expect(repo.commits).toEqual([]);
   });
 

@@ -894,10 +894,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.track,
-    summary: 'Add a track to the board, or list the tracks. A track groups items.',
+    summary: 'Add, change, remove or list tracks. A track groups items.',
     usage: [
       `${commandText(commandLines.trackAdd)} ID ${flagText(flags.name)} TEXT [${flagText(flags.roadmap)}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.trackList)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.trackUpdate)} ID ${flagText(flags.name)} TEXT [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.trackRemove)} ID [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
     options: {
@@ -905,7 +907,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.name]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${trackCommands.add}: the name of the track. One line of at most ${trackLimits.maxNameChars} characters.`,
+        description: `With ${trackCommands.add} or ${trackCommands.update}: the name of the track. One line of at most ${trackLimits.maxNameChars} characters.`,
       },
       [flags.roadmap]: {
         type: 'boolean',
@@ -1120,10 +1122,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.queue,
-    summary: 'Add, change and show the rows of the queue. The queue is the order of the finished work that waits for an approval point.',
+    summary: 'Add, change, remove or show the rows of the queue. The queue is the order of finished work that waits for an approval point.',
     usage: [
       `${commandText(commandLines.queueSet)} NAME [${flagText(flags.item)} ID]... [${flagText(flags.note)} TEXT] [${flagText(flags.releaseGroup)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.position)} N] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.queueShow)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.queueRemove)} NAME [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
     options: {

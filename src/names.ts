@@ -155,8 +155,8 @@ export const itemCommands = {
   rank: 'rank',
 } as const;
 
-/** The subcommands of `track`. The command has no remove subcommand. */
-export const trackCommands = { add: 'add', list: 'list' } as const;
+/** The subcommands of `track`. */
+export const trackCommands = { add: 'add', list: 'list', update: 'update', remove: 'remove' } as const;
 
 export const epicCommands = { add: 'add', update: 'update', list: 'list', remove: 'remove' } as const;
 
@@ -167,7 +167,7 @@ export const epicCommands = { add: 'add', update: 'update', list: 'list', remove
 export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc' } as const;
 
 /** The subcommands of `queue`. */
-export const queueCommands = { set: 'set', show: 'show' } as const;
+export const queueCommands = { set: 'set', show: 'show', remove: 'remove' } as const;
 
 /** The subcommands of `lock`. */
 export const lockCommands = { run: 'run' } as const;
@@ -209,6 +209,8 @@ export const commandLines = {
   itemRank: `${commands.item} ${itemCommands.rank}`,
   trackAdd: `${commands.track} ${trackCommands.add}`,
   trackList: `${commands.track} ${trackCommands.list}`,
+  trackUpdate: `${commands.track} ${trackCommands.update}`,
+  trackRemove: `${commands.track} ${trackCommands.remove}`,
   epicAdd: `${commands.epic} ${epicCommands.add}`,
   epicUpdate: `${commands.epic} ${epicCommands.update}`,
   epicList: `${commands.epic} ${epicCommands.list}`,
@@ -220,6 +222,7 @@ export const commandLines = {
   requestDoc: `${commands.request} ${requestCommands.doc}`,
   queueSet: `${commands.queue} ${queueCommands.set}`,
   queueShow: `${commands.queue} ${queueCommands.show}`,
+  queueRemove: `${commands.queue} ${queueCommands.remove}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
   stateGuard: `${commands.state} ${stateCommands.guard}`,

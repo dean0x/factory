@@ -273,11 +273,16 @@ export const checkClose = (setup: BoardSetup): CliResult<string> => {
     : ok(closed);
 };
 
+export const checkTrackName = (name: string): CliResult<void> => {
+  const issue = trackNameIssue(name);
+  return issue === null ? ok(undefined) : usageError(`the track name is not valid: ${issue}`);
+};
+
 export const checkNewTrack = (input: TrackAddInput): CliResult<TrackAddInput> => {
   const idIssue = trackIdIssue(input.id);
   if (idIssue !== null) return usageError(`the track id ${shown(input.id)} is not valid: ${idIssue}`);
-  const nameIssue = trackNameIssue(input.name);
-  return nameIssue === null ? ok(input) : usageError(`the track name is not valid: ${nameIssue}`);
+  const name = checkTrackName(input.name);
+  return name.ok ? ok(input) : name;
 };
 
 export interface CheckedDecision {
@@ -510,11 +515,13 @@ const itemAt = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
 };
 
 /** A track id of the board, else a usage error (exit 2) that lists the track ids. */
-export const requireTrack = (doc: BoardDoc, track: string): CliResult<string> => {
-  if (doc.tracks.some((candidate) => candidate.id === track)) return ok(track);
-  const known = doc.tracks.length === 0 ? 'the board has no tracks' : `the tracks are: ${doc.tracks.map((entry) => entry.id).join(', ')}`;
-  return usageError(`unknown track ${shown(track)}; ${known}`);
-};
+const trackIn = (doc: BoardDoc, id: string) => doc.tracks.find((candidate) => candidate.id === id);
+
+const knownTracks = (doc: BoardDoc): string =>
+  doc.tracks.length === 0 ? 'the board has no tracks' : `the tracks are: ${doc.tracks.map((entry) => entry.id).join(', ')}`;
+
+export const requireTrack = (doc: BoardDoc, track: string): CliResult<string> =>
+  trackIn(doc, track) === undefined ? usageError(`unknown track ${shown(track)}; ${knownTracks(doc)}`) : ok(track);
 
 /** The id after the highest number among the ids, for the prefix `B-` or `D-`. The ids passed their form check, so each ends in digits. */
 const nextId = (prefix: 'B-' | 'D-', ids: readonly (string | null)[]): CliResult<string> => {
@@ -983,6 +990,23 @@ export const addTrackIn = (doc: BoardDoc, track: TrackAddInput): CliResult<Edit<
   return ok({ top: { ...doc.top, [boardKeys.tracks]: [...listAt(doc.top, boardKeys.tracks), stored] }, value: track.id });
 };
 
+export const updateTrackIn = (doc: BoardDoc, id: string, name: string) => {
+  const track = trackIn(doc, id);
+  if (track === undefined) return usageError(`unknown track id; ${knownTracks(doc)}`);
+  if (name === track.name) return ok({ top: null, value: { track, changed: false } });
+  const list = listAt(doc.top, boardKeys.tracks).map((record) =>
+    isRecord(record) && record[boardKeys.id] === id ? { ...record, [boardKeys.name]: name } : record);
+  return ok({ top: { ...doc.top, [boardKeys.tracks]: list }, value: { track: { ...track, name }, changed: true } });
+};
+
+export const removeTrackIn = (doc: BoardDoc, id: string, closed: string | undefined): CliResult<Edit<string>> => {
+  if (trackIn(doc, id) === undefined) return usageError(`unknown track id; ${knownTracks(doc)}`);
+  const item = doc.items.find((entry) => entry.track === id && entry.status !== closed);
+  if (item !== undefined) return failure(`open item ${item.id} names the track ${id}`);
+  const list = listAt(doc.top, boardKeys.tracks).filter((record) => !isRecord(record) || record[boardKeys.id] !== id);
+  return ok({ top: { ...doc.top, [boardKeys.tracks]: list }, value: id });
+};
+
 /**
  * Add a decision to the waiting file. Its id is the number after the highest `D-n` of the waiting file, of the decision log and of
  * the decision records of the owner (`storeIds`), counted on the texts that were read under the lock. The row holds the time of the
@@ -1187,6 +1211,17 @@ const holdsItems = (stored: unknown, items: readonly string[]): boolean =>
 const missingRowField = (setup: BoardSetup, fields: FieldValues): string | undefined =>
   declaredFields(setup.config, rowTarget).find((field) => field.required && !Object.hasOwn(fields, field.name))?.name;
 
+const matchingRows = (doc: BoardDoc, name: string): readonly number[] =>
+  doc.queue.flatMap((record, at) => rowNameOf(record) === name ? [at] : []);
+
+export const removeRowIn = (doc: BoardDoc, name: string): CliResult<Edit<string>> => {
+  const matches = matchingRows(doc, name);
+  if (matches.length > 1) return usageError('the queue has two rows with that exact name');
+  const at = matches[0];
+  if (at === undefined) return usageError('the queue has no row with that exact name');
+  return ok({ top: { ...doc.top, [doc.queueKey]: doc.queue.filter((_, index) => index !== at) }, value: name });
+};
+
 /**
  * Add a row to the queue, change a row, or move it. The row is found by its name: a name that no row has makes a new row, and a name
  * that two rows have is a usage error. Every item id must be on the board (a closed item is). A new row needs every required field of
@@ -1194,7 +1229,7 @@ const missingRowField = (setup: BoardSetup, fields: FieldValues): string | undef
  * other key of the row, the release flag among them. A row with the values that it has, at the place that it has, changes nothing.
  */
 export const setRowIn = (doc: BoardDoc, setup: BoardSetup, row: CheckedRow): CliResult<Edit<QueueRowSet>> => {
-  const matches = doc.queue.flatMap((record, at) => (rowNameOf(record) === row.name ? [at] : []));
+  const matches = matchingRows(doc, row.name);
   if (matches.length > 1) return usageError(`the queue has two rows with the name ${shown(row.name)}`);
   const unknown = row.items?.find((id) => !doc.items.some((item) => item.id === id));
   if (unknown !== undefined) return usageError(`${files.board} has no item ${unknown}`);

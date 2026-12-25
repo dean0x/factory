@@ -85,6 +85,7 @@ import {
   checkQueueRow,
   checkRankPlace,
   checkRecorded,
+  checkTrackName,
   checkRequestId,
   checkRequestClose,
   checkSettlement,
@@ -101,6 +102,9 @@ import {
   recordCheckedIn,
   recordMessage,
   requireTrack,
+  removeRowIn,
+  removeTrackIn,
+  updateTrackIn,
   setRowIn,
   settleRequestIn,
   shown,
@@ -882,6 +886,30 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       });
     },
 
+    async updateTrack(id, name) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const safe = checkBoardText('track name', name, await nodeGuards());
+      if (!safe.ok) return safe;
+      const checked = checkTrackName(name);
+      if (!checked.ok) return checked;
+      return boardWrite({
+        message: 'chore: update a track',
+        edit: (doc) => updateTrackIn(doc, id, name),
+        resultOf: (_doc, updated) => ok(updated),
+      });
+    },
+
+    async removeTrack(id) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      return boardWrite({
+        message: 'chore: remove a track',
+        edit: (doc) => removeTrackIn(doc, id, setup.config?.closed),
+        resultOf: (_doc, removed) => ok(removed),
+      });
+    },
+
     async listTracks() {
       const doc = await readBoard(deps, layout, queueKey);
       return doc.ok ? ok(doc.value.tracks) : doc;
@@ -1005,6 +1033,16 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async listQueue() {
       const doc = await readBoard(deps, layout, queueKey);
       return doc.ok ? ok(queueRowsOf(doc.value)) : doc;
+    },
+
+    async removeQueueRow(name) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      return boardWrite({
+        message: 'chore: remove a queue row',
+        edit: (doc) => removeRowIn(doc, name),
+        resultOf: (_doc, removed) => ok(removed),
+      });
     },
 
     async setQueueRow(input) {
