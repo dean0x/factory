@@ -26,7 +26,6 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { isatty } from 'node:tty';
 import { failure, type CliResult } from '../cli/errors.js';
 import { renderWarnings } from '../cli/output.js';
-import { allGuardsOn } from '../guards/effective.js';
 import { hookNames, maxDisplayWidth } from '../names.js';
 import { checkedFaultOf } from './access.js';
 import { isSameOrInside } from './paths.js';
@@ -69,7 +68,7 @@ const errorCode = (cause: unknown): string => {
   return 'error';
 };
 
-const guard = async <T>(action: string, path: string, work: () => Promise<T>): Promise<CliResult<T>> => {
+const attempt = async <T>(action: string, path: string, work: () => Promise<T>): Promise<CliResult<T>> => {
   try {
     return ok(await work());
   } catch (cause) {
@@ -136,7 +135,7 @@ const readStdin = async (maxBytes: number): Promise<CliResult<string>> => {
     return failure(`cannot read stdin: ${maxBytes} is not a number of bytes`);
   }
   if (stdinIsTerminal()) return ok('');
-  const text = await guard('read', 'stdin', () => readStreamBounded(process.stdin, maxBytes, hookNames.stdinTimeoutMs));
+  const text = await attempt('read', 'stdin', () => readStreamBounded(process.stdin, maxBytes, hookNames.stdinTimeoutMs));
   if (!text.ok) return text;
   return text.value === null ? failure(`cannot read stdin: larger than ${maxBytes} bytes`) : ok(text.value);
 };
@@ -292,7 +291,7 @@ const linkKind = async (path: string): Promise<CliResult<LinkKind | null>> => {
 };
 
 /** The path with its links resolved. */
-const resolved = (path: string): Promise<CliResult<string>> => guard('resolve', path, () => realpath(path));
+const resolved = (path: string): Promise<CliResult<string>> => attempt('resolve', path, () => realpath(path));
 
 /** The path in the form that is compared: macOS has a file system that ignores the case of letters. */
 const comparablePath = (path: string): string => (process.platform === 'darwin' ? path.toLowerCase() : path);
@@ -323,7 +322,7 @@ const checkedTarget = async (path: string, within: string): Promise<CliResult<st
 const writeAtomic = async (path: string, text: string, within: string, mode: number | undefined): Promise<CliResult<void>> => {
   const target = await checkedTarget(path, within);
   if (!target.ok) return target;
-  return guard('write', path, async () => {
+  return attempt('write', path, async () => {
     const temporary = `${target.value}.tmp-${process.pid}-${randomBytes(TEMPORARY_SUFFIX_BYTES).toString('hex')}`;
     try {
       const info = await stat(target.value).catch(() => null);
@@ -418,16 +417,16 @@ const makeOneFolder = async (path: string, mode: number | undefined): Promise<vo
 };
 
 const nodeFs: Fs = {
-  readText: (path) => guard('read', path, () => readFile(path, 'utf8')),
+  readText: (path) => attempt('read', path, () => readFile(path, 'utf8')),
   readTextLimited: async (path, maxBytes, decode = 'lenient') => {
-    const bytes = await guard('read', path, () => readBounded(path, maxBytes));
+    const bytes = await attempt('read', path, () => readBounded(path, maxBytes));
     if (!bytes.ok) return bytes;
     if (bytes.value === null) return failure(`cannot read ${path}: larger than ${maxBytes} bytes`);
     return decode === 'fatal' ? decodeStrict(path, bytes.value) : ok(bytes.value.toString('utf8'));
   },
-  writeText: (path, text) => guard('write', path, () => writeFile(path, text, 'utf8')),
-  writeTextExclusive: (path, text, mode, sync) => guard('write', path, () => createExclusive(path, text, mode, sync)),
-  syncDirectory: (path) => guard('sync', path, () => syncDirectory(path)),
+  writeText: (path, text) => attempt('write', path, () => writeFile(path, text, 'utf8')),
+  writeTextExclusive: (path, text, mode, sync) => attempt('write', path, () => createExclusive(path, text, mode, sync)),
+  syncDirectory: (path) => attempt('sync', path, () => syncDirectory(path)),
   writeTextAtomic: (path, text, within, mode) => writeAtomic(path, text, within, mode),
   stat: async (path) => {
     const info = await statInfo(path);
@@ -437,19 +436,19 @@ const nodeFs: Fs = {
   lstatInfo,
   openChecked,
   lstat: linkKind,
-  chmod: (path, mode) => guard('change the mode of', path, () => chmod(path, mode)),
+  chmod: (path, mode) => attempt('change the mode of', path, () => chmod(path, mode)),
   realpath: resolved,
   mkdir: (path, mode) =>
-    guard('create', path, async () => void (await mkdir(path, mode === undefined ? { recursive: true } : { recursive: true, mode }))),
-  mkdirOne: (path, mode) => guard('create', path, () => makeOneFolder(path, mode)),
-  list: (path) => guard('list', path, async () => (await readdir(path)).sort()),
+    attempt('create', path, async () => void (await mkdir(path, mode === undefined ? { recursive: true } : { recursive: true, mode }))),
+  mkdirOne: (path, mode) => attempt('create', path, () => makeOneFolder(path, mode)),
+  list: (path) => attempt('list', path, async () => (await readdir(path)).sort()),
   listLimited: async (path, limit) => {
     if (!Number.isInteger(limit) || limit < 0) return failure(`cannot list ${path}: the limit ${limit} is not a whole number, 0 or more`);
-    return guard('list', path, () => readNames(path, limit));
+    return attempt('list', path, () => readNames(path, limit));
   },
-  rename: (from, to) => guard('rename', from, () => rename(from, to)),
-  remove: (path) => guard('remove', path, () => rm(path, { recursive: true, force: true })),
-  removeFile: (path) => guard('remove', path, () => rm(path, { force: true })),
+  rename: (from, to) => attempt('rename', from, () => rename(from, to)),
+  remove: (path) => attempt('remove', path, () => rm(path, { recursive: true, force: true })),
+  removeFile: (path) => attempt('remove', path, () => rm(path, { force: true })),
   removeEmptyDir: async (path) => {
     try {
       await rmdir(path);
@@ -458,7 +457,7 @@ const nodeFs: Fs = {
       return errorCode(cause) === 'ENOENT' ? ok(undefined) : failure(`cannot remove ${path}: ${errorCode(cause)}`);
     }
   },
-  copyTree: (from, to, skip) => guard('copy', from, () => copyEntry(from, to, skip, 0)),
+  copyTree: (from, to, skip) => attempt('copy', from, () => copyEntry(from, to, skip, 0)),
 };
 
 const GIT_REPO_ENV = [
@@ -857,5 +856,4 @@ export const createNodeDeps = (): Deps => ({
   pid: process.pid,
   programArgv: programArgvOf(process.execPath, process.argv[1]),
   uid: typeof process.getuid === 'function' ? process.getuid() : null,
-  guards: allGuardsOn,
 });

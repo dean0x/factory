@@ -1,11 +1,9 @@
 import { failure, notReady, safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { allOn, isGuardOn } from '../guards/effective.js';
-import type { GuardValues } from '../guards/types.js';
 import { capturePaneArgs, chainedArgs, isPaneId, paneModeArgs, paneSyncArgs, parsePaneMode, type TmuxArgs } from '../launch/tmux.js';
 import { tmuxCall, tmuxStep } from '../launch/tmux-run.js';
-import { boardIds, commandLines, commandText, guardIds, relayWords, typing } from '../names.js';
+import { boardIds, commandLines, commandText, relayWords, typing } from '../names.js';
 
 /**
  * Only this module holds the tmux input verb. It types fixed lines and the line that points to a closed request.
@@ -97,29 +95,26 @@ export const showsChoiceList = (screen: string, matchesDialogLine?: (line: strin
 
 /**
  * Reads whether the pane is in a mode of tmux, for example the copy mode. The keys of a pane in a mode go to the mode, not to the
- * session. A failed read, and an answer with no text (tmux has no such pane), are exit 1. The answer `0` passes. The answer `1` is
- * exit 3 while pane safety is on, and passes while it is off. Any other answer is exit 3 with every value.
+ * session. A failed read, and an answer with no text (tmux has no such pane), are exit 1. The answer `0` passes. Any other answer
+ * is exit 3.
  */
-const requireNoMode = async (deps: Deps, pane: string, thenAgain: string, guards: GuardValues): Promise<CliResult<void>> => {
+const requireNoMode = async (deps: Deps, pane: string, thenAgain: string): Promise<CliResult<void>> => {
   const read = paneModeArgs(pane);
   if (!read.ok) return failure(read.error);
   const answer = await tmuxStep(deps, read.value);
   if (!answer.ok) return answer;
   const mode = parsePaneMode(answer.value);
-  const inMode = (): CliResult<void> =>
-    notReady(
-      `the pane ${pane} is in a mode of tmux, so the keys would not reach the session`,
-      `Press q in pane ${pane} to leave the mode. ${thenAgain}`,
-    );
   switch (mode) {
     case 'none':
       return ok(undefined);
     case 'absent':
       return failure(`the mode of the pane ${pane} cannot be read: tmux has no such pane`);
     case 'active':
-      return isGuardOn(guards, guardIds.paneSafety) ? inMode() : ok(undefined);
     case 'unknown':
-      return inMode();
+      return notReady(
+        `the pane ${pane} is in a mode of tmux, so the keys would not reach the session`,
+        `Press q in pane ${pane} to leave the mode. ${thenAgain}`,
+      );
     default: {
       const unreachable: never = mode;
       return unreachable;
@@ -152,20 +147,13 @@ const requireNoChoiceList = async (deps: Deps, pane: string, thenAgain: string):
  * keys would not reach the session; one capture of the screen, which is the last read before the keys, and it is exit 1 when it
  * fails (also for a pane that does not exist); a screen that shows a list of choices, which is exit 3, because a dialog may take the
  * keys. The keys go in one tmux run. If the run fails, exactly one clean-up call clears the input line, and the result is exit 1.
- * A mode or a dialog that opens after its read and before the keys is not seen. `guards` are the values of the caller: while pane
- * safety is off, a pane in a mode passes. The line, pane id, mode answer and screen checks run with every guard value.
+ * A mode or a dialog that opens after its read and before the keys is not seen.
  */
-export const typeLine = async (
-  deps: Deps,
-  pane: string,
-  line: TypedLine,
-  thenAgain: string,
-  guards: GuardValues = allOn,
-): Promise<CliResult<void>> => {
+export const typeLine = async (deps: Deps, pane: string, line: TypedLine, thenAgain: string): Promise<CliResult<void>> => {
   const problem = lineProblem(line);
   if (problem !== null) return failure(`the line to type is refused: it ${problem}`);
   if (!FIXED_LINES.includes(line)) return failure('the line to type is refused: it is not one of the fixed lines');
-  const ready = await requireTypedPane(deps, pane, thenAgain, guards);
+  const ready = await requireTypedPane(deps, pane, thenAgain);
   return ready.ok ? sendCheckedLine(deps, pane, line) : ready;
 };
 
@@ -190,7 +178,7 @@ export const typeRelayLine = async (
   thenAgain: string,
   rebind: () => Promise<CliResult<unknown>>,
 ): Promise<CliResult<Date>> => {
-  const ready = await requireTypedPane(deps, pane, thenAgain, allOn);
+  const ready = await requireTypedPane(deps, pane, thenAgain);
   if (!ready.ok) return ready;
   const single = await requireSingleInput(deps, pane);
   if (!single.ok) return single;
@@ -201,9 +189,9 @@ export const typeRelayLine = async (
   return typed.ok ? ok(typedAt) : typed;
 };
 
-const requireTypedPane = async (deps: Deps, pane: string, thenAgain: string, guards: GuardValues): Promise<CliResult<void>> => {
+const requireTypedPane = async (deps: Deps, pane: string, thenAgain: string): Promise<CliResult<void>> => {
   if (!isPaneId(pane)) return failure('the target of the typed line is not a pane id');
-  const mode = await requireNoMode(deps, pane, thenAgain, guards);
+  const mode = await requireNoMode(deps, pane, thenAgain);
   return mode.ok ? requireNoChoiceList(deps, pane, thenAgain) : mode;
 };
 

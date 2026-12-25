@@ -19,11 +19,9 @@ import {
   files,
   flags,
   ghTimeoutMs,
-  guardIds,
-  guardKeys,
-  guardValues,
   heavyLock,
   hookNames,
+  ignoredKeys,
   instructionFiles,
   itemCommands,
   itemWords,
@@ -86,7 +84,6 @@ import {
   workerRowKeys,
 } from '../../src/names.js';
 import { stopCaseRefused, type FailureCode } from '../../src/cli/errors.js';
-import { isSlug } from '../../src/config/primitives.js';
 import { projectPathIssue } from '../../src/core/project-path.js';
 import { commandTable, renderCommandHelp, renderHelp } from '../../src/cli/table.js';
 import { glossary } from '../../src/glossary.js';
@@ -110,7 +107,7 @@ const GLOSSARY_FILE = join(SRC, 'glossary.ts');
 const EXIT_CHECK = join(__dirname, '..', '..', 'scripts', 'exit-check.sh');
 const INSTALL_CHECK = join(__dirname, '..', '..', 'scripts', 'install-check.sh');
 
-/** An import path, and the repo path of a source file that a row of the guard registry cites, are no text for a user. */
+/** An import path, and the repo path of a source file, are no text for a user. */
 const PATH_LITERAL = /^(?:node:|\.{1,2}\/|src\/[\w./-]+\.ts$)/;
 
 const sourceFiles = (dir: string): string[] =>
@@ -153,7 +150,6 @@ const EXACT_NAMES = new Set([
     keys.recipe,
     keys.link,
     stateKeys,
-    guardIds,
     schema1.keys,
     { windowView: tmuxNames.windowView, windowWorkers: tmuxNames.windowWorkers, slotBoard: tmuxNames.slotBoard },
   ).filter((name) => !PLAIN_WORD_FLAGS.has(name) && !PLAIN_WORD_SUBCOMMANDS.has(name)),
@@ -279,11 +275,8 @@ describe('names', () => {
     expect(violationsInText(`const a = 'git restore --${flags.home}=x';`, path)).toHaveLength(1);
   });
 
-  it('keeps a core guard id out of the other source files, and leaves the repo path of a source file alone', () => {
+  it('leaves the repo path of a source file alone, and reads the same words in a normal text', () => {
     const path = join(SRC, 'sample.ts');
-    expect(violationsInText(`const a = '${guardIds.paneSafety}';`, path)).toEqual([
-      `sample.ts: "${guardIds.paneSafety}" is a name`,
-    ]);
     expect(violationsInText("const a = 'src/workers/launch.ts';", path)).toEqual([]);
     expect(violationsInText("const a = 'the workers launch';", path)).toHaveLength(1);
   });
@@ -602,7 +595,7 @@ describe('the flow and the clean-up of the exit check', () => {
   const lines = readFileSync(EXIT_CHECK, 'utf8').split('\n');
   const code = lines.filter((line) => !line.trimStart().startsWith('#'));
 
-  it('removes one folder only: the one that its own mktemp made, behind a guard that tests the variable', () => {
+  it('removes one folder only: the one that its own mktemp made, behind a check that tests the variable', () => {
     const removals = code.map((line, index) => ({ line: line.trim(), index })).filter(({ line }) => /\brm\b/.test(line));
     expect(removals.map(({ line }) => line)).toEqual(['rm -rf "$tmp"']);
     const removal = removals[0]?.index ?? -1;
@@ -654,7 +647,7 @@ describe('the install check', () => {
   const unsetNames = (all: string[]): string[] =>
     unsetLines(all).flatMap((line) => line.trim().slice('unset '.length).split(' '));
 
-  it('removes one folder only: the one that its own mktemp made, behind a guard that tests the variable', () => {
+  it('removes one folder only: the one that its own mktemp made, behind a check that tests the variable', () => {
     const removals = code.map((line, index) => ({ line: line.trim(), index })).filter(({ line }) => /\brm\b/.test(line));
     expect(removals.map(({ line }) => line)).toEqual(['rm -rf "$tmp"']);
     const removal = removals[0]?.index ?? -1;
@@ -691,13 +684,13 @@ describe('the install check', () => {
   });
 
   it('stops before its first git command when a git hook exports the names of a repo, or git settings come from the environment, so that npm can not write the source repo or read a setting of the caller', () => {
-    const guard = lines.findIndex((line) => line.startsWith('for name in GIT_DIR '));
-    expect(lines[guard]).toBe(
+    const check = lines.findIndex((line) => line.startsWith('for name in GIT_DIR '));
+    expect(lines[check]).toBe(
       'for name in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT; do',
     );
-    expect(lines[guard + 1]).toMatch(/^\[ -z "\$\{!name\+set\}" \] \|\| fail /);
+    expect(lines[check + 1]).toMatch(/^\[ -z "\$\{!name\+set\}" \] \|\| fail /);
     const firstGit = lines.findIndex((line) => /\bgit (-C|-c|init|config|--git-dir)\b/.test(line));
-    expect(firstGit).toBeGreaterThan(guard);
+    expect(firstGit).toBeGreaterThan(check);
   });
 
   it('takes the base of its temp folder from FACTORY_TMP or TMPDIR, as the exit check does', () => {
@@ -1889,22 +1882,12 @@ describe('the names of the role text delivery', () => {
   });
 });
 
-describe('the names of the guards', () => {
-  it('holds the 8 core guard ids as slugs, once each, and no id of an approval point', () => {
-    const ids = Object.values(guardIds);
-    expect(ids).toHaveLength(8);
-    expect(new Set(ids).size).toBe(8);
-    expect(ids.every(isSlug)).toBe(true);
-    const taken = new Set<string>(recipes.flatMap((entry) => entry.approvalPoints.map((point) => point.id)));
-    expect(ids.filter((id) => taken.has(id))).toEqual([]);
+describe('the names of an earlier version', () => {
+  it('names the ignored config keys', () => {
+    expect(ignoredKeys).toEqual({ guards: 'guards', sharedGuards: 'shared_guards', approval: 'approval', ownerPrefix: 'prefix' });
   });
 
-  it('names the values and the ignored config keys', () => {
-    expect(guardValues).toEqual({ on: 'on', off: 'off' });
-    expect(guardKeys).toEqual({ local: 'guards', shared: 'shared_guards' });
-  });
-
-  it('keeps the guard store file name in names only', () => {
+  it('keeps the file name of an old store in names only', () => {
     const path = join(SRC, 'sample.ts');
     expect(violationsInText("const a = 'guard-records.json';", path)).toContain(
       'sample.ts: "guard-records.json" holds the name guard-records.json',

@@ -6,7 +6,6 @@ import { checkedFaultOf } from '../../src/core/access.js';
 import type { AttachedEnd, AttachedOptions, Deps, FetchStatus, Fs, PathKind, RunOptions, RunOutput } from '../../src/core/deps.js';
 import { isSameOrInside } from '../../src/core/paths.js';
 import { ok } from '../../src/core/result.js';
-import { allGuardsOn } from '../../src/guards/effective.js';
 import { dirs, env, files as fileNames, homeIndex, maxDisplayWidth, privateFile, program, stateKeys } from '../../src/names.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
 
@@ -525,7 +524,6 @@ export const createFakeDeps = (options: FakeOptions = {}): FakeDeps => {
     pid: options.pid ?? 4242,
     programArgv: options.programArgv ?? FAKE_PROGRAM_ARGV,
     uid,
-    guards: allGuardsOn,
   };
   fake.seedDir(fake.cwd);
   return fake;
@@ -624,7 +622,7 @@ export const withFailingWrites = <T extends Deps>(
   message = 'disk full',
 ): T => {
   const attempts = new Map<string, number>();
-  const guarded =
+  const failing =
     (write: Fs['writeTextAtomic']): Fs['writeTextAtomic'] =>
     async (path, text, within, mode) => {
       const attempt = (attempts.get(path) ?? 0) + 1;
@@ -633,6 +631,6 @@ export const withFailingWrites = <T extends Deps>(
     };
   return {
     ...deps,
-    fs: { ...deps.fs, writeText: guarded(deps.fs.writeText), writeTextAtomic: guarded(deps.fs.writeTextAtomic) },
+    fs: { ...deps.fs, writeText: failing(deps.fs.writeText), writeTextAtomic: failing(deps.fs.writeTextAtomic) },
   };
 };

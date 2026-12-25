@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
 import { relayLineOf, typeLine, typeRelayLine, type TypedLine } from '../../src/comms/typing.js';
-import { guardIds, guardValues, typing } from '../../src/names.js';
+import { typing } from '../../src/names.js';
 import { createFakeDeps, exited, type RunCall, type RunHandler } from '../helpers/fake-deps.js';
 import { tmuxHandler } from '../helpers/tmux-fake.js';
 
@@ -324,33 +324,6 @@ describe('the pane mode check', () => {
   it('reads the mode before the screen, so a pane in a mode with a dialog on it is exit 3 for the mode', async () => {
     const { deps } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n', undefined, true);
     expect(errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN)).message).toContain('mode of tmux');
-  });
-});
-
-describe('the guard of the pane safety', () => {
-  const off = { [guardIds.paneSafety]: guardValues.off };
-  const modeAnswer = (answer: string): Wrap => (handler) => (call) => (call.args.includes('#{pane_in_mode}') ? exited(0, answer) : handler(call));
-
-  it('refuses a dialog in a pane in a mode while the guard is off', async () => {
-    const { deps, sent } = setup('Do you want to proceed?\n❯ 1. Yes\n  2. No\n', undefined, true);
-    const result = await typeLine(deps, PANE, typing.lines.clear, AGAIN, off);
-    expect(sent()).toEqual([]);
-    const error = errorOf(result);
-    expect(exitCodeOf[error.kind]).toBe(3);
-    expect(error.message).toContain('shows a numbered list of choices');
-    expect(error.hint).toContain(AGAIN);
-  });
-
-  it.each(['2\n', 'copy-mode\n'])('exits 3 for the mode answer %j also while the guard is off', async (answer) => {
-    const { deps, sent } = setup(undefined, modeAnswer(answer));
-    expect(exitCodeOf[errorOf(await typeLine(deps, PANE, typing.lines.clear, AGAIN, off)).kind]).toBe(3);
-    expect(sent()).toEqual([]);
-  });
-
-  it.each(['/exit', 'clear\nrm', '/clear;'])('refuses the line %j that is not a fixed line also while the guard is off', async (line) => {
-    const { deps, sent } = setup();
-    expect(exitCodeOf[errorOf(await typeLine(deps, PANE, notFixed(line), AGAIN, off)).kind]).toBe(1);
-    expect(sent()).toEqual([]);
   });
 });
 

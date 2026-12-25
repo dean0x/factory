@@ -6,7 +6,7 @@ import { renderConfig } from '../../src/config/render.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { ok } from '../../src/core/result.js';
-import { env, guardKeys, trackedFiles } from '../../src/names.js';
+import { env, ignoredKeys, trackedFiles } from '../../src/names.js';
 import {
   createFakeDeps,
   exited,
@@ -120,7 +120,7 @@ describe('init: the keys and the store of an earlier version in a received facto
 
   it('ignores the old key of the shared file, keeps the file as it is, and writes no such key into the local file', async () => {
     const sample = sampleConfig();
-    const old = { path: [guardKeys.shared], value: { proxy: 'on', gone: 3 } } as const;
+    const old = { path: [ignoredKeys.sharedGuards], value: { proxy: 'on', gone: 3 } } as const;
     const { deps } = received({ config: { ...sample, ignored: { shared: [old], local: [] } } }, terminal);
     const shared = deps.files.get(`${ROOT}/factory.yaml`);
     expect(shared).toContain('gone: 3');
@@ -128,7 +128,7 @@ describe('init: the keys and the store of an earlier version in a received facto
     expect(result.ok, messageOf(result)).toBe(true);
     expect(deps.files.get(`${ROOT}/factory.yaml`)).toBe(shared);
     const local = deps.files.get(`${ROOT}/factory.local.yaml`) ?? '';
-    for (const key of Object.values(guardKeys)) expect(local).not.toContain(`${key}:`);
+    for (const key of Object.values(ignoredKeys)) expect(local).not.toContain(`${key}:`);
     expect(deps.files.has(store)).toBe(false);
   });
 

@@ -35,7 +35,7 @@ import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import type { FactoryConfig } from '../../src/config/schema.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, files, guardKeys, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
+import { blockNames, boardWarnPercent, checkIds, childReasons, dirs, files, ignoredKeys, lessonLimits, maxFileBytes, mergeLimits, roleText, workerRecord } from '../../src/names.js';
 import { countReadsOf } from '../helpers/read-count.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { inspectState } from '../../src/state/load.js';
@@ -144,7 +144,7 @@ describe('doctor: the keys and the store of an earlier version', () => {
   const checksOf = async (deps: FakeDeps): Promise<readonly CheckResult[]> => (await doctor(deps)).json['checks'] as CheckResult[];
   const withOldKeys = (value: unknown): FactoryConfig => ({
     ...sampleConfig(),
-    ignored: { shared: [{ path: [guardKeys.shared], value }], local: [{ path: [guardKeys.local], value }] },
+    ignored: { shared: [{ path: [ignoredKeys.sharedGuards], value }], local: [{ path: [ignoredKeys.guards], value }] },
   });
 
   it.each([['known ids', { 'install-rules': 'off' }], ['content that no version wrote', { 'no-such-guard': 7 }], ['null', null]])(
@@ -2840,7 +2840,6 @@ describe('doctor: the packets of kept edits', () => {
   const OLD_TEXT = 'Earlier package text.';
   const APPLY = `Write the draft that the packet names, then run "factory packet apply ${NAME}".`;
   const UPGRADE = 'Run "factory upgrade".';
-  /** A guard whose value changes no line of the coordinator block. */
 
   const textOf = (deps: FakeDeps, path = CLAUDE_MD): string => {
     const text = deps.files.get(path);
@@ -2945,7 +2944,7 @@ describe('doctor: the packets of kept edits', () => {
     { name: 'the keys of an earlier version in the local file', action: 'open', act: (deps) => {
       const local = `${HOME}/${files.localConfig}`;
       const text = (deps.files.get(local) ?? '').replace(/^owner:\n/m, 'owner:\n  prefix: "Note for {owner}"\n');
-      deps.seed(local, `${text}\n${guardKeys.local}: {install-rules: off}\napproval: {merge: delegated}\n`);
+      deps.seed(local, `${text}\n${ignoredKeys.guards}: {install-rules: off}\napproval: {merge: delegated}\n`);
     } },
     { name: 'the owner text', action: 'replace', act: (deps) => { deps.seed(CLAUDE_MD, textOf(deps).replace(OWNER_LINE, 'Another note.')); } },
     { name: 'the package text put back with its marker', action: 'close', act: (deps, body) => writeBody(deps, body) },

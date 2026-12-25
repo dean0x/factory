@@ -2519,29 +2519,8 @@ export const usageOptionHints = {
   dataDir: `Set ${flagText(flags.usageDataDir)} to an absolute folder path.`,
 } as const;
 
-/**
- * The ids of the core guards. A guard is one family of checks and rule texts. The files of a recipe hold the ids of its own
- * guards. No id is the id of an approval point.
- */
-export const guardIds = {
-  cloneRules: 'clone-rules',
-  hookRuntime: 'hook-runtime',
-  launchCommands: 'launch-commands',
-  paneSafety: 'pane-safety',
-  resumeRoutines: 'resume-routines',
-  safetyBlock: 'safety-block',
-  workConduct: 'work-conduct',
-  installRules: 'install-rules',
-} as const;
-
-/** The two values of a guard. */
-export const guardValues = { on: 'on', off: 'off' } as const;
-
-/** The keys of an earlier version in the local file and in the shared file. They have no effect, and they stay in the file. */
-export const guardKeys = { local: 'guards', shared: 'shared_guards' } as const;
-
-/** The other keys of an earlier version: the mode of each approval point, and the text that marked input of the owner. They have no effect, and they stay in the file. */
-export const ignoredKeys = { approval: 'approval', ownerPrefix: 'prefix' } as const;
+/** The keys of an earlier version in the config files. They have no effect, and they stay in the file. */
+export const ignoredKeys = { guards: 'guards', sharedGuards: 'shared_guards', approval: 'approval', ownerPrefix: 'prefix' } as const;
 
 /**
  * The fixed word of each outcome of `lock run` that the program itself decides. The line of an outcome starts with `lockLine`, which

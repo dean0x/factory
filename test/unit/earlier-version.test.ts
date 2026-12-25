@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli/run.js';
 import type { CliResult } from '../../src/cli/errors.js';
-import { env, files, guardIds, guardKeys, guardValues, program } from '../../src/names.js';
+import { env, files, ignoredKeys, program } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
@@ -13,6 +13,14 @@ const HOME = '/w/node';
 const LAYOUT = layoutOf(HOME);
 const STORE = `/state/${program}/${files.guardRecords}`;
 const NOTICE = 'The key guards in factory.local.yaml has no effect now. You can delete it.';
+
+/** Each id that version 0.7.0 wrote under the key `guards`, in the order of its source. */
+const OLD_IDS = [
+  'approval-delegation', 'board-edits', 'settings-check', 'settings-write', 'clone-rules', 'context-limits', 'delete-guard', 'dismiss',
+  'file-link-safety', 'folder-trust', 'git-safety', 'hook-runtime', 'launch-commands', 'machine-limits', 'task-files', 'session-checks',
+  'owner-go', 'pane-safety', 'permission-mode', 'proxy', 'resume-routines', 'root-scan', 'safety-block', 'secrets', 'setup-text', 'spend',
+  'work-conduct', 'install-rules', 'admin-merge', 'approval-merge', 'approval-release', 'merge-quality', 'pr-rules',
+];
 
 const valueOf = <T>(result: CliResult<T>): T => {
   if (!result.ok) throw new Error(`${result.error.message} ${result.error.hint ?? ''}`);
@@ -34,18 +42,18 @@ const node = async () => {
   return deps;
 };
 
-const everyGuard = (value: string) => Object.fromEntries(Object.values(guardIds).map((id) => [id, value]));
+const everyOldValue = (value: string) => Object.fromEntries(OLD_IDS.map((id) => [id, value]));
 const recordOf = (value: string, prefixHash: string) => JSON.stringify({ schema: 1, records: [{
   node: 'demo', root: HOME, prefix: { hash: prefixHash, at: '2030-01-02T03:04:05.678Z' },
-  values: Object.fromEntries(Object.values(guardIds).map((id) => [id, { value, at: '2030-01-02T03:04:05.678Z' }])),
+  values: Object.fromEntries(OLD_IDS.map((id) => [id, { value, at: '2030-01-02T03:04:05.678Z' }])),
 }] });
 
 describe('a folder of an earlier version', () => {
-  it.each([guardValues.on, guardValues.off].flatMap((value) => [
+  it.each(['on', 'off'].flatMap((value) => [
     { value, name: 'a store with another prefix', store: recordOf(value, 'a'.repeat(64)) },
     { value, name: 'a broken store', store: '{broken' },
     { value, name: 'no store', store: null },
-  ]))('runs start, doctor and upgrade with every guard $value and $name', async ({ value, store }) => {
+  ]))('runs start, doctor and upgrade with every old id $value and $name', async ({ value, store }) => {
     const deps = await node();
     const runs = async () => {
       deps.warned.length = 0;
@@ -59,7 +67,7 @@ describe('a folder of an earlier version', () => {
     const plain = await runs();
     expect(plain.failed).toBe(false);
 
-    const local = `${deps.files.get(LAYOUT.localConfigFile) ?? ''}\n# A note of the owner.\n${guardKeys.local}: ${JSON.stringify(everyGuard(value))}\n`;
+    const local = `${deps.files.get(LAYOUT.localConfigFile) ?? ''}\n# A note of the owner.\n${ignoredKeys.guards}: ${JSON.stringify(everyOldValue(value))}\n`;
     deps.seed(LAYOUT.localConfigFile, local);
     if (store !== null) deps.seed(STORE, store);
     const old = await runs();

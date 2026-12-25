@@ -1,5 +1,4 @@
 import type { CliResult } from '../cli/errors.js';
-import type { GuardSource } from '../guards/types.js';
 
 export type PathKind = 'file' | 'dir' | 'other';
 
@@ -319,8 +318,4 @@ export interface Deps {
   readonly programArgv: readonly string[];
   /** The id of the user that runs this process, or null on a platform that has no user ids. */
   readonly uid: number | null;
-  /**
-   * The guard values that the checks read. Every guard is on. A code site reads a value with `guardOn`.
-   */
-  readonly guards: GuardSource;
 }

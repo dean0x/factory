@@ -10,7 +10,7 @@ import { applyInit, stateFilesOf, type InitOptions } from '../../src/commands/in
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { stripScript } from '../../src/launch/argv.js';
-import { env, files as fileNames, guardKeys, maxFileBytes } from '../../src/names.js';
+import { env, files as fileNames, ignoredKeys, maxFileBytes } from '../../src/names.js';
 import { SHARE_LIST_BEGIN, SHARE_LIST_END, SHARE_LIST_PART } from '../../src/state/files.js';
 import { loadState } from '../../src/state/load.js';
 import { STATE_SCHEMA_VERSION } from '../../src/state/schema.js';
@@ -77,7 +77,7 @@ describe('init in an own folder: the keys and the store of an earlier version', 
     expect(await runCli(['init', '--home', HOME, '--owner-name', 'Test Owner', '--yes'], deps, sink)).toBe(0);
     const shared = parse(deps.files.get(`${HOME}/factory.yaml`) ?? '') as Record<string, unknown>;
     const local = parse(deps.files.get(`${HOME}/factory.local.yaml`) ?? '') as Record<string, unknown>;
-    expect([shared, local].flatMap((file) => Object.values(guardKeys).filter((key) => key in file))).toEqual([]);
+    expect([shared, local].flatMap((file) => Object.values(ignoredKeys).filter((key) => key in file))).toEqual([]);
     expect(deps.files.has(store)).toBe(false);
     expect([...sink.out, ...sink.errors, ...deps.warned].join('\n')).not.toMatch(/guard (?:list|set|confirm)/);
   });

@@ -7,7 +7,7 @@ import {
   CONFIG_SCHEMA_VERSION, localConfigSchema, mixConfigValue, splitConfigValue,
 } from '../../src/config/schema.js';
 import { describeIssues } from '../../src/core/zod.js';
-import { boardKeys, boardLimits, files, guardKeys, reservedFieldNames, values } from '../../src/names.js';
+import { boardKeys, boardLimits, files, ignoredKeys, reservedFieldNames, values } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { parseProxyUrl } from '../../src/safety/proxy.js';
 import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
@@ -105,20 +105,20 @@ describe('the config keys that have no effect', () => {
   it.each(CONTENTS)('loads both files with %s, as if the keys were not there', (_name, value) => {
     const { shared, local } = sampleFiles();
     const plain = parseConfig(shared, local);
-    const parsed = parseConfig({ ...shared, [guardKeys.shared]: value }, { ...local, [guardKeys.local]: value });
+    const parsed = parseConfig({ ...shared, [ignoredKeys.sharedGuards]: value }, { ...local, [ignoredKeys.guards]: value });
     if (!plain.success || !parsed.success) throw new Error('the config does not load');
     expect(parsed.data).toEqual({ ...plain.data, ignored: parsed.data.ignored });
-    expect(parsed.data.ignored).toEqual({ shared: [{ path: [guardKeys.shared], value }], local: [{ path: [guardKeys.local], value }] });
+    expect(parsed.data.ignored).toEqual({ shared: [{ path: [ignoredKeys.sharedGuards], value }], local: [{ path: [ignoredKeys.guards], value }] });
   });
 
   it.each(CONTENTS)('keeps %s through a render of both files, so an earlier version still reads them', (_name, value) => {
     const { shared, local } = sampleFiles();
-    const parsed = parseConfig({ ...shared, [guardKeys.shared]: value }, { ...local, [guardKeys.local]: value });
+    const parsed = parseConfig({ ...shared, [ignoredKeys.sharedGuards]: value }, { ...local, [ignoredKeys.guards]: value });
     if (!parsed.success) throw new Error('the config does not load');
     const texts = renderConfig(parsed.data);
     const [sharedText, localText] = [parseYamlText(texts.shared), parseYamlText(texts.local)];
-    expect(sharedText).toMatchObject({ ok: true, value: { [guardKeys.shared]: value } });
-    expect(localText).toMatchObject({ ok: true, value: { [guardKeys.local]: value } });
+    expect(sharedText).toMatchObject({ ok: true, value: { [ignoredKeys.sharedGuards]: value } });
+    expect(localText).toMatchObject({ ok: true, value: { [ignoredKeys.guards]: value } });
     expect(sharedText.ok && localText.ok && parseConfig(sharedText.value, localText.value)).toEqual({ success: true, data: parsed.data });
   });
 
@@ -142,7 +142,7 @@ describe('the config keys that have no effect', () => {
 
   it('does not refuse one of the keys in the file of the other', () => {
     const { shared, local } = sampleFiles();
-    expect(parseConfig({ ...shared, [guardKeys.local]: {} }, { ...local, [guardKeys.shared]: {} }).success).toBe(true);
+    expect(parseConfig({ ...shared, [ignoredKeys.guards]: {} }, { ...local, [ignoredKeys.sharedGuards]: {} }).success).toBe(true);
   });
 
   it('writes neither key for a config that holds none', () => {
@@ -151,17 +151,17 @@ describe('the config keys that have no effect', () => {
   });
 
   it('puts each key into its file through split and mix', () => {
-    const raw = { ...sampleObject(), [guardKeys.local]: { a: 'off' }, [guardKeys.shared]: { b: 'on' } };
+    const raw = { ...sampleObject(), [ignoredKeys.guards]: { a: 'off' }, [ignoredKeys.sharedGuards]: { b: 'on' } };
     const { shared, local } = splitConfigValue(raw);
-    expect(shared).toMatchObject({ [guardKeys.shared]: { b: 'on' } });
-    expect(shared).not.toHaveProperty(guardKeys.local);
-    expect(local).toMatchObject({ [guardKeys.local]: { a: 'off' } });
+    expect(shared).toMatchObject({ [ignoredKeys.sharedGuards]: { b: 'on' } });
+    expect(shared).not.toHaveProperty(ignoredKeys.guards);
+    expect(local).toMatchObject({ [ignoredKeys.guards]: { a: 'off' } });
     expect(mixConfigValue(shared, local)).toEqual(raw);
   });
 
   it('names only the keys and the files that are there, in one line', () => {
-    const local = { path: [guardKeys.local], value: null } as const;
-    const shared = { path: [guardKeys.shared], value: null } as const;
+    const local = { path: [ignoredKeys.guards], value: null } as const;
+    const shared = { path: [ignoredKeys.sharedGuards], value: null } as const;
     expect(ignoredKeysLine({ shared: [], local: [] })).toBeNull();
     expect(ignoredKeysLine({ shared: [], local: [local] })).toBe('The key guards in factory.local.yaml has no effect now. You can delete it.');
     expect(ignoredKeysLine({ shared: [shared], local: [] })).toBe('The key shared_guards in factory.yaml has no effect now. You can delete it.');

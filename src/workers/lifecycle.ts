@@ -3,10 +3,9 @@ import { asSentence, failure, notReady, usageError, type CliError, type CliResul
 import type { FactoryConfig } from '../config/schema.js';
 import { requireHookTarget } from '../core/claude-settings.js';
 import type { Deps } from '../core/deps.js';
-import { guardOn } from '../guards/effective.js';
 import { killSessionArgs, type PaneRow } from '../launch/tmux.js';
 import { tmuxStep } from '../launch/tmux-run.js';
-import { commandLines, commands, commandText, env, files, guardIds, lastSeen, roles, type CommandName } from '../names.js';
+import { commandLines, commands, commandText, env, files, lastSeen, roles, type CommandName } from '../names.js';
 import { clearActiveMark, type ClearOutcome } from '../state/active-machine.js';
 import { readOwnLastSeen, type OwnSessionRead } from './last-seen.js';
 import { chooseProxy, requireWorkCopy, type ProxyAnswers, type ProxyWish } from './launch.js';
@@ -103,8 +102,8 @@ const requireLivePane = async (deps: Deps, request: TargetCheck, id: string): Pr
 
 /**
  * The checks of one worker, in this order: the panes of the worker (exit 4 or exit 2), the session id that it resumes (exit 3),
- * while pane safety is on the pane that it must not stop (exit 2) and the case of its session (exit 3), then the work copy, its
- * settings file and its role text (exit 4 or exit 1). The value is the id to resume, or null for a worker that does not start again.
+ * for a live pane that the caller does not run in it (exit 2) and the case of its session (exit 3), then the work copy, its settings
+ * file and its role text (exit 4 or exit 1). The value is the id to resume, or null for a worker that does not start again.
  */
 const checkWorker = async (
   deps: Deps,
@@ -121,8 +120,7 @@ const checkWorker = async (
   if (!seen.ok) return seen;
   const resume = record === undefined ? ok(null) : resumeIdOf(id, seen.value);
   if (!resume.ok) return resume;
-  // While pane safety is off, the stop of each worker makes its own checks: the bind, the case of the session and the signal.
-  if (pane !== null && (await guardOn(deps, guardIds.paneSafety))) {
+  if (pane !== null) {
     const other = requireOtherPane(deps, id, pane, again);
     if (!other.ok) return other;
     const known = requireStopCase(id, seen.value, pane);

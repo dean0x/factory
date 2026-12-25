@@ -133,7 +133,7 @@ export type PaneMode = 'none' | 'active' | 'unknown' | 'absent';
 
 /**
  * Reads the output of `paneModeArgs`. Only the text `0` means no mode, and only the text `1` means a mode. Any other text is
- * unknown, and the caller refuses it as a mode with every guard value: the read fails closed.
+ * unknown, and the caller refuses it as a mode: the read fails closed.
  */
 export const parsePaneMode = (text: string): PaneMode => {
   const value = text.trim();

@@ -8,7 +8,7 @@ import { hookSettingsPlaceOf, ownSettingsEntries } from '../../src/core/claude-s
 import { ok } from '../../src/core/result.js';
 import { launchArgv } from '../../src/launch/argv.js';
 import { paneBindArgs } from '../../src/launch/tmux.js';
-import { env, files, guardIds, type HookEvent } from '../../src/names.js';
+import { env, files, type HookEvent } from '../../src/names.js';
 import { layoutOf, workerPathsOf } from '../../src/state/layout.js';
 import { writeLastSeen, writeWorkerSession } from '../../src/workers/last-seen.js';
 import { writeWorkerRecord } from '../../src/workers/registry.js';
@@ -16,7 +16,6 @@ import { relayOutput, relayWorker } from '../../src/workers/relay.js';
 import { summonWorker } from '../../src/workers/slot.js';
 import { LINKED_ID, linkedRequest } from '../helpers/linked-request.js';
 import { boardText } from '../helpers/board-node.js';
-import { withChecksOff } from '../helpers/checks-off.js';
 import { FOLDER_ORIGINS, createFakeDeps, exited, registerRoot, withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { gitHandler } from '../helpers/git-fake.js';
 import { runWorker } from '../helpers/package-registry.js';
@@ -210,13 +209,13 @@ describe.each(FOLDER_ORIGINS)('worker relay in %s', (_title, origin) => {
       change: async ({ deps }) => { valueOf(await writeLastSeen(deps, HOME, SESSION, { kind: 'event', event }, WORKER)); },
     })),
     refusal('a pane with synchronized input', 4, 'single-pane input', 'synchronize-panes is off', {
-      setup: { tmux: { synchronizedPanes: [PANE] } }, change: ({ deps }) => withChecksOff(deps, [guardIds.paneSafety]),
+      setup: { tmux: { synchronizedPanes: [PANE] } },
     }),
     refusal('a pane process change', 3, 'process of the pane %3 changed', 'Look at the pane %3 in tmux', { setup: { rebind: { field: 1, value: '4778' } } }),
     refusal('a pane end during the checks', 3, 'ended while the checks ran', 'factory worker resume alpha', { setup: { rebind: { field: 2, value: '1' } } }),
     refusal('a pane in tmux mode', 3, 'is in a mode of tmux', 'Press q', { setup: { tmux: { panesInMode: [PANE] } } }),
     refusal('a numbered list of choices', 3, 'numbered list of choices', 'answer the dialog there', {
-      setup: { pane: { screen: 'Choose:\n❯ 1. Yes\n  2. No' } }, change: ({ deps }) => withChecksOff(deps, [guardIds.paneSafety]),
+      setup: { pane: { screen: 'Choose:\n❯ 1. Yes\n  2. No' } },
     }),
     refusal('a key run fault', 1, 'send-keys failed', undefined, {
       setup: { tmux: { failing: 'send-keys' } }, keyCalls: 2,
@@ -294,38 +293,9 @@ it.each([
 
 it('passes through a fault of the board read', async () => {
   const world = await validRelay();
-  const error = safetyRefusal('the board guard is off', 'Check the board.');
+  const error = safetyRefusal('the board can not be read', 'Check the board.');
   world.readState.mockResolvedValue(error);
-  expect(await refuses(world, 4, 'the board guard is off', 'Check the board.')).toEqual(error);
-});
-
-describe.each([false, true])('without the checks of the other worker commands: %s', (off) => {
-  const using = (world: World, guard: string) => off ? withChecksOff(world.deps, [guard]) : world.deps;
-
-  it.each([
-    ['PreToolUse', 'is busy', 'Wait until it waits at its prompt'],
-    ['Notification', 'waits for an answer', 'answer the dialog'],
-  ] as const)('refuses a last-seen line with %s', async (event, message, hint) => {
-    const world = await validRelay();
-    valueOf(await writeLastSeen(world.deps, HOME, SESSION, { kind: 'event', event }, WORKER));
-    await refuses(world, 1, message, hint, using(world, guardIds.paneSafety));
-  });
-
-  it('refuses a numbered choice list', async () => {
-    const world = await validRelay({ pane: { screen: 'Choose:\n❯ 1. Yes\n  2. No' } });
-    await refuses(world, 3, 'numbered list of choices', 'answer the dialog there', using(world, guardIds.paneSafety));
-  });
-
-  it('refuses a pane in view', async () => {
-    const world = await validRelay();
-    valueOf(await summonWorker(world.deps, { home: HOME, session: NODE, workerId: WORKER, minutes: 15 }));
-    await refuses(world, 3, 'a summon shows it there', 'factory layout', using(world, guardIds.paneSafety));
-  });
-
-  it('refuses an unbound pane', async () => {
-    const world = await validRelay({ pane: { command: ['sh'] } });
-    await refuses(world, 4, 'did not start it for that worker', 'clear its mark', using(world, guardIds.paneSafety));
-  });
+  expect(await refuses(world, 4, 'the board can not be read', 'Check the board.')).toEqual(error);
 });
 
 it('does its work for a caller with no session, no tmux pane and no terminal', async () => {
@@ -335,11 +305,10 @@ it('does its work for a caller with no session, no tmux pane and no terminal', a
   expect((await confirms(world, deps)).ok).toBe(true);
 });
 
-it.each([false, true])('refuses a missing last-seen line before the final bind, without the pane checks: %s', async (off) => {
+it('refuses a missing last-seen line before the final bind', async () => {
   const world = await validRelay();
   world.deps.files.delete(LAST_SEEN);
-  const using = off ? withChecksOff(world.deps, [guardIds.paneSafety]) : world.deps;
-  await refuses(world, 3, 'cannot use the last-seen line', 'Wait until the session reports', using);
+  await refuses(world, 3, 'cannot use the last-seen line', 'Wait until the session reports');
   expect(world.order.filter((event) => event === 'bind')).toHaveLength(1);
 });
 

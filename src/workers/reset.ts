@@ -5,7 +5,6 @@ import { typeLine } from '../comms/typing.js';
 import type { FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { guardValuesFor } from '../guards/effective.js';
 import { requireSession } from '../launch/tmux-run.js';
 import {
   capitalize,
@@ -320,12 +319,11 @@ export const resetWorker = async (deps: Deps, request: ResetRequest): Promise<Cl
   const again = resetLine(workerId, kind);
   const session = await requireSession(deps, config.core.node.id, home, commandText(again));
   if (!session.ok) return session;
-  const guards = await guardValuesFor(deps);
   const checked = await checkWorker(deps, request, again);
   if (!checked.ok) return checked;
   const { pane, sessionId, resumeAgeMs, name } = checked.value;
   const typedAt = deps.now();
-  const typed = await typeLine(deps, pane.paneId, resetKinds[kind].line, `Then ${runAgain(again)}`, guards);
+  const typed = await typeLine(deps, pane.paneId, resetKinds[kind].line, `Then ${runAgain(again)}`);
   if (!typed.ok) return typed;
   const confirmed = await confirmReset(deps, { home, paneId: pane.paneId, workerId, kind, typedAt, sessionBefore: sessionId, again });
   if (!confirmed.ok) return confirmed;

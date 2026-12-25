@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseYamlText } from '../../src/config/load.js';
 import { renderConfig } from '../../src/config/render.js';
 import { addChildText, removeChildText, withIgnoredValues } from '../../src/config/edit.js';
-import { guardKeys } from '../../src/names.js';
+import { ignoredKeys } from '../../src/names.js';
 import { sampleConfig } from '../helpers/sample-config.js';
 
 const WEB = { id: 'web', address: 'file:///srv/web-factory' };
@@ -168,9 +168,9 @@ describe('put the ignored keys back into a rendered text', () => {
   it('adds each key with its value and changes no other value', () => {
     const { local } = renderConfig(sampleConfig());
     const before = parseYamlText(local);
-    const after = parseYamlText(withIgnoredValues(local, [{ path: [guardKeys.local], value: VALUE }]));
+    const after = parseYamlText(withIgnoredValues(local, [{ path: [ignoredKeys.guards], value: VALUE }]));
     if (!before.ok || !after.ok) throw new Error('the text does not parse');
-    expect(after.value).toEqual({ ...(before.value as object), [guardKeys.local]: VALUE });
+    expect(after.value).toEqual({ ...(before.value as object), [ignoredKeys.guards]: VALUE });
   });
 
   it('puts a key below a map that the text has, and gives back a text with no ignored key as it is', () => {

@@ -8,7 +8,7 @@ import type { Deps } from '../../src/core/deps.js';
 import { requireStateRepoCommit } from '../../src/core/git.js';
 import { userFileLockPath } from '../../src/core/private-file.js';
 import { ok } from '../../src/core/result.js';
-import { blockNames, commands, env, guardKeys, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
+import { blockNames, commands, env, ignoredKeys, maxDisplayWidth, maxFileBytes, mergeLimits, stateLock } from '../../src/names.js';
 import { MERGE_GITIGNORE_LINE } from '../../src/state/files.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { saveState } from '../../src/state/save.js';
@@ -167,7 +167,7 @@ describe('packet apply', () => {
     const git = gitFixture({ 'roadmaps/README.md': OLD_ROADMAPS_README });
     const deps = createFakeDeps({ cwd: home, env: { [env.stateHome]: '/state' }, run: git.handler,
       stdinIsTTY: true, stdoutIsTTY: true, prompt: () => ok('yes') });
-    seedSchema1Node(deps, home, { ...schema1Doc(), ...(oldKey ? { [guardKeys.local]: { 'task-files': 'off' } } : {}) });
+    seedSchema1Node(deps, home, { ...schema1Doc(), ...(oldKey ? { [ignoredKeys.guards]: { 'task-files': 'off' } } : {}) });
     const oldFile = schema1Paths(home).claude;
     const before = findBlock(read(deps, oldFile));
     const edited = valueOf(renderBlock({ ...before, body: `${before.body}\n${ownerLine}` }, sha256Hex(oldBase)));

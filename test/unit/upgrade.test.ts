@@ -14,7 +14,7 @@ import { CONFIG_SCHEMA_VERSION, mixConfigValue } from '../../src/config/schema.j
 import { ownSettingsEntries } from '../../src/core/claude-settings.js';
 import { stateConfigValue } from '../../src/core/git.js';
 import {
-  applyRecords, blockNames, boardKeys, commands, env, files, guardKeys, hookNames, roleText, setupBlockNames,
+  applyRecords, blockNames, boardKeys, commands, env, files, hookNames, ignoredKeys, roleText, setupBlockNames,
   maxFileBytes, mergeLimits, stateLock,
 } from '../../src/names.js';
 import { createNodeDeps } from '../../src/core/node-deps.js';
@@ -265,8 +265,8 @@ describe('upgrade: the keys and the store of an earlier version', () => {
   const STORE = `/state/factory/${files.guardRecords}`;
   const LINE = 'The keys guards in factory.local.yaml and shared_guards in factory.yaml have no effect now. You can delete them.';
   const seedOldKeys = (deps: FakeDeps): void => {
-    deps.seed(LOCAL, `${text(deps, LOCAL)}\n# A note of the owner.\n${guardKeys.local}: ${JSON.stringify(OLD_LOCAL)}\n`);
-    deps.seed(CONFIG, `${text(deps, CONFIG)}\n${guardKeys.shared}: ${JSON.stringify(OLD_SHARED)}\n`);
+    deps.seed(LOCAL, `${text(deps, LOCAL)}\n# A note of the owner.\n${ignoredKeys.guards}: ${JSON.stringify(OLD_LOCAL)}\n`);
+    deps.seed(CONFIG, `${text(deps, CONFIG)}\n${ignoredKeys.sharedGuards}: ${JSON.stringify(OLD_SHARED)}\n`);
   };
 
   it.each([
@@ -277,14 +277,14 @@ describe('upgrade: the keys and the store of an earlier version', () => {
     ['a text', 'off'],
   ])('keeps %s through the finishers that write both files again', (_name, value) => {
     const sample = sampleConfig();
-    const raw = { schema: 2, ...sample.core, recipe: sample.recipe, [guardKeys.local]: value, [guardKeys.shared]: value };
+    const raw = { schema: 2, ...sample.core, recipe: sample.recipe, [ignoredKeys.guards]: value, [ignoredKeys.sharedGuards]: value };
     const shared = currentSpec.config.finish(raw);
     const local = currentSpec.local.finish(currentSpec.localPartOf(raw));
     if (!shared.ok || !local.ok) throw new Error('a finisher refused the value');
     const [sharedValue, localValue] = [parseYamlText(shared.value), parseYamlText(local.value)];
-    expect(sharedValue).toMatchObject({ ok: true, value: { [guardKeys.shared]: value } });
-    expect(localValue).toMatchObject({ ok: true, value: { [guardKeys.local]: value } });
-    expect(sharedValue.ok && sharedValue.value).not.toHaveProperty(guardKeys.local);
+    expect(sharedValue).toMatchObject({ ok: true, value: { [ignoredKeys.sharedGuards]: value } });
+    expect(localValue).toMatchObject({ ok: true, value: { [ignoredKeys.guards]: value } });
+    expect(sharedValue.ok && sharedValue.value).not.toHaveProperty(ignoredKeys.guards);
     expect(parseConfigTexts(shared.value, local.value).ok).toBe(true);
   });
 
@@ -292,10 +292,10 @@ describe('upgrade: the keys and the store of an earlier version', () => {
     const { handler } = gitHandler({ saves: { [`${HOME}/.factory`]: { files: { 'roadmaps/README.md': OLD_ROADMAPS_README } } } });
     const deps = createFakeDeps({ cwd: '/w', env: { PATH: '/bin', ...INDEX_ENV }, run: handler });
     seedSchema1Node(deps, HOME);
-    deps.seed(CONFIG, `${text(deps, CONFIG)}\n${guardKeys.local}: ${JSON.stringify(OLD_LOCAL)}\n${guardKeys.shared}: ${JSON.stringify(OLD_SHARED)}\n`);
+    deps.seed(CONFIG, `${text(deps, CONFIG)}\n${ignoredKeys.guards}: ${JSON.stringify(OLD_LOCAL)}\n${ignoredKeys.sharedGuards}: ${JSON.stringify(OLD_SHARED)}\n`);
     success(await upgrade(deps));
-    expect(parseYamlText(text(deps, LOCAL))).toMatchObject({ ok: true, value: { [guardKeys.local]: OLD_LOCAL } });
-    expect(parseYamlText(text(deps, CONFIG))).toMatchObject({ ok: true, value: { [guardKeys.shared]: OLD_SHARED } });
+    expect(parseYamlText(text(deps, LOCAL))).toMatchObject({ ok: true, value: { [ignoredKeys.guards]: OLD_LOCAL } });
+    expect(parseYamlText(text(deps, CONFIG))).toMatchObject({ ok: true, value: { [ignoredKeys.sharedGuards]: OLD_SHARED } });
     expect((await loadConfig(deps, HOME)).ok).toBe(true);
   });
 
