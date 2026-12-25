@@ -1,4 +1,6 @@
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { expect, it } from 'vitest';
+import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
 import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
@@ -29,6 +31,10 @@ interface Options {
   readonly tmuxFault?: 'mode' | 'choices' | 'shared' | 'read' | 'chain';
   readonly proof?: (read: number) => readonly object[];
   readonly slow?: boolean;
+  readonly failedProof?: number;
+  readonly hungProof?: boolean;
+  readonly hungList?: number;
+  readonly stat?: Deps['fs']['stat'];
   readonly clockJump?: { readonly onList: number; readonly ms: number };
 }
 
@@ -67,6 +73,8 @@ const fixture = (options: Options = {}) => {
   const chains = () => deps.calls.filter(({ args }) => args.includes('send-keys') && args.includes('Enter'));
   const readTail: Deps['fs']['readTail'] = async (path, max) => {
     reads += 1;
+    if (options.hungProof) return new Promise(() => {});
+    if (reads === options.failedProof) return failure('read failed');
     if (options.slow) deps.advance(1_000);
     if (deps.files.has(path) || deps.dirs.has(path)) return deps.fs.readTail(path, max);
     const records = options.proof === undefined ? [record()] : options.proof(reads);
@@ -74,9 +82,13 @@ const fixture = (options: Options = {}) => {
       ...entry, sessionId: path === pathOf(nextId) ? nextId : id, timestamp: typedAt.toISOString(),
     })).join('\n') });
   };
+  const run: Deps['run'] = (command, args, callOptions) => {
+    const result = deps.run(command, args, callOptions);
+    return command === 'claude' && list === options.hungList ? new Promise(() => {}) : result;
+  };
   const send = async (args: readonly string[] = ['a1', text], code = 0, out = 'SENT a1\n', count = 1) => {
     const sink = captureSink();
-    const exit = await runCli(['send', ...args], { ...deps, fs: { ...deps.fs, readTail } }, sink);
+    const exit = await runCli(['send', ...args], { ...deps, run, fs: { ...deps.fs, readTail, stat: options.stat ?? deps.fs.stat } }, sink);
     const receipt = sink.out.join('');
     expect(chains()).toHaveLength(count);
     expect({ code: exit, out: receipt, err: sink.errors.join('') }).toEqual({ code, out, err: '' });
@@ -128,11 +140,37 @@ it('reports a draft as soon as a record shows it', async () => {
   expect(reads()).toBe(1);
 });
 
-it('does not claim receipt if the transcript read fails', async () => {
+const arrivalUnreadable = 'UNCONFIRMED a1: cannot read the arrival record. Do not send again. Run "factory look a1"\n';
+
+it('does not claim receipt if the transcript reads fail', async () => {
   const { send, deps, reads } = fixture();
   deps.seedDir(pathOf(id));
-  await send(['a1', text], 1, 'UNCONFIRMED a1: cannot read the arrival record. Do not send again. Run "factory look a1"\n');
-  expect(reads()).toBe(1);
+  await send(['a1', text], 1, arrivalUnreadable);
+  expect(reads()).toBe(10);
+});
+
+it('proves arrival after a failed transcript read without a second send', async () => {
+  const { send, reads } = fixture({ failedProof: 1 });
+  await send();
+  expect(reads()).toBe(2);
+});
+
+it('reports no arrival record when the last read succeeds but finds no match', async () => {
+  await fixture({ failedProof: 1, proof: () => [] })
+    .send(['a1', text], 1, 'UNCONFIRMED a1: no arrival record. Do not send again. Run "factory look a1"\n');
+});
+
+it('ends with an unreadable record when the arrival reads never resolve', { timeout: 1500 }, async () => {
+  const { send, deps, reads } = fixture({ hungProof: true });
+  const done = send(['a1', text], 1, arrivalUnreadable);
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    for (let turn = 0; turn < 3 && reads() < attempt; turn += 1) await yieldTurn();
+    if (reads() < attempt) break;
+    deps.advance(1_000);
+  }
+  await done;
+  expect(reads()).toBe(10);
+  expect(deps.now().getTime() - now.getTime()).toBe(19_000);
 });
 
 it.each([
@@ -161,6 +199,15 @@ it.each([
   const { send, deps } = fixture();
   deps.seedDir(`${cwd}/DIR`);
   await send(['a1', '--file', path], 2, 'NOT SENT a1: --file needs a regular file\n', 0);
+  expect(deps.calls).toEqual([]);
+});
+
+it('ends without a send when the file check never resolves', { timeout: 1500 }, async () => {
+  const { send, deps } = fixture({ stat: () => new Promise(() => {}) });
+  const done = send(['a1', '--file', 'note'], 2, 'NOT SENT a1: --file needs a regular file\n', 0);
+  await yieldTurn();
+  deps.advance(80_000);
+  await done;
   expect(deps.calls).toEqual([]);
 });
 
@@ -230,7 +277,7 @@ it('prints one JSON result and no text of the message', async () => {
 });
 
 const clear = ['a1', text, '--clear'];
-const uncleared = 'UNCONFIRMED a1: no new session after /clear. Do not send again. Run "factory look a1"\n';
+const uncleared = 'CLEAR UNCONFIRMED a1, text NOT SENT: no new session after /clear. Run "factory look a1" before you send again.\n';
 const cleared = 'CLEARED a1, text NOT SENT. Send again without --clear\n';
 
 it('waits for idle, clears once and sends once to the new session', async () => {
@@ -240,6 +287,23 @@ it('waits for idle, clears once and sends once to the new session', async () => 
   expect(chains()[0]?.args).toContain('/clear');
   expect(chains()[1]?.args).toContain('paste-buffer');
   expect(deps.now().getTime() - now.getTime()).toBe(1000);
+});
+
+it('finds idle after a failed list read without a second clear or send', async () => {
+  await fixture({ rows: (list, count) => count > 0 ? [{ sessionId: nextId }]
+    : list === 2 ? null : [{ status: list === 1 ? 'busy' : 'idle' }] }).send(clear, 0, 'SENT a1\n', 2);
+});
+
+it('does not clear when the session list still fails at the end of the idle wait', async () => {
+  const { send, deps } = fixture({ rows: (list) => list < 27 ? [{ status: 'busy' }] : null });
+  await send(clear, 3, 'NOT SENT a1: cannot read the session list\n', 0);
+  expect(deps.now().getTime() - now.getTime()).toBe(26_000);
+});
+
+it('ends the idle wait at once after a failed list and a change of target', async () => {
+  const { send, deps } = fixture({ rows: (list) => list === 2 ? null : [{ status: 'busy', pid: list === 1 ? 4101 : 4102 }] });
+  await send(clear, 3, 'NOT SENT a1: the target changed\n', 0);
+  expect(deps.now().getTime() - now.getTime()).toBe(2_000);
 });
 
 it('never clears a session that stays busy', async () => {
@@ -261,7 +325,23 @@ it.each([['failed', null], ['empty', []]] as const)('reads the list again after 
 it('without a new session ID, does not type the text and stops after 10 seconds', async () => {
   const { send, deps } = fixture();
   await send(clear, 1, uncleared);
-  expect(deps.now().getTime() - now.getTime()).toBeLessThanOrEqual(10_000);
+  expect(deps.now().getTime() - now.getTime()).toBe(10_000);
+});
+
+it('finds the new session nine seconds after the clear', async () => {
+  const { send, deps } = fixture({ rows: (list) => [{ sessionId: list < 12 ? id : nextId }] });
+  await send(clear, 0, 'SENT a1\n', 2);
+  expect(deps.now().getTime() - now.getTime()).toBe(9_000);
+});
+
+it('ends the wait at ten seconds if its last session list read does not end', { timeout: 1500 }, async () => {
+  const { send, deps } = fixture({ hungList: 12 });
+  const done = send(clear, 1, uncleared);
+  for (let turn = 0; turn < 12; turn += 1) await yieldTurn();
+  const elapsed = deps.now().getTime() - now.getTime();
+  deps.advance(1_000);
+  await done;
+  expect(elapsed).toBe(9_000);
 });
 
 it('a new session of another process does not prove the clear', async () => {
@@ -269,7 +349,11 @@ it('a new session of another process does not prove the clear', async () => {
 });
 
 it('after a failed clear chain, does not type the text', async () => {
-  await fixture({ tmuxFault: 'chain' }).send(clear, 1, 'UNCONFIRMED a1: tmux send-keys failed (exit code 1). Do not send again. Run "factory look a1"\n');
+  await fixture({ tmuxFault: 'chain' }).send(clear, 1, 'CLEAR UNCONFIRMED a1, text NOT SENT: tmux send-keys failed (exit code 1). Run "factory look a1" before you send again.\n');
+});
+
+it('reports the unconfirmed clear in JSON', async () => {
+  await fixture().send([...clear, '--json'], 1, '{\n  "schema": "factory.send/v1",\n  "status": "clear-unconfirmed",\n  "reason": "no new session after /clear",\n  "pane": "%1"\n}\n');
 });
 
 it.each([
@@ -324,7 +408,7 @@ it('does not type if the second check leaves too little time to prove receipt', 
 
 it('reports a proven clear when too little time is left for text', async () => {
   await fixture({ rows: (_list, count) => count === 0 ? [{}] : [{ sessionId: nextId }],
-    clockJump: { onList: 3, ms: 52_000 } }).send(clear, 1, cleared);
+    clockJump: { onList: 4, ms: 59_000 } }).send(clear, 1, cleared);
 });
 
 it('keeps the receipt line in quiet mode', async () => {

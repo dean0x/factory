@@ -41,7 +41,7 @@ type Target = LiveSession & { readonly paneId: string };
 type Left = () => number;
 type Answer =
   | { readonly status: 'sent' | 'queued'; readonly code: 0; readonly reason?: never }
-  | { readonly status: 'unconfirmed' | 'cleared'; readonly code: 1; readonly reason: string }
+  | { readonly status: 'unconfirmed' | 'clear-unconfirmed' | 'cleared'; readonly code: 1; readonly reason: string }
   | { readonly status: 'not-sent'; readonly code: 2 | 3; readonly reason: string };
 
 const output = (id: string, pane: string | null, answer: Answer): CommandOutput => {
@@ -54,6 +54,7 @@ const output = (id: string, pane: string | null, answer: Answer): CommandOutput 
     queued: `QUEUED ${label}`,
     'not-sent': `NOT SENT ${label}: ${reason}`,
     unconfirmed: `UNCONFIRMED ${label}: ${asSentence(reason ?? '')} Do not send again. Run "${look}"`,
+    'clear-unconfirmed': `CLEAR UNCONFIRMED ${label}, text NOT SENT: ${asSentence(reason ?? '')} Run "${look}" before you send again.`,
     cleared: `CLEARED ${label}, text NOT SENT. Send again without ${clearFlag}`,
   };
   return {
@@ -111,12 +112,12 @@ const readSessions = async (deps: Deps): Promise<CliResult<readonly LiveSession[
   return list.ok ? list : failure('cannot read the session list');
 };
 
-const currentInPane = async (deps: Deps, target: Target): Promise<CliResult<Target>> => {
-  const list = await readSessions(deps);
+const currentInPane = async (deps: Deps, target: Target, readMs?: number): Promise<CliResult<Target | null>> => {
+  const list = await (readMs === undefined ? readSessions(deps) : readWithin(deps, readMs, () => readSessions(deps)));
   if (!list.ok) return list;
   const match = resolveLiveSession(list.value, target.paneId);
-  return match.ok && match.value.pid === target.pid && match.value.paneId === target.paneId
-    ? ok({ ...match.value, paneId: target.paneId }) : failure('the target changed');
+  return ok(match.ok && match.value.pid === target.pid && match.value.paneId === target.paneId
+    ? { ...match.value, paneId: target.paneId } : null);
 };
 
 const typingOptions = (deps: Deps, target: Target, clear: boolean, left: Left): TypingOptions => ({
@@ -124,7 +125,7 @@ const typingOptions = (deps: Deps, target: Target, clear: boolean, left: Left): 
   rebind: async () => {
     const current = await currentInPane(deps, target);
     if (!current.ok) return current;
-    if (current.value.sessionId !== target.sessionId) return failure('the target changed');
+    if (current.value === null || current.value.sessionId !== target.sessionId) return failure('the target changed');
     const tailMs = clear ? 2 * tmuxMs + newSessionMs + sendMs : 3 * tmuxMs + proofMs;
     if (left() < tailMs) return failure(clear ? clearTimeReason : timeReason);
     return ready(current.value, clear);
@@ -134,28 +135,34 @@ const typingOptions = (deps: Deps, target: Target, clear: boolean, left: Left): 
 const waitForSession = async (deps: Deps, target: Target, clearTyped: boolean, left: Left): Promise<CliResult<Target>> => {
   const until = deps.now().getTime() + (clearTyped ? newSessionMs : waitMs);
   const remaining = () => Math.min(left(), until - deps.now().getTime());
+  let lastUnreadable = false;
   for (let attempt = 0; attempt < waitAttempts; attempt += 1) {
+    const time = remaining();
     const pause = clearTyped && attempt === 0 ? 0 : intervalMs;
-    if (remaining() < pause + listMs) break;
-    if (pause !== 0) await deps.sleep(pause);
-    if (remaining() < listMs) break;
-    const current = await currentInPane(deps, target);
+    if (time <= 0 || (!clearTyped && time < pause + listMs)) break;
+    if (pause !== 0) await deps.sleep(Math.min(pause, time));
+    const readMs = remaining();
+    if (readMs <= 0 || (!clearTyped && readMs < listMs)) break;
+    const current = await currentInPane(deps, target, clearTyped ? Math.min(readMs, listMs) : undefined);
+    lastUnreadable = !current.ok;
+    if (!current.ok) continue;
+    const row = current.value;
     if (clearTyped) {
-      // One failed list does not show that the clear failed.
-      if (current.ok && current.value.sessionId !== target.sessionId) return current;
+      if (remaining() < 0) break;
+      if (row !== null && row.sessionId !== target.sessionId) return ok(row);
     } else {
-      if (!current.ok) return current;
-      const row = current.value;
-      if (row.sessionId !== target.sessionId) return failure('the target changed');
+      if (row === null || row.sessionId !== target.sessionId) return failure('the target changed');
       const check = ready(row, false);
       if (!check.ok) return check;
       if (row.state === states.idle) return ok(row);
     }
   }
-  return failure(clearTyped ? noNewSession : busy);
+  if (clearTyped) return failure(noNewSession);
+  return failure(lastUnreadable ? 'cannot read the session list' : busy);
 };
 
 const prove = async (deps: Deps, target: Target, typedAt: Date, text: string, left: Left): Promise<Answer> => {
+  let lastUnreadable = false;
   for (let attempt = 0; attempt < proofAttempts; attempt += 1) {
     if (attempt > 0) {
       if (left() < intervalMs + proofReadMs) break;
@@ -163,7 +170,8 @@ const prove = async (deps: Deps, target: Target, typedAt: Date, text: string, le
     }
     if (left() < proofReadMs) break;
     const arrival = await readWithin(deps, proofReadMs, () => readArrival(deps, target, typedAt.getTime(), text));
-    if (!arrival.ok) return { status: 'unconfirmed', code: 1, reason: 'cannot read the arrival record' };
+    lastUnreadable = !arrival.ok;
+    if (!arrival.ok) continue;
     switch (arrival.value) {
       case 'sent': return { status: 'sent', code: 0 };
       case 'queued': return { status: 'queued', code: 0 };
@@ -171,7 +179,7 @@ const prove = async (deps: Deps, target: Target, typedAt: Date, text: string, le
       case 'no-record': break;
     }
   }
-  return { status: 'unconfirmed', code: 1, reason: 'no arrival record' };
+  return { status: 'unconfirmed', code: 1, reason: lastUnreadable ? 'cannot read the arrival record' : 'no arrival record' };
 };
 
 const submit = async (deps: Deps, target: Target, text: string, cleared: boolean, left: Left): Promise<Answer> => {
@@ -200,10 +208,10 @@ const clearAndSend = async (deps: Deps, target: Target, text: string, left: Left
   switch (typed.kind) {
     case 'bad-input': return { status: 'not-sent', code: 2, reason: typed.error.message };
     case 'not-typed': return { status: 'not-sent', code: 3, reason: withHint(typed.error) };
-    case 'unconfirmed': return { status: 'unconfirmed', code: 1, reason: typed.error.message };
+    case 'unconfirmed': return { status: 'clear-unconfirmed', code: 1, reason: typed.error.message };
     case 'typed': {
       const next = await waitForSession(deps, target, true, left);
-      return next.ok ? submit(deps, next.value, text, true, left) : { status: 'unconfirmed', code: 1, reason: noNewSession };
+      return next.ok ? submit(deps, next.value, text, true, left) : { status: 'clear-unconfirmed', code: 1, reason: next.error.message };
     }
   }
 };
