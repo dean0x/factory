@@ -47,7 +47,8 @@ Factory now starts your sessions, shows them, and keeps your board, with far few
 - `start` repairs the Factory lines in `.gitignore`. If Git tracks a private file, you get a warning, and the start goes on.
 - A proxy that does not answer gives a warning, and the session starts without it. To stop there, set `on_fail: stop`. **A local file from an earlier version can hold `on_fail: stop` already.** Change it to `direct` if you want the new default.
 - Factory uses the status line command and the proxy only from your own local file.
-- If `disableAllHooks` is true in the settings of a work copy, the worker starts with no role text, and one line says so.
+- If `disableAllHooks` is true in the settings of a work copy, the worker starts with no role text, and one line says so. Its state is `unknown`: no command ends its session or types into it.
+- An event from before the program in the pane started does not count. `status` shows `unknown` for that worker, and `worker stop`, `restart`, `shutdown`, `reboot` and `dismiss` do not end its session.
 - `init` adds a factory folder that you cloned or moved, and shows its findings as warnings. `init --yes` and `upgrade --yes` also work in a factory session.
 
 **Workers and child factories**
