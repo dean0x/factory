@@ -586,6 +586,8 @@ export const env = {
   /** The folder of the per-user state. The home index lives below it. */
   stateHome: 'XDG_STATE_HOME',
   userHome: 'HOME',
+  /** The folder of the settings and of the login of Claude Code, when the user moved it. */
+  claudeConfigDir: 'CLAUDE_CONFIG_DIR',
   /** The token of the heavy lock. `lock run` sets it for its child only. A run whose value equals the lock file runs inside that lock. */
   heavyLockToken: 'FACTORY_HEAVY_LOCK_TOKEN',
 } as const;
@@ -613,7 +615,7 @@ export const env = {
 export const claudeEnvStrip = {
   prefix: 'CLAUDE',
   kept: [
-    'CLAUDE_CONFIG_DIR',
+    env.claudeConfigDir,
     'CLAUDE_CODE_USE_BEDROCK',
     'CLAUDE_CODE_USE_VERTEX',
     'CLAUDE_CODE_USE_FOUNDRY',

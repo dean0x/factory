@@ -24,7 +24,9 @@ export const docFolderOf = async (deps: Deps, factory: string, name: string, pat
   const home = absoluteEnv(deps.env, env.userHome);
   const state = userStatePlaceOf(deps, files.homeIndex).path;
   const claude = userClaudeFolderOf(deps);
-  if (home === undefined || state === null || claude === null) return stop('cannot be checked because a protected place is unknown');
+  const movedClaude = absoluteEnv(deps.env, env.claudeConfigDir);
+  const unknownClaude = movedClaude === undefined && (deps.env[env.claudeConfigDir] ?? '') !== '';
+  if (home === undefined || state === null || claude === null || unknownClaude) return stop('cannot be checked because a protected place is unknown');
 
   const real = info.value === null ? await realPathOf(deps, written) : await deps.fs.realpath(written);
   if (!real.ok) return stop('cannot be resolved');
@@ -32,7 +34,7 @@ export const docFolderOf = async (deps: Deps, factory: string, name: string, pat
   const overlap = 'is in a protected place or contains one';
   if ([...candidates].some((candidate) => parse(candidate).root === candidate)) return stop(overlap);
   // Compare all four pairs. A doc path can start in the real settings folder and leave it through a parent link.
-  for (const [place, bothWays] of [[home, false], [factory, true], [dirname(state), true], [claude, true]] as const) {
+  for (const [place, bothWays] of [[home, false], [factory, true], [dirname(state), true], [claude, true], [movedClaude ?? claude, true]] as const) {
     const resolved = await realPathOf(deps, place);
     if (!resolved.ok) return stop('cannot be checked');
     for (const protectedPath of new Set([place, resolved.value])) {
