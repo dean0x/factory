@@ -92,3 +92,15 @@ export const tokenmeterSyncRun = () => ok(tokenmeterRun(() => ({
 export const tokenmeterError = {
   schema: 'tokenmeter.v1', ok: false, error: { code: 'not_collected', hint: 'unused child hint' },
 };
+
+/** The Devin use in the tokenmeter 0.15.0 wire shape. No token count is known, so `in` and `out` are null. */
+export const devinUse = {
+  in: null, out: null, estimated: false, prompts: 12, prompts_without_count: 12,
+  prompts_by_model: { 'unused-model': 12 }, note: 'unused note', uncounted: false,
+};
+export const devinRolling = { id: 'devin', raw: null, cache_hit_rate: null, ...devinUse };
+/** The Devin limit row. Devin gives no percent, so the row has no windows. */
+export const devinLimit = (use: Record<string, unknown> = {}, patch: Record<string, unknown> = {}) => ({
+  id: 'devin', has_limit: true, state: 'unknown', reason: 'no_percent', last_good_at: null, windows: [],
+  use_d30: { ...devinUse, ...use }, scope: 'unused scope', root: 'ok', last_limit: null, last_uncounted_at: null, ...patch,
+});

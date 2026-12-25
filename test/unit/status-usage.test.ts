@@ -180,7 +180,7 @@ describe('the usage document', () => {
         { id: 'claude', fiveHour: limit, sevenDay: { ...limit, pct: 42 }, forecast: { fiveHour: null, sevenDay: forecast } },
         { id: 'codex', fiveHour: limit, sevenDay: { ...limit, pct: 81 }, forecast: { fiveHour: forecast, sevenDay: forecast } },
       ],
-      noLimit: ['kimi'], skippedProviders: 0,
+      noLimit: ['kimi'], noPercent: [], skippedProviders: 0,
       d7: { complete: true, in: 24_000, out: 6_000, models: d7.models, modelsOther: 3, skippedModels: 0, skippedProviders: 0 },
       d30: { complete: true, in: 48_000, out: 12_000, models: d30.models, modelsOther: 3, skippedModels: 0, skippedProviders: 0 },
       cache: { claude: { hitRate: 0.75 }, codex: { hitRate: 0.5 } },
@@ -197,7 +197,7 @@ describe('the usage document', () => {
     expect(result).toMatchObject({ exit: 1, error: '' });
     expect(JSON.parse(result.text)).toEqual({
       schema: schemaIds.usage, state: code, reason: code, collect: null,
-      limits: null, noLimit: null, skippedProviders: null, d7: null, d30: null, cache: null,
+      limits: null, noLimit: null, noPercent: null, skippedProviders: null, d7: null, d30: null, cache: null,
     });
   });
 
