@@ -1,11 +1,11 @@
 import { join, relative } from 'node:path';
-import { linesOutsideBlocks, parseBlocks } from '../blocks/managed.js';
+import { linesOutsideBlocks, parseBlocks, verifyBlock } from '../blocks/managed.js';
 import type { CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
 import { requireGitAccepts, stateBlobTextOf, stateEntriesAt, stateHeadOf } from '../core/git.js';
 import { ok } from '../core/result.js';
 import { isRecord } from '../migrate/inspect.js';
-import { dirs, files, maxFileBytes, retiredBlockNames, stateKeys } from '../names.js';
+import { blockNames, dirs, files, maxFileBytes, retiredBlockNames, stateKeys } from '../names.js';
 import type { Layout } from '../state/layout.js';
 import type { BlockTemplate } from '../templates/types.js';
 import { newestBackup, readSaveText, type NewFile } from './apply.js';
@@ -47,9 +47,14 @@ const isPackageWorkerText = (text: string, committed: string, templates: readonl
   const old = parseBlocks(committed);
   if (!now.ok || !old.ok) return false;
   const outside = [linesOutsideBlocks(text, now.value), linesOutsideBlocks(committed, old.value)].map((lines) => lines.join('\n'));
-  return outside[0] === outside[1] && now.value.every((block) =>
-    templates.some(({ name, version, body }) => name === block.name && version === block.version && body === block.body) ||
-    old.value.some(({ name, sha, body }) => name === block.name && sha === block.sha && body === block.body));
+  if (outside[0] !== outside[1] || new Set(now.value.map(({ name }) => name)).size !== now.value.length) return false;
+  // Only the setup block can go when the setup file has no text.
+  if (old.value.some(({ name }) => name !== blockNames.setupWorker && !now.value.some((block) => block.name === name))) return false;
+  return now.value.every((block) =>
+    (verifyBlock(block) !== 'edited' && templates.some(({ target, name, version, body }) =>
+      target === 'workerFile' && name === block.name && version === block.version && body === block.body)) ||
+    old.value.some(({ name, version, sha, body }) =>
+      name === block.name && version === block.version && sha === block.sha && body === block.body));
 };
 
 /**
@@ -78,9 +83,10 @@ export const stoppedRunFiles = async (
   if (node.value === null || !recordsRetired(node.value) || withoutBlocks(nodeText) !== withoutBlocks(node.value)) return ok([]);
 
   const candidates: { readonly path: string; readonly accepts: (text: string, old: string) => boolean }[] = [
-    { path: files.nodeState, accepts: () => true },
+    { path: files.nodeState, accepts: (text) => text === nodeText },
     { path: relative(layout.stateDir, layout.workerMd), accepts: (text, old) => isPackageWorkerText(text, old, templates) },
-    ...templateFiles.filter(({ action }) => action === 'current').map(({ template }) => ({ path: template.path, accepts: () => true })),
+    ...templateFiles.flatMap((plan) => plan.action === 'current'
+      ? [{ path: plan.template.path, accepts: (text: string) => text === plan.currentText }] : []),
   ];
   const result: NewFile[] = [];
   for (const { path, accepts } of candidates) {

@@ -2,12 +2,14 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
+import { renderBlock } from '../../src/blocks/managed.js';
 import { changeStateIndex, requireStateRepoCommit, stateBlobId } from '../../src/core/git.js';
 import { commands, maxFileBytes, mergeLimits } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
 import { BLOCK_NAME_PATTERN } from '../../src/state/schema.js';
 import { templateFiles, type TemplateFile } from '../../src/templates/index.js';
 import { stateFileText } from '../../src/upgrade/apply.js';
+import { stoppedRunFiles } from '../../src/upgrade/stopped-run.js';
 import { checkTemplateFileBytes, planTemplateFiles, type TemplatePlanOptions } from '../../src/upgrade/template-files.js';
 import { allBlocks } from '../helpers/blocks.js';
 import { createFakeDeps } from '../helpers/fake-deps.js';
@@ -62,6 +64,29 @@ const plan = async (original: string | null, file: TemplateFile = second, option
   const { plans, templateLines } = await planTemplateFiles(deps, node, [file], { ...local, ...options });
   return { file: plans[0], templateLines };
 };
+
+it('recovers only package files after a stop, not later edits or a deleted worker block', async () => {
+  const oldNode = '{"blocks":{"safety":1}}';
+  const node = '{"blocks":{}}';
+  const oldWorker = renderBlock({ name: 'worker', version: 1, body: 'Old worker text.' });
+  if (!oldWorker.ok) throw new Error(oldWorker.error.message);
+  const files = { 'node.json': oldNode, 'roles/worker.md': oldWorker.value, [profile.path]: first };
+  const git = gitHandler({ saves: { [layout.stateDir]: { files } } });
+  const deps = createFakeDeps({ run: git.handler });
+  deps.seed(join(layout.backupsDir, '2030-01-02T03-04-05-678Z/.factory/node.json'), oldNode);
+  deps.seed(layout.nodeJson, node);
+  deps.seed(layout.workerMd, '');
+  deps.seed(path, latest);
+  const { plans } = await planTemplateFiles(deps, layout, [second], local);
+  const recover = () => stoppedRunFiles(deps, layout, node, [], plans);
+  expect(await recover()).toEqual({ ok: true, value: [
+    { path: layout.nodeJson, text: node, expected: node },
+    { path, text: latest, expected: latest },
+  ] });
+  deps.seed(path, edited);
+  deps.seed(layout.nodeJson, '{"blocks":{},"created_with":"later"}');
+  expect(await recover()).toEqual({ ok: true, value: [] });
+});
 
 const fixture = (file: typeof profile) => readFileSync(new URL(`../fixtures/node-0.1.0/.factory/${file.path}`, import.meta.url), 'utf8');
 it('updates the roadmaps README without its Rules section', async () => {
@@ -118,6 +143,8 @@ it.each([
   const result = await plan(original, second, options);
   if (action === 'replace') {
     expect(result.file).toMatchObject({ action, original, text: latest, template: { version: 2 } });
+  } else if (action === 'current') {
+    expect(result.file).toEqual({ action, template: second, currentText: original });
   } else {
     expect(result.file).toEqual({ action, template: second, ...(line === undefined ? {} : {
       line: { level: line.level, text: expect.stringMatching(line.text), ...(action === 'keep' ? { fullWidth: true } : {}) },

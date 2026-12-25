@@ -20,7 +20,8 @@ export interface TemplatePlanOptions {
 }
 
 export type TemplateFilePlan = { readonly template: TemplateFile } & (
-  | { readonly action: 'current' | 'owner-text' }
+  | { readonly action: 'current'; readonly currentText: string }
+  | { readonly action: 'owner-text' }
   | { readonly action: 'absent' | 'keep' | 'skip'; readonly line: OutLine }
   | { readonly action: 'replace'; readonly original: string | null; readonly text: string }
   | { readonly action: typeof blockMergeActions.merge; readonly original: string; readonly text: string }
@@ -61,7 +62,7 @@ const planFile = async (deps: Deps, layout: Layout, template: TemplateFile, opti
   const base = from < version ? bases[from - 1] : undefined;
   if (from > version) return skip(`${path} has a record for version ${from}. Install a newer package that has this version.`);
   if (from < version && base === undefined) return skip(`${path}: no text for version ${from}. Install a package that has this version.`);
-  if (current) return { action: 'current', template };
+  if (current) return { action: 'current', template, currentText: original };
   if (options.overwrite.has(name)) return { action: 'replace', template, original, text };
   if (original === null) return { action: 'absent', template, line: { level: 'text', text: `${path} is absent.` } };
   if ((record === undefined && oldHashes.includes(sha256Hex(`${owner}\n`))) || owner === base) {
