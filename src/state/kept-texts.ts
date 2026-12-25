@@ -21,6 +21,7 @@ export const settingsSuffix = (workerId: string | null): string => {
 const KEPT_KINDS = [
   { name: new RegExp(`^${STAMP_PATTERN}-block-[a-z][a-z0-9-]{0,31}\\.md$`), kind: 'file' },
   { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.guard}$`), kind: 'dir' },
+  { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.repair}-[0-9a-f]{16}-[1-9][0-9]{0,2}-[a-z0-9_.-]+$`), kind: 'file' },
   { name: new RegExp(`^${STAMP_PATTERN}-${keptTexts.settings}-(?:${hookSessions.coordinator}|${roles.worker}-[a-z0-9-]+)\\${claudeSettings.suffix}$`), kind: 'file' },
 ] as const;
 

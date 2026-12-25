@@ -953,14 +953,13 @@ describe('the state command in the command line', () => {
     return { code, out: sink.out.join(''), err: sink.errors.join(''), log };
   };
 
-  it('has one table entry that shows the usage of state guard, and says that git runs it, not a person', async () => {
-    const entry = commandTable.find((command) => command.name === commands.state);
-    expect(entry?.usage).toBe('factory state guard');
+  it('shows the Git hook and the repair command in the help for state', async () => {
     const listed = await run(['help']);
-    expect(listed.out).toMatch(/\n {2}state {5}Check a commit in the state folder\. Git runs it, not a person\./);
+    expect(listed.out).toContain('List or undo board file changes, or check a state commit for Git.');
     const result = await run(['state', '--help']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('Usage: factory state guard');
+    expect(result.out).toContain('factory state repair [--undo] [--home DIR] [--json]');
   });
 
   it('exits 0 and prints nothing for state guard when the commit changes no board', async () => {
@@ -978,9 +977,12 @@ describe('the state command in the command line', () => {
   });
 
   it.each([
-    ['no subcommand', ['state'], 'needs a subcommand: guard'],
+    ['no subcommand', ['state'], 'needs a subcommand: guard, repair'],
     ['an unknown subcommand', ['state', 'nope'], 'unknown subcommand "nope"'],
     ['a word after guard', ['state', 'guard', 'now'], 'takes no argument'],
+    ['a home flag with guard', ['state', 'guard', '--home', '/other'], 'does not accept --home'],
+    ['an undo flag with guard', ['state', 'guard', '--undo'], 'does not accept --undo'],
+    ['a word after repair', ['state', 'repair', 'now'], 'takes no argument'],
   ])('exits 2 for %s, and runs no program', async (_name, argv, message) => {
     const result = await runInState(argv);
     expect(result.code).toBe(2);

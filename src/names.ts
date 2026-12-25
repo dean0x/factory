@@ -176,7 +176,14 @@ export const lockCommands = { run: 'run' } as const;
 export const selfCommands = { reset: 'reset' } as const;
 
 /** The subcommands of `state`. */
-export const stateCommands = { guard: 'guard' } as const;
+export const stateCommands = { guard: 'guard', repair: 'repair' } as const;
+
+export const stateRepair = {
+  maxChanged: 100,
+  maxTotalBytes: 16 * 1024 * 1024,
+  list: 'list',
+  undo: 'undo',
+} as const;
 
 /** The subcommands of `guard`. */
 export const guardCommands = { list: 'list', set: 'set', confirm: 'confirm' } as const;
@@ -226,6 +233,8 @@ export const commandLines = {
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
   stateGuard: `${commands.state} ${stateCommands.guard}`,
+  stateRepair: `${commands.state} ${stateCommands.repair}`,
+  stateRepairUndo: `${commands.state} ${stateCommands.repair} --${stateRepair.undo}`,
   guardList: `${commands.guard} ${guardCommands.list}`,
   guardSet: `${commands.guard} ${guardCommands.set}`,
   guardConfirm: `${commands.guard} ${guardCommands.confirm}`,
@@ -241,6 +250,7 @@ export const packetApplyOf = (block: string): PacketApplyCommand => `${commandLi
 
 export const flags = {
   home: 'home',
+  undo: stateRepair.undo,
   name: 'name',
   ownerName: 'owner-name',
   ownerGithub: 'owner-github',
@@ -2198,7 +2208,7 @@ export const workCopyGit = { linkPrefix: 'gitdir:', adminFolder: 'worktrees', ba
 export const hookSessions = { coordinator: roles.coordinator, workCopy: 'work-copy' } as const;
 
 /** The names after the timestamp of the old text that a run keeps in the backups folder, and the most entries of each kind that stay. */
-export const keptTexts = { guard: 'delete-guard', settings: 'claude-settings', maxEntries: 10 } as const;
+export const keptTexts = { guard: 'delete-guard', settings: 'claude-settings', repair: 'state-repair', maxEntries: 10 } as const;
 
 /** The kind of a session folder that gets the hook settings. */
 export type HookSession = (typeof hookSessions)[keyof typeof hookSessions];
@@ -2828,6 +2838,7 @@ export const schemaIds = {
   queue: `${program}.${commands.queue}/v1`,
   queueShow: `${program}.${commands.queue}-show/v1`,
   stateGuard: `${program}.state-guard/v1`,
+  stateRepair: `${program}.state-repair/v1`,
   guardList: `${program}.guard-list/v1`,
   guardSet: `${program}.guard-set/v1`,
   guardConfirm: `${program}.guard-confirm/v1`,

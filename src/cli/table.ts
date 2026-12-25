@@ -1223,11 +1223,16 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   hookCommandFor(registry),
   {
     name: commands.state,
-    summary: 'Check a commit in the state folder. Git runs it, not a person.',
-    usage: commandText(commandLines.stateGuard),
+    summary: 'List or undo board file changes, or check a state commit for Git.',
+    usage: [commandText(commandLines.stateGuard),
+      `${commandText(commandLines.stateRepair)} [${flagText(flags.undo)}] [${flagText(flags.home)} DIR] [${flagText(flags.json)}]`].join('\n       '),
     positionals: true,
-    options: {},
-    run: (given, deps) => runState(deps, { words: given.positionals() }),
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.undo]: { type: 'boolean', description: 'Copy changed board files before you restore them from the last commit.' },
+    },
+    run: (given, deps) => runState(deps,
+      { words: given.positionals(), home: given.string(flags.home), undo: given.bool(flags.undo), json: given.bool(flags.json) }, registry),
   },
   {
     name: commands.version,
