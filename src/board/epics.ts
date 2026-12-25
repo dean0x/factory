@@ -14,6 +14,9 @@ const titleIssue = (title: string): string | null => storedLineIssue(title, epic
 
 const priorityOf = (value: unknown): EpicPriority | undefined => epicLimits.priorities.find((priority) => priority === value);
 
+const epicRecord = (id: string, title: string, project?: string, priority?: EpicPriority): BoardEpic =>
+  ({ id, title, ...(project === undefined ? {} : { project }), ...(priority === undefined ? {} : { priority }) });
+
 const epicOfRecord = (entry: unknown, index: number): CliResult<BoardEpic> => {
   const place = `${files.board}: epic ${index + 1}`;
   if (!isRecord(entry)) return failure(`${place} is not an object`);
@@ -25,7 +28,7 @@ const epicOfRecord = (entry: unknown, index: number): CliResult<BoardEpic> => {
   if (priority !== undefined && rank === undefined) return failure(`${place} (${id}) has a bad priority`);
   const known = [boardKeys.id, boardKeys.title, epicKeys.project, epicKeys.priority];
   if (Object.keys(entry).some((key) => !known.some((name) => key === name))) return failure(`${place} (${id}) has an unknown key`);
-  return ok({ id, title, ...(project === undefined ? {} : { project }), ...(rank === undefined ? {} : { priority: rank }) });
+  return ok(epicRecord(id, title, project, rank));
 };
 
 export const epicsOf = (top: Readonly<Record<string, unknown>>): CliResult<readonly BoardEpic[]> => {
@@ -86,7 +89,7 @@ export const addEpicIn = (doc: BoardDoc, input: EpicPatch, fromLabel?: string): 
   if (doc.epics.length >= epicLimits.maxRecords) return usageError(`the board has at most ${epicLimits.maxRecords} epics`);
   const id = nextEpicId(doc);
   if (!id.ok) return id;
-  const epic = { id: id.value, ...input };
+  const epic = epicRecord(id.value, input.title, input.project, input.priority);
   const top = { ...doc.top, [boardKeys.epics]: [...doc.epics, epic] };
   if (fromLabel === undefined) return ok({ top, value: { epic, moved: 0 } });
   let moved = 0;
@@ -103,8 +106,9 @@ export const updateEpicIn = (doc: BoardDoc, id: string, patch: Partial<EpicPatch
   const found = findEpic(doc, id);
   if (!found.ok) return found;
   const current = found.value;
-  const epic = { ...current, ...patch };
-  if (epic.title === current.title && epic.project === current.project && epic.priority === current.priority) return ok({ top: null, value: current });
+  const { title, project, priority } = { ...current, ...patch };
+  if (title === current.title && project === current.project && priority === current.priority) return ok({ top: null, value: current });
+  const epic = epicRecord(current.id, title, project, priority);
   return ok({ top: { ...doc.top, [boardKeys.epics]: doc.epics.map((entry) => entry.id === id ? epic : entry) }, value: epic });
 };
 

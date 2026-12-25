@@ -57,18 +57,35 @@ describe('track name changes', () => {
 
 describe('queue row removal', () => {
   it.each([
-    ['Docs\u200b', 2, 'screen does not show'],
-    ['a1b2c3d4e5'.repeat(4), 4, 'the queue row name looks like a token'],
-    ["[From Test Owner, typed by demo at the owner's explicit instruction, 2030-01-01] Docs", 2, 'must not include the owner prefix'],
-  ] as const)('checks the exact row name before removal', async (name, exit, reason) => {
-    const board = boardText([], [], [{ name, items: [] }]);
-    const repo = await boardNode({ board });
+    ['a variation selector', 'Docs\ufe0f', 'Docs'],
+    ['a zero-width joiner', 'Docs\u200d', 'Docs'],
+    ['a zero-width space', 'Docs\u200b', 'Docs'],
+    ['a hex run', 'a1b2c3d4e5'.repeat(4), '<key>'],
+    ['the owner prefix', "[From Test Owner, typed by demo at the owner's explicit instruction, 2030-01-01] Docs", '[From Test Owner'],
+  ])('removes the exact row with %s', async (_case, name, shown) => {
+    const keep = { name: 'Docs', items: [] };
+    const repo = await boardNode({ board: boardText([], [], [keep, { name, items: [] }]) });
     const sink = captureSink();
-    expect(await runCli(['queue', 'remove', name, '--home', HOME], repo.deps, sink)).toBe(exit);
-    expect(sink.errors.join('')).toContain(reason);
-    expect(sink.errors.join('')).not.toContain(name);
-    expect(repo.textOf('board.json')).toBe(board);
-    expect(repo.commits).toEqual([]);
+    expect(await runCli(['queue', 'remove', name, '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(sink.errors.join('')).toBe('');
+    expect(sink.out.join('')).toContain(`Removed the row from the queue: ${shown}`);
+    expect(sink.out.join('')).not.toMatch(/[\ufe0f\u200d\u200b]/u);
+    expect(sink.out.join('')).not.toContain('a1b2c3d4e5'.repeat(4));
+    expect(repo.textOf('board.json')).toBe(boardText([], [], [keep]));
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
+  });
+
+  it('hides a token-like name in JSON and in an error', async () => {
+    const name = 'a1b2c3d4e5'.repeat(4);
+    const repo = await boardNode({ board: boardText([], [], [{ name, items: [] }]) });
+    const sink = captureSink();
+    const args = ['queue', 'remove', name, '--home', HOME, '--json'];
+    expect(await runCli(args, repo.deps, sink)).toBe(0);
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ row: { name: '<key>' } });
+    const absent = captureSink();
+    expect(await runCli(args, repo.deps, absent)).toBe(2);
+    expect(absent.errors.join('')).toContain('no row with that exact name');
+    expect(absent.errors.join('')).not.toContain(name);
   });
 });
 
@@ -147,27 +164,26 @@ describe('text in an atomic item edit', () => {
   });
 });
 
-describe('item list filter text', () => {
-  it.each(['epic', 'parent'])('refuses unsafe text in the %s filter', async (flag) => {
-    for (const [text, code, reason] of [
-      ['B-1\u200b', 2, 'screen does not show'],
-      [`ghp_${'a'.repeat(36)}`, 4, 'looks like a token'],
-      ['B-1', 2, 'must not include the owner prefix'],
-    ] as const) {
-      const board = boardText([itemRecord('B-1', { epic: 'B-1' })]);
-      const repo = await boardNode({ board });
-      if (text === 'B-1') {
-        const config = sampleConfigWithBoard();
-        const owner = { ...config.core.owner, display: 'B-1', prefix: '{owner}' };
-        seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...config, core: { ...config.core, owner } } });
-      }
-      const sink = captureSink();
-      expect(await runCli(['item', 'list', `--${flag}`, text, '--home', HOME], repo.deps, sink)).toBe(code);
-      expect(sink.errors.join('')).toContain(reason);
-      expect(sink.errors.join('')).not.toContain(text);
-      expect(repo.textOf('board.json')).toBe(board);
-      expect(repo.commits).toEqual([]);
+describe('item list parent filter text', () => {
+  const setup = sampleBoard();
+  const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
+
+  it.each([
+    ['a hidden character', 'B-1\u200b', 2, 'screen does not show'],
+    ['a token-like value', `ghp_${'a'.repeat(36)}`, 4, 'looks like a token'],
+    ['the owner prefix', 'B-1', 2, 'must not include the owner prefix'],
+  ] as const)('refuses a parent filter with %s', async (_case, text, code, reason) => {
+    const repo = await boardNode({ board: BOARD, config });
+    if (text === 'B-1') {
+      const owner = { ...config.core.owner, display: 'B-1', prefix: '{owner}' };
+      seedGuardedHome(repo.deps, HOME, { off: ['secrets'], config: { ...config, core: { ...config.core, owner } } });
     }
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--parent', text, '--home', HOME], repo.deps, sink)).toBe(code);
+    expect(sink.errors.join('')).toContain(reason);
+    expect(sink.errors.join('')).not.toContain(text);
+    expect(repo.textOf('board.json')).toBe(BOARD);
+    expect(repo.commits).toEqual([]);
   });
 });
 

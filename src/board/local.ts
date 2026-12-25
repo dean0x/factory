@@ -114,7 +114,7 @@ import {
   type BoardSetup,
   type Edit,
 } from './edit.js';
-import { parentIdOf } from './fields.js';
+import { parentFieldOf, parentIdOf } from './fields.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
@@ -652,12 +652,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const local = await requireLocalTracker();
       if (!local.ok) return local;
       const { fromLabel, project, priority } = input;
-      if (fromLabel !== undefined) {
-        const safe = checkBoardText('epic label', fromLabel, await nodeGuards());
-        if (!safe.ok) return safe;
-        if (input.title === undefined && fromLabel.length > epicLimits.maxTitleChars) {
-          return usageError(`the label is longer than ${epicLimits.maxTitleChars} characters; use ${flagText(flags.title)} TEXT`);
-        }
+      if (input.title === undefined && fromLabel !== undefined && fromLabel.length > epicLimits.maxTitleChars) {
+        return usageError(`the label is longer than ${epicLimits.maxTitleChars} characters; use ${flagText(flags.title)} TEXT`);
       }
       const title = input.title ?? fromLabel;
       if (title === undefined) return usageError(`epic add needs ${flagText(flags.title)} TEXT`);
@@ -892,15 +888,12 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         const track = requireTrack(doc.value, query.track);
         if (!track.ok) return track;
       }
-      if (query.epic !== undefined) {
-        const safe = checkBoardText('epic filter', query.epic, await nodeGuards());
-        if (!safe.ok) return safe;
-        if (doc.value.epics.length > 0) {
-          const epic = findEpic(doc.value, query.epic);
-          if (!epic.ok) return epic;
-        }
+      if (query.epic !== undefined && doc.value.epics.length > 0) {
+        const epic = findEpic(doc.value, query.epic);
+        if (!epic.ok) return epic;
       }
       if (query.parent !== undefined) {
+        if (parentFieldOf(setup.config) === undefined) return usageError('the setup declares no parent field');
         const safe = await checkParentText(query);
         if (!safe.ok) return safe;
         const parent = itemAt(doc.value, query.parent);
@@ -1082,8 +1075,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async removeQueueRow(name) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
-      const safe = checkBoardText('queue row name', name, await nodeGuards());
-      if (!safe.ok) return safe;
       return boardWrite({
         message: 'chore: remove a queue row',
         edit: (doc) => removeRowIn(doc, name),

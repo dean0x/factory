@@ -8,6 +8,7 @@ import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
 import { capitalize, commands, commandText, flags, flagText, queueCommands, queueLimits, queueWords, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
+import { hideTokenKey } from '../safety/secrets.js';
 import { openBoard } from './board-open.js';
 import { parseFieldWords, shown, usageFor } from './board-words.js';
 
@@ -152,7 +153,7 @@ const execute = async (connector: LocalBoard, declared: readonly BoardField[], a
   if (action.kind === queueCommands.remove) {
     const removed = await connector.removeQueueRow(action.name);
     if (!removed.ok) return removed;
-    const name = removed.value;
+    const name = hideTokenKey(displayLine(removed.value, removed.value.length));
     return ok(answer(`Removed the ${queueWords.row} from the ${queueWords.queue}: ${displayLine(name, queueWords.maxCellChars)}`, {
       schema: schemaIds.queue, action: action.kind, row: { name },
     }));

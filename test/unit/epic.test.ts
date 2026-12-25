@@ -48,6 +48,14 @@ describe('epic records', () => {
     expect(repo.commits.map((commit) => commit.staged)).toEqual([[files.board], [files.board], [files.board]]);
   });
 
+  it('puts project before priority when an update adds a project', async () => {
+    const repo = await boardNode({ board: withEpics([{ id: 'E-1', title: 'Launch', priority: 'P1' }]) });
+    const updated = await run(repo, 'update', 'E-1', '--project', 'web', '--json');
+    expect(updated.code).toBe(0);
+    expect(repo.textOf(files.board)).toContain('"id": "E-1",\n      "title": "Launch",\n      "project": "web",\n      "priority": "P1"');
+    expect(updated.out).toContain('"id": "E-1",\n    "title": "Launch",\n    "project": "web",\n    "priority": "P1"');
+  });
+
   it('allocates above the highest epic record and exact epic-shaped item text', async () => {
     const repo = await boardNode({ board: withEpics([epic('E-2')], [itemRecord('B-1', { epic: 'E-9' }), itemRecord('B-2', { epic: 'E-099' })]) });
     expect((await run(repo, 'add', '--title', 'New')).out).toContain('E-10');
@@ -118,12 +126,17 @@ describe('epic records', () => {
     expect(JSON.parse(added.out)).toMatchObject({ epic: { title: 'Long label' }, moved: 1 });
   });
 
-  it('checks label text even when a title is supplied', async () => {
-    const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: 'Launch' })]) });
-    await refuses(repo, 2, 'screen does not show', 'add', '--from-label', 'Launch\u200b', '--title', 'Launch');
-    await refuses(repo, 2, 'owner prefix', 'add', '--from-label', ownerText, '--title', 'Launch');
-    const stopped = await refuses(repo, 4, 'looks like a token', 'add', '--from-label', token, '--title', 'Launch');
+  it('matches a legacy label without an echo or a check unless it becomes the title', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { epic: token }), itemRecord('B-2', { epic: 'Launch' })]) });
+    const stopped = await refuses(repo, 4, 'the epic title looks like a token', 'add', '--from-label', token);
     expect(stopped.err).not.toContain(token);
+    const added = await run(repo, 'add', '--from-label', token, '--title', 'Launch', '--json');
+    expect(added.code).toBe(0);
+    expect(added.out).not.toContain(token);
+    expect(JSON.parse(added.out)).toMatchObject({ epic: { id: 'E-1', title: 'Launch' }, moved: 1 });
+    expect(JSON.parse(repo.textOf(files.board) ?? '')).toMatchObject({ items: [{ id: 'B-1', epic: 'E-1' }, { id: 'B-2', epic: 'Launch' }] });
+    const absent = await refuses(repo, 2, 'no item has that exact epic label', 'add', '--from-label', token, '--title', 'Launch');
+    expect(absent.err).not.toContain(token);
   });
 
   it('counts only items with epic text and no matching record', async () => {

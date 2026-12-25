@@ -1331,9 +1331,11 @@ describe('the rows of the registry', () => {
     expect(row?.applies).toContain(commandLines.itemDoc);
     expect(row?.applies).toContain(commandLines.itemNote);
     expect(row?.applies).toContain(`${commandLines.itemClose} with a reason`);
-    for (const command of ['epic add', 'epic update', 'item list', 'track update', 'queue remove']) {
+    for (const command of ['epic add', 'epic update', 'track update']) {
       expect(row?.applies).toContain(command);
     }
+    expect(row?.applies).toContain('parent filter of item list');
+    expect(row?.applies).not.toContain('queue remove');
     expect(row?.sites).toContainEqual({ path: 'src/board/local.ts', symbol: 'checkItemTokens' });
   });
 

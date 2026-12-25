@@ -124,6 +124,23 @@ describe('item list filters', () => {
     expect(repo.commits).toEqual([]);
   });
 
+  it('refuses a parent filter when the setup declares no parent field', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1')]) });
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--parent', 'B-1', '--home', HOME], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('the setup declares no parent field');
+  });
+
+  it('compares a legacy epic filter with hidden characters as exact text', async () => {
+    const board = boardText([itemRecord('B-1', { epic: 'Delivery' }), itemRecord('B-2', { epic: 'Delivery\u200b' })]);
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--epic', 'Delivery\u200b', '--json', '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ items: [{ id: 'B-2' }] });
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
   it('uses an exact legacy label and caps the neutral view at 20 lines', async () => {
     const matching = Array.from({ length: 21 }, (_, index) => itemRecord(`B-${index + 1}`, { track: 'core', epic: 'Delivery' }));
     const repo = await boardNode({ board: boardText([itemRecord('B-22', { track: 'core', epic: 'delivery' }), ...matching], CORE) });
