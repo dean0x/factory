@@ -1,6 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeEach, expect } from 'vitest';
 import { shellWord } from '../../src/core/shell-word.js';
 import { refreshText } from '../../src/names.js';
@@ -54,6 +55,8 @@ export const expectLaunchRule = (argv: readonly string[], proxy: string): void =
   expect(proxy).toBe('no');
 };
 
+export const TYPING_AGENT = fileURLToPath(new URL('./typing-agent.mjs', import.meta.url));
+
 /**
  * A fake claude. The names of its files end with the session marker: `proxy-<marker>` says `yes` when the environment of the last launch
  * holds the proxy variable and `no` when it does not, `argv-<marker>` holds the arguments of the last launch, and
@@ -63,8 +66,8 @@ export const expectLaunchRule = (argv: readonly string[], proxy: string): void =
  * `trust-question-<marker>` in the folder prints a folder trust question and never runs the hook, as a session that waits on the
  * answer of the owner. An exact continue argument on a resume makes the fake send the prompt and stop hooks in order.
  * The file `refresh-events` records each of those calls. The file `proxy-<marker>` comes before any other launch file.
- * A file `relay-input-<marker>` gives the session id for a launch that reads terminal input. Each line goes to `typed-<marker>`
- * and starts a turn. The terminal erases the draft on Control-U.
+ * A file `relay-input-<marker>` gives the session id for a launch that reads terminal input. Each submit is a JSON string in
+ * `typed-<marker>` and starts a turn.
  */
 const fakeClaude = (dir: string): string =>
   [
@@ -99,15 +102,8 @@ const fakeClaude = (dir: string): string =>
     'relay_input="$dir/relay-input-$FACTORY_SESSION"',
     'if [ -f "$relay_input" ]; then',
     '  IFS= read -r session < "$relay_input" || exit 1',
-    "  stty icanon icrnl kill '^U' || exit 1",
     '  hook SessionStart startup || exit 1',
-    '  echo launched >> "$dir/launches-$FACTORY_SESSION"',
-    '  for turn in 1 2 3; do',
-    '    IFS= read -r line || exit 0',
-    '    printf \'%s\\n\' "$line" >> "$dir/typed-$FACTORY_SESSION"',
-    '    hook UserPromptSubmit || exit 1',
-    '  done',
-    '  exec sleep 300',
+    `  FACTORY_TEST_OUT="$dir" exec "$node" ${shellWord(TYPING_AGENT)} "$FACTORY_SESSION" "$factory" "$session"`,
     'fi',
     'if [ -n "$resume" ]; then',
     '  hook SessionStart resume',

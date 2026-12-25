@@ -21,7 +21,7 @@ import {
  *  3. Require a closed request (exit 1, or exit 2 for an unknown id).
  *  4. Build and check the line before any worker pane read (exit 1).
  *  5. Check the live bound pane, view, fresh session and idle prompt (exit 1 to 4).
- *  6. Check the mode, choices and single-pane input. Check the same pane and idle event. Take the time and type the keys (exit 1, 3 or 4).
+ *  6. Check the mode, choices and single-pane input. Load the line. Check the same pane and idle event. Date and submit the line (exit 1, 3 or 4).
  *  7. After the keys, check for a later event from the same session (exit 1 or 3).
  */
 export interface RelayRequest extends WorkerTarget {

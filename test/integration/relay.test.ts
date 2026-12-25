@@ -30,6 +30,7 @@ const prepareRequest = async () => {
 };
 
 const relayArgs = ['relay', 'alpha', '--decision', 'D-1'] as const;
+const RELAY_TEXT = 'The request D-1 is closed. Read the answer: factory decide read D-1';
 
 describe.skipIf(!hasTmux)('factory worker relay (built binary, separate tmux server)', () => {
   it('replaces the draft with one exact line in the target worker only', async () => {
@@ -58,7 +59,7 @@ describe.skipIf(!hasTmux)('factory worker relay (built binary, separate tmux ser
     const relayed = await lab.factory('worker', relayArgs);
 
     expect(relayed.code, relayed.stderr).toBe(0);
-    expect(await readFile(typed('alpha'), 'utf8')).toBe('The request D-1 is closed. Read the answer: factory decide read D-1\n');
+    expect(await readFile(typed('alpha'), 'utf8')).toBe(`${JSON.stringify(RELAY_TEXT)}\n`);
     await expect(readFile(typed('beta'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   }, LIFECYCLE_CASE_MS);
 

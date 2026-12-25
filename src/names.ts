@@ -1180,6 +1180,7 @@ export const typing = {
   lines: { clear: '/clear', compact: '/compact' },
   keys: { clearLine: 'C-u', enter: 'Enter' },
   maxChars: 300,
+  maxTextChars: 4_000,
   captureLines: 20,
   pointers: dialogPointers,
   optionList: {

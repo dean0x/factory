@@ -81,6 +81,7 @@ const validRelay = async (setup: Setup = {}) => {
       if (call.command !== 'tmux') return failure('unexpected command');
       if (call.args[0] === 'send-keys') order.push('keys');
       if (call.args[0] === 'capture-pane') order.push('screen');
+      if (call.args[0] === 'load-buffer') order.push('load');
       if (call.args.includes('#{pane_synchronized}')) order.push('single input');
       const result = server.handler(call);
       if (call.args.join(' ') !== bind.value.join(' ')) return result;
@@ -235,7 +236,7 @@ it('shows the exact relay usage in worker help', () => {
   expect(commandTable.find(({ name }) => name === 'worker')?.usage).toContain('factory worker relay ID --decision D-n [--home DIR]');
 });
 
-it('types one literal line for the confirmed decision and prints only its identifiers', async () => {
+it('pastes one line for the confirmed decision and prints only its identifiers', async () => {
   const world = await validRelay();
   const result = await confirms(world);
   expect(result.ok, result.ok ? undefined : result.error.message).toBe(true);
@@ -248,7 +249,7 @@ it('types one literal line for the confirmed decision and prints only its identi
   expect(sendCalls(world)).toHaveLength(1);
   expect(world.deps.calls.filter(({ command }) => command === 'git')).toEqual([]);
   expect(world.order.slice(0, world.order.indexOf('keys') + 1)).toEqual([
-    'bind', 'last seen', 'screen', 'single input', 'bind', 'last seen', 'keys',
+    'bind', 'last seen', 'screen', 'single input', 'load', 'bind', 'last seen', 'keys',
   ]);
   expect(output.lines).toHaveLength(2);
   expect(output.lines[0]).toMatchObject({ level: 'ok', text: 'Pointed the worker alpha to D-1 in pane %3.' });
@@ -323,7 +324,9 @@ it.each([
 ] as const)('refuses a final pane read that shows %s', async (rebind, code, message, hint) => {
   const world = await validRelay({ rebind });
   await refuses(world, code, message, hint);
-  expect(world.order).toEqual(['bind', 'last seen', 'screen', 'single input', 'bind']);
+  expect(world.order).toEqual(['bind', 'last seen', 'screen', 'single input', 'load', 'bind']);
+  const loaded = world.tmux.calls.find(({ args }) => args[0] === 'load-buffer');
+  expect(world.tmux.calls.at(-1)?.args).toEqual(['delete-buffer', '-b', loaded?.args[2]]);
 });
 
 it('refuses tmux mode', async () => {

@@ -292,7 +292,7 @@ describe('the input commands in the source', () => {
   it('holds an input command in the typing module only', () => {
     expect(sources.flatMap(({ file, source }) => refusedHits(source, file))).toEqual([]);
     const inTyping = sources.flatMap(({ file, source }) => (file === TYPING ? hitsIn(source, file) : []));
-    expect(inTyping.map((hit) => hit.word)).toEqual(['send-keys']);
+    expect(inTyping.map((hit) => hit.word).sort()).toEqual(['load-buffer', 'paste-buffer', 'send-keys']);
   });
 
   it('keeps the relay line type name in the typing module only', () => {
