@@ -1228,8 +1228,8 @@ describe('docs of the board of each track', () => {
   });
 
   it('keeps the count of the doctor checks the same in the README as in the program, and keeps the count of the released 0.2.0', () => {
-    expect(Object.values(checkIds)).toHaveLength(35);
-    expect(readme).toContain('`factory doctor` has 34 standard checks and one optional check, `doc-folders`.');
+    expect(Object.values(checkIds)).toHaveLength(36);
+    expect(readme).toContain('`factory doctor` has 35 standard checks and one optional check, `doc-folders`.');
     expect(part(changelog, '## [0.2.0] - ', '\n## 0.1.0 (not released)')).toContain('`factory doctor` runs 33 checks.');
     expect(readme).toContain(`- \`${checkIds.boardSize}\`:`);
     expect(readme).toContain('- `idle-compaction`:');
