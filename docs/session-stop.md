@@ -145,6 +145,9 @@ One test session measured how a typed text arrives, for `factory look` and `fact
 | Record of a text for a busy session | A `queue-operation` record `enqueue` with the text at once. When the session reads the text, a record `remove` and an `attachment` record `queued_command` follow. The time of the attachment is the time of the Enter key. |
 | Queue records of a notice of a background task | `enqueue` has the text of the notice, and `dequeue` has no text. |
 | A first `/` in a pasted text | `/clear` ran as a command. |
+| `C-u` at an empty shell prompt | It returned the input box to the normal prompt. |
+| `C-u` at a shell prompt with a draft | It cleared the draft but kept the shell prompt. |
+| Text at the shell prompt | The session treats the text as a shell command. Typed lines need the normal prompt. |
 | `C-u` on a draft with two lines | It cleared the last line only. The first line went with the new text, in one record. |
 | `/clear` in an idle session | New session id and new session file. The process id and the name stay. The new id was in the first read of the list after the keys, with `idle`, and a text that was typed directly after it arrived. The hooks were SessionEnd with the reason `clear`, then SessionStart with the source `clear`. |
 | Background work after the end of a turn | The list says `busy`, and the last answer has `stop_reason: end_turn`. After the work ended, the list said `idle`. |

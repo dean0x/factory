@@ -4,6 +4,7 @@ import type { Deps } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { createFakeDeps, exited, registerRoot, type FakeDeps } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
+import { recordedScreen } from '../helpers/screens.js';
 import { captureSink } from '../helpers/sink.js';
 import { tokensOf } from '../helpers/token-budget.js';
 
@@ -53,7 +54,8 @@ const fixture = (options: Options = {}) => {
       case 'list-panes': return exited(0, rows.flatMap(({ pid = valid.pid, pane = '%1' }) => pane === null ? [] : [`${pane}|${pid}|0|`]).join('\n'));
       case 'display-message': return exited(0, args.includes('#{pane_in_mode}')
         ? (options.tmuxFault === 'mode' ? '1' : '0') : (options.tmuxFault === 'shared' ? '1' : '0'));
-      case 'capture-pane': return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0, options.tmuxFault === 'choices' ? '❯ 1. Yes\n  2. No' : '');
+      case 'capture-pane': return options.tmuxFault === 'read' ? exited(1, '', text) : exited(0,
+        options.tmuxFault === 'choices' ? '❯ 1. Yes\n  2. No' : recordedScreen('numbered'));
       case 'send-keys':
         if (!args.includes('Enter')) return exited(0);
         typedAt = deps.now();

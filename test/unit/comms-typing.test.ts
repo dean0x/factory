@@ -19,10 +19,10 @@ const notFixed = (line: string): TypedLine => line as TypedLine;
 type Wrap = (handler: RunHandler) => RunHandler;
 
 /** A fake tmux with one pane that shows `screen`. A `wrap` can change what a call gets before the fake sees it. */
-const setup = (screen: string | undefined = undefined, wrap: Wrap = (handler) => handler, inMode = false) => {
+const setup = (screen = recorded('numbered'), wrap: Wrap = (handler) => handler, inMode = false) => {
   const { handler, log } = tmuxHandler({
     sessions: { demo: '/w/node' },
-    panes: [{ id: PANE, session: 'demo', ...(screen === undefined ? {} : { screen }) }],
+    panes: [{ id: PANE, session: 'demo', screen }],
     ...(inMode ? { panesInMode: [PANE] } : {}),
   });
   const deps = createFakeDeps({ run: wrap(handler) });
@@ -442,12 +442,45 @@ describe('the dialog check before each typed line', () => {
   const relayLine = relayLineOf('D-3');
   if (!relayLine.ok) throw new Error('no relay line');
   /** Each entry that types: free text, a clear with a second check, a reset line and the relay line. */
+  const sendEntries = [
+    ['free text', (deps: Deps) => typeText(deps, PANE, 'text', AGAIN, { rebind: passBind })],
+    ['clear with a second check', (deps: Deps) => typeLine(deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind })],
+  ] as const;
   const entries = [
-    (deps: Deps) => typeText(deps, PANE, 'text', AGAIN, { rebind: passBind }),
-    (deps: Deps) => typeLine(deps, PANE, typing.lines.clear, AGAIN, { rebind: passBind }),
-    (deps: Deps) => typeLine(deps, PANE, typing.lines.compact, AGAIN),
-    (deps: Deps) => typeRelayLine(deps, PANE, relayLine.value, AGAIN, passBind),
-  ];
+    ...sendEntries,
+    ['reset', (deps: Deps) => typeLine(deps, PANE, typing.lines.compact, AGAIN)],
+    ['relay', (deps: Deps) => typeRelayLine(deps, PANE, relayLine.value, AGAIN, passBind)],
+  ] as const;
+  const expectNoInput = (world: ReturnType<typeof setup>) => {
+    expectNoKeys(world);
+    expect(world.deps.calls.some(({ args }) => args.some((word) => word.endsWith('-buffer')))).toBe(false);
+  };
+
+  describe.each(entries)('%s requires the normal prompt in an input box', (_name, type) => {
+    it.each([
+      ['the recorded shell prompt', recorded('shell-mode')],
+      ['choices with no numbers between two rules', '────\n❯ Small\n  Large\n Enter to confirm · Esc to cancel\n────\n'],
+      ['choices between two rules', '────\n❯ 1. Yes\n  2. No\n────\n'],
+    ])('refuses %s', async (_case, screen) => {
+      const world = setup(screen);
+      expect(await type(world.deps)).toMatchObject({ error: {
+        kind: 'not-ready',
+        message: 'the input box of pane %7 is not at its normal prompt',
+        hint: `Look at pane %7 and clear its input box. ${AGAIN}`,
+      } });
+      expectNoInput(world);
+    });
+  });
+
+  describe.each(sendEntries)('%s requires an input box', (_name, type) => {
+    it.each(['', 'A line without an input box.'])('refuses the screen %j', async (screen) => {
+      const world = setup(screen);
+      expect(await type(world.deps)).toMatchObject({ kind: 'not-typed', error: {
+        kind: 'not-ready', message: 'no input box was found',
+      } });
+      expectNoInput(world);
+    });
+  });
   const box = (draft = '', below = '  manual mode on') => `──── a1 ─\n❯\u00a0${draft}\n────────\n${below}\n`;
   const refused = 'the pane %7 shows a dialog or a text that looks like one';
 
@@ -464,12 +497,10 @@ describe('the dialog check before each typed line', () => {
     ['a dialog below an input box in the talk', `${box()}\n${recorded('permission')}`],
     ['choices directly below the input box', box('', '❯ 1. Yes\n  2. No')],
     ['a dialog footer below the input box', box('', '  Enter to confirm · Esc to cancel')],
-    ['choices with no numbers between two rules', '────\n❯ Small\n  Large\n Enter to confirm · Esc to cancel\n────\n'],
-    ['choices between two rules', '────\n❯ 1. Yes\n  2. No\n────\n'],
     ['numbered text and no input box', '❯ 1. Reply\n\n⏺ 1. Apple\n  2. Pear\n'],
   ])('refuses %s', async (_name, screen) => {
     const error = { message: refused, hint: `Look at pane %7 and answer the dialog there. ${AGAIN}` };
-    for (const type of entries) {
+    for (const [, type] of entries) {
       const world = setup(screen);
       expect(await type(world.deps)).toMatchObject({ error });
       expectNoKeys(world);
@@ -481,9 +512,8 @@ describe('the dialog check before each typed line', () => {
     ['a busy session after a text that starts with "1."', recorded('busy')],
     ['a dialog in the talk above the input box', `${recorded('permission')}\n${box()}`],
     ['a draft that starts with "1."', box('1. a draft\n  2. more')],
-    ['an empty screen', ''],
   ])('types below %s', async (_name, screen) => {
-    for (const type of entries) {
+    for (const [, type] of entries) {
       const world = setup(screen);
       expect(await type(world.deps)).not.toHaveProperty('error');
       expect(world.sent()).toHaveLength(1);

@@ -54,7 +54,7 @@ const readBurst = () => {
 setTimeout(() => process.exit(1), 180_000);
 process.stdin.setRawMode(true).setEncoding('utf8');
 if (process.env.FACTORY_TEST_SEND_PID === '1') appendFileSync(join(dir, 'agent-pid'), `${process.pid}\n`);
-process.stdout.write('\x1b[?2004h', () => appendFileSync(ready, 'ready\n'));
+process.stdout.write('\x1b[?2004h────\r\n❯\u00a0\r\n────\r\n', () => appendFileSync(ready, 'ready\n'));
 process.stdin.on('data', (chunk) => {
   pending += chunk;
   clearTimeout(flush);

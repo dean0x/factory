@@ -102,7 +102,7 @@ const screenLines = (screen: string): readonly string[] => {
 const bottomLines = (screen: string): readonly string[] => screenLines(screen).slice(-typing.captureLines);
 
 /**
- * Reads the question of a new session. Before keys, `mayShowDialog` is the check.
+ * Reads the question of a new session. Before keys, `requireTypedScreen` is the check.
  *
  * True when the bottom lines hold a list of choices of a dialog: one line starts with a pointer, then digits and a dot, and
  * another line starts with digits and a dot. A pointer line never starts with a digit, so the two lines are two lines. A numbered
@@ -130,23 +130,19 @@ export const showsChoiceList = (screen: string, matchesDialogLine?: (line: strin
   return false;
 };
 
-/** The lines below the input box at the end of the screen, or null when the screen does not end with one. A dialog replaces the box. */
-const belowInputBox = (lines: readonly string[]): readonly string[] | null => {
-  const { rule, prompt } = typing.inputBox;
+/** Read only the last pair of rules. A dialog can end with the top rule but has no bottom rule after it. */
+const readInputBox = (lines: readonly string[]): { kind: 'normal' | 'other'; below: readonly string[] } | null => {
+  const { rule, bottomRule, prompt } = typing.inputBox;
   const [start, end] = lines.flatMap((line, index) => rule.test(line) ? [index] : []).slice(-2);
-  return start !== undefined && end !== undefined && prompt.test(lines[start + 1] ?? '') ? lines.slice(end + 1) : null;
+  if (start === undefined || end === undefined || end <= start + 1 || !bottomRule.test(lines[end] ?? '')) return null;
+  return { kind: prompt.test(lines[start + 1] ?? '') ? 'normal' : 'other', below: lines.slice(end + 1) };
 };
 
-/**
- * True when a dialog may take the keys: a selected choice, or a footer that names the keys of a dialog. The talk above the input box
- * does not count, because a sent text can start with a number. With no input box, the whole screen counts: a doubt is a refusal.
- */
-const mayShowDialog = (screen: string): boolean => {
-  const lines = screenLines(screen);
+/** True for a selected choice or a footer that names the keys of a dialog. */
+const mayShowDialog = (lines: readonly string[]): boolean => {
   const { pattern, lines: footerLines } = typing.dialogFooter;
-  const checked = belowInputBox(lines) ?? lines;
-  return checked.some((line) => typing.optionList.pointerLine.test(line)) ||
-    checked.filter((line) => line.trim() !== '').slice(-footerLines).some((line) => pattern.test(line));
+  return lines.some((line) => typing.optionList.pointerLine.test(line)) ||
+    lines.filter((line) => line.trim() !== '').slice(-footerLines).some((line) => pattern.test(line));
 };
 
 /**
@@ -178,29 +174,33 @@ const requireNoMode = async (readTmux: ReadTmux, pane: string, thenAgain: string
   }
 };
 
-/**
- * One capture of the screen before the keys: a screen that shows a dialog is exit 3, because the dialog may take the keys. A failed
- * capture is exit 1 (also for a pane that does not exist).
- */
-const requireNoDialog = async (readTmux: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
+type PromptCheck = 'require-normal' | 'allow-missing';
+
+/** Check the prompt and dialog state with one capture. Ignore the talk above a normal input box. */
+const requireTypedScreen = async (readTmux: ReadTmux, pane: string, thenAgain: string, prompt: PromptCheck): Promise<CliResult<void>> => {
   const capture = capturePaneArgs(pane);
   if (!capture.ok) return failure(capture.error);
   const screen = await readTmux(capture.value);
   if (!screen.ok) return screen;
-  return mayShowDialog(screen.value)
-    ? notReady(
-        `the pane ${pane} shows a dialog or a text that looks like one`,
-        `Look at pane ${pane} and answer the dialog there. ${thenAgain}`,
-      )
-    : ok(undefined);
+  const lines = screenLines(screen.value);
+  const box = readInputBox(lines);
+  const clearBox = `Look at pane ${pane} and clear its input box. ${thenAgain}`;
+  if (box?.kind === 'other') return notReady(`the input box of pane ${pane} is not at its normal prompt`, clearBox);
+  if (mayShowDialog(box?.below ?? lines)) {
+    return notReady(
+      `the pane ${pane} shows a dialog or a text that looks like one`,
+      `Look at pane ${pane} and answer the dialog there. ${thenAgain}`,
+    );
+  }
+  return box === null && prompt === 'require-normal' ? notReady('no input box was found', clearBox) : ok(undefined);
 };
 
 const requirePaneId = (pane: string): CliResult<void> =>
   isPaneId(pane) ? ok(undefined) : failure('the target of the typed line is not a pane id');
 
-const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string): Promise<CliResult<void>> => {
+const requireTypedPane = async (read: ReadTmux, pane: string, thenAgain: string, prompt: PromptCheck): Promise<CliResult<void>> => {
   const mode = await requireNoMode(read, pane, thenAgain);
-  return mode.ok ? requireNoDialog(read, pane, thenAgain) : mode;
+  return mode.ok ? requireTypedScreen(read, pane, thenAgain, prompt) : mode;
 };
 
 /** An absent or unreadable flag gives no assurance that only one pane gets the keys. */
@@ -274,7 +274,7 @@ const typeWithRebind = async (
   const read = (args: TmuxArgs) => quietStep(deps, args, options.timeoutMs);
   const single = await requireSingleInput(read, pane);
   if (!single.ok) return notTyped(single.error);
-  const ready = await requireTypedPane(read, pane, thenAgain);
+  const ready = await requireTypedPane(read, pane, thenAgain, 'require-normal');
   return ready.ok ? submitChecked(deps, pane, input, options) : notTyped(ready.error);
 };
 
@@ -309,7 +309,7 @@ export async function typeLine(
   if (!checked.ok) return checked;
   const target = requirePaneId(pane);
   if (!target.ok) return target;
-  const ready = await requireTypedPane((args) => tmuxStep(deps, args), pane, thenAgain);
+  const ready = await requireTypedPane((args) => tmuxStep(deps, args), pane, thenAgain, 'allow-missing');
   if (!ready.ok) return ready;
   const typed = await tmuxStep(deps, typeArgs(pane, line));
   return typed.ok ? ok(undefined) : err(await clearFailedLine(deps, pane, typed.error));
@@ -326,7 +326,7 @@ export const typeRelayLine = async (
   const target = requirePaneId(pane);
   if (!target.ok) return target;
   const read = (args: TmuxArgs) => tmuxStep(deps, args);
-  const ready = await requireTypedPane(read, pane, thenAgain);
+  const ready = await requireTypedPane(read, pane, thenAgain, 'allow-missing');
   if (!ready.ok) return ready;
   const single = await requireSingleInput(read, pane);
   if (!single.ok) {
