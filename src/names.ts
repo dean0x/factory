@@ -485,8 +485,8 @@ export const claudeSettingKeys = {
 } as const;
 
 /**
- * The paths of the instruction files of agents, from the folder that holds them (design 4.3, the instruction-file
- * rule). `doctor`, `start` and `init` look for them in the root and in every folder above it.
+ * The paths of the instruction files of agents, from the folder that holds them. `doctor`, `init` and `start` warn
+ * when the git repo of the factory folder tracks one, because it then goes to every receiver of the folder.
  *
  * Claude Code loads `CLAUDE.md` and `CLAUDE.local.md` from the working folder and from every folder above it, and it
  * loads `.claude/CLAUDE.md` and the files in `.claude/rules/` from a project folder (the memory page,
