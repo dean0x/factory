@@ -66,7 +66,7 @@ import type {
   RequestSettlement,
   TrackAddInput,
 } from './contract.js';
-import { declaredFields, itemTarget, resolveFields, rowTarget, type FieldInput } from './fields.js';
+import { declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
@@ -135,6 +135,14 @@ export const checkMessageLine = (message: string): CliResult<void> =>
 const inputsOf = (fields: FieldValues | undefined): FieldInput[] =>
   Object.entries(fields ?? {}).map(([name, value]) => ({ name, value: String(value) }));
 
+const itemFieldsOf = (setup: BoardSetup, input: ItemAddInput | ItemPatch): CliResult<FieldInput[]> => {
+  const fields = inputsOf(input.fields);
+  if (input.parent === undefined) return ok(fields);
+  const field = parentFieldOf(setup.config);
+  if (field === undefined) return usageError('the setup declares no parent field');
+  return ok([...fields, { name: field.name, value: input.parent }]);
+};
+
 /** An item id of the form `B-n`. The form check comes first, because the id goes into the text of a commit. */
 export const checkItemId = (id: string): CliResult<string> =>
   boardIds.item.test(id) ? ok(id) : usageError(`${shown(id)} is not an item id; an item id looks like B-12`);
@@ -152,6 +160,7 @@ export interface NewItem {
   readonly stages: readonly string[];
   readonly issues: IssueChanges;
   readonly fields: FieldValues;
+  readonly parent: string | undefined;
 }
 
 /**
@@ -165,7 +174,9 @@ export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<
   if (!title.ok) return title;
   const text = optionalLineOf('text', input.text, boardTextLimits.maxTextChars);
   if (!text.ok) return text;
-  const fields = resolveFields(setup.config, itemTarget, inputsOf(input.fields), { complete: true });
+  const inputs = itemFieldsOf(setup, input);
+  if (!inputs.ok) return inputs;
+  const fields = resolveFields(setup.config, itemTarget, inputs.value, { complete: true });
   if (!fields.ok) return fields;
   const issues = checkIssues(input.issues);
   if (!issues.ok) return issues;
@@ -179,6 +190,7 @@ export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<
     stage: firstStageOf(setup.recipe),
     stages: [...stagesOf(setup.recipe)],
     fields: fields.value,
+    parent: parentIdOf(setup.config, fields.value),
   });
 };
 
@@ -189,6 +201,7 @@ export interface ItemChanges {
   readonly epic: string | undefined;
   readonly issues: IssueChanges;
   readonly fields: FieldValues;
+  readonly parent: string | undefined;
   /**
    * The refusal of an empty value for the worker field, held back until the item is read under the lock. An item that holds a worker
    * answers it with the remedy of the worker field guard, and any other item answers it with this refusal. No write holds an empty value.
@@ -205,7 +218,9 @@ export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemC
   if (!title.ok) return title;
   const text = optionalLineOf('text', patch.text, boardTextLimits.maxTextChars);
   if (!text.ok) return text;
-  const inputs = inputsOf(patch.fields);
+  const given = itemFieldsOf(setup, patch);
+  if (!given.ok) return given;
+  const inputs = given.value;
   const workerField = setup.config?.worker_field;
   const emptied = inputs.filter((input) => input.name === workerField && input.value === '');
   const held = emptied.length === 1 && inputs.filter((input) => input.name === workerField).length === 1;
@@ -221,6 +236,7 @@ export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemC
     track: patch.track,
     epic: patch.epic,
     fields: fields.value,
+    parent: parentIdOf(setup.config, fields.value),
     emptyWorker: refusal === undefined || refusal.ok ? undefined : refusal,
   });
 };
@@ -509,9 +525,16 @@ export const checkQueueRow = (setup: BoardSetup, input: QueueRowInput): CliResul
 
 // The edits of a file that was read under the lock.
 
-const itemAt = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
+export const itemAt = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
   const found = doc.items.find((candidate) => candidate.id === id);
   return found === undefined ? usageError(`${files.board} has no item ${shown(id)}`) : ok(found);
+};
+
+const checkParentIn = (doc: BoardDoc, id: string, parent: string | undefined): CliResult<void> => {
+  if (parent === undefined) return ok(undefined);
+  if (parent === id) return usageError('the parent must not name the item itself');
+  const found = itemAt(doc, parent);
+  return found.ok ? ok(undefined) : found;
 };
 
 /** A track id of the board, else a usage error (exit 2) that lists the track ids. */
@@ -567,6 +590,8 @@ export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<E
   if (!epic.ok) return epic;
   const id = nextId('B-', doc.items.map((entry) => entry.id));
   if (!id.ok) return id;
+  const parent = checkParentIn(doc, id.value, item.parent);
+  if (!parent.ok) return parent;
   const entries: [string, unknown][] = [
     [boardKeys.id, id.value],
     [boardKeys.title, item.title],
@@ -613,6 +638,8 @@ export const changeItemIn = (
     return usageError(workerFieldGuard.message(id), workerFieldGuard.remedy(id));
   }
   if (changes.emptyWorker !== undefined) return changes.emptyWorker;
+  const parent = checkParentIn(doc, id, changes.parent);
+  if (!parent.ok) return parent;
   if (changes.track !== undefined) {
     const track = requireTrack(doc, changes.track);
     if (!track.ok) return track;

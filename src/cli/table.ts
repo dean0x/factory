@@ -712,8 +712,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.item,
     summary: recordHelpOf(registry).summary,
     usage: [
-      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemMove)} ID ${flagText(flags.state)} STATE|${flagText(flags.stage)} STAGE [${flagText(flags.home)} DIR]`,
       ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
         `${commandText(commandLines.itemMove)} ID ${flagText(flags.stage)} ${board.ownerGate.next} ${flagText(flags.since)} STAMP [${flagText(flags.home)} DIR]`,
@@ -760,6 +760,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         description:
           `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. Use an id from ${commandText(commandLines.epicList)} when the board has epic records. ` +
           `With no epic records, use one line of at most ${boardTextLimits.maxEpicChars} characters.`,
+      },
+      [flags.parent]: {
+        type: 'string',
+        placeholder: 'ID',
+        description: `With ${itemCommands.add} and ${itemCommands.update}: set the declared parent field to another item id.`,
       },
       [flags.issue]: {
         type: 'string',
@@ -868,6 +873,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           text: given.string(flags.text),
           track: given.string(flags.track),
           epic: given.string(flags.epic),
+          parent: given.string(flags.parent),
           issues: given.strings(flags.issue),
           removeIssues: given.strings(flags.removeIssue),
           remove: given.bool(flags.remove),

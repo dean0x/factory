@@ -64,6 +64,7 @@ export interface ItemOptions extends UsageTargetOptions {
   readonly track: string | undefined;
   /** The epic of the item. Only `add` and `update` take it. */
   readonly epic: string | undefined;
+  readonly parent?: string | undefined;
   readonly issues?: readonly string[];
   readonly removeIssues?: readonly string[];
   readonly remove?: boolean;
@@ -115,8 +116,8 @@ const syncFlags = [flags.tokenmeter, flags.usageDataDir] as const;
 
 /** The flags that each subcommand takes, besides the flags that every command takes. A flag of another subcommand is a usage error. */
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
-  [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.field, flags.issue, ...syncFlags],
-  [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.field, flags.issue, flags.removeIssue, ...syncFlags],
+  [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.parent, flags.field, flags.issue, ...syncFlags],
+  [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.parent, flags.field, flags.issue, flags.removeIssue, ...syncFlags],
   [itemCommands.move]: [flags.state, flags.stage, flags.since, ...syncFlags],
   [itemCommands.close]: [flags.reason, flags.result, flags.ref, flags.resultVersion, flags.at, flags.text, ...syncFlags],
   [itemCommands.list]: [flags.all, flags.track, flags.follow],
@@ -137,6 +138,7 @@ const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResu
     [flags.text, options.text !== undefined],
     [flags.track, options.track !== undefined],
     [flags.epic, options.epic !== undefined],
+    [flags.parent, options.parent !== undefined],
     [flags.issue, (options.issues?.length ?? 0) > 0],
     [flags.removeIssue, (options.removeIssues?.length ?? 0) > 0],
     [flags.remove, options.remove === true],
@@ -222,7 +224,10 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
       if (options.title === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.title)} TEXT`);
       return ok({
         kind: subcommand,
-        input: { title: options.title, fields: fields.value, issues: options.issues ?? [], ...withText(options), ...withTrack(options), ...withEpic(options) },
+        input: {
+          title: options.title, fields: fields.value, issues: options.issues ?? [], parent: options.parent,
+          ...withText(options), ...withTrack(options), ...withEpic(options),
+        },
       });
     }
     case itemCommands.update: {
@@ -233,12 +238,13 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
         options.text === undefined &&
         options.track === undefined &&
         options.epic === undefined &&
+        options.parent === undefined &&
         (options.issues?.length ?? 0) === 0 &&
         (options.removeIssues?.length ?? 0) === 0 &&
         options.fields.length === 0
       ) {
         return needsUsage(
-          `${subcommand} needs at least one of ${[flags.title, flags.text, flags.track, flags.epic, flags.field, flags.issue, flags.removeIssue].map(flagText).join(', ')}`,
+          `${subcommand} needs at least one of ${TAKES[itemCommands.update].filter((flag) => !syncFlags.some((sync) => sync === flag)).map(flagText).join(', ')}`,
         );
       }
       const title = options.title === undefined ? {} : { title: options.title };
@@ -246,7 +252,7 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
         kind: subcommand,
         id: id.value,
         patch: {
-          fields: fields.value, issues: options.issues ?? [], removeIssues: options.removeIssues ?? [],
+          fields: fields.value, issues: options.issues ?? [], removeIssues: options.removeIssues ?? [], parent: options.parent,
           ...title, ...withText(options), ...withTrack(options), ...withEpic(options),
         },
       });

@@ -294,6 +294,7 @@ export const flags = {
   last: 'last',
   priority: 'priority',
   epic: 'epic',
+  parent: 'parent',
   fromLabel: 'from-label',
   issue: 'issue',
   remove: 'remove',
@@ -2418,8 +2419,8 @@ export const values = {
   trackerHosted: ['github', 'jira', 'linear'],
   /** Where an owner field lives: on an item, or on a queue row. */
   boardTargets: ['item', 'row'],
-  /** What an owner field holds: one value of a list, a flag, or one free token. */
-  boardKinds: ['values', 'flag', 'token'],
+  /** What an owner field holds: one value of a list, a flag, a free token or a parent item id. */
+  boardKinds: ['values', 'flag', 'token', 'item'],
   defaultWatchInterval: '5m',
   /** A worker at its prompt with no event for this time is idle. */
   defaultIdleAfter: '2h',

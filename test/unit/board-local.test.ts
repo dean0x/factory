@@ -656,6 +656,19 @@ describe('the local connector: each write is one state commit of the local files
   });
 });
 
+describe('the local connector: the parent field', () => {
+  it('refuses a parent that is not on the board when it adds an item', async () => {
+    const board = boardWith([item('B-1')]);
+    const repo = await repoWith(board);
+    const setup = sampleBoard();
+    const config = { ...setup, fields: [...(setup.fields ?? []), { name: 'parent', kind: 'item', target: 'item', required: false } as const] };
+    const added = await connectorOf(repo, { config }).addItem({ title: 'New', fields: PRIORITY, parent: 'B-3' });
+    expect(exitOf(added)).toBe(2);
+    expect(errorOf(added).message).toContain('has no item "B-3"');
+    expectUntouched(repo, board);
+  });
+});
+
 describe('the local connector: item results', () => {
   it('uses the clock on a first result, then keeps its time, status and bytes on a repeat', async () => {
     const repo = await repoWith(boardWith([item('B-1')]));
@@ -871,7 +884,17 @@ describe('the local connector: item notes', () => {
 });
 
 describe('the local connector: the text of the board file', () => {
-  it('writes the board of the fixture back byte for byte when nothing changes', () => {
+  it('keeps the old board bytes after a read and an update with the same value', async () => {
+    const board = SAMPLE.replace('"count": 3', '"count" : 3');
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    expect(valueOf(await connector.listItems({ all: true })).length).toBeGreaterThan(0);
+    expectUntouched(repo, board);
+    valueOf(await connector.updateItem('B-3', { title: 'Local board connector' }));
+    expectUntouched(repo, board);
+  });
+
+  it('serializes the fixture byte for byte', () => {
     const doc = valueOf(parseBoard(SAMPLE, QUEUE));
     expect(valueOf(boardJsonText(doc.top))).toBe(SAMPLE);
   });

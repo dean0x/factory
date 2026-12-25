@@ -36,6 +36,27 @@ const hosted = (raw: Raw, extra: Raw = {}): void => {
   raw['tracker'] = { kind: 'github', items: 'acme/web', decisions: 'acme/decisions', ...extra };
 };
 
+describe('the parent field', () => {
+  const parent = { name: 'part-of', kind: 'item', target: 'item', required: false };
+
+  it('loads and renders one optional parent field', () => {
+    const raw = sampleObject();
+    raw['board'] = { fields: [parent] };
+    const config = parsedOf(raw);
+    expect(config.core.board?.fields).toEqual([parent]);
+  });
+
+  it.each([
+    [[parent, { ...parent, name: 'other' }], 'only one parent field'],
+    [[{ ...parent, required: true }], 'required'],
+    [[{ ...parent, target: 'row' }], 'target'],
+  ] as const)('refuses a parent declaration with %j', (fields, reason) => {
+    const message = check((raw) => { raw['board'] = { fields }; });
+    expect(message).not.toBeNull();
+    expect(message).toContain(reason);
+  });
+});
+
 describe('doc folder config', () => {
   const path = '/srv/docs/example';
   const mapOf = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`docs-${at}`, path]));

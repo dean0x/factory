@@ -112,6 +112,7 @@ import {
   type BoardSetup,
   type Edit,
 } from './edit.js';
+import { parentIdOf } from './fields.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
@@ -617,6 +618,16 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     return checkFileTokens(text, guards, 'Remove the token from the text and run the command again.', `the ${what} looks like a token`);
   };
 
+  const checkParentText = async (input: { readonly parent?: string | undefined; readonly fields?: Readonly<Record<string, unknown>> }) => {
+    const field = parentIdOf(setup.config, input.fields);
+    for (const text of [input.parent, field]) {
+      if (text === undefined) continue;
+      const checked = checkBoardText('parent ID', text, await nodeGuards());
+      if (!checked.ok) return checked;
+    }
+    return ok(undefined);
+  };
+
   const checkedEpic = async (input: EpicInput) => {
     const guards = await nodeGuards();
     for (const [what, text] of [['epic title', input.title], ['epic project', input.project], ['epic priority', input.priority]] as const) {
@@ -686,6 +697,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
     async addItem(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
+      const parent = await checkParentText(input);
+      if (!parent.ok) return parent;
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
       if (checked.value.issues.add.length > 0) {
@@ -701,6 +714,8 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
+      const parent = await checkParentText(patch);
+      if (!parent.ok) return parent;
       const changes = checkPatch(setup, patch);
       if (!changes.ok) return changes;
       const guards = await nodeGuards();

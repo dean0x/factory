@@ -78,9 +78,10 @@ export interface ItemAddInput {
   readonly epic?: string;
   readonly issues?: readonly string[];
   readonly fields?: FieldValues;
+  readonly parent?: string | undefined;
 }
 
-/** The parts of an item that `update` can change. A part that is left out stays as it is. An epic can be set and replaced, never cleared. */
+/** The parts of an item that `update` can change. A part that is left out stays as it is. */
 export interface ItemPatch {
   readonly title?: string;
   readonly text?: string;
@@ -89,6 +90,7 @@ export interface ItemPatch {
   readonly issues?: readonly string[];
   readonly removeIssues?: readonly string[];
   readonly fields?: FieldValues;
+  readonly parent?: string | undefined;
 }
 
 export type ItemResult = {

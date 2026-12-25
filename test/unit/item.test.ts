@@ -167,6 +167,38 @@ describe('item: each write is one state commit of the local files', () => {
   });
 });
 
+describe('item: the parent field', () => {
+  const board = boardText([itemRecord('B-1'), itemRecord('B-2')]);
+  const setup = sampleBoard();
+  const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
+
+  it('sets the declared field by either flag and permits a cycle', async () => {
+    const repo = await boardNode({ board, config });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', '--field', 'part-of=B-2', '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(await runCli(['item', 'update', 'B-2', '--parent', 'B-1', '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(itemIn(repo, 'B-1')).toMatchObject({ 'part-of': 'B-2' });
+    expect(itemIn(repo, 'B-2')).toMatchObject({ 'part-of': 'B-1' });
+    expect(await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--parent', 'B-1', '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(itemIn(repo, 'B-3')).toMatchObject({ 'part-of': 'B-1' });
+    expect(repo.commits).toHaveLength(3);
+  });
+
+  it.each([
+    [config, '--parent', 'B-7', 'has no item "B-7"'],
+    [config, '--parent', 'B-1', 'must not name the item itself'],
+    [config, '--field', 'part-of=B-7', 'has no item "B-7"'],
+    [config, '--field', 'part-of=other', 'takes an item id'],
+    [sampleConfigWithBoard(), '--parent', 'B-2', 'declares no parent field'],
+  ] as const)('refuses an invalid parent without a write', async (setupConfig, flag, value, reason) => {
+    const repo = await boardNode({ board, config: setupConfig });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', flag, value, '--home', HOME], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain(reason);
+    expectUntouched(repo, board);
+  });
+});
+
 describe('item: the fields of the setup', () => {
   it('stores a priority and a type on add, and changes them on update', async () => {
     const repo = await boardNode({ board: START });

@@ -6,7 +6,7 @@ import { checkFileTokens } from '../../src/safety/secrets.js';
 import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { seedGuardedHome } from '../helpers/guarded-node.js';
-import { sampleConfigWithBoard } from '../helpers/sample-config.js';
+import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 import { captureSink } from '../helpers/sink.js';
 
 const BOARD = boardText([itemRecord('B-1')]);
@@ -52,6 +52,32 @@ describe('track name changes', () => {
     expect(error).not.toContain(name);
     expect(repo.textOf('board.json')).toBe(board);
     expect(repo.commits).toEqual([]);
+  });
+});
+
+describe('parent IDs', () => {
+  const setup = sampleBoard();
+  const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
+  const board = boardText([itemRecord('B-1'), itemRecord('B-2')]);
+
+  it.each(['--parent', '--field'])('checks text from %s without echoing it', async (flag) => {
+    for (const [text, code, reason] of [
+      ['B-2\u200b', 2, 'screen does not show'],
+      [`ghp_${'a'.repeat(36)}`, 4, 'parent ID looks like a token'],
+      ['B-2', 2, 'must not include the owner prefix'],
+    ] as const) {
+      const repo = await boardNode({ board, config });
+      if (text === 'B-2') {
+        const owner = { ...config.core.owner, display: 'B-2', prefix: '{owner}' };
+        seedGuardedHome(repo.deps, HOME, { off: ['secrets', 'board-edits'], config: { ...config, core: { ...config.core, owner } } });
+      }
+      const sink = captureSink();
+      expect(await runCli(['item', 'update', 'B-1', flag, flag === '--field' ? `part-of=${text}` : text, '--home', HOME], repo.deps, sink)).toBe(code);
+      expect(sink.errors.join('')).toContain(reason);
+      expect(sink.errors.join('')).not.toContain(text);
+      expect(repo.textOf('board.json')).toBe(board);
+      expect(repo.commits).toEqual([]);
+    }
   });
 });
 

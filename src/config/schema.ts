@@ -215,7 +215,7 @@ const boardFieldName = boardToken.refine((name) => !reservedFieldNames.includes(
 });
 
 const [itemTarget] = values.boardTargets;
-const [valuesKind, flagKind, tokenKind] = values.boardKinds;
+const [valuesKind, flagKind, tokenKind, itemKind] = values.boardKinds;
 
 const boardFieldBase = {
   [keys.boardField.name]: boardFieldName,
@@ -234,6 +234,12 @@ const boardFieldSchema = z.discriminatedUnion(
     }),
     z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(flagKind) }),
     z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(tokenKind) }),
+    z.strictObject({
+      ...boardFieldBase,
+      [keys.boardField.kind]: z.literal(itemKind),
+      [keys.boardField.target]: z.literal(itemTarget),
+      [keys.boardField.required]: z.literal(false),
+    }),
   ],
   { error: `must be one of: ${values.boardKinds.join(', ')}` },
 );
@@ -260,6 +266,9 @@ const boardSchema = z
       }
     }
     uniqueIds(ctx, [keys.board.fields], keys.boardField.name, fields.map((field) => ({ id: field.name })));
+    if (fields.filter((field) => field.kind === itemKind).length > 1) {
+      ctx.addIssue({ code: 'custom', message: 'can declare only one parent field', path: [keys.board.fields] });
+    }
     const worker = board.worker_field;
     if (worker === undefined) return;
     const declared = fields.find((field) => field.name === worker);
