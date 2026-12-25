@@ -1,0 +1,105 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { runCli } from '../../src/cli/run.js';
+import { createFakeDeps, exited, registerRoot } from '../helpers/fake-deps.js';
+import { seedConfig } from '../helpers/sample-config.js';
+import { captureSink } from '../helpers/sink.js';
+import { HOME, NODE } from '../helpers/slot-fixture.js';
+
+const fixture = JSON.parse(readFileSync(join(__dirname, '..', 'fixtures', 'gh', 'job-not-acquired.json'), 'utf8'));
+const LINK = 'https://github.com/acme/web/actions/runs/123/job/456';
+const HOSTILE = 'NO-GH-TEXT-IN-OUTPUT';
+const replies = {
+  job: JSON.stringify(fixture.job),
+  run: JSON.stringify(fixture.run),
+  annotations: JSON.stringify(fixture.annotations),
+};
+
+const watch = async (detailsUrl: unknown = LINK, answers: Partial<typeof replies> = {}) => {
+  const deps = createFakeDeps({
+    env: { PATH: '/bin', XDG_STATE_HOME: '/state' },
+    run: ({ args }) => {
+      if (args.includes('POST')) return exited(1, HOSTILE, HOSTILE);
+      const path = args.find((arg) => arg.startsWith('repos/'));
+      if (path?.includes('/annotations')) return exited(0, answers.annotations ?? replies.annotations);
+      if (path?.includes('/jobs/')) return exited(0, answers.job ?? replies.job);
+      if (path?.includes('/runs/')) return exited(0, answers.run ?? replies.run);
+      return exited(0, JSON.stringify({
+        headRefOid: fixture.job.head_sha, state: 'OPEN', reviewDecision: '',
+        statusCheckRollup: [{ __typename: 'CheckRun', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl }],
+      }));
+    },
+  });
+  seedConfig(deps, HOME);
+  registerRoot(deps, HOME, NODE);
+  deps.seed('/bin/gh', '');
+  const sink = captureSink();
+  const code = await runCli(['pr', 'watch', '12', '--retry', '--home', HOME], deps, sink);
+  const calls = deps.calls.filter((call) => call.command === 'gh');
+  const out = sink.out.join('');
+  expect(`${out}${sink.errors.join('')}`).not.toContain(HOSTILE);
+  return { code, out, posts: calls.filter(({ args }) => args.includes('POST')), calls };
+};
+
+describe('pr watch retry: the job proof', () => {
+  it('uses only the pinned repo and IDs for its reads and one write', async () => {
+    const result = await watch();
+    expect(result.calls.slice(1).map(({ args }) => args)).toEqual([
+      ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/acme/web/actions/jobs/456'],
+      ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/acme/web/actions/runs/123'],
+      ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/acme/web/check-runs/456/annotations?per_page=100'],
+      ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/acme/web/actions/jobs/456/rerun'],
+    ]);
+    expect(result.out).toContain('Reruns: 1 of 3');
+    expect(result.out).toContain('FAILED');
+    expect(result.out).not.toContain(LINK);
+  });
+
+  it.each([
+    ['another host', LINK.replace('github.com', 'example.test')],
+    ['another repo', LINK.replace('acme/web', 'acme/api')],
+    ['another scheme', LINK.replace('https:', 'http:')],
+    ['a run link', LINK.replace('/job/456', '')],
+    ['a job id with other characters', LINK.replace('456', '45a')],
+    ['a run id with other characters', LINK.replace('123', '12a')],
+    ['a suffix', `${LINK}?text=${HOSTILE}`],
+    ['a new line', `${LINK}\n`],
+    ['a non-text link', { value: LINK }],
+  ])('refuses %s without a POST', async (_name, link) => {
+    const result = await watch(link);
+    expect(result.posts).toHaveLength(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.code).toBe(3);
+    expect(result.out).toContain('FAILED');
+  });
+
+  it.each([
+    ['another job id', { id: 457 }],
+    ['another run id', { run_id: 124 }],
+    ['another head', { head_sha: 'b'.repeat(40) }],
+    ['a different conclusion', { conclusion: 'failure' }],
+    ['a runner', { runner_id: 2 }],
+    ['steps', { steps: [{ name: HOSTILE }] }],
+  ])('refuses a job with %s without a POST', async (_name, fields) => {
+    const result = await watch(LINK, { job: JSON.stringify({ ...fixture.job, ...fields }) });
+    expect(result.posts).toHaveLength(0);
+    expect(result.code).toBe(3);
+    expect(result.out).toContain('FAILED');
+  });
+
+  it('ends with FAILED and no POST when a person cancelled the job', async () => {
+    const result = await watch(LINK, { annotations: JSON.stringify([{ message: 'The operation was canceled.' }]) });
+    expect(result.posts).toHaveLength(0);
+    expect(result.code).toBe(3);
+    expect(result.out).toContain('FAILED');
+  });
+
+  it.each(['job', 'run', 'annotations'] as const)('counts an unreadable %s as a failed read and makes no POST', async (key) => {
+    const result = await watch(LINK, { [key]: HOSTILE });
+    expect(result.posts).toHaveLength(0);
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('UNREADABLE');
+    expect(result.out).toContain('Reads: 3 of 240');
+  });
+});

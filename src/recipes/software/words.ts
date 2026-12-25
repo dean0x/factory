@@ -84,8 +84,8 @@ export const prMergeCommand = commandText(`${commands.pr} ${prCommands.merge}`);
 /** The `pr watch` command as a person types it. The remedy lines and the role text name it. */
 export const prWatchCommand = commandText(`${commands.pr} ${prCommands.watch}`);
 
-/** The flags of the PR commands. Only merge takes the admin flag. */
-export const prFlags = { head: flags.head, admin: 'admin' } as const;
+/** Only merge takes the admin flag. Only watch takes the retry flag. */
+export const prFlags = { head: flags.head, admin: 'admin', retry: flags.retry } as const;
 
 export const prMergeSchemaId = `${program}.pr-merge/v1`;
 export const mergeEventSchemaId = `${program}.merge-event/v1`;
@@ -111,9 +111,11 @@ export const prWatchSchemaId = `${program}.pr-watch/v1`;
  * checks in each of the first `zeroChecksReads` reads end the watch. With a head flag, GitHub can show the old head for some seconds
  * after a push: `headLagReads` is the most reads that may show another head before the pinned head has shown once. The next read
  * that shows another head ends the watch. These reads are part of the `reads` bound.
+ * The retry option starts a new set of reads after each write, up to `maxReruns` writes.
  */
 export const prWatchPoll = {
   reads: 60,
+  maxReruns: 3,
   intervalMs: 60_000,
   failuresInRow: 3,
   maxSnapshotChars: 262_144,
@@ -143,7 +145,9 @@ export const prWatchWords = {
 export type PrWatchResult = keyof typeof prWatchWords;
 
 /** The labels of the lines under the first line of the text output. */
-export const prWatchLabels = { checks: 'Checks', passed: 'passed', failed: 'failed', pending: 'pending', reads: 'Reads', of: 'of' } as const;
+export const prWatchLabels = {
+  checks: 'Checks', passed: 'passed', failed: 'failed', pending: 'pending', reads: 'Reads', of: 'of', reruns: 'Reruns',
+} as const;
 
 /** The number of checks with one result, for example `2 checks failed`. */
 export const checkCount = (count: number, result: string): string => `${count} ${commands.check}${count === 1 ? '' : 's'} ${result}`;

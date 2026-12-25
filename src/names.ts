@@ -266,6 +266,7 @@ export const flags = {
   decision: 'decision',
   ref: 'ref',
   head: 'head',
+  retry: 'retry',
   file: 'file',
   field: 'field',
   title: 'title',
