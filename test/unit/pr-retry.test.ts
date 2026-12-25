@@ -43,17 +43,23 @@ const watch = async (detailsUrl: unknown = LINK, answers: Partial<typeof replies
 };
 
 describe('pr watch retry: the job proof', () => {
-  it('uses only the pinned repo and IDs for its reads and one write', async () => {
+  it('uses only the pinned repo and IDs for its reads and each write, and stops after three refused writes', async () => {
     const result = await watch();
-    expect(result.calls.slice(1).map(({ args }) => args)).toEqual([
+    expect(result.calls.slice(1, 5).map(({ args }) => args)).toEqual([
       ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/acme/web/actions/jobs/456'],
       ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/acme/web/actions/runs/123'],
       ['api', '--hostname', 'github.com', '--method', 'GET', 'repos/acme/web/check-runs/456/annotations?per_page=100'],
       ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/acme/web/actions/jobs/456/rerun'],
     ]);
-    expect(result.out).toContain('Reruns: 1 of 3');
+    expect(result.posts).toHaveLength(3);
+    expect(result.out).toContain('Reruns: 3 of 3');
     expect(result.out).toContain('FAILED');
     expect(result.out).not.toContain(LINK);
+  });
+
+  it('accepts a link with another case of the repo name, and writes to the pinned repo', async () => {
+    const result = await watch(LINK.replace('acme/web', 'Acme/Web'));
+    expect(result.posts[0]?.args.at(-1)).toBe('repos/acme/web/actions/jobs/456/rerun');
   });
 
   it.each([

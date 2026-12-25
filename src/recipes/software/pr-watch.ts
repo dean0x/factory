@@ -149,6 +149,7 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
   let reads = 0;
   let reruns = 0;
   const started = new Map<string, string>();
+  const changedRuns = new Set<string>();
   const ended = (result: PrWatchResult): Outcome => ({ result, head, counts, reads, reruns: request.retry ? reruns : null });
   const maxReads = readLimit(request.retry);
 
@@ -188,15 +189,15 @@ const loop = async (deps: Deps, request: WatchRequest, stop: StopWatch): Promise
       if (proof.kind === 'proven') {
         reruns += 1;
         phaseReads = 0;
+        changedRuns.add(proof.job.runId);
+        // A write that gh reports as failed can still have started the job. The next read shows it.
         const write = await rerunJob(deps, proof);
-        if (write.ok) {
-          started.set(proof.job.jobId, proof.job.runId);
-          event = null;
-        }
+        if (write.ok) started.set(proof.job.jobId, proof.job.runId);
+        event = null;
       }
     }
-    if (event === 'passed' && started.size > 0) {
-      const state = await rerunState(deps, request.repo, started);
+    if (event === 'passed' && changedRuns.size > 0) {
+      const state = await rerunState(deps, request.repo, changedRuns);
       if (stop.ended()) return ended('stopped');
       if (state === 'unreadable') {
         if (failures >= prWatchPoll.failuresInRow) return ended('unreadable');

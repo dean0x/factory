@@ -70,12 +70,13 @@ const cancelled = (...ids: number[]) => good({ statusCheckRollup: ids.map(cancel
 const retryScript = (
   snapshotAt: (read: number) => CliResult<RunOutput>,
   runAt: (read: number) => string | null = () => 'completed',
+  postAt: (read: number) => CliResult<RunOutput> = () => exited(0, HOSTILE, HOSTILE),
 ): Script => {
   let reads = 0;
   return (nth, deps) => {
     const args = deps.calls.filter((call) => call.command === 'gh')[nth - 1]?.args ?? [];
     const path = args.find((arg) => arg.startsWith('repos/'));
-    if (args.includes('POST')) return exited(0, HOSTILE, HOSTILE);
+    if (args.includes('POST')) return postAt(reads);
     if (path?.includes('/annotations')) return answerJson([{ message: 'The job was not acquired by Runner of type hosted.' }]);
     if (path?.includes('/runs/')) {
       const status = runAt(reads);
@@ -326,6 +327,17 @@ describe('pr watch: retry', () => {
     expect(result.gh.filter(({ args }) => args[0] === 'pr')).toHaveLength(240);
     expect(verdictOf(result.lines)).toBe(`NO CHANGE 12 ${SHA}`);
     expect(result.lines[3]).toBe('Reruns: 3 of 3');
+  });
+
+  it('goes on after a refused write, and a pass still needs the run to be complete', async () => {
+    const result = await watch(['12', '--retry'], retryScript(
+      (read) => read === 1 ? cancelled(456) : good(),
+      (read) => read === 2 ? 'in_progress' : 'completed',
+      () => exited(1, HOSTILE, HOSTILE),
+    ));
+    expect(result.gh.filter(({ args }) => args.includes('POST'))).toHaveLength(1);
+    expect(verdictOf(result.lines)).toBe(`PASSED 12 ${SHA}`);
+    expect(result.lines[2]).toBe('Reads: 3 of 240');
   });
 
   it('refuses a fourth write even when the job has proof', async () => {

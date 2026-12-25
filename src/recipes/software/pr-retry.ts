@@ -43,12 +43,13 @@ const annotationsSchema = z.array(z.object({ message: z.string() })).max(MAX_ANN
 const apiArgs = (repo: string, method: 'GET' | 'POST', path: string): readonly string[] =>
   ['api', '--hostname', mergeCheck.host, '--method', method, `repos/${repo}/${path}`];
 
-/** Accept only a cancelled check with a job link on the pinned repo. Use no part of the link as an API address. */
+/** Accept only a cancelled check with a job link on the pinned repo. GitHub ignores the case of a repo name. Use no part of the link as an API address. */
 const jobOf = (repo: string, check: Check): JobLink | null => {
   if (check.__typename !== 'CheckRun' || check.status !== 'COMPLETED' || check.conclusion !== 'CANCELLED') return null;
   const prefix = `https://${mergeCheck.host}/${repo}/actions/runs/`;
-  if (check.detailsUrl?.startsWith(prefix) !== true) return null;
-  const tail = check.detailsUrl.slice(prefix.length);
+  const link = check.detailsUrl ?? '';
+  if (link.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase()) return null;
+  const tail = link.slice(prefix.length);
   const match = JOB_PATH.exec(tail);
   return match !== null && match[0] === tail && match[1] !== undefined && match[2] !== undefined
     ? { runId: match[1], jobId: match[2] }
@@ -119,9 +120,9 @@ export const proveRetry = async (deps: Run, target: Target, checks: readonly Che
 };
 
 /** A pass needs each run that this watch changed to be complete. */
-export const rerunState = async (deps: Run, repo: string, started: ReadonlyMap<string, string>): Promise<RunState> => {
+export const rerunState = async (deps: Run, repo: string, runIds: ReadonlySet<string>): Promise<RunState> => {
   let state: RunState = 'complete';
-  for (const runId of new Set(started.values())) {
+  for (const runId of runIds) {
     const run = await readRunState(deps, repo, runId);
     if (run === 'unreadable') return run;
     if (run === 'pending') state = run;
