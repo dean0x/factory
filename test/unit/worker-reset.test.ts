@@ -382,18 +382,11 @@ describe('the process, the settings and the push (refusals 9 to 12)', () => {
     expect(error.hint).toContain('factory restart alpha');
   });
 
-  it('a settings file newer than the pane process is exit 3, and the remedy is the restart command', async () => {
+  it('a settings file newer than the pane process does not stop the reset', async () => {
     const world = await make();
-    world.deps.mtimes.set(SETTINGS_FILE, START + SECOND);
-    const error = await refused(world, 'factory restart alpha');
-    expect(codeOf(error)).toBe(3);
-    expect(error.hint).toContain('permission rule');
-  });
-
-  it('a settings file that changed at the very start of the pane process is refused too: it must be strictly earlier', async () => {
-    const world = await make();
-    world.deps.mtimes.set(SETTINGS_FILE, START);
-    expect(codeOf(await refused(world, 'factory restart alpha'))).toBe(3);
+    world.deps.mtimes.set(SETTINGS_FILE, NOW);
+    valueOf(await world.reset('compact', withProgram(world.deps, world.tmux, atWait(1, writesLine('PreCompact')))));
+    expect(world.tmux.typed()).toEqual(keysOf('/compact'));
   });
 
   it('work that is not pushed is exit 1, and the refusal gives the reason', async () => {
@@ -723,13 +716,10 @@ describe('the checks of the hook settings', () => {
     expectNothingTyped(world);
   });
 
-  it.each([
-    ['settings that lack a hook event', 'PreToolUse', (world: World) => world.deps.seed(SETTINGS_FILE, JSON.stringify({ hooks: noEvent }))],
-    ['settings that changed after the session started', 'changed after the session started', (world: World) => world.deps.mtimes.set(SETTINGS_FILE, NOW)],
-  ] as const)('stops for %s', async (_name, refusal, change) => {
+  it('stops for settings that lack a hook event', async () => {
     const world = await make();
-    change(world);
-    expect(textOf(errorOf(await world.reset()))).toContain(refusal);
+    world.deps.seed(SETTINGS_FILE, JSON.stringify({ hooks: noEvent }));
+    expect(textOf(errorOf(await world.reset()))).toContain('PreToolUse');
     expectNothingTyped(world);
   });
 });
@@ -819,9 +809,6 @@ describe('the order of the checks', () => {
     world.setPs(exited(0, `${ETIME}\n`));
     expect(await next()).toContain('PreToolUse');
     world.deps.seed(SETTINGS_FILE, JSON.stringify(ownSettingsEntries));
-    world.deps.mtimes.set(SETTINGS_FILE, NOW);
-    expect(await next()).toContain('changed after the session started');
-    world.deps.mtimes.set(SETTINGS_FILE, NOW - HOUR);
     seedUnacceptedSetup(world.deps, HOME, 'Write tests first.\n');
     expect(await next()).toContain(roleText.reasons.notAccepted);
     world.deps.files.delete(`${HOME}/${SETUP_WORKER}`);
