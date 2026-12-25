@@ -60,6 +60,20 @@ interface SetupExtras {
 const NO_EXTRAS: SetupExtras = { removals: [], node: [] };
 
 /**
+ * The new node state for a render, or none when only this record needs a commit and the state repo is not ready for one. A record is
+ * no reason to stop the render of a file outside the state repo: the block gets its text, and one line says that it has no record.
+ */
+const usableRecord = async (
+  deps: Deps, layout: Layout, node: readonly NewFile[], blockTexts: readonly NewFile[], command: CommandName,
+): Promise<readonly NewFile[]> => {
+  if (node.length === 0 || inStateRepo(layout, blockTexts.map((file) => file.path)).length > 0) return node;
+  const ready = await requireStateRepoCommit(deps, layout.stateDir, inStateRepo(layout, node.map((file) => file.path)), 'the render', command);
+  if (ready.ok) return node;
+  deps.warn(`${dirs.state}/${files.nodeState} does not record the change of the setup block: ${ready.error.message}.`);
+  return [];
+};
+
+/**
  * Read and write the texts under the state lock. Only changes to tracked state need a ready check and a commit.
  */
 const writeAndCommit = async (
@@ -75,7 +89,8 @@ const writeAndCommit = async (
   if (!blockTexts.ok) return blockTexts;
   // A record can name a block that is not in its file: the next run adds the block, or it has nothing to remove. A block with no
   // record stays for ever, so a new record is written before the blocks, and a record goes after its block.
-  const texts = ok(removals.length === 0 ? [...node, ...blockTexts.value] : [...blockTexts.value, ...node]);
+  const record = await usableRecord(deps, layout, node, blockTexts.value, command);
+  const texts = ok(removals.length === 0 ? [...record, ...blockTexts.value] : [...blockTexts.value, ...record]);
   const touched = inStateRepo(layout, texts.value.map((file) => file.path));
   const templates = changes.map(({ template }) => template);
   const keptPaths: string[] = [];

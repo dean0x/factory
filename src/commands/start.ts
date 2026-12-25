@@ -104,7 +104,8 @@ const commandLine = (args: TmuxArgs): string => [toolNames.tmux, ...args].map(sh
 
 /**
  * Render the setup blocks from the setup files. An unchanged text writes nothing. A setup block that a person edited stays, and a
- * note names the command that puts the text back. A setup block with no text in its setup file goes when it is not edited. The value is the notes, which a real run prints as warnings.
+ * note names the command that puts the text back. A setup block with no text in its setup file goes when it is not edited. The value
+ * is the notes, which a real run prints as warnings.
  */
 const renderSetupBlocks = async (
   deps: Deps,

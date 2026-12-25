@@ -2446,6 +2446,21 @@ describe('start: a setup file with no text', () => {
     expect(made.deps.files.get(CLAUDE_FILE)).toBe(before);
   });
 
+  it('adds and removes a coordinator block when the state repo takes no commit, and says that the record did not change', async () => {
+    const made = make({ origin: 'own', stateRepo: { status: 'M  other.json\0' } });
+    made.deps.seed(NODE_JSON, nodeText({ coordinator: 14, setup: 1 }));
+    const before = made.deps.files.get(CLAUDE_FILE);
+    const state = made.deps.files.get(NODE_JSON);
+    made.deps.seed(`${HOME}/setup/coordinator.md`, 'New rules.\n');
+    await succeeded(made.deps);
+    expect(made.deps.files.get(CLAUDE_FILE)).toContain('New rules.');
+    made.deps.files.delete(`${HOME}/setup/coordinator.md`);
+    await succeeded(made.deps);
+    expect(made.deps.files.get(CLAUDE_FILE)).toBe(before);
+    expect(made.deps.files.get(NODE_JSON)).toBe(state);
+    expect(made.deps.warned.filter((line) => line.startsWith('.factory/node.json does not record'))).toHaveLength(1);
+  });
+
   it('puts every file back when the node state can not be written', async () => {
     const { deps } = filled();
     deps.files.delete(`${HOME}/setup/coordinator.md`);

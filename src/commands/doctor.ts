@@ -524,6 +524,7 @@ export const checkRoles = (state: DocState<FactoryConfig>): CheckResult => {
     : check(checkIds.roles, 'ok', `layer ${layer} has the ${role} role template`);
 };
 
+/** A failed check from an error of a command, with its remedy line. */
 const failedFrom = (id: string, error: CliError): CheckResult =>
   check(id, 'fail', `${error.message}.${error.hint === undefined ? '' : ` ${error.hint}`}`);
 
