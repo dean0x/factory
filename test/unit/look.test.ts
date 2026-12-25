@@ -142,12 +142,12 @@ it('cleans cells and hides the whole word before the short cut, in text and JSON
   const text = 'x'.repeat(94);
   deps.seed(pathOf(row), answer(row, `${text} ${token.replace('ghp', 'g\u200Bhp')}`, 3, 'tool_use', `Use\u0000 it? ${token}`));
 
-  expect((await look(['%1'], deps)).out).toBe(`alpha <key> waiting 3m 182k permission <key> | Use it? <key> | ${text} <key>\n`);
+  expect((await look(['%1'], deps)).out).toBe(`alpha <key> waiting 3m 182k per mission <key> | Use it? <key> | ${text} <key>\n`);
   const json = await look(['--json'], deps);
   expect(json.code).toBe(0);
   expect(JSON.parse(json.out)).toMatchObject({ schema: 'factory.look/v1', sessions: [{
     name: 'alpha <key>', pane: '%1', state: 'waiting', age: '3m', tokens: 182000,
-    waitingFor: 'permission <key>', question: 'Use it? <key>', text: `${text} <key>`,
+    waitingFor: 'per mission <key>', question: 'Use it? <key>', text: `${text} <key>`,
   }] });
 });
 
@@ -159,8 +159,8 @@ it('keeps answer breaks and hides the whole word before the full cut, in text an
 
   const result = await look(['alpha', '--full'], deps);
   expect(result.code).toBe(0);
-  expect(result.out.startsWith('alpha background 3m 182k Done.\n')).toBe(true);
-  expect(result.out === `alpha background 3m 182k Done.\n${prefix} <key>\nAnswer cut at 4000 characters.\n`, 'full text differs').toBe(true);
+  expect(result.out.startsWith('alpha background 3m 182k\nFirst.\n')).toBe(true);
+  expect(result.out === `alpha background 3m 182k\n${prefix} <key>\nAnswer cut at 4000 characters.\n`, 'full text differs').toBe(true);
   const json = await look(['--full', '--json', 'alpha'], deps);
   const doc = JSON.parse(json.out);
   expect(doc).toMatchObject({ sessions: [{ state: 'background', cut: true }] });

@@ -35,7 +35,7 @@ interface FullAnswer {
 
 const cleanText = (text: string): string =>
   text.replaceAll('\r\n', '\n').split('\n').map((line) =>
-    displayLine(line.replace(/[\r\t]/g, ''), line.length).replace(/\S+/gu, (word) => hasKnownTokenShape(word) ? HIDDEN_KEY : word),
+    displayLine(line, line.length).replace(/\S+/gu, (word) => hasKnownTokenShape(word) ? HIDDEN_KEY : word),
   ).join('\n').trim();
 
 const cleanCell = (text: string | null, width: number): string | null =>
@@ -138,7 +138,7 @@ export const runLook = async (deps: Deps, ids: readonly string[], full: boolean,
     selected = [target.value];
   }
   const { rows, warnings, answer } = await readRows(deps, selected, full);
-  const lines = id === undefined ? listLines(rows) : rows.map((row) => textLine(ownLine(row, true)));
+  const lines = id === undefined ? listLines(rows) : rows.map((row) => textLine(ownLine(row, !full)));
   return ok({
     lines: [
       ...lines,
