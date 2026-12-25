@@ -186,6 +186,17 @@ describe('stored links in work lookup and approval proof', () => {
 });
 
 describe('open requests for work', () => {
+  it('waits only for the item named by an oversized item-only mention', () => {
+    const request = approvalRequest('D-2', { ...APPROVAL_LINK, item: 'B-2', ref: '43' });
+    const fields = [
+      ...request.fields.filter(({ label }) => label === approvalLinkLabels.item),
+      ...Array.from({ length: 12 }, (_, index) => ({ label: `Context ${index}`, text: 'OK' })),
+    ];
+    const waiting = waitingOf({ ...request, fields });
+    expect(openRequestsOf(waiting, rules, { item, ref })).toEqual(ok([]));
+    expect(openRequestsOf(waiting, rules, { item: 'B-2', ref: '43' })).toEqual(ok(['D-2']));
+  });
+
   it('lists open requests that name the item or link the reference', () => {
     const unrelated = (id: string) => approvalRequest(id, { ...APPROVAL_LINK, item: 'B-2', ref: '43' });
     const sameItem = approvalRequest('D-2', { ...APPROVAL_LINK, ref: '43' });
@@ -221,6 +232,30 @@ describe('head conflicts', () => {
   it('permits a rerun for the same head even when another item holds it', () => {
     expect(headConflictIn(itemsOf({ ...target, [boardKeys.mergedPrHead]: head }, { ...decoys[1], [boardKeys.mergedPrHead]: head }), item, head)).toBeNull();
   });
+});
+
+it('records one item while an oversized approval request waits for another item', async () => {
+  const checked = { head, ref, stage: check.stage, summary: 'work complete' } as CheckedRecord;
+  const sample = sampleConfigWithBoard();
+  const config = { ...sample, entry: { ...softwareRecipe, recordCheck: { ...check, check: async () => ok(checked) } } };
+  const request = approvalRequest('D-2', { ...APPROVAL_LINK, item: 'B-2', ref: '43' });
+  const fields = [...request.fields, ...Array.from({ length: 9 }, (_, index) => ({ label: `Context ${index}`, text: 'OK' }))];
+  const waiting = JSON.stringify({ intro: '', groups: [], items: [{ ...request, fields }] });
+  const repo = await boardNode({ config, board: boardText([target, ...decoys]), waiting, decisionLog: logText(approvalRelay()) });
+  const board = { home: HOME, config, connector: localBoardOf(repo.deps, HOME, config, commands.item) };
+  const before = new Map(repo.deps.files);
+
+  expect(await recordWork(repo.deps, board, { id: 'B-2', ref: '43', project: 'web' })).toMatchObject({
+    ok: false, error: { kind: 'failure', message: 'request "D-2" is still open' },
+  });
+  expect(repo.deps.files).toEqual(before);
+  expect(repo.commits).toEqual([]);
+
+  expect(await recordWork(repo.deps, board, { id: item, ref, project: 'web' })).toMatchObject({
+    ok: true, value: { recorded: { changed: true, item: { id: item } } },
+  });
+  expect(repo.textOf('waiting.json')).toBe(waiting);
+  expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
 });
 
 it.each([{ off: [] }, { off: [softwareGuardIds.prRules, guardIds.ownerGo] }])('returns record data and off guard ids: $off', async ({ off }) => {

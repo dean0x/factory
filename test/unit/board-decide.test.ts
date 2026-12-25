@@ -187,7 +187,7 @@ describe('the strict read of a request', () => {
     ['a title of spaces', entry({ title: '   ' })],
     ['a title over its cap', entry({ title: LONG(101) })],
     ['a question over its cap', entry({ question: LONG(501) })],
-    ['an option text over its cap', entry({ options: [{ key: 'a', text: LONG(201) }] })],
+    ['an option text over its cap', entry({ options: [{ key: 'a', text: LONG(501) }] })],
     ['an option key that is not a token', entry({ options: [{ key: 'a b EVIL', text: 'x' }] })],
     ['an empty option key', entry({ options: [{ key: '', text: 'x' }] })],
     ['an option key that starts with a hyphen', entry({ options: [{ key: '-a', text: 'x' }] })],
@@ -253,9 +253,9 @@ describe('the strict read of request context', () => {
 
   it('accepts empty context lists and the exact write caps without a trim', () => {
     expect(strictOf({ fields: [], docs: [] })).toMatchObject({ fields: [], docs: [] });
-    const fields = Array.from({ length: 6 }, (_, index) => ({ label: `${index}${'l'.repeat(59)}`, text: 't'.repeat(200) }));
-    const docs = Array.from({ length: 5 }, (_, index) => `${index}${'d'.repeat(196)}.md`);
-    const options = [{ key: 'a', text: 'Yes', why: ` ${'w'.repeat(198)} ` }];
+    const fields = Array.from({ length: 12 }, (_, index) => ({ label: `${index}`.padEnd(60, 'l'), text: 't'.repeat(500) }));
+    const docs = Array.from({ length: 10 }, (_, index) => `${index}${'d'.repeat(196)}.md`);
+    const options = [{ key: 'a', text: 'y'.repeat(500), why: ` ${'w'.repeat(498)} ` }];
     expect(strictOf({ fields, docs, options })).toMatchObject({ fields, docs, options });
     expect(strictOf({ fields: [{ label: ' Cost ', text: ' Small ' }] }).fields).toEqual([{ label: ' Cost ', text: ' Small ' }]);
   });
@@ -264,7 +264,7 @@ describe('the strict read of request context', () => {
     ...['EVIL', 'Decision', 'decision ', '', null, 1, [], {}].map((kind) => ['a bad kind', 'kind', { kind }] as const),
     ['fields that are not a list', 'fields', { fields: 'EVIL' }],
     ['null fields', 'fields', { fields: null }],
-    ['seven fields', 'fields', { fields: Array.from({ length: 7 }, (_, index) => ({ label: String(index), text: 'x' })) }],
+    ['thirteen fields', 'fields', { fields: Array.from({ length: 13 }, (_, index) => ({ label: String(index), text: 'x' })) }],
     ['a field that is not an object', 'fields', { fields: ['EVIL'] }],
     ['a null field', 'fields', { fields: [null] }],
     ['a field with no label', 'fields', { fields: [{ text: 'EVIL' }] }],
@@ -272,12 +272,12 @@ describe('the strict read of request context', () => {
     ['a field with an extra key', 'fields', { fields: [{ label: 'Cost', text: 'Small', extra: 'EVIL' }] }],
     ['a field with a proto key', 'fields', { fields: [JSON.parse('{"label":"Cost","text":"Small","__proto__":{}}')] }],
     ...[null, 1, '', '   ', 'l'.repeat(61)].map((label) => ['a bad field label', 'fields', { fields: [{ label, text: 'EVIL' }] }] as const),
-    ...[null, 1, '', '   ', 't'.repeat(201)].map((text) => ['bad field text', 'fields', { fields: [{ label: 'EVIL', text }] }] as const),
+    ...[null, 1, '', '   ', 't'.repeat(501)].map((text) => ['bad field text', 'fields', { fields: [{ label: 'EVIL', text }] }] as const),
     ['a repeated label', 'fields', { fields: [{ label: 'EVIL', text: 'x' }, { label: 'EVIL', text: 'y' }] }],
-    ...[null, 1, '', '   ', 'w'.repeat(201)].map((why) => ['a bad why', 'why', { options: [{ key: 'a', text: 'Yes', why }] }] as const),
+    ...[null, 1, '', '   ', 'w'.repeat(501)].map((why) => ['a bad why', 'why', { options: [{ key: 'a', text: 'Yes', why }] }] as const),
     ['docs that are not a list', 'docs', { docs: 'EVIL' }],
     ['null docs', 'docs', { docs: null }],
-    ['six docs', 'docs', { docs: Array.from({ length: 6 }, (_, index) => `docs/${index}.md`) }],
+    ['eleven docs', 'docs', { docs: Array.from({ length: 11 }, (_, index) => `docs/${index}.md`) }],
     ['a doc that is not text', 'docs', { docs: [1] }],
     ...['', '/EVIL.md', '../EVIL.md', 'docs/../EVIL.md', 'docs//EVIL.md', 'docs\\EVIL.md', '.EVIL', 'docs/.EVIL', '.factory/orders/EVIL.md', 'factory.local.yaml', 'FaCtOrY.LoCaL.YaMl', 'd'.repeat(201)].map((path) => ['a bad doc path', 'docs', { docs: [path] }] as const),
     ['a repeated doc path', 'docs', { docs: ['docs/EVIL.md', 'docs/EVIL.md'] }],

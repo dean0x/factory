@@ -4,6 +4,7 @@ import { isRecord } from '../migrate/inspect.js';
 import {
   approvalLinkLabels,
   boardIds,
+  boardLimits,
   boardTextLimits,
   commands,
   commandText,
@@ -62,6 +63,44 @@ const questionOf = (item: WaitingItem): string | null => {
   return typeof question === 'string' ? question : null;
 };
 
+const longerThan = (value: unknown, limit: number): boolean => typeof value === 'string' && value.length > limit;
+
+/** Check caps without changing which stored shapes a close or doc edit accepts. */
+export const requestPartLimitIssue = (row: Readonly<Record<string, unknown>>): string | null => {
+  const limits = boardTextLimits;
+  if (longerThan(row[decisionKeys.title], limits.maxTitleChars)) return `the title is longer than ${limits.maxTitleChars} characters`;
+  if (longerThan(row[decisionKeys.question], limits.maxQuestionChars)) return `the question is longer than ${limits.maxQuestionChars} characters`;
+  const options = row[decisionKeys.options];
+  if (Array.isArray(options)) {
+    if (options.length > limits.maxOptions) return `a ${requestWords.request} holds at most ${limits.maxOptions} options`;
+    for (const option of options as readonly unknown[]) {
+      if (!isRecord(option)) continue;
+      if (longerThan(option[optionKeys.key], boardLimits.maxTokenChars)) return `an option key is longer than ${boardLimits.maxTokenChars} characters`;
+      if (longerThan(option[optionKeys.text], limits.maxOptionChars)) return `the option text is longer than ${limits.maxOptionChars} characters`;
+      if (longerThan(option[optionKeys.why], limits.maxWhyChars)) return `the option reason is longer than ${limits.maxWhyChars} characters`;
+    }
+  }
+  const fields = row[decisionKeys.fields];
+  if (Array.isArray(fields)) {
+    if (fields.length > limits.maxRequestFields) return `a ${requestWords.request} holds at most ${limits.maxRequestFields} fields`;
+    for (const field of fields as readonly unknown[]) {
+      if (!isRecord(field)) continue;
+      if (longerThan(field[requestFieldKeys.label], limits.maxFieldLabelChars)) return `the field label is longer than ${limits.maxFieldLabelChars} characters`;
+      if (longerThan(field[requestFieldKeys.text], limits.maxFieldTextChars)) return `the field text is longer than ${limits.maxFieldTextChars} characters`;
+    }
+  }
+  const docs = row[decisionKeys.docs];
+  if (Array.isArray(docs)) {
+    if (docs.length > limits.maxRequestDocs) return `a ${requestWords.request} holds at most ${limits.maxRequestDocs} docs`;
+    if (docs.some((path: unknown) => longerThan(path, limits.maxDocPathChars))) return `a doc path is longer than ${limits.maxDocPathChars} characters`;
+  }
+  return null;
+};
+
+/** Only a stored information request with an empty list has nothing to decide. */
+export const hasNoInformationOptions = (kind: unknown, options: unknown): boolean =>
+  kind === requestKinds.information && Array.isArray(options) && options.length === 0;
+
 export const requestsOf = (waiting: WaitingDoc): readonly BoardRequest[] =>
   waiting.items.map((item) => ({
     id: item.id,
@@ -105,9 +144,7 @@ const linkOfParts = (parts: LinkParts, rules: RequestLinkRules | undefined): Cli
 /** No board item label means no link. Once present, every link label must occur once with a valid value. */
 export const linkOfFields = (fields: unknown, rules: RequestLinkRules | undefined): CliResult<RequestLink | null> => {
   if (fields === undefined || fields === null) return ok(null);
-  if (!Array.isArray(fields) || fields.length > boardTextLimits.maxRequestFields) {
-    return linkFault(`needs a list of at most ${boardTextLimits.maxRequestFields} fields`);
-  }
+  if (!Array.isArray(fields)) return linkFault('needs a list of fields');
   const list: readonly unknown[] = fields;
   if (!list.some((field) => isRecord(field) && field[requestFieldKeys.label] === approvalLinkLabels.item)) return ok(null);
   const values = new Map<string, unknown>();
@@ -182,7 +219,7 @@ const storedFieldsLink = (
   const link = linkOfFields(fields, rules);
   if (link.ok && link.value !== null && id !== null) return ok({ link: link.value });
   if (link.ok && link.value === null && (!Array.isArray(fields) || !fields.some(reservedField))) return unlinked;
-  if (allowMention && Array.isArray(fields) && fields.length <= boardTextLimits.maxRequestFields) {
+  if (allowMention && Array.isArray(fields)) {
     const [first, ...rest] = fields.filter(reservedField);
     const item = first?.[requestFieldKeys.text];
     if (rest.length === 0 && first?.[requestFieldKeys.label] === approvalLinkLabels.item && typeof item === 'string' && boardIds.item.test(item)) {

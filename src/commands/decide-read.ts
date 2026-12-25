@@ -1,9 +1,10 @@
 import type { DecisionRead } from '../board/contract.js';
+import { decisionBlockLines } from '../board/decide.js';
 import type { CliResult } from '../cli/errors.js';
 import { displayLine, visibleText, type CommandOutput, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { boardIds, commands, commandText, decideProof, decideProofReasons, decideReadLabels as labels, decideWords, flags, flagText, requestWords, schemaIds } from '../names.js';
+import { boardIds, commands, commandText, decideProof, decideProofReasons, decideReadLabels as labels, decideWords, flags, flagText, maxDisplayWidth, requestWords, schemaIds } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { openBoard } from './board-open.js';
 import { shown, usageFor } from './board-words.js';
@@ -18,7 +19,7 @@ const readCommand = commandText(`${commands.decide} ${decideWords.read}`);
 const needsUsage = usageFor(commands.decide);
 const escaped = (text: string | null): string | null => text === null ? null : visibleText(text);
 
-const outputOf = (id: string, read: DecisionRead): CommandOutput => {
+const outputOf = (id: string, read: DecisionRead, columns: number): CommandOutput => {
   const { proof, node, root } = read;
   const reason = decideProofReasons[proof.kind];
   const failed = proof.kind !== decideProof.record;
@@ -29,10 +30,13 @@ const outputOf = (id: string, read: DecisionRead): CommandOutput => {
     [labels.optionText, optionText], [labels.requestKind, requestKind], [labels.at, proof.at],
     [labels.point, proof.link?.point], [labels.item, proof.link?.item], [labels.ref, proof.link?.ref], [labels.head, proof.link?.head],
     [labels.decider, proof.decider], [labels.title, proof.title], [labels.question, proof.question],
-    [proof.kind === decideProof.relayed ? labels.relayedText : labels.decision, proof.decision],
   ] as const;
   for (const [label, value] of fields) {
     if (value !== null && value !== undefined) lines.push({ level: 'text', text: `${label}: ${displayLine(value)}` });
+  }
+  if (proof.decision !== null) {
+    const label = proof.kind === decideProof.relayed ? labels.relayedText : labels.decision;
+    for (const text of decisionBlockLines(label, proof.decision, columns)) lines.push({ level: 'text', text });
   }
   return {
     lines,
@@ -70,5 +74,5 @@ export const runDecideRead = async (deps: Deps, options: DecideReadOptions, regi
   const board = await openBoard(deps, options.home, registry, commands.decide);
   if (!board.ok) return board;
   const result = await board.value.connector.decisionRead(id);
-  return result.ok ? ok(outputOf(id, result.value)) : result;
+  return result.ok ? ok(outputOf(id, result.value, deps.stdoutColumns() ?? maxDisplayWidth)) : result;
 };

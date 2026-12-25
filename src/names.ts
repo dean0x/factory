@@ -1178,7 +1178,7 @@ export const boardTextLimits = {
   maxTitleChars: 100,
   maxTextChars: 500,
   maxQuestionChars: 500,
-  maxOptionChars: 200,
+  maxOptionChars: 500,
   maxNoteChars: 500,
   maxOptions: 9,
   maxDocPathChars: 200,
@@ -1191,11 +1191,14 @@ export const boardTextLimits = {
   maxItemDocs: 10,
   /** The most notes that one item holds. */
   maxItemNotes: 30,
-  maxRequestDocs: 5,
-  maxRequestFields: 6,
+  maxRequestDocs: 10,
+  maxRequestFields: 12,
+  maxRequestBytes: 48 * 1024,
   maxFieldLabelChars: 60,
-  maxFieldTextChars: 200,
-  maxWhyChars: 200,
+  maxFieldTextChars: 500,
+  maxWhyChars: 500,
+  maxDecisionChars: 2000,
+  maxDecisionLines: 40,
 } as const;
 
 /**

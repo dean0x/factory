@@ -185,18 +185,25 @@ export const removedByDisplay = (text: string): boolean => HIDDEN_CHARACTER.test
 /**
  * The text as lines of at most `width` code units (at least one), with no character dropped: the lines joined give the text. A
  * character of two code units is never cut in half, so it takes a line of its own when `width` is smaller than it. An empty text
- * gives one empty line. The text is one line of text: a line break in it counts as a character.
+ * gives one empty line. The text is one line of text: a line break in it counts as a character. A column measure can replace the
+ * default count of code units.
  */
-export const wrapText = (text: string, width: number = maxDisplayWidth): readonly string[] => {
+export const wrapText = (
+  text: string, width: number = maxDisplayWidth, measure: (character: string) => number = (character) => character.length,
+): readonly string[] => {
   const limit = Math.max(1, width);
   const lines: string[] = [];
   let line = '';
+  let used = 0;
   for (const character of text) {
-    if (line !== '' && line.length + character.length > limit) {
+    const columns = measure(character);
+    if (line !== '' && used + columns > limit) {
       lines.push(line);
       line = '';
+      used = 0;
     }
     line += character;
+    used += columns;
   }
   return [...lines, line];
 };

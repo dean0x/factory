@@ -969,7 +969,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       `Add a ${requestWords.request} for the ${roles.owner}, list the open ${requestWords.requests}, close a ${requestWords.request} with no answer or with a decision that the ${requestDeciders.coordinator} or a ${requestDeciders.delegate} made, ` +
       `close a ${requestWords.request} to pass on an answer of the ${roles.owner}, log a decision that no ${requestWords.request} asked for, or link a file to an open ${requestWords.request}.`,
     usage: [
-      `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT ${flagText(flags.option)} KEY=TEXT... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} PATH]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.requestAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.question)} TEXT [${flagText(flags.option)} KEY=TEXT]... [${flagText(flags.recommend)} KEY] [${flagText(flags.kind)} KIND] [${flagText(flags.field)} LABEL=TEXT]... [${flagText(flags.why)} KEY=TEXT]... [${flagText(flags.doc)} PATH]... [${flagText(flags.later)}] [${flagText(flags.item)} ID ${flagText(flags.ref)} REF ${flagText(flags.head)} HEAD] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestList)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestClose)} ID [${flagText(flags.madeBy)} WHO ${flagText(flags.decision)} TEXT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.requestClose)} ID ${flagText(flags.relayed)} ${flagText(flags.decision)} TEXT [${flagText(flags.home)} DIR]`,
@@ -1009,7 +1009,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'KIND',
         description:
           `With ${requestCommands.add}: ${Object.values(requestKinds).join('|')}. Default: ${requestKinds.decision}. ` +
-          `Every kind needs 1 to ${boardTextLimits.maxOptions} options and uses the same answer and close rules.`,
+          `Use 1 to ${boardTextLimits.maxOptions} options. An information ${requestWords.request} can have no options. If it has none, close it without an answer.`,
       },
       [flags.field]: {
         type: 'string',
@@ -1079,7 +1079,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         placeholder: 'TEXT',
         description:
           `With ${requestCommands.close} and ${flagText(flags.madeBy)}, with ${requestCommands.close} and ${flagText(flags.relayed)}, and with ${requestCommands.log}: ` +
-          `the decision. One line of at most ${boardTextLimits.maxTextChars} characters. Type the decision as it is, with no prefix.`,
+          `the decision. Use at most ${boardTextLimits.maxDecisionChars} characters and ${boardTextLimits.maxDecisionLines} lines. ` +
+          `Type the decision as it is, with no prefix. For a linked relay, give the exact option key.`,
       },
       [flags.relayed]: {
         type: 'boolean',

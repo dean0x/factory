@@ -70,7 +70,8 @@ import { declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, r
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
 import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
-import { approvalLinkRemedy, linkOfFields, optionKeysOf, requestTitleOf, type RequestLinkRules } from './requests.js';
+import { boardJsonText } from './json.js';
+import { approvalLinkRemedy, hasNoInformationOptions, linkOfFields, optionKeysOf, requestPartLimitIssue, requestTitleOf, type RequestLinkRules } from './requests.js';
 import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
 import { epicOf, findEpic } from './epics.js';
 import { holdsBreak, lineIssue, shown, visibleLineIssue } from './text.js';
@@ -427,9 +428,8 @@ const requestDocsOf = (input: readonly string[]): CliResult<readonly string[]> =
 };
 
 /**
- * A decision for the owner: a one-line title, a one-line question and 1 to 9 options. A question with a line break is a failure
- * (exit 1) that names the waiting file, because the file would hold a question that a later read refuses. The other faults are usage
- * errors (exit 2).
+ * A request has a one-line title, a one-line question and 1 to 9 options. An information request can have no options.
+ * A line break in the question is a failure (exit 1) that names the waiting file. The other faults are usage errors (exit 2).
  */
 export const checkDecision = (input: DecisionAskInput): CliResult<CheckedDecision> => {
   const kind = requestKindOf(input.kind);
@@ -444,7 +444,7 @@ export const checkDecision = (input: DecisionAskInput): CliResult<CheckedDecisio
   const question = shownLineOf(decisionKeys.question, input.question, boardTextLimits.maxQuestionChars);
   if (!question.ok) return question;
   const { options } = input;
-  if (options.length < 1 || options.length > boardTextLimits.maxOptions) {
+  if (options.length > boardTextLimits.maxOptions || (options.length === 0 && kind.value !== requestKinds.information)) {
     return usageError(`a decision needs 1 to ${boardTextLimits.maxOptions} options`);
   }
   const keys = new Set<string>();
@@ -1131,13 +1131,27 @@ export const askIn = (
     ...(decision.fields.length === 0 ? {} : { [decisionKeys.fields]: decision.fields }),
     ...(decision.docs.length === 0 ? {} : { [decisionKeys.docs]: decision.docs }),
   };
+  const fits = requestSizeOf(stored);
+  if (!fits.ok) return fits;
   return ok({ top: { ...waiting.top, [waitingKeys.items]: [...listAt(waiting.top, waitingKeys.items), stored] }, value: id.value });
+};
+
+/** The size of the final entry alone, in board JSON form. */
+const requestSizeOf = (record: Stored, existing = false): CliResult<void> => {
+  const text = boardJsonText(record);
+  if (!text.ok) return text;
+  const cap = boardTextLimits.maxRequestBytes;
+  if (Buffer.byteLength(text.value, 'utf8') <= cap) return ok(undefined);
+  const message = `a ${requestWords.request} holds at most ${cap} bytes in ${files.waiting}`;
+  return existing ? failure(message) : usageError(message);
 };
 
 /** Add a doc path to an open request. A repeat leaves the file text as it is. */
 export const linkRequestDocIn = (waiting: WaitingDoc, id: string, path: string): CliResult<Edit<boolean>> => {
   const found = waiting.items.find((entry) => entry.id === id);
   if (found === undefined) return usageError(`${files.waiting} has no ${requestWords.request} ${shown(id)}`);
+  const partIssue = requestPartLimitIssue(found.record);
+  if (partIssue !== null) return failure(`${files.waiting}: ${id}: ${partIssue}`);
   const docs = found.record[decisionKeys.docs];
   if (docs !== undefined && !(Array.isArray(docs) && docs.every((entry) => typeof entry === 'string'))) {
     return failure(`${files.waiting}: the "${decisionKeys.docs}" of ${id} is not a list of text`);
@@ -1149,7 +1163,11 @@ export const linkRequestDocIn = (waiting: WaitingDoc, id: string, path: string):
   if (current.length >= boardTextLimits.maxRequestDocs) {
     return usageError(`the ${requestWords.request} ${id} holds ${boardTextLimits.maxRequestDocs} docs already, so it takes no more`);
   }
+  const storedSize = requestSizeOf(found.record, true);
+  if (!storedSize.ok) return storedSize;
   const record = { ...found.record, [decisionKeys.docs]: [...current, path] };
+  const fits = requestSizeOf(record);
+  if (!fits.ok) return fits;
   return ok({
     top: { ...waiting.top, [waitingKeys.items]: waiting.items.map((entry) => entry.id === id ? record : entry.record) },
     value: true,
@@ -1179,7 +1197,7 @@ export const settleRequestIn = (
 
 declare const checkedSettlementMark: unique symbol;
 
-/** A settlement that `checkSettlement` made: its decider is a value of `requestDeciders` and its decision is one clean line. */
+/** A settlement with a known decider and bounded decision text. */
 export type CheckedSettlement = RequestSettlement & { readonly [checkedSettlementMark]: true };
 
 const DECIDERS: readonly string[] = Object.values(requestDeciders);
@@ -1189,20 +1207,27 @@ export const isDecider = (value: unknown): value is RequestDecider => typeof val
 
 /**
  * The checked form of a settlement: the decider is a value of `requestDeciders`, so the owner is never one, and the decision text is
- * one line of at most `boardTextLimits.maxTextChars`. A relayed settlement has the coordinator as its decider. A fault is a usage
- * error (exit 2). This is the only function that makes a `CheckedSettlement`, so `closeRequestIn` and `logDecisionIn` take no
- * settlement that skipped the check.
+ * limited separately from item text and owner notes. A relayed settlement has the coordinator as its decider, and its text stays
+ * exact for a later comparison to an option key. A fault is a usage error (exit 2).
  */
+const decisionTextIssue = (text: string): string | null => {
+  const { maxDecisionChars, maxDecisionLines } = boardTextLimits;
+  if (text.length > maxDecisionChars) return `is longer than ${maxDecisionChars} characters`;
+  if (text.includes('\t') || removedByDisplay(text)) return 'holds a control or hidden character';
+  if (text.split('\n').length > maxDecisionLines) return `has more than ${maxDecisionLines} lines`;
+  return text.trim() === '' ? 'is empty' : null;
+};
+
 const settle = (settlement: RequestSettlement): CliResult<CheckedSettlement> => {
   if (!isDecider(settlement.decider)) return usageError(`the decider must be ${DECIDERS.join(' or ')}`);
   if (settlement.relayed === true && settlement.decider !== requestDeciders.coordinator) {
     return usageError(`a relayed answer names the ${requestDeciders.coordinator} as its decider`);
   }
-  const decision = lineOf(decisionLogKeys.decision, settlement.decision, boardTextLimits.maxTextChars);
-  if (!decision.ok) return decision;
+  const issue = decisionTextIssue(settlement.decision);
+  if (issue !== null) return usageError(`the ${decisionLogKeys.decision} ${issue}`);
   return ok({
     decider: settlement.decider,
-    decision: decision.value,
+    decision: settlement.decision,
     ...(settlement.relayed === true ? { relayed: true } : {}),
   } as CheckedSettlement);
 };
@@ -1243,6 +1268,13 @@ export const checkRequestClose = (
   const found = waiting.items.find((entry) => entry.id === id);
   if (found === undefined) return usageError(`${files.waiting} has no ${requestWords.request} ${shown(id)}`);
   if (log.rows.some((row) => row.id === id)) return failure(`${files.decisionLog}: the id ${id} is used already`);
+  if (settlement !== undefined) {
+    const issue = requestPartLimitIssue(found.record);
+    if (issue !== null) return usageError(`${requestWords.request} ${id}: ${issue}`);
+    if (settlement.relayed === true && hasNoInformationOptions(found.record[decisionKeys.kind], found.record[decisionKeys.options])) {
+      return usageError(`${requestWords.request} ${id} has nothing to decide`);
+    }
+  }
   const link = linkOfFields(found.record[decisionKeys.fields], rules);
   if (!link.ok) return failure(`${requestWords.request} ${shown(id)}: ${link.error.message}`, approvalLinkRemedy);
   if (link.value !== null && settlement?.relayed === true) {

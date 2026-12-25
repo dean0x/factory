@@ -117,7 +117,7 @@ import { parentFieldOf, parentIdOf } from './fields.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
-import { requestsOf, type RequestLinkRules } from './requests.js';
+import { hasNoInformationOptions, requestsOf, type RequestLinkRules } from './requests.js';
 import { checkResultPatch } from './item-data.js';
 import { trackTaskWindows } from './task-windows.js';
 
@@ -511,11 +511,17 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   };
 
   /** An open request: the strict read, and the record that the owner decision file holds for its canonical text. */
-  const openRequest = async (place: DecisionPlace, waiting: WaitingDoc, id: string): Promise<CliResult<DecisionRequestRead>> => {
+  const openRequest = async (waiting: WaitingDoc, id: string): Promise<CliResult<DecisionRequestRead>> => {
     const request = strictRequestOf(waiting, id);
     if (!request.ok) return request;
-    const proof = await readDecisionProof(deps, place, id, request.value.canonical);
-    return proof.kind === 'error' ? failure(proof.message) : ok({ request: request.value, stored: proof, place });
+    if (hasNoInformationOptions(request.value.kind, request.value.options)) {
+      return usageError(`${requestWords.request} ${id} has nothing to decide`);
+    }
+    const place = await decisionPlaceOf(deps, layout.home, options.node);
+    if (!place.ok) return place;
+    if (place.value.path === null) return noPlace();
+    const proof = await readDecisionProof(deps, place.value, id, request.value.canonical);
+    return proof.kind === 'error' ? failure(proof.message) : ok({ request: request.value, stored: proof, place: place.value });
   };
 
   /** The folder must be a folder and not a link, as `lstat` sees it. A link is a security stop (exit 4). */
@@ -1156,6 +1162,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!state.ok) return state;
       const current = state.value;
       if (current.kind === 'closed') return refused(current, id);
+      if (current.kind === 'open') return openRequest(docs.value.waiting, id);
       const place = await decisionPlaceOf(deps, layout.home, options.node);
       if (!place.ok) return place;
       if (place.value.path === null && current.kind !== 'unknown') return noPlace();
@@ -1164,8 +1171,6 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
           return unknownRequest(place.value, current, id);
         case 'answered':
           return answeredRequest(place.value, id, current.request);
-        case 'open':
-          return openRequest(place.value, docs.value.waiting, id);
         default: {
           const unreachable: never = current;
           return unreachable;

@@ -172,7 +172,7 @@ export interface RequestLink {
   readonly head: string;
 }
 
-/** A request kind is display data, not authority. Every kind needs 1 to 9 options. */
+/** A request kind is display data, not authority. Only information can have no options. */
 export type RequestKind = (typeof requestKinds)[keyof typeof requestKinds];
 
 /**

@@ -842,6 +842,7 @@ export const createNodeDeps = (): Deps => ({
   stdoutIsTTY: process.stdout.isTTY === true,
   stdoutIsTerminal: () => isatty(STDOUT_FD),
   promptTerminal,
+  stdoutColumns: () => isatty(STDOUT_FD) && process.stdout.columns > 0 ? process.stdout.columns : null,
   parentPid: () => process.ppid,
   writeStdout: writeStdoutText,
   readStdin,

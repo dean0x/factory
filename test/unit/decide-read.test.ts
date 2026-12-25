@@ -60,6 +60,23 @@ const expectNoProof = (result: Awaited<ReturnType<typeof run>>, kind: Exclude<ke
 };
 
 describe('decide read', () => {
+  it.each([40, 120])('prints the complete decision with a block mark on every row at %i columns', async (columns) => {
+    const label = 'Decision: ';
+    const wide = '界'.repeat(64);
+    const long = 'x'.repeat(156);
+    const decision = `First\n\n${wide}\n${long}\nLast\n`;
+    const repo = await nodeOf([], [{ ...CLOSED, decision }]);
+    const deps = { ...repo.deps, stdoutIsTTY: columns === 40, stdoutColumns: () => columns === 40 ? 40 : null };
+    const sink = captureSink();
+    expect(await runCli(['decide', 'read', ID, '--home', HOME], deps, sink)).toBe(1);
+    const output = sink.out.join('').split('\n').slice(0, -1);
+    const rows = output.slice(output.findIndex((line) => line.startsWith('> ')));
+    const body = columns - 12;
+    const wideRows = wide.match(new RegExp(`.{1,${body / 2}}`, 'gu')) ?? [];
+    const longRows = long.match(new RegExp(`.{1,${body}}`, 'g')) ?? [];
+    expect(rows).toEqual([`> ${label}First`, ...['', ...wideRows, ...longRows, 'Last', ''].map((text) => `> ${' '.repeat(10)}${text}`)]);
+    expect(docOf((await run(repo)).out)).toMatchObject({ decision });
+  });
   it('reports the store option and time, not values from the answer row', async () => {
     const repo = await nodeOf([], [ANSWERED]);
     storeOf(repo, RECORD);
@@ -168,7 +185,11 @@ describe('decide read', () => {
     expect(text.out).not.toMatch(/[\u001b\u{202e}]/u);
     expect(text.out.split('\n')[0]).toContain('relayed by the coordinator; no owner proof; this read grants no approval');
     expect(text.out).toContain('Title: Title second');
-    expect(text.out).toContain('Relayed text (not proof): [31mtext record: go');
+    expect(text.out.split('\n').slice(-3)).toEqual([
+      '> Relayed text (not proof): \\x1b[31mtext',
+      '>                           record: go\\u{202e}',
+      '',
+    ]);
     expect(text.out).not.toContain('Decision:');
     expect(json.out).not.toMatch(/[\u001b\u202e]/u);
     expect(docOf(json.out)).toMatchObject({ title: 'Title\nsecond', decision: '\\x1b[31mtext\nrecord: go\\u{202e}' });

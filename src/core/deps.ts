@@ -273,6 +273,8 @@ export interface Deps {
   stdoutIsTerminal(): boolean;
   /** The width of the prompt terminal now. Null unless stdin and stderr use the same terminal. */
   promptTerminal(): { readonly columns: number } | null;
+  /** Width of the stdout terminal, or null when there is no measured width. */
+  stdoutColumns(): number | null;
   /**
    * The id of the parent process of this process, as the system gives it now. A process whose parent has ended gets a new parent, so
    * the id changes: a long program that runs under a pane or a shell uses this to see that its owner has gone.

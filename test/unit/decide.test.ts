@@ -31,7 +31,7 @@ import { installGuard } from '../../src/state/guard.js';
 import { layoutOf, stateRel } from '../../src/state/layout.js';
 import { boardNode, boardText } from '../helpers/board-node.js';
 import { WAITING_PATH, type BoardRepo } from '../helpers/board-repo.js';
-import { exited, registerRoot } from '../helpers/fake-deps.js';
+import { exited, registerRoot, withFsWatch } from '../helpers/fake-deps.js';
 import { HOME, HOOK } from '../helpers/guard-fixture.js';
 import { FOLDER_ORIGINS, GUARD_STORE, guardStatesOf, guardStoreText, withGuardsOff, type GuardedSetup } from '../helpers/guarded-node.js';
 import { sampleConfigWithBoard, seedConfig } from '../helpers/sample-config.js';
@@ -383,6 +383,80 @@ describe('decide: the state of the number comes before the question', () => {
     const { error } = await refused({ waiting: waitingOf({ ...ENTRY, extra: 'x' }) });
     expect(exitCodeOf[error.kind]).toBe(1);
     expect(error.message).toContain(fileNames.waiting);
+  });
+});
+
+describe('decide: request limits and compatibility', () => {
+  const linkFields = [
+    { label: 'link point', text: 'merge' }, { label: 'link item', text: 'B-1' },
+    { label: 'link reference', text: '12' }, { label: 'link head', text: 'a'.repeat(40) },
+  ];
+  const choices = [{ key: 'approve', text: 'Yes' }, { key: 'stop', text: 'No' }] as const;
+  const docs = Array.from({ length: 10 }, (_, index) => `docs/plan${index}.md`);
+  const fields = [...linkFields, ...Array.from({ length: 8 }, (_, index) => ({ label: `Field ${index}`, text: 'x'.repeat(500) }))];
+  const linked = { ...ENTRY, fields, docs, options: [{ key: 'approve', text: 'y'.repeat(500), why: 'z'.repeat(500) }, choices[1]] };
+  const nine = Array.from({ length: 9 }, (_, index) => ({ key: `k${index}`, text: 'Plan' }));
+  const largeOptions = nine.map((option) => ({ ...option, text: 'é'.repeat(500), why: 'é'.repeat(500) }));
+
+  it.each([
+    ['at their limits', linked, 'approve'],
+    ['over the total byte limit only', { ...ENTRY, options: largeOptions }, 'k0'],
+  ] as const)('answers requests with parts %s', async (_name, row, option) => {
+    const repo = await nodeOf({ waiting: waitingOf(row) });
+    const terminal = atTerminal(repo);
+    expect((await decide(terminal.deps, { words: ['D-1', option] })).ok).toBe(true);
+    expect(storedRecords(repo)).toMatchObject([{ option }]);
+    expect(waitingIds(repo)).toEqual([]);
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it.each([
+    ['13 fields', { ...linked, fields: [...fields, { label: 'Extra', text: 'OK' }] }, 'approve', 'at most 12 "fields"'],
+    ['11 docs', { ...linked, docs: [...docs, 'docs/extra.md'] }, 'approve', 'at most 10 "docs"'],
+    ['501 characters of field text', { ...linked, fields: [...fields.slice(0, 11), { label: 'Field 7', text: 'x'.repeat(501) }] }, 'approve', 'text of field 12 of "fields" that is longer than 500 characters'],
+    ['501 characters of option text', { ...linked, options: [{ ...linked.options[0], key: 'approve', text: 'y'.repeat(501) }, choices[1]] }, 'approve', 'text of option 1 that is longer than 500 characters'],
+    ['501 characters of reason', { ...linked, options: [{ ...linked.options[0], key: 'approve', why: 'z'.repeat(501) }, choices[1]] }, 'approve', '"why" of option 1 that is longer than 500 characters'],
+    ['10 options', { ...ENTRY, options: [...nine.map(({ key }) => ({ key, text: 'Plan' })), { key: 'k9', text: 'Plan' }] }, 'k0', 'list of 1 to 9 options'],
+  ] as const)('refuses %s before the owner prompt and writes nothing', async (_name, row, option, message) => {
+    const repo = await nodeOf({ waiting: `${waitingOf(row)}\n` });
+    const terminal = atTerminal(repo);
+    const before = new Map(repo.deps.files);
+    const result = await decide(terminal.deps, { words: ['D-1', option] });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining(message) } });
+    expectNothingDone(repo, before, terminal);
+  });
+
+  it('refuses an information request without options before it reads the owner store', async () => {
+    const repo = await nodeOf({ waiting: `${waitingOf({ ...ENTRY, kind: 'information', options: [] })}\n`, store: '{' });
+    const terminal = atTerminal(repo);
+    const reads: string[] = [];
+    const deps = withFsWatch(terminal.deps, (_method, path) => reads.push(path));
+    const before = new Map(repo.deps.files);
+    expect(await decide(deps)).toMatchObject({ ok: false, error: { kind: 'usage', message: expect.stringContaining('nothing to decide') } });
+    expect(reads).not.toContain(STORE_PATH);
+    expectNothingDone(repo, before, terminal);
+  });
+
+  it('keeps the bytes of a 0.7.0 request and accepts its existing owner record', async () => {
+    const waiting = readFileSync(join(__dirname, '../fixtures/waiting-0.7.0.json'), 'utf8');
+    const hash = '2654bf198013e3d3168708dafb32200eb3b12768e2e15f2ac4fe8219a79835e9';
+    const store = storeOf(storedRecord({ hash }));
+    const repo = await nodeOf({ waiting, store });
+    const read = captureSink();
+    expect(await runCli(['decide', 'read', 'D-1', '--json', '--home', HOME], repo.deps, read)).toBe(0);
+    expect(JSON.parse(read.out.join(''))).toMatchObject({ proof: 'record', option: 'a', request_kind: 'information' });
+    expect(repo.textOf(fileNames.waiting)).toBe(waiting);
+    expect(repo.commits).toEqual([]);
+
+    const add = captureSink();
+    expect(await runCli(['request', 'add', '--title', 'Other request', '--question', 'Proceed?', '--option', 'go=Yes', '--home', HOME], repo.deps, add)).toBe(0);
+    const oldEntry = waiting.slice(0, -'\n  ]\n}\n'.length);
+    expect(repo.textOf(fileNames.waiting)?.startsWith(`${oldEntry},\n`)).toBe(true);
+
+    const terminal = atTerminal(repo);
+    expect((await decide(terminal.deps)).ok).toBe(true);
+    expect(repo.deps.files.get(STORE_PATH)).toBe(store);
+    expect(repo.commits).toHaveLength(2);
   });
 });
 

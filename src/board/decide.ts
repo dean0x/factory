@@ -1,5 +1,5 @@
 import { failure, usageError, type CliError, type CliResult } from '../cli/errors.js';
-import { wrapText } from '../cli/output.js';
+import { visibleLine, wrapText } from '../cli/output.js';
 import type { DecisionRecord } from '../core/owner-record.js';
 import { canonicalRequestText, requestHashOf } from '../core/request-hash.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
@@ -37,7 +37,7 @@ import type { RequestDecider, RequestField, RequestGroup, RequestKind, RequestLi
 import { docPathIssue, isDecider } from './edit.js';
 import { jsonText, type DecisionRecordOption, type DecisionRecordRequest } from './decision-record.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
-import { approvalLinkFault, linkOfFields, storedLinkOf, type RequestLinkRules } from './requests.js';
+import { approvalLinkFault, hasNoInformationOptions, linkOfFields, storedLinkOf, type RequestLinkRules } from './requests.js';
 import { storedTimeOf } from './stored-time.js';
 import { shown, visibleLineIssue } from './text.js';
 
@@ -141,7 +141,8 @@ const optionOf = (id: string, value: unknown, position: number): CliResult<Decis
   return ok({ key, text: text.value, ...(rec === true ? { rec: true } : {}), ...(why.value === undefined ? {} : { why: why.value }) });
 };
 
-const optionsOf = (id: string, value: unknown): CliResult<readonly DecisionRecordOption[]> => {
+const optionsOf = (id: string, value: unknown, kind: RequestKind | null = null): CliResult<readonly DecisionRecordOption[]> => {
+  if (hasNoInformationOptions(kind, value)) return ok([]);
   if (!Array.isArray(value) || value.length < 1 || value.length > boardTextLimits.maxOptions) {
     return strictFault(id, `has no list of 1 to ${boardTextLimits.maxOptions} options`);
   }
@@ -223,9 +224,9 @@ const docsOf = (id: string, record: Stored): CliResult<readonly string[]> => {
 
 /**
  * The request of the waiting file, read strictly: exact request, option and field keys; a canonical id; one-line text within
- * the write caps, with no hidden character; 1 to 9 options with distinct token keys and at most one recommendation; an exact
- * stored time and a known group and kind when present; at most 6 fields with distinct labels; at most 5 distinct doc paths that
- * pass the write rule. Each fault is exit 1 with the restore, close and add remedy. No text is trimmed. The canonical text covers
+ * the write caps, with no hidden character; distinct option keys, field labels and doc paths; and an exact stored time and known
+ * group and kind when present. Only an information request can have no options. The byte cap applies only to request edits.
+ * Each fault is exit 1 with the restore, close and add remedy. No text is trimmed. The canonical text covers
  * the whole entry, so entries of four or six keys keep their text and hash. Doc text is not part of the entry or the hash.
  */
 export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<DecideRequest> => {
@@ -240,14 +241,14 @@ export const strictRequestOf = (waiting: WaitingDoc, id: string): CliResult<Deci
   if (!title.ok) return title;
   const question = textFieldOf(id, record[decisionKeys.question], 'a question', boardTextLimits.maxQuestionChars);
   if (!question.ok) return question;
-  const options = optionsOf(id, record[decisionKeys.options]);
+  const kind = kindOf(id, record);
+  if (!kind.ok) return kind;
+  const options = optionsOf(id, record[decisionKeys.options], kind.value);
   if (!options.ok) return options;
   const openedAt = openedAtOf(id, record);
   if (!openedAt.ok) return openedAt;
   const group = groupOf(id, record);
   if (!group.ok) return group;
-  const kind = kindOf(id, record);
-  if (!kind.ok) return kind;
   const fields = fieldsOf(id, record);
   if (!fields.ok) return fields;
   const docs = docsOf(id, record);
@@ -656,6 +657,20 @@ const labeled = (label: string, text: string): readonly string[] =>
   wrapText(text, maxDisplayWidth - BLOCK_MARK.length - label.length).map(
     (line, index) => `${index === 0 ? label : ' '.repeat(label.length)}${line}`,
   );
+
+const terminalColumns = (character: string): number => character.charCodeAt(0) <= 0x7f ? 1 : 2;
+
+/** Show each line of decision text in full. Old control characters show as escapes, not as layout. */
+export const decisionBlockLines = (label: string, text: string, columns: number): readonly string[] => {
+  const width = Math.max(2, columns - BLOCK_MARK.length);
+  const prefix = `${label}: `;
+  const fitsLabel = width - prefix.length >= 2;
+  const indent = fitsLabel ? ' '.repeat(prefix.length) : '';
+  const labelRows = fitsLabel ? [] : wrapText(prefix, width);
+  const body = text.split('\n').flatMap((line) => wrapText(visibleLine(line), width - indent.length, terminalColumns));
+  return [...labelRows, ...body.map((line, index) => `${fitsLabel && index === 0 ? prefix : indent}${line}`)]
+    .map((line) => `${BLOCK_MARK}${line}`);
+};
 
 const optionLabel = (option: DecisionRecordOption, chosen: string): string =>
   `  ${option.key}${option.rec === true ? ' (recommended)' : ''}${option.key === chosen ? ' (chosen)' : ''}: `;

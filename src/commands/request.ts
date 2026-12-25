@@ -28,6 +28,7 @@ import {
   requestCommands,
   requestDeciders,
   requestGroups,
+  requestKinds,
   requestRowKeys,
   requestWords,
   roles,
@@ -226,7 +227,7 @@ const parseAction = (options: RequestOptions): CliResult<Action> => {
       if (args.length > 0) return needsUsage(`${subcommand} takes no argument: the board gives the number`);
       if (options.title === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.title)} TEXT`);
       if (options.question === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.question)} TEXT`);
-      if (options.options.length === 0) {
+      if (options.options.length === 0 && options.kind !== requestKinds.information) {
         return needsUsage(`${subcommand} needs at least one ${flagText(flags.option)} KEY${requestWords.optionSeparator}TEXT`);
       }
       const parsed = parseOptions(options.options, options.recommend, options.whys);

@@ -1777,7 +1777,11 @@ describe('the names of the board records', () => {
     expect(requestFieldKeys).toEqual({ label: 'label', text: 'text' });
     expect(requestKinds).toEqual({ decision: 'decision', command: 'command', information: 'information' });
     expect(requestWords.kind).toBe('request kind');
-    expect(boardTextLimits).toMatchObject({ maxRequestDocs: 5, maxRequestFields: 6, maxFieldLabelChars: 60, maxFieldTextChars: 200, maxWhyChars: 200 });
+    expect(boardTextLimits).toMatchObject({
+      maxRequestDocs: 10, maxRequestFields: 12, maxRequestBytes: 49152,
+      maxFieldLabelChars: 60, maxFieldTextChars: 500, maxOptionChars: 500, maxWhyChars: 500,
+      maxDecisionChars: 2000, maxDecisionLines: 40,
+    });
   });
 
   it('lists the item subcommands in the order shown to the user', () => {
