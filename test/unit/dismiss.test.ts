@@ -1899,7 +1899,7 @@ describe('dismiss ID --closed: the in-session free of a finished worker', () => 
       const given = await world();
       const { port, writes } = askWorld();
       const items = knownItem(null, { closed: ['B-' + '1'.repeat(boardTextLimits.maxFieldTextChars)] });
-      expectRefusal(await runAsk(given, port, portOf({ alpha: items })), 1, '200 characters');
+      expectRefusal(await runAsk(given, port, portOf({ alpha: items })), 1, '500 characters');
       expect(given.made.git.commands()).toEqual([]);
       expect(writes).toEqual([]);
       await expectKept(given);
