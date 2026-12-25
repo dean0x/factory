@@ -34,5 +34,5 @@ Rules:
 ## Worker role text
 
 The sample software worker block (version 9) uses 211 tokens with no setup text.
-With the source line and context rules, the full sample uses 280 tokens.
+With the source line and context rules, the full sample uses 274 tokens.
 These estimates use the same rule as the table: divide the character count by 4 and round up.
