@@ -139,7 +139,7 @@ One test session measured how a typed text arrives, for `factory look` and `fact
 | Point | Result |
 |---|---|
 | `send-keys -l` with the text, then Enter, in one tmux run | Texts of 28 to 50 characters were submitted. Each text of 64 to 4,000 characters stayed in the input box: the program takes the fast keys as a paste, and the Enter becomes a new line. A second Enter, later and alone, submitted it. |
-| `load-buffer` from stdin, then `C-u`, `paste-buffer -p -d` and Enter in one tmux run | Each text of 28 to 4,000 characters was submitted once, also with non-ASCII text, `@` and a final `;`. A final `;` needs no escape. No buffer stayed. |
+| One tmux run: `load-buffer` from stdin, `C-u`, `paste-buffer -p -d` and Enter | Each text of 28 to 4,000 characters was submitted once, also with non-ASCII text, `@` and a final `;`. A final `;` needs no escape. No buffer stayed. |
 | Record of a text for an idle session | A `user` record with the text, less than 1 second after the Enter key. White space at the end is cut. |
 | Record of a pasted text with more than 800 characters | The text is between `<pasted_content id="ID">` and `</pasted_content id="ID">`, each on its own line. 800 characters have no such lines, and 820 have them. |
 | Record of a text for a busy session | A `queue-operation` record `enqueue` with the text at once. When the session reads the text, a record `remove` and an `attachment` record `queued_command` follow. The time of the attachment is the time of the Enter key. |
