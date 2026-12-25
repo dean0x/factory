@@ -155,6 +155,28 @@ describe('file transport: ping, the config file', () => {
   });
 });
 
+describe('file transport: a child in the user settings folder of Claude Code', () => {
+  const inUserFolder = () => {
+    const config = childConfig((sample) => ({ ...sample, core: { ...sample.core, node: { id: 'web', layer: 1 } } }));
+    const made = withConfig(config, { env: { HOME: '/user' }, links: { [CHILD]: '/user/.claude/web' } });
+    made.deps.seed('/user/.claude/web/factory.yaml', config);
+    made.deps.seedDir('/user/.claude/web/.factory');
+    return made;
+  };
+
+  it('gives no answer to a ping', async () => {
+    expect(await inUserFolder().transport.ping(`file://${CHILD}`)).toEqual({ kind: 'unknown', reason: 'factory.yaml could not be read' });
+  });
+
+  it('gets no message file', async () => {
+    const { deps, transport } = inUserFolder();
+    const before = [...deps.files.keys()];
+    const input = { senderId: 'main', senderAddress: 'file:///w/main', targetId: 'web', targetLayer: 1, body: 'Task' };
+    expect(await transport.deliver(`file://${CHILD}`, input)).toEqual({ kind: 'notAnswering' });
+    expect([...deps.files.keys()]).toEqual(before);
+  });
+});
+
 describe('file transport: report', () => {
   const REPORT_FILE = layoutOf(CHILD).reportFile;
   const REPORT: NodeReport = {

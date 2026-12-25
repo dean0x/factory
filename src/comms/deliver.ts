@@ -1,5 +1,6 @@
 import { join, resolve } from 'node:path';
 import type { Deps, PathKind } from '../core/deps.js';
+import { leadsToUserClaudeFolder } from '../core/paths.js';
 import { err, ok, type Result } from '../core/result.js';
 import { createInFolder } from '../core/safe-write.js';
 import { address as addressNames, messageFile, messageHeaderLines, nodeInbox, privateFile } from '../names.js';
@@ -41,8 +42,9 @@ const kindOf = async (deps: Deps, path: string): Promise<Step<PathKind | null>> 
   return seen.ok ? ok(seen.value) : err(IO);
 };
 
-/** The real path of the home, found once. The home must be a folder with a config file. */
+/** The real path of the home, found once: a folder with a config file, not in the user settings folder of Claude Code. */
 const locateHome = async (deps: Deps, path: string): Promise<Step<string>> => {
+  if (await leadsToUserClaudeFolder(deps, path)) return err(NOT_ANSWERING);
   const home = await kindOf(deps, path);
   if (!home.ok) return home;
   if (home.value !== 'dir') return err(NOT_ANSWERING);

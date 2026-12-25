@@ -328,3 +328,13 @@ describe('child report reader: where it sits', () => {
     expect(imports.filter((path) => /report\/|tmux|launch|child_process|recipes/.test(path))).toEqual([]);
   });
 });
+
+describe('child report reader: the user settings folder of Claude Code', () => {
+  it('does not open a report file that a link takes from there', async () => {
+    const deps = childWith(REPORT_TEXT, { env: { HOME: '/user' }, links: { [LAYOUT.outboxDir]: '/user/.claude/outbox' } });
+    const opened: string[] = [];
+    const result = await readChildReport(withFsWatch(deps, (method, path) => void (method === 'openChecked' && opened.push(path))), ADDRESS, BIG);
+    expect(result).toMatchObject({ state: 'unknown', reason: childReasons.reportUnreadable, bytes: 0 });
+    expect(opened).toEqual([]);
+  });
+});

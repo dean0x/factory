@@ -1,4 +1,5 @@
 import type { Deps, PathInfo } from '../core/deps.js';
+import { leadsToUserClaudeFolder } from '../core/paths.js';
 import { childReasons, reportKeys, reportLimits } from '../names.js';
 import { layoutOf, type Layout } from '../state/layout.js';
 import { parseJsonText } from '../state/load.js';
@@ -69,9 +70,10 @@ const isNewer = (value: unknown): boolean => {
 
 /**
  * Read the report file of a child node (design 5.4). The address must be a clean `file://` address. The factory folder and the outbox
- * folder must be folders, and the report file a plain file; a link at each of them is followed. The file is opened once, and its size
- * is checked on the open handle before one byte is read from it. It has at most the smaller of `maxBytes` and `reportLimits.maxBytes`
- * bytes, is UTF-8 text and valid JSON, and passes the report schema. A document with a newer schema version is not read further.
+ * folder must be folders, and the report file a plain file; a link at each of them is followed, but not into the user settings folder
+ * of Claude Code. The file is opened once, and its size is checked on the open handle before one byte is read from it. It has at most
+ * the smaller of `maxBytes` and `reportLimits.maxBytes` bytes, is UTF-8 text and valid JSON, and passes the report schema. A document
+ * with a newer schema version is not read further.
  *
  * Every fault is an `unknown` value with one fixed reason, and the text of a faulty file is dropped before any parse. `bytes` counts
  * what the call read from the open file, also when the read or the decode failed. A reason never holds a path, a key name, a message
@@ -83,6 +85,7 @@ export const readChildReport = async (deps: Deps, address: string, maxBytes: num
   const layout = layoutOf(checked.value);
   const source = layout.reportFile;
 
+  if (await leadsToUserClaudeFolder(deps, source)) return unknown(childReasons.reportUnreadable, source, null, 0);
   const fault = await pathFault(deps, layout);
   if (fault !== null) return unknown(fault, source, null, 0);
   const real = await deps.fs.realpath(source);

@@ -89,6 +89,13 @@ export const isInUserClaudeFolder = (deps: Deps, path: string): boolean => {
   return userFolder !== null && isWrittenInside(deps, userFolder, path);
 };
 
+/** True when `path` is in the user settings folder of Claude Code as it is written, or when a link on it leads there. */
+export const leadsToUserClaudeFolder = async (deps: Deps, path: string): Promise<boolean> => {
+  if (isInUserClaudeFolder(deps, path)) return true;
+  const real = await deps.fs.realpath(path);
+  return real.ok && isInUserClaudeFolder(deps, real.value);
+};
+
 /**
  * A stop (exit 4) when `folder` is the user settings folder of Claude Code or is inside it. The two paths are compared as
  * they are written, so no call of the file system is made and nothing asks about that folder. With no user home variable,

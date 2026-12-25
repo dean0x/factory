@@ -201,3 +201,19 @@ describe('a fault of the file system is exit 1', () => {
     expect(error.message).toContain('EIO');
   });
 });
+
+describe('the user settings folder of Claude Code', () => {
+  it.each([
+    ['the path names it', '/user/.claude/task.md'],
+    ['a link leads there', `${TREE}/link/task.md`],
+  ])('gives exit 4 and reads no file when %s', async (_case, path) => {
+    const deps = createFakeDeps({ cwd: TREE, env: { HOME: '/user' }, links: { [`${TREE}/link`]: '/user/.claude' } });
+    deps.seedDir(HOME);
+    deps.seed('/user/.claude/task.md', TEXT);
+    deps.seed(`${TREE}/link/task.md`, TEXT);
+    const opened: string[] = [];
+    const watched = withFsWatch(deps, (method, asked) => void (method.startsWith('read') && opened.push(asked)));
+    expect(codeOf(await read(watched, path))).toBe(4);
+    expect(opened).toEqual([]);
+  });
+});

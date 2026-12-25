@@ -1,6 +1,7 @@
 import { readSharedConfig } from '../config/load.js';
 import { CONFIG_SCHEMA_VERSION } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
+import { leadsToUserClaudeFolder } from '../core/paths.js';
 import { childReasons, commands, commandText, files, keys, maxFileBytes, places, program } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { layoutOf } from '../state/layout.js';
@@ -37,11 +38,13 @@ const CONFIG_UNREADABLE = `${files.config} could not be read`;
 const CONFIG_TOO_LARGE = `${files.config} is larger than ${maxFileBytes} bytes`;
 
 /**
- * Read the identity of a node from its shared file. The local file is not read. No answer holds a value of the file or the text of a
- * fault of the file system.
+ * Read the identity of a node from its shared file. The local file is not read, and no file in the user settings folder of Claude
+ * Code. No answer holds a value of the file or the text of a fault of the file system.
  */
 export const pingFileHome = async (deps: Deps, home: string, registry: RecipeRegistry): Promise<PingResult> => {
-  const info = await deps.fs.statInfo(layoutOf(home).configFile);
+  const { configFile } = layoutOf(home);
+  if (await leadsToUserClaudeFolder(deps, configFile)) return unknown(CONFIG_UNREADABLE);
+  const info = await deps.fs.statInfo(configFile);
   if (info.ok && info.value?.kind === 'file' && info.value.size > maxFileBytes) return unknown(CONFIG_TOO_LARGE);
 
   const { state, text } = await readSharedConfig(deps, home, registry);

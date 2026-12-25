@@ -1,9 +1,9 @@
 import { isAbsolute, normalize, resolve, sep } from 'node:path';
-import { usageError, type CliResult } from '../cli/errors.js';
+import { safetyRefusal, usageError, type CliResult } from '../cli/errors.js';
 import type { Deps } from '../core/deps.js';
-import { comparable } from '../core/paths.js';
+import { comparable, leadsToUserClaudeFolder } from '../core/paths.js';
 import { ok } from '../core/result.js';
-import { assignmentSource, commandText } from '../names.js';
+import { assignmentSource, commandText, places } from '../names.js';
 
 /** The mark of the decoder for a byte sequence that is not UTF-8. */
 const REPLACEMENT = '\ufffd';
@@ -39,8 +39,8 @@ const sourceOf = (deps: Deps, home: string, path: string): string => {
 
 /**
  * The text of the source file of a task, for `worker new --assignment` and `node send`. The file can be anywhere on this machine, also
- * behind a link. It is a plain file of at most `assignmentSource.maxBytes`, with UTF-8 text and no NUL (else exit 2). A fault of the
- * file system is exit 1. The text is read one time: the caller copies the text that this call returns, and never reads the file
+ * behind a link, but not in the user settings folder of Claude Code (exit 4). It is a plain file of at most
+ * `assignmentSource.maxBytes`, with UTF-8 text and no NUL (else exit 2). A fault of the file system is exit 1. The text is read one time: the caller copies the text that this call returns, and never reads the file
  * again. A message never holds a part of the text. Nothing is written.
  */
 export const readAssignment = async (deps: Deps, request: AssignmentRequest): Promise<CliResult<string>> => {
@@ -49,6 +49,12 @@ export const readAssignment = async (deps: Deps, request: AssignmentRequest): Pr
   const line = commandText(again);
   if (path === '') return usageError('the path of the assignment file is empty', `Name a file. Then run "${line}".`);
   const source = sourceOf(deps, request.home, path);
+  if (await leadsToUserClaudeFolder(deps, source)) {
+    return safetyRefusal(
+      `cannot use ${source}: it is in the settings folder of Claude Code`,
+      `Copy the task into ${assignmentSource.ordersShown} of the ${places.folder}. Then run "${line}" with the path of the copy.`,
+    );
+  }
   const named = await deps.fs.lstat(source);
   if (!named.ok) return named;
   const info = named.value === null ? ok(null) : await deps.fs.statInfo(source);
