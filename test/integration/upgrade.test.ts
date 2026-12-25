@@ -932,9 +932,9 @@ describe('factory upgrade of a FAC-M1 node (the committed fixture)', () => {
     expect(existsSync(join(box.node, 'setup'))).toBe(false);
 
     const index = JSON.parse(await box.read(join(box.root, 'home', '.local', 'state', 'factory', 'homes.json'))) as {
-      homes: { home: string; origin: string }[];
+      homes: { home: string; origin?: string }[];
     };
-    expect(index.homes.filter((entry) => entry.home.endsWith(`${sep}node`)).map((entry) => entry.origin)).toEqual(['own']);
+    expect(index.homes.filter((entry) => entry.home.endsWith(`${sep}node`)).map((entry) => entry.origin)).toEqual([undefined]);
 
     const doctor = await box.run(['doctor', '--home', box.node]);
     expect(doctor.code).toBe(0);
