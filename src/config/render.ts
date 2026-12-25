@@ -147,6 +147,11 @@ const sourceLines = (sources: Readonly<Record<string, string>>): string[] => {
     : [`${keys.root.sources}:`, ...rows.map(([path, source]) => `${pad(1)}${quoted(path)}: ${quoted(source)}`)];
 };
 
+const docFolderLines = (folders: Readonly<Record<string, string>>): string[] => {
+  const rows = Object.entries(folders);
+  return rows.length === 0 ? [] : ['', `${keys.root.docFolders}:`, ...rows.map(([name, path]) => entry(1, name, quoted(path)))];
+};
+
 const guardLines = (
   key: typeof guardKeys.local | typeof guardKeys.shared,
   values: GuardValues,
@@ -262,6 +267,8 @@ export const renderLocalConfig = (local: LocalConfig, guards: readonly Guard[] =
     '',
     `# The local folder of a project that has no URL to share, by project path.`,
     ...sourceLines(local.sources),
+    ...docFolderLines(local.doc_folders ?? {}),
+
     '',
     `# The ${roles.node} above this one, or null. The address is a ${address.scheme} address on this machine.`,
     ...parentLines(local.parent),

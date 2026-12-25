@@ -240,7 +240,12 @@ it.each([{ off: [] }, { off: [softwareGuardIds.prRules, guardIds.ownerGo] }])('r
     },
   });
   expect(repo.commits).toHaveLength(0);
-  expect(await record()).toMatchObject({ ok: true, value: { checked, recorded: { changed: true, item: { id: item } }, offGuards: off } });
+  expect(await record()).toMatchObject({ ok: true, value: {
+    checked, recorded: { changed: true, item: { id: item, record: { result: { kind: 'merged', ref: '42', at: '2030-01-02T03:04:05.678Z' } } } },
+    offGuards: off,
+  } });
+  const written = repo.textOf('board.json');
   expect(await record()).toMatchObject({ ok: true, value: { checked, recorded: { changed: false }, offGuards: off } });
-  expect(repo.commits).toHaveLength(1);
+  expect(repo.textOf('board.json')).toBe(written);
+  expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
 });

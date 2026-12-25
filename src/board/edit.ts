@@ -54,6 +54,7 @@ import type {
   ItemPatch,
   ItemPlace,
   ItemRanked,
+  ItemResultPatch,
   QueueRowInput,
   QueueRowSet,
   RequestClosed,
@@ -65,12 +66,14 @@ import type {
   RequestSettlement,
   TrackAddInput,
 } from './contract.js';
-import { declaredFields, itemTarget, resolveFields, rowTarget, type FieldInput } from './fields.js';
+import { declaredFields, itemTarget, parentFieldOf, parentIdOf, resolveFields, rowTarget, type FieldInput } from './fields.js';
 import type { BoardDoc, DecisionLogDoc, WaitingDoc, WaitingItem } from './files.js';
+import { checkIssues, issuesAfter, resultAfter, type IssueChanges } from './item-data.js';
 import { rowItemsOf, rowNameOf, rowReleaseGroupOf } from './queue.js';
 import { approvalLinkRemedy, linkOfFields, optionKeysOf, requestTitleOf, type RequestLinkRules } from './requests.js';
 import { checkGateHeld, checkGateMove, firstStageOf, requireSettableStage, requireStage, stagesOf } from './stages.js';
-import { holdsBreak, lineIssue, visibleLineIssue } from './text.js';
+import { epicOf, findEpic } from './epics.js';
+import { holdsBreak, lineIssue, shown, visibleLineIssue } from './text.js';
 import { trackIdIssue, trackNameIssue } from './tracks.js';
 
 /**
@@ -94,10 +97,15 @@ export interface Edit<T> {
   readonly value: T;
 }
 
-/** Typed text for a message: cleaned, cut and quoted. */
-export const shown = (text: string): string => JSON.stringify(displayLine(text, maxEchoChars));
-
 const NO_STATES = 'the setup declares no item states, so it can not add, move or close an item; see the sample setup in examples/';
+
+const requireState = (setup: BoardSetup, state: string | undefined): CliResult<string> => {
+  const states = setup.config?.states ?? [];
+  const first = states[0];
+  if (first === undefined) return usageError(NO_STATES);
+  if (state === undefined) return ok(first);
+  return states.includes(state) ? ok(state) : usageError(`unknown state ${shown(state)}; the states are: ${states.join(', ')}`);
+};
 
 const lineOf = (what: string, text: string, max: number): CliResult<string> => {
   const issue = lineIssue(text, max);
@@ -132,6 +140,14 @@ export const checkMessageLine = (message: string): CliResult<void> =>
 const inputsOf = (fields: FieldValues | undefined): FieldInput[] =>
   Object.entries(fields ?? {}).map(([name, value]) => ({ name, value: String(value) }));
 
+const itemFieldsOf = (setup: BoardSetup, input: ItemAddInput | ItemPatch): CliResult<FieldInput[]> => {
+  const fields = inputsOf(input.fields);
+  if (input.parent === undefined) return ok(fields);
+  const field = parentFieldOf(setup.config);
+  if (field === undefined) return usageError('the setup declares no parent field');
+  return ok([...fields, { name: field.name, value: input.parent }]);
+};
+
 /** An item id of the form `B-n`. The form check comes first, because the id goes into the text of a commit. */
 export const checkItemId = (id: string): CliResult<string> =>
   boardIds.item.test(id) ? ok(id) : usageError(`${shown(id)} is not an item id; an item id looks like B-12`);
@@ -139,6 +155,7 @@ export const checkItemId = (id: string): CliResult<string> =>
 // The input of a write, checked before the lock.
 
 export interface NewItem {
+  readonly id: string | undefined;
   readonly title: string;
   readonly text: string | undefined;
   readonly track: string | undefined;
@@ -147,33 +164,43 @@ export interface NewItem {
   readonly stage: string | null;
   /** The stage list of the recipe at the add. It is empty for a recipe with no list, and the item then stores no `stages` key. */
   readonly stages: readonly string[];
+  readonly issues: IssueChanges;
   readonly fields: FieldValues;
+  readonly parent: string | undefined;
 }
 
 /**
- * A new item: the first state of the setup, the first stage of the recipe with a copy of the stage list, and the checked title,
- * text, epic and fields.
+ * Check the ID, state and fields of a new item. If there is no state flag, use the first state of the setup.
+ * Keep the first stage of the recipe and a copy of its stage list.
  */
 export const checkNewItem = (setup: BoardSetup, input: ItemAddInput): CliResult<NewItem> => {
-  const [status] = setup.config?.states ?? [];
-  if (status === undefined) return usageError(NO_STATES);
+  if (input.id !== undefined && !boardIds.chosenItem.test(input.id)) {
+    return usageError(`${flagText(flags.id)} takes B-1 to B-999999 with no leading zero`);
+  }
+  const status = requireState(setup, input.state);
+  if (!status.ok) return status;
   const title = lineOf('title', input.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
   const text = optionalLineOf('text', input.text, boardTextLimits.maxTextChars);
   if (!text.ok) return text;
-  const epic = optionalShownLineOf(boardKeys.epic, input.epic, boardTextLimits.maxEpicChars);
-  if (!epic.ok) return epic;
-  const fields = resolveFields(setup.config, itemTarget, inputsOf(input.fields), { complete: true });
+  const inputs = itemFieldsOf(setup, input);
+  if (!inputs.ok) return inputs;
+  const fields = resolveFields(setup.config, itemTarget, inputs.value, { complete: true });
   if (!fields.ok) return fields;
+  const issues = checkIssues(input.issues);
+  if (!issues.ok) return issues;
   return ok({
+    id: input.id,
+    issues: issues.value,
     title: title.value,
     text: text.value,
     track: input.track,
-    epic: epic.value,
-    status,
+    epic: input.epic,
+    status: status.value,
     stage: firstStageOf(setup.recipe),
     stages: [...stagesOf(setup.recipe)],
     fields: fields.value,
+    parent: parentIdOf(setup.config, fields.value),
   });
 };
 
@@ -182,38 +209,80 @@ export interface ItemChanges {
   readonly text: string | undefined;
   readonly track: string | undefined;
   readonly epic: string | undefined;
+  readonly issues: IssueChanges;
   readonly fields: FieldValues;
-  /**
-   * The refusal of an empty value for the worker field, held back until the item is read under the lock. An item that holds a worker
-   * answers it with the remedy of the worker field guard, and any other item answers it with this refusal. No write holds an empty value.
-   */
+  readonly parent: string | undefined;
+  readonly clear: readonly string[];
+  readonly state: string | undefined;
+  readonly stage: string | undefined;
+  /** Defer an empty worker value until the locked read can give the correct remedy. */
   readonly emptyWorker: Err<CliError> | undefined;
 }
 
-/**
- * The parts of a change of an item. A part that is left out stays as it is. An empty value for the worker field is not refused here:
- * `changeItemIn` refuses it once it knows whether the item holds a worker.
- */
-export const checkPatch = (setup: BoardSetup, patch: ItemPatch): CliResult<ItemChanges> => {
+export const hasItemMove = (changes: ItemChanges): boolean => changes.state !== undefined || changes.stage !== undefined;
+
+type CheckItemText = (what: string, text: string) => CliResult<void>;
+
+const clearKeysOf = (
+  setup: BoardSetup, patch: ItemPatch, inputs: readonly FieldInput[], checkText: CheckItemText,
+): CliResult<readonly string[]> => {
+  const declared = declaredFields(setup.config, itemTarget);
+  const core = [boardKeys.epic, boardKeys.track];
+  const keys = new Set<string>();
+  for (const name of patch.clear ?? []) {
+    const safe = checkText('field name to clear', name);
+    if (!safe.ok) return safe;
+    const field = declared.find((entry) => entry.name === name);
+    const key = core.find((entry) => entry === name) ?? field?.name;
+    if (key === undefined) return usageError('the name to clear is not an optional item field, epic or track');
+    if (field?.required === true) return usageError(`can not clear the required field ${key}`);
+    if ((key === boardKeys.epic && patch.epic !== undefined) || (key === boardKeys.track && patch.track !== undefined) ||
+        inputs.some((input) => input.name === key)) {
+      return usageError(`can not clear and set ${key} in one update`);
+    }
+    keys.add(key);
+  }
+  return ok([...keys]);
+};
+
+/** Check the parts of an item update that do not need a board read. */
+export const checkPatch = (setup: BoardSetup, id: string, patch: ItemPatch, checkText: CheckItemText): CliResult<ItemChanges> => {
+  const workerField = setup.config?.worker_field;
+  if (workerField !== undefined && patch.clear?.includes(workerField)) {
+    return usageError(`can not clear the ${roles.worker} field`, workerFieldGuard.remedy(id));
+  }
   const title = optionalLineOf('title', patch.title, boardTextLimits.maxTitleChars);
   if (!title.ok) return title;
   const text = optionalLineOf('text', patch.text, boardTextLimits.maxTextChars);
   if (!text.ok) return text;
-  const epic = optionalShownLineOf(boardKeys.epic, patch.epic, boardTextLimits.maxEpicChars);
-  if (!epic.ok) return epic;
-  const inputs = inputsOf(patch.fields);
-  const workerField = setup.config?.worker_field;
+  const given = itemFieldsOf(setup, patch);
+  if (!given.ok) return given;
+  const inputs = given.value;
+  const clear = clearKeysOf(setup, patch, inputs, checkText);
+  if (!clear.ok) return clear;
+  for (const [what, value] of [[flags.state, patch.state], [flags.stage, patch.stage]] as const) {
+    if (value === undefined) continue;
+    const safe = checkText(what, value);
+    if (!safe.ok) return safe;
+  }
   const emptied = inputs.filter((input) => input.name === workerField && input.value === '');
   const held = emptied.length === 1 && inputs.filter((input) => input.name === workerField).length === 1;
   const fields = resolveFields(setup.config, itemTarget, held ? inputs.filter((input) => !emptied.includes(input)) : inputs, { complete: false });
   if (!fields.ok) return fields;
+  const issues = checkIssues(patch.issues, patch.removeIssues);
+  if (!issues.ok) return issues;
   const refusal = held ? resolveFields(setup.config, itemTarget, emptied, { complete: false }) : undefined;
   return ok({
+    issues: issues.value,
     title: title.value,
     text: text.value,
     track: patch.track,
-    epic: epic.value,
+    epic: patch.epic,
     fields: fields.value,
+    parent: parentIdOf(setup.config, fields.value),
+    clear: clear.value,
+    state: patch.state,
+    stage: patch.stage,
     emptyWorker: refusal === undefined || refusal.ok ? undefined : refusal,
   });
 };
@@ -235,11 +304,8 @@ export const checkMove = (setup: BoardSetup, move: ItemMove, guards: GuardValues
     const stage = requireSettableStage(setup.recipe, move.stage, guards);
     return stage.ok ? ok({ key: boardKeys.stage, value: stage.value, board: setup.recipe, since: move.since }) : stage;
   }
-  const states = setup.config?.states ?? [];
-  if (states.length === 0) return usageError(NO_STATES);
-  return states.includes(move.state)
-    ? ok({ key: boardKeys.status, value: move.state })
-    : usageError(`unknown state ${shown(move.state)}; the states are: ${states.join(', ')}`);
+  const state = requireState(setup, move.state);
+  return state.ok ? ok({ key: boardKeys.status, value: state.value }) : state;
 };
 
 /**
@@ -266,11 +332,16 @@ export const checkClose = (setup: BoardSetup): CliResult<string> => {
     : ok(closed);
 };
 
+export const checkTrackName = (name: string): CliResult<void> => {
+  const issue = trackNameIssue(name);
+  return issue === null ? ok(undefined) : usageError(`the track name is not valid: ${issue}`);
+};
+
 export const checkNewTrack = (input: TrackAddInput): CliResult<TrackAddInput> => {
   const idIssue = trackIdIssue(input.id);
   if (idIssue !== null) return usageError(`the track id ${shown(input.id)} is not valid: ${idIssue}`);
-  const nameIssue = trackNameIssue(input.name);
-  return nameIssue === null ? ok(input) : usageError(`the track name is not valid: ${nameIssue}`);
+  const name = checkTrackName(input.name);
+  return name.ok ? ok(input) : name;
 };
 
 export interface CheckedDecision {
@@ -497,21 +568,37 @@ export const checkQueueRow = (setup: BoardSetup, input: QueueRowInput): CliResul
 
 // The edits of a file that was read under the lock.
 
-const itemAt = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
+export const itemAt = (doc: BoardDoc, id: string): CliResult<BoardItem> => {
   const found = doc.items.find((candidate) => candidate.id === id);
   return found === undefined ? usageError(`${files.board} has no item ${shown(id)}`) : ok(found);
 };
 
-/** A track id of the board, else a usage error (exit 2) that lists the track ids. */
-export const requireTrack = (doc: BoardDoc, track: string): CliResult<string> => {
-  if (doc.tracks.some((candidate) => candidate.id === track)) return ok(track);
-  const known = doc.tracks.length === 0 ? 'the board has no tracks' : `the tracks are: ${doc.tracks.map((entry) => entry.id).join(', ')}`;
-  return usageError(`unknown track ${shown(track)}; ${known}`);
+const checkParentIn = (doc: BoardDoc, id: string, parent: string | undefined): CliResult<void> => {
+  if (parent === undefined) return ok(undefined);
+  if (parent === id) return usageError('the parent must not name the item itself');
+  const found = itemAt(doc, parent);
+  return found.ok ? ok(undefined) : found;
 };
 
+/** A track id of the board, else a usage error (exit 2) that lists the track ids. */
+const trackIn = (doc: BoardDoc, id: string) => doc.tracks.find((candidate) => candidate.id === id);
+
+const knownTracks = (doc: BoardDoc): string =>
+  doc.tracks.length === 0 ? 'the board has no tracks' : `the tracks are: ${doc.tracks.map((entry) => entry.id).join(', ')}`;
+
+export const requireTrack = (doc: BoardDoc, track: string): CliResult<string> =>
+  trackIn(doc, track) === undefined ? usageError(`unknown track ${shown(track)}; ${knownTracks(doc)}`) : ok(track);
+
 /** The id after the highest number among the ids, for the prefix `B-` or `D-`. The ids passed their form check, so each ends in digits. */
-const nextId = (prefix: 'B-' | 'D-', ids: readonly (string | null)[]): CliResult<string> => {
-  const highest = ids.reduce((top, id) => (id === null ? top : Math.max(top, Number(id.slice(prefix.length)))), 0);
+const highestNumberOf = (prefix: 'B-' | 'D-', ids: readonly (string | null)[]): number =>
+  ids.reduce((top, id) => (id === null ? top : Math.max(top, Number(id.slice(prefix.length)))), 0);
+
+const nextId = (prefix: 'B-' | 'D-', ids: readonly (string | null)[], chosen?: string): CliResult<string> => {
+  const highest = highestNumberOf(prefix, ids);
+  if (chosen !== undefined) {
+    return Number(chosen.slice(prefix.length)) > highest ? ok(chosen)
+      : usageError(`choose a number higher than the highest item ID, ${prefix}${highest}`);
+  }
   return highest >= maxBoardNumber ? failure(`the numbers of the ids ${prefix}n are used up`) : ok(`${prefix}${highest + 1}`);
 };
 
@@ -528,22 +615,32 @@ const withKeys = (record: Stored, entries: readonly (readonly [string, unknown])
 
 const withItems = (doc: BoardDoc, items: readonly unknown[]): Stored => ({ ...doc.top, [boardKeys.items]: items });
 
+/** Before the first epic record, keep the free text rules. With records, require an exact id. */
+const epicValueIn = (doc: BoardDoc, value: string | undefined): CliResult<string | undefined> => {
+  if (value === undefined || doc.epics.length === 0) return optionalShownLineOf(boardKeys.epic, value, boardTextLimits.maxEpicChars);
+  const epic = findEpic(doc, value);
+  return epic.ok ? ok(epic.value.id) : epic;
+};
+
 /** The top object with the record of one item replaced. */
 const withItem = (doc: BoardDoc, id: string, record: Stored): Stored =>
   withItems(doc, doc.items.map((item) => (item.id === id ? record : item.record)));
 
 /**
- * Add the item. The value is its new id: the number after the highest one on the board. A new item that has a stage gets `at`, the
- * exact time of the add, as the time of its stage (`boardKeys.stageAt`). The item keeps a copy of the stage list of the recipe
- * (`boardKeys.stages`), fixed at the add, and a recipe with no list stores no key. The epic is stored only when the add has one.
+ * Add the item and return its ID. A chosen number must exceed the highest board number.
+ * With no chosen number, use the next one. If the recipe has stages, store its stage list and the exact time of the add.
  */
 export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<Edit<string>> => {
   if (item.track !== undefined) {
     const track = requireTrack(doc, item.track);
     if (!track.ok) return track;
   }
-  const id = nextId('B-', doc.items.map((entry) => entry.id));
+  const epic = epicValueIn(doc, item.epic);
+  if (!epic.ok) return epic;
+  const id = nextId('B-', doc.items.map((entry) => entry.id), item.id);
   if (!id.ok) return id;
+  const parent = checkParentIn(doc, id.value, item.parent);
+  if (!parent.ok) return parent;
   const entries: [string, unknown][] = [
     [boardKeys.id, id.value],
     [boardKeys.title, item.title],
@@ -553,33 +650,26 @@ export const addItemIn = (doc: BoardDoc, item: NewItem, at: string): CliResult<E
   if (item.stages.length > 0) entries.push([boardKeys.stages, item.stages]);
   if (item.track !== undefined) entries.push([boardKeys.track, item.track]);
   if (item.text !== undefined) entries.push([boardKeys.text, item.text]);
-  if (item.epic !== undefined) entries.push([boardKeys.epic, item.epic]);
+  if (epic.value !== undefined) entries.push([boardKeys.epic, epic.value]);
+  const issues = issuesAfter(undefined, item.issues);
+  if (!issues.ok) return issues;
+  if (issues.value !== undefined) entries.push([boardKeys.issues, issues.value]);
   entries.push(...Object.entries(item.fields));
   return ok({ top: withItems(doc, [...doc.items.map((entry) => entry.record), Object.fromEntries(entries)]), value: id.value });
 };
 
 /**
- * Change the title, the text, the track, the epic and the fields of an item. The value is the id. An epic is set or replaced and is
- * never cleared, and the stage list of the item stays as the add stored it.
- *
- * The worker field guard: when the patch holds the worker field, and the stored item has the key, a new value that differs from the
- * stored one, or an empty value, is a usage error (exit 2) that names the command that takes a worker off an item. Only `unassignIn`
- * removes a worker. An empty value for an item with no worker key is refused as `checkPatch` held it back. An item with no worker key
- * takes a worker, and a patch with the stored value changes nothing. The guard reads the item that was
- * read under the lock, so a worker that arrived after the first look still stops the patch. A stored value of any kind counts, so
- * the guard does not lower for a value that is not text. With the guard off, a replacement keeps the mark of the former worker.
- * An empty value is still refused, because no write holds an empty value.
+ * Apply field changes to the record from the locked read. Only unassign removes a worker.
+ * With the board guard off, a replacement keeps the mark of the former worker.
  */
-export const changeItemIn = (
+const changeItemFields = (
   doc: BoardDoc,
-  id: string,
+  item: BoardItem,
   changes: ItemChanges,
   workerField: string | undefined,
-  guards: GuardValues = allOn,
-): CliResult<Edit<string>> => {
-  const found = itemAt(doc, id);
-  if (!found.ok) return found;
-  const { record } = found.value;
+  guards: GuardValues,
+): CliResult<Stored | null> => {
+  const { id, record } = item;
   const hasWorker = workerField !== undefined && Object.hasOwn(record, workerField);
   const worker = hasWorker ? record[workerField] : undefined;
   const replacesWorker = hasWorker && Object.hasOwn(changes.fields, workerField) && changes.fields[workerField] !== worker;
@@ -587,6 +677,8 @@ export const changeItemIn = (
     return usageError(workerFieldGuard.message(id), workerFieldGuard.remedy(id));
   }
   if (changes.emptyWorker !== undefined) return changes.emptyWorker;
+  const parent = checkParentIn(doc, id, changes.parent);
+  if (!parent.ok) return parent;
   if (changes.track !== undefined) {
     const track = requireTrack(doc, changes.track);
     if (!track.ok) return track;
@@ -597,31 +689,69 @@ export const changeItemIn = (
   if (changes.title !== undefined) entries.push([boardKeys.title, changes.title]);
   if (changes.track !== undefined) entries.push([boardKeys.track, changes.track]);
   if (changes.text !== undefined) entries.push([boardKeys.text, changes.text]);
-  if (changes.epic !== undefined) entries.push([boardKeys.epic, changes.epic]);
+  if (changes.epic !== undefined && changes.epic !== epicOf(item)) {
+    const epic = epicValueIn(doc, changes.epic);
+    if (!epic.ok) return epic;
+    if (epic.value !== undefined) entries.push([boardKeys.epic, epic.value]);
+  }
+  const issues = issuesAfter(item, changes.issues);
+  if (!issues.ok) return issues;
+  if (issues.value !== undefined && issues.value !== null) entries.push([boardKeys.issues, issues.value]);
   entries.push(...Object.entries(changes.fields));
   const next = withKeys(marked.value, entries);
-  return ok({ top: next.changed ? withItem(doc, id, next.record) : null, value: id });
+  const clear = issues.value === null ? [...changes.clear, boardKeys.issues] : changes.clear;
+  const remove = new Set(clear.filter((key) => Object.hasOwn(next.record, key)));
+  if (remove.size > 0) return ok(Object.fromEntries(Object.entries(next.record).filter(([key]) => !remove.has(key))));
+  return ok(next.changed ? next.record : null);
 };
 
-/**
- * Set the state or the stage of an item. The other of the two stays as it is. A move that changes the stage sets `at`, the exact
- * time of the move, as the time of the stage (`boardKeys.stageAt`). A move of the state, and a move to the stage that the item has,
- * leave the stored time as it is.
- */
-export const moveItemIn = (doc: BoardDoc, id: string, move: CheckedMove, at: string): CliResult<Edit<ItemMoved>> => {
-  const found = itemAt(doc, id);
-  if (!found.ok) return found;
-  const { status, stage, record } = found.value;
+/** Set one part of a record. Only a stage change sets a new stage time. */
+const moveItemRecord = (item: BoardItem, move: CheckedMove, at: string): CliResult<{
+  readonly record: Stored | null; readonly moved: ItemMoved;
+}> => {
+  const { id, status, stage, record } = item;
   if (move.key === boardKeys.stage) {
     const gate = checkGateMove(move.board, stage, move.value, move.since, record[boardKeys.stageAt]);
     if (!gate.ok) return gate;
   }
   const from = move.key === boardKeys.status ? status : stage;
   const moved: ItemMoved = { id, from, to: move.value, changed: from !== move.value };
-  if (!moved.changed) return ok({ top: null, value: moved });
+  if (!moved.changed) return ok({ record: null, moved });
   const entries: (readonly [string, unknown])[] = [[move.key, move.value]];
   if (move.key === boardKeys.stage) entries.push([boardKeys.stageAt, at]);
-  return ok({ top: withItem(doc, id, withKeys(record, entries).record), value: moved });
+  return ok({ record: withKeys(record, entries).record, moved });
+};
+
+/** Apply fields, state and stage to one locked record. A refusal discards all changes. */
+export const changeItemIn = (
+  doc: BoardDoc, id: string, changes: ItemChanges, setup: BoardSetup, at: string, guards: GuardValues = allOn,
+): CliResult<Edit<string>> => {
+  const found = itemAt(doc, id);
+  if (!found.ok) return found;
+  const fields = changeItemFields(doc, found.value, changes, setup.config?.worker_field, guards);
+  if (!fields.ok) return fields;
+  const moves: readonly ItemMove[] = [
+    ...(changes.state === undefined ? [] : [{ state: changes.state }]),
+    ...(changes.stage === undefined ? [] : [{ stage: changes.stage }]),
+  ];
+  let record = fields.value;
+  for (const move of moves) {
+    const checked = checkMove(setup, move, guards);
+    if (!checked.ok) return checked;
+    const next = moveItemRecord({ ...found.value, record: record ?? found.value.record }, checked.value, at);
+    if (!next.ok) return next;
+    record = next.value.record ?? record;
+  }
+  return ok({ top: record === null ? null : withItem(doc, id, record), value: id });
+};
+
+export const moveItemIn = (doc: BoardDoc, id: string, move: CheckedMove, at: string): CliResult<Edit<ItemMoved>> => {
+  const found = itemAt(doc, id);
+  if (!found.ok) return found;
+  const next = moveItemRecord(found.value, move, at);
+  if (!next.ok) return next;
+  const { record, moved } = next.value;
+  return ok({ top: record === null ? null : withItem(doc, id, record), value: moved });
 };
 
 /**
@@ -687,25 +817,31 @@ export const rankItemIn = (doc: BoardDoc, id: string, place: ItemPlace, closed: 
   return ok({ top: changed ? withItems(doc, next.map((item) => item.record)) : null, value: { id, place, changed } });
 };
 
-const noteCommand = (id: string): string => `${commandText(commandLines.itemNote)} ${id} TEXT`;
+type NoteCommand = typeof commandLines.itemNote | typeof commandLines.itemClose;
+
+const noteCommand = (id: string, command: NoteCommand = commandLines.itemNote): string => {
+  const reasonFlag = command === commandLines.itemClose ? ` ${flagText(flags.reason)}` : '';
+  return `${commandText(command)} ${id}${reasonFlag} TEXT`;
+};
 
 const isItemNote = (entry: unknown): entry is ItemNote =>
   isRecord(entry) && typeof entry[boardKeys.text] === 'string' && typeof entry[boardKeys.noteAt] === 'string';
 
 /** Check the stored list before the append. Keep every key of each earlier entry. */
-const withNote = (record: Stored, id: string, note: ItemNote, command: string): CliResult<Stored> => {
+const withNote = (record: Stored, id: string, note: ItemNote, command: NoteCommand): CliResult<Stored> => {
+  const retryNote = noteCommand(id, command);
   const stored = record[boardKeys.notes];
   if (stored !== undefined && !(Array.isArray(stored) && stored.every(isItemNote))) {
     return failure(
       `${files.board}: the "${boardKeys.notes}" of ${id} is not a list of notes with text and time`,
-      `Check the item in ${files.board}, then run "${command}" again.`,
+      `Check the item in ${files.board}, then run "${retryNote}" again.`,
     );
   }
   const current: readonly ItemNote[] = stored ?? [];
   if (current.length >= boardTextLimits.maxItemNotes) {
     return usageError(
       `the item ${id} holds ${boardTextLimits.maxItemNotes} notes already, so it takes no more`,
-      `Take an old note out of "${boardKeys.notes}" in ${files.board}; the state-repo history keeps its text; then run "${command}" again.`,
+      `Take an old note out of "${boardKeys.notes}" in ${files.board}; the state-repo history keeps its text; then run "${retryNote}" again.`,
     );
   }
   return ok({ ...record, [boardKeys.notes]: [...current, { [boardKeys.text]: note.text, [boardKeys.noteAt]: note.at }] });
@@ -715,23 +851,35 @@ const withNote = (record: Stored, id: string, note: ItemNote, command: string): 
 export const noteItemIn = (doc: BoardDoc, id: string, note: ItemNote): CliResult<Edit<ItemNote>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
-  const next = withNote(found.value.record, id, note, noteCommand(id));
+  const next = withNote(found.value.record, id, note, commandLines.itemNote);
   return next.ok ? ok({ top: withItem(doc, id, next.value), value: note }) : next;
 };
 
-/** Set the closed state. If the close adds a note, the item must be open. The value is the id. */
-export const closeItemIn = (doc: BoardDoc, id: string, closed: string, note?: ItemNote): CliResult<Edit<string>> => {
+/** Close the item and apply its note and result in one edit. A note still needs an open item. */
+export const closeItemIn = (doc: BoardDoc, id: string, close: {
+  readonly closed: string;
+  readonly reason: string | undefined;
+  readonly result: ItemResultPatch | undefined;
+  readonly at: string;
+  readonly recipe: RecipeBoard;
+  readonly guards: GuardValues;
+}): CliResult<Edit<string>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
   const { record, status } = found.value;
-  if (note === undefined) {
-    const next = withKeys(record, [[boardKeys.status, closed]]);
-    return ok({ top: next.changed ? withItem(doc, id, next.record) : null, value: id });
+  const { closed, reason, result, at, recipe, guards } = close;
+  if (reason !== undefined && status === closed) return usageError(`the item ${id} is closed already`, `Run "${noteCommand(id)}" to add a note.`);
+  const noted = reason === undefined ? ok(record)
+    : withNote(record, id, { text: reason, at }, commandLines.itemClose);
+  if (!noted.ok) return noted;
+  const entries: [string, unknown][] = [[boardKeys.status, closed]];
+  if (result !== undefined) {
+    const applied = resultAfter(found.value, result, at, recipe, guards);
+    if (!applied.ok) return applied;
+    if (applied.value !== undefined) entries.push([boardKeys.result, applied.value]);
   }
-  if (status === closed) return usageError(`the item ${id} is closed already`, `Run "${noteCommand(id)}" to add a note.`);
-  const next = withNote(record, id, note, `${commandText(commandLines.itemClose)} ${id} ${flagText(flags.reason)} TEXT`);
-  if (!next.ok) return next;
-  return ok({ top: withItem(doc, id, withKeys(next.value, [[boardKeys.status, closed]]).record), value: id });
+  const next = withKeys(noted.value, entries);
+  return ok({ top: next.changed || noted.value !== record ? withItem(doc, id, next.record) : null, value: id });
 };
 
 /**
@@ -794,8 +942,8 @@ export const headConflictIn = (items: readonly Pick<BoardItem, typeof boardKeys.
 
 /**
  * Record a passed check in the item and the queue, in one top object. The item gets the stage of the check (any listed stage, also
- * one that only a flow sets), the closed state and the head of the check (`checked.head`; the rest of the summary goes to the
- * message of the commit only). The id leaves each queue row that lists it. The value is true when the board changes.
+ * one that only a flow sets), the closed state and the head of the check. The id leaves each queue row that lists it.
+ * When the board changes, an item with no result gets the stage, reference and time as its result. A stored result stays as it is.
  *
  * `workerName` is the worker that the check bound to the item (null for none). The item must still hold exactly that worker in the
  * worker field, else the check read another item than the one that is on the board now: exit 1, nothing changes. An item that
@@ -847,7 +995,10 @@ export const recordCheckedIn = (
   const next = withKeys(record, entries);
   const queue = queueWithout(doc, id);
   if (!next.changed && !queue.changed) return ok({ top: null, value: false });
-  const top = withItem(doc, id, next.record);
+  const updated = Object.hasOwn(record, boardKeys.result) ? next.record : {
+    ...next.record, [boardKeys.result]: { kind: checked.stage, ref: checked.ref, at },
+  };
+  const top = withItem(doc, id, updated);
   return ok({ top: queue.changed ? { ...top, [doc.queueKey]: queue.rows } : top, value: true });
 };
 
@@ -906,7 +1057,7 @@ export const unassignIn = (doc: BoardDoc, id: string, workerField: string): CliR
  * `boardTextLimits.maxItemDocs` paths already; a longer list that a hand edit made is read as it is. The value is true when the
  * path is new, and false when the item had it and the file stays as it is.
  */
-export const linkDocIn = (doc: BoardDoc, id: string, path: string): CliResult<Edit<boolean>> => {
+export const linkDocIn = (doc: BoardDoc, id: string, path: string, remove = false): CliResult<Edit<boolean>> => {
   const found = itemAt(doc, id);
   if (!found.ok) return found;
   const docs = found.value.record[boardKeys.docs];
@@ -914,14 +1065,17 @@ export const linkDocIn = (doc: BoardDoc, id: string, path: string): CliResult<Ed
     return failure(`${files.board}: the "${boardKeys.docs}" of ${id} is not a list of text`);
   }
   const current: readonly unknown[] = docs ?? [];
-  if (current.includes(path)) return ok({ top: null, value: false });
-  if (current.length >= boardTextLimits.maxItemDocs) {
+  if (current.includes(path) !== remove) return ok({ top: null, value: false });
+  if (!remove && current.length >= boardTextLimits.maxItemDocs) {
     return usageError(
       `the item ${id} holds ${boardTextLimits.maxItemDocs} docs already, so it takes no more`,
-      `Take a path out of the "${boardKeys.docs}" of the item in ${files.board}, then run "${commandText(commandLines.itemDoc)}" again with the new path.`,
+      `Run "${commandText(commandLines.itemDoc)} ${id} TEXT ${flagText(flags.remove)}" with the exact stored text to remove one doc.`,
     );
   }
-  return ok({ top: withItem(doc, id, withKeys(found.value.record, [[boardKeys.docs, [...current, path]]]).record), value: true });
+  const next = remove ? current.filter((entry) => entry !== path) : [...current, path];
+  const record: Record<string, unknown> = { ...found.value.record, [boardKeys.docs]: next };
+  if (next.length === 0) delete record[boardKeys.docs];
+  return ok({ top: withItem(doc, id, record), value: true });
 };
 
 /**
@@ -933,6 +1087,23 @@ export const addTrackIn = (doc: BoardDoc, track: TrackAddInput): CliResult<Edit<
   if (doc.tracks.length >= trackLimits.maxTracks) return usageError(`the board has at most ${trackLimits.maxTracks} tracks`);
   const stored = { [boardKeys.id]: track.id, [boardKeys.name]: track.name, [boardKeys.roadmap]: track.roadmap };
   return ok({ top: { ...doc.top, [boardKeys.tracks]: [...listAt(doc.top, boardKeys.tracks), stored] }, value: track.id });
+};
+
+export const updateTrackIn = (doc: BoardDoc, id: string, name: string) => {
+  const track = trackIn(doc, id);
+  if (track === undefined) return usageError(`unknown track id; ${knownTracks(doc)}`);
+  if (name === track.name) return ok({ top: null, value: { track, changed: false } });
+  const list = listAt(doc.top, boardKeys.tracks).map((record) =>
+    isRecord(record) && record[boardKeys.id] === id ? { ...record, [boardKeys.name]: name } : record);
+  return ok({ top: { ...doc.top, [boardKeys.tracks]: list }, value: { track: { ...track, name }, changed: true } });
+};
+
+export const removeTrackIn = (doc: BoardDoc, id: string, closed: string | undefined): CliResult<Edit<string>> => {
+  if (trackIn(doc, id) === undefined) return usageError(`unknown track id; ${knownTracks(doc)}`);
+  const item = doc.items.find((entry) => entry.track === id && entry.status !== closed);
+  if (item !== undefined) return failure(`open item ${item.id} names the track ${id}`);
+  const list = listAt(doc.top, boardKeys.tracks).filter((record) => !isRecord(record) || record[boardKeys.id] !== id);
+  return ok({ top: { ...doc.top, [boardKeys.tracks]: list }, value: id });
 };
 
 /**
@@ -1139,6 +1310,17 @@ const holdsItems = (stored: unknown, items: readonly string[]): boolean =>
 const missingRowField = (setup: BoardSetup, fields: FieldValues): string | undefined =>
   declaredFields(setup.config, rowTarget).find((field) => field.required && !Object.hasOwn(fields, field.name))?.name;
 
+const matchingRows = (doc: BoardDoc, name: string): readonly number[] =>
+  doc.queue.flatMap((record, at) => rowNameOf(record) === name ? [at] : []);
+
+export const removeRowIn = (doc: BoardDoc, name: string): CliResult<Edit<string>> => {
+  const matches = matchingRows(doc, name);
+  if (matches.length > 1) return usageError('the queue has two rows with that exact name');
+  const at = matches[0];
+  if (at === undefined) return usageError('the queue has no row with that exact name');
+  return ok({ top: { ...doc.top, [doc.queueKey]: doc.queue.filter((_, index) => index !== at) }, value: name });
+};
+
 /**
  * Add a row to the queue, change a row, or move it. The row is found by its name: a name that no row has makes a new row, and a name
  * that two rows have is a usage error. Every item id must be on the board (a closed item is). A new row needs every required field of
@@ -1146,7 +1328,7 @@ const missingRowField = (setup: BoardSetup, fields: FieldValues): string | undef
  * other key of the row, the release flag among them. A row with the values that it has, at the place that it has, changes nothing.
  */
 export const setRowIn = (doc: BoardDoc, setup: BoardSetup, row: CheckedRow): CliResult<Edit<QueueRowSet>> => {
-  const matches = doc.queue.flatMap((record, at) => (rowNameOf(record) === row.name ? [at] : []));
+  const matches = matchingRows(doc, row.name);
   if (matches.length > 1) return usageError(`the queue has two rows with the name ${shown(row.name)}`);
   const unknown = row.items?.find((id) => !doc.items.some((item) => item.id === id));
   if (unknown !== undefined) return usageError(`${files.board} has no item ${unknown}`);

@@ -17,6 +17,7 @@ import { runReboot, runRestart, runShutdown } from '../commands/lifecycle.js';
 import { runMachine } from '../commands/machine.js';
 import { runNode } from '../commands/node.js';
 import { runQueue } from '../commands/queue.js';
+import { runEpic } from '../commands/epic.js';
 import { runRefreshCommand } from '../commands/refresh.js';
 import { runReport } from '../commands/report.js';
 import { runRequest } from '../commands/request.js';
@@ -61,6 +62,7 @@ import {
   nodeCommands,
   places,
   program,
+  epicLimits,
   queueCommands,
   queueLimits,
   relayedMarker,
@@ -710,17 +712,19 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.item,
     summary: recordHelpOf(registry).summary,
     usage: [
-      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.id)} ID] [${flagText(flags.state)} STATE] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.state)} STATE] [${flagText(flags.stage)} STAGE] [${flagText(flags.clear)} NAME]... [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemMove)} ID ${flagText(flags.state)} STATE|${flagText(flags.stage)} STAGE [${flagText(flags.home)} DIR]`,
       ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
         `${commandText(commandLines.itemMove)} ID ${flagText(flags.stage)} ${board.ownerGate.next} ${flagText(flags.since)} STAMP [${flagText(flags.home)} DIR]`,
       ]),
       `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemClose)} ID [${flagText(flags.reason)} TEXT] [${flagText(flags.result)} KIND] [${flagText(flags.ref)} REF] [${flagText(flags.resultVersion)} V] [${flagText(flags.at)} TIME] [${flagText(flags.text)} TEXT] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemList)} [${flagText(flags.all)}] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.follow)}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRecord)} ID ${flagText(flags.ref)} REF [${flagText(flags.project)} PROJECT] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemUnassign)} ID [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemDoc)} ID PATH [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemDoc)} ID PATH|NAME:PATH|https://... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemDoc)} ID TEXT ${flagText(flags.remove)} [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemNote)} ID TEXT [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemRank)} ID ${flagText(flags.after)} ID|${flagText(flags.first)}|${flagText(flags.last)} [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
@@ -736,7 +740,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.text]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${itemCommands.add} and ${itemCommands.update}: the text of the item. One line of at most ${boardTextLimits.maxTextChars} characters.`,
+        description: `With ${itemCommands.add} and ${itemCommands.update}: the text of the item. One line of at most ${boardTextLimits.maxTextChars} characters. With ${itemCommands.close}: the text of the result.`,
       },
       [flags.reason]: {
         type: 'string',
@@ -754,8 +758,41 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         type: 'string',
         placeholder: 'TEXT',
         description:
-          `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. One line of at most ${boardTextLimits.maxEpicChars} characters. ` +
-          'A new text replaces the old one. The epic can not be cleared.',
+          `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. Use an id from ${commandText(commandLines.epicList)} when the board has epic records. ` +
+          `With no epic records, use one line of at most ${boardTextLimits.maxEpicChars} characters. With ${itemCommands.list}: show items with this exact epic value.`,
+      },
+      [flags.id]: {
+        type: 'string',
+        placeholder: 'ID',
+        description: `With ${itemCommands.add}: choose an ID from B-1 to B-999999 with no leading zero. Its number must exceed every item number.`,
+      },
+      [flags.clear]: {
+        type: 'string',
+        multiple: true,
+        placeholder: 'NAME',
+        description: `With ${itemCommands.update}: remove an epic, a track or an optional item field. Repeat for more fields.`,
+      },
+      [flags.parent]: {
+        type: 'string',
+        placeholder: 'ID',
+        description: `With ${itemCommands.add} and ${itemCommands.update}: set the declared parent field to another item id. With ${itemCommands.list}: show direct sub-items of this item.`,
+      },
+      [flags.issue]: {
+        type: 'string',
+        multiple: true,
+        placeholder: 'REF',
+        description: `With ${itemCommands.add} and ${itemCommands.update}: add an issue. Quote the reference: ${flagText(flags.issue)} "#12". Repeat for more issues.`,
+      },
+      [flags.remove]: {
+        type: 'boolean',
+        description: `With ${itemCommands.doc}: remove the doc with this exact text.`,
+      },
+
+      [flags.removeIssue]: {
+        type: 'string',
+        multiple: true,
+        placeholder: 'REF',
+        description: `With ${itemCommands.update}: remove an issue. Repeat for more issues.`,
       },
       [flags.field]: {
         type: 'string',
@@ -768,8 +805,24 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.ref]: {
         type: 'string',
         placeholder: 'REF',
-        description: recordHelpOf(registry).ref,
+        description: `${recordHelpOf(registry).ref} With ${itemCommands.close}: the reference of the result.`,
       },
+      [flags.result]: {
+        type: 'string',
+        placeholder: 'KIND',
+        description: `With ${itemCommands.close}: the kind of result. The first result needs a kind.`,
+      },
+      [flags.resultVersion]: {
+        type: 'string',
+        placeholder: 'V',
+        description: `With ${itemCommands.close}: the version of the result.`,
+      },
+      [flags.at]: {
+        type: 'string',
+        placeholder: 'TIME',
+        description: `With ${itemCommands.close}: the time of the result in UTC with Z.`,
+      },
+
       [flags.project]: {
         type: 'string',
         placeholder: 'PROJECT',
@@ -780,14 +833,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.state]: {
         type: 'string',
         placeholder: 'STATE',
-        description: `With ${itemCommands.move}: set the state of the item. The setup declares the states.`,
+        description: `With ${itemCommands.add}, ${itemCommands.update} and ${itemCommands.move}: set the state of the item. The setup declares the states.`,
       },
       [flags.stage]: {
         type: 'string',
         placeholder: 'STAGE',
         description:
-          `With ${itemCommands.move}: set the stage of the item. The ${roles.recipe} lists the stages. The item keeps its state. ` +
-          'A stage that only a flow sets is refused.',
+          `With ${itemCommands.move} and ${itemCommands.update}: set the stage of the item. The ${roles.recipe} lists the stages. ` +
+          `A stage that only a flow sets is refused. Use ${itemCommands.move} for the ${roles.owner} gate move.`,
       },
       [flags.since]: {
         type: 'string',
@@ -828,9 +881,16 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           home: given.string(flags.home),
           words: given.positionals(),
           title: given.string(flags.title),
+          id: given.string(flags.id),
           text: given.string(flags.text),
           track: given.string(flags.track),
           epic: given.string(flags.epic),
+          parent: given.string(flags.parent),
+          clear: given.strings(flags.clear),
+          issues: given.strings(flags.issue),
+          removeIssues: given.strings(flags.removeIssue),
+          remove: given.bool(flags.remove),
+
           fields: given.strings(flags.field),
           state: given.string(flags.state),
           stage: given.string(flags.stage),
@@ -838,6 +898,9 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           all: given.bool(flags.all),
           follow: given.bool(flags.follow),
           ref: given.string(flags.ref),
+          result: given.string(flags.result),
+          resultVersion: given.string(flags.resultVersion),
+          at: given.string(flags.at),
           project: given.string(flags.project),
           reason: given.string(flags.reason),
           after: given.string(flags.after),
@@ -850,10 +913,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.track,
-    summary: 'Add a track to the board, or list the tracks. A track groups items.',
+    summary: 'Add, change, remove or list tracks. A track groups items.',
     usage: [
       `${commandText(commandLines.trackAdd)} ID ${flagText(flags.name)} TEXT [${flagText(flags.roadmap)}] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.trackList)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.trackUpdate)} ID ${flagText(flags.name)} TEXT [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.trackRemove)} ID [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
     options: {
@@ -861,7 +926,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.name]: {
         type: 'string',
         placeholder: 'TEXT',
-        description: `With ${trackCommands.add}: the name of the track. One line of at most ${trackLimits.maxNameChars} characters.`,
+        description: `With ${trackCommands.add} or ${trackCommands.update}: the name of the track. One line of at most ${trackLimits.maxNameChars} characters.`,
       },
       [flags.roadmap]: {
         type: 'boolean',
@@ -874,6 +939,29 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         { home: given.string(flags.home), words: given.positionals(), name: given.string(flags.name), roadmap: given.bool(flags.roadmap) },
         registry,
       ),
+  },
+  {
+    name: commands.epic,
+    summary: 'Add, change, list or remove epics. An epic groups items.',
+    usage: [
+      `${commandText(commandLines.epicAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.project)} ID] [${flagText(flags.priority)} ${epicLimits.priorities.join('|')}] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.epicAdd)} ${flagText(flags.fromLabel)} TEXT [${flagText(flags.title)} TEXT] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.epicUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.project)} ID] [${flagText(flags.priority)} ${epicLimits.priorities.join('|')}] [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.epicList)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.epicRemove)} ID [${flagText(flags.home)} DIR]`,
+    ].join(`\n${' '.repeat('Usage: '.length)}`),
+    positionals: true,
+    options: {
+      [flags.home]: foundHomeOption,
+      [flags.title]: { type: 'string', placeholder: 'TEXT', description: `The title of the epic. Use at most ${epicLimits.maxTitleChars} characters.` },
+      [flags.project]: { type: 'string', placeholder: 'ID', description: 'The id of a project in the config.' },
+      [flags.priority]: { type: 'string', placeholder: epicLimits.priorities.join('|'), description: 'The priority of the epic.' },
+      [flags.fromLabel]: { type: 'string', placeholder: 'TEXT', description: 'Move all items with this exact epic label to the new epic.' },
+    },
+    run: (given, deps) => runEpic(deps, {
+      home: given.string(flags.home), words: given.positionals(), title: given.string(flags.title),
+      project: given.string(flags.project), priority: given.string(flags.priority), fromLabel: given.string(flags.fromLabel),
+    }, registry),
   },
   {
     name: commands.request,
@@ -1053,10 +1141,11 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
   },
   {
     name: commands.queue,
-    summary: 'Add, change and show the rows of the queue. The queue is the order of the finished work that waits for an approval point.',
+    summary: 'Add, change, remove or show the rows of the queue. The queue is the order of finished work that waits for an approval point.',
     usage: [
       `${commandText(commandLines.queueSet)} NAME [${flagText(flags.item)} ID]... [${flagText(flags.note)} TEXT] [${flagText(flags.releaseGroup)} TEXT] [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.position)} N] [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.queueShow)} [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.queueRemove)} NAME [${flagText(flags.home)} DIR]`,
     ].join(`\n${' '.repeat('Usage: '.length)}`),
     positionals: true,
     options: {

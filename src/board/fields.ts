@@ -1,9 +1,9 @@
 import { usageError, type CliResult } from '../cli/errors.js';
-import { displayLine } from '../cli/output.js';
 import type { BoardConfig, BoardField } from '../config/schema.js';
 import { ok } from '../core/result.js';
-import { boardLimits, maxEchoChars, values } from '../names.js';
+import { boardIds, boardLimits, values } from '../names.js';
 import type { FieldValue, FieldValues } from './contract.js';
+import { shown } from './text.js';
 
 /**
  * The owner fields of the setup (the `board` block of the config). The core has no default field and no default value: a field
@@ -18,7 +18,15 @@ export interface FieldInput {
 
 type Target = BoardField['target'];
 
-const [valuesKind, flagKind, tokenKind] = values.boardKinds;
+const [valuesKind, flagKind, tokenKind, itemKind] = values.boardKinds;
+
+export const parentFieldOf = (board: BoardConfig | undefined) => board?.fields?.find((field) => field.kind === itemKind);
+
+export const parentIdOf = (board: BoardConfig | undefined, fields: Readonly<Record<string, unknown>> | undefined): string | undefined => {
+  const field = parentFieldOf(board);
+  const value = field === undefined ? undefined : fields?.[field.name];
+  return typeof value === 'string' ? value : undefined;
+};
 
 /** The target of the fields of an item, and the target of the fields of a queue row. */
 export const [itemTarget, rowTarget] = values.boardTargets;
@@ -42,9 +50,6 @@ export const storedFieldsOf = (
     }),
   );
 
-/** Typed text for a message: cleaned, cut and quoted. */
-const shown = (text: string): string => JSON.stringify(displayLine(text, maxEchoChars));
-
 const valueOf = (field: BoardField, text: string): CliResult<FieldValue> => {
   switch (field.kind) {
     case valuesKind:
@@ -57,6 +62,8 @@ const valueOf = (field: BoardField, text: string): CliResult<FieldValue> => {
         : usageError(
             `the field ${field.name} takes a token: 1 to ${boardLimits.maxTokenChars} letters, digits, dots, underscores or hyphens`,
           );
+    case itemKind:
+      return boardIds.item.test(text) ? ok(text) : usageError(`the field ${field.name} takes an item id such as B-12`);
     case flagKind:
       return text === FLAG_ON || text === FLAG_OFF
         ? ok(text === FLAG_ON)

@@ -45,6 +45,11 @@ board:
       target: item
       kind: token
       required: false
+    # Declare one optional item field for the parent. Use --parent to set it.
+    - name: parent
+      target: item
+      kind: item
+      required: false
     - name: release
       target: row
       kind: flag

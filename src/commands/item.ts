@@ -9,17 +9,21 @@ import type {
   ItemPlace,
   ItemQuery,
   ItemRanked,
+  ItemResultPatch,
 } from '../board/contract.js';
-import { checkItemId, checkNoteText, docPathIssue } from '../board/edit.js';
+import { docEntryOf } from '../board/doc-entry.js';
+import { checkItemId, checkNoteText } from '../board/edit.js';
 import { declaredFields, itemTarget, storedFieldsOf } from '../board/fields.js';
 import { followBoard } from '../board/follow.js';
+import { epicOf } from '../board/epics.js';
+import { itemDataOf } from '../board/item-data.js';
 import { displayOf } from '../board/item-display.js';
 import { boardView, trackView } from '../board/list-view.js';
 import { requireLocalKind } from '../board/local.js';
 import { recordWork, type RecordedWork, type RecordWorkInput } from '../board/record-flow.js';
 import { stageShown } from '../board/stages.js';
 import { failure, usageError, type CliResult } from '../cli/errors.js';
-import { displayLine, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
+import { displayLine, visibleLine, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import type { BoardField, FactoryConfig } from '../config/schema.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
@@ -36,14 +40,14 @@ import {
   guardIds,
   itemCommands,
   itemWords,
-  places,
   requestWords,
   roles,
   schemaIds,
 } from '../names.js';
 import type { RecordGuard } from '../recipes/entry.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hasOwnerPrefix } from '../safety/owner-prefix.js';
+import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
+import { hideTokenKey } from '../safety/secrets.js';
 import { layoutOf } from '../state/layout.js';
 import { requireCoordinatorCaller } from '../workers/panes.js';
 import { resolveUsageTarget, type UsageTargetOptions } from '../workers/usage-target.js';
@@ -56,10 +60,17 @@ export interface ItemOptions extends UsageTargetOptions {
   /** The words after the command: the subcommand, then its argument. */
   readonly words: readonly string[];
   readonly title: string | undefined;
+  readonly id?: string | undefined;
   readonly text: string | undefined;
   readonly track: string | undefined;
-  /** The epic of the item. Only `add` and `update` take it. */
+  /** The epic to set on a write or match on a list. */
   readonly epic: string | undefined;
+  readonly parent?: string | undefined;
+  readonly clear?: readonly string[];
+  readonly issues?: readonly string[];
+  readonly removeIssues?: readonly string[];
+  readonly remove?: boolean;
+
   /** The `NAME=VALUE` words of the field flag, in order. */
   readonly fields: readonly string[];
   readonly state: string | undefined;
@@ -69,8 +80,11 @@ export interface ItemOptions extends UsageTargetOptions {
   readonly all: boolean;
   /** Draw the list again at each change of the board, until the reader goes. Only `list` takes it. */
   readonly follow: boolean;
-  /** The reference for the record check of the recipe, as typed. Only `record` takes it. */
+  /** The reference for a record check or a close result. */
   readonly ref: string | undefined;
+  readonly result?: string | undefined;
+  readonly resultVersion?: string | undefined;
+  readonly at?: string | undefined;
   /** The id of the project of the record. Only `record` takes it. */
   readonly project: string | undefined;
   /** The reason to close the item. Only `close` takes it. */
@@ -90,28 +104,30 @@ type Action =
   | { readonly kind: typeof itemCommands.add; readonly input: ItemAddInput }
   | { readonly kind: typeof itemCommands.update; readonly id: string; readonly patch: ItemPatch }
   | { readonly kind: typeof itemCommands.move; readonly id: string; readonly move: ItemMove }
-  | { readonly kind: typeof itemCommands.close; readonly id: string; readonly reason: string | undefined }
+  | { readonly kind: typeof itemCommands.close; readonly id: string; readonly reason: string | undefined; readonly result: ItemResultPatch | undefined }
   | { readonly kind: typeof itemCommands.list; readonly query: ItemQuery; readonly follow: boolean; readonly json: boolean }
   | ({ readonly kind: typeof itemCommands.record } & RecordWorkInput)
   | { readonly kind: typeof itemCommands.unassign; readonly id: string }
-  | { readonly kind: typeof itemCommands.doc; readonly id: string; readonly path: string }
+  | { readonly kind: typeof itemCommands.doc; readonly id: string; readonly path: string; readonly remove: boolean }
   | { readonly kind: typeof itemCommands.note; readonly id: string; readonly text: string }
   | { readonly kind: typeof itemCommands.rank; readonly id: string; readonly place: ItemPlace };
 
 const SUBCOMMANDS = Object.values(itemCommands).join(', ');
 
 const syncFlags = [flags.tokenmeter, flags.usageDataDir] as const;
+const updateFlags = [flags.title, flags.text, flags.track, flags.epic, flags.parent, flags.field, flags.issue,
+  flags.removeIssue, flags.state, flags.stage, flags.clear] as const;
 
 /** The flags that each subcommand takes, besides the flags that every command takes. A flag of another subcommand is a usage error. */
 const TAKES: Readonly<Record<Subcommand, readonly string[]>> = {
-  [itemCommands.add]: [flags.title, flags.text, flags.track, flags.epic, flags.field, ...syncFlags],
-  [itemCommands.update]: [flags.title, flags.text, flags.track, flags.epic, flags.field, ...syncFlags],
+  [itemCommands.add]: [flags.title, flags.id, flags.text, flags.track, flags.epic, flags.parent, flags.field, flags.issue, flags.state, ...syncFlags],
+  [itemCommands.update]: [...updateFlags, ...syncFlags],
   [itemCommands.move]: [flags.state, flags.stage, flags.since, ...syncFlags],
-  [itemCommands.close]: [flags.reason, ...syncFlags],
-  [itemCommands.list]: [flags.all, flags.track, flags.follow],
+  [itemCommands.close]: [flags.reason, flags.result, flags.ref, flags.resultVersion, flags.at, flags.text, ...syncFlags],
+  [itemCommands.list]: [flags.all, flags.track, flags.epic, flags.parent, flags.follow],
   [itemCommands.record]: [flags.ref, flags.project, ...syncFlags],
   [itemCommands.unassign]: syncFlags,
-  [itemCommands.doc]: [],
+  [itemCommands.doc]: [flags.remove],
   [itemCommands.note]: [],
   [itemCommands.rank]: [flags.after, flags.first, flags.last],
 };
@@ -123,9 +139,16 @@ const subcommandOf = (word: string): Subcommand | undefined => Object.values(ite
 const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResult<void> => {
   const given: readonly (readonly [string, boolean])[] = [
     [flags.title, options.title !== undefined],
+    [flags.id, options.id !== undefined],
     [flags.text, options.text !== undefined],
     [flags.track, options.track !== undefined],
     [flags.epic, options.epic !== undefined],
+    [flags.parent, options.parent !== undefined],
+    [flags.clear, (options.clear?.length ?? 0) > 0],
+    [flags.issue, (options.issues?.length ?? 0) > 0],
+    [flags.removeIssue, (options.removeIssues?.length ?? 0) > 0],
+    [flags.remove, options.remove === true],
+
     [flags.field, options.fields.length > 0],
     [flags.state, options.state !== undefined],
     [flags.stage, options.stage !== undefined],
@@ -133,6 +156,9 @@ const refuseStrayFlags = (subcommand: Subcommand, options: ItemOptions): CliResu
     [flags.all, options.all],
     [flags.follow, options.follow],
     [flags.ref, options.ref !== undefined],
+    [flags.result, options.result !== undefined],
+    [flags.resultVersion, options.resultVersion !== undefined],
+    [flags.at, options.at !== undefined],
     [flags.project, options.project !== undefined],
     [flags.reason, options.reason !== undefined],
     [flags.after, options.after !== undefined],
@@ -156,12 +182,12 @@ const withTrack = (options: ItemOptions): { readonly track?: string } => (option
 
 const withEpic = (options: ItemOptions): { readonly epic?: string } => (options.epic === undefined ? {} : { epic: options.epic });
 
-/** The id of an item and the path of a file, and nothing more. The path is checked by the connector. */
+/** The item ID and one doc entry. The connector checks a new link or removes the exact stored text. */
 const docArguments = (subcommand: Subcommand, args: readonly string[]): CliResult<{ readonly id: string; readonly path: string }> => {
   const [id, path, ...rest] = args;
   return id !== undefined && path !== undefined && rest.length === 0
     ? ok({ id, path })
-    : needsUsage(`${subcommand} takes two arguments: the id of an item and the path of a file of the ${places.folder}`);
+    : needsUsage(`${subcommand} takes two arguments: the id of an item and a doc entry (PATH, NAME:PATH or an HTTPS address)`);
 };
 
 const noteArguments = (args: readonly string[]): CliResult<{ readonly id: string; readonly text: string }> => {
@@ -200,11 +226,14 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
   if (!fields.ok) return fields;
   switch (subcommand) {
     case itemCommands.add: {
-      if (args.length > 0) return needsUsage(`${subcommand} takes no argument: the board gives the id`);
+      if (args.length > 0) return needsUsage(`${subcommand} takes no argument; use ${flagText(flags.id)} to choose an id`);
       if (options.title === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.title)} TEXT`);
       return ok({
         kind: subcommand,
-        input: { title: options.title, fields: fields.value, ...withText(options), ...withTrack(options), ...withEpic(options) },
+        input: {
+          id: options.id, title: options.title, fields: fields.value, issues: options.issues ?? [], parent: options.parent, state: options.state,
+          ...withText(options), ...withTrack(options), ...withEpic(options),
+        },
       });
     }
     case itemCommands.update: {
@@ -215,17 +244,27 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
         options.text === undefined &&
         options.track === undefined &&
         options.epic === undefined &&
+        options.parent === undefined &&
+        options.state === undefined &&
+        options.stage === undefined &&
+        (options.clear?.length ?? 0) === 0 &&
+        (options.issues?.length ?? 0) === 0 &&
+        (options.removeIssues?.length ?? 0) === 0 &&
         options.fields.length === 0
       ) {
         return needsUsage(
-          `${subcommand} needs at least one of ${[flags.title, flags.text, flags.track, flags.epic, flags.field].map(flagText).join(', ')}`,
+          `${subcommand} needs at least one of ${updateFlags.map(flagText).join(', ')}`,
         );
       }
       const title = options.title === undefined ? {} : { title: options.title };
       return ok({
         kind: subcommand,
         id: id.value,
-        patch: { fields: fields.value, ...title, ...withText(options), ...withTrack(options), ...withEpic(options) },
+        patch: {
+          fields: fields.value, issues: options.issues ?? [], removeIssues: options.removeIssues ?? [], parent: options.parent,
+          state: options.state, stage: options.stage, clear: options.clear ?? [],
+          ...title, ...withText(options), ...withTrack(options), ...withEpic(options),
+        },
       });
     }
     case itemCommands.move: {
@@ -240,7 +279,11 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
     }
     case itemCommands.close: {
       const id = idArgument(subcommand, args);
-      return id.ok ? ok({ kind: subcommand, id: id.value, reason: options.reason }) : id;
+      if (!id.ok) return id;
+      const patch: ItemResultPatch = { ref: options.ref, version: options.resultVersion, at: options.at, text: options.text,
+        ...(options.result === undefined ? {} : { kind: options.result }) };
+      const result = Object.values(patch).some((part) => part !== undefined) ? patch : undefined;
+      return ok({ kind: subcommand, id: id.value, reason: options.reason, result });
     }
     case itemCommands.list: {
       if (args.length > 0) return needsUsage(`${subcommand} takes no argument`);
@@ -250,7 +293,10 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
           `Run "${commandText(commandLines.itemList)} ${flagText(flags.json)}" for one document, or use ${flagText(flags.follow)} alone for the text view.`,
         );
       }
-      return ok({ kind: subcommand, query: { all: options.all, ...withTrack(options) }, follow: options.follow, json: options.json });
+      return ok({
+        kind: subcommand, query: { all: options.all, ...withTrack(options), epic: options.epic, parent: options.parent },
+        follow: options.follow, json: options.json,
+      });
     }
     case itemCommands.record: {
       const id = idArgument(subcommand, args);
@@ -264,7 +310,7 @@ const parseAction = (options: ItemOptions): CliResult<Action> => {
     }
     case itemCommands.doc: {
       const given = docArguments(subcommand, args);
-      return given.ok ? ok({ kind: subcommand, id: given.value.id, path: given.value.path }) : given;
+      return given.ok ? ok({ kind: subcommand, id: given.value.id, path: given.value.path, remove: options.remove === true }) : given;
     }
     case itemCommands.note: {
       const given = noteArguments(args);
@@ -291,11 +337,6 @@ const titleText = (item: BoardItem): string => displayLine(item.title, itemWords
 
 const isTextList = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((entry) => typeof entry === 'string');
 
-/** The stored epic of an item, or null when the item has none or the key holds other than text. */
-export const epicOf = (item: BoardItem): string | null => {
-  const stored = item.record[boardKeys.epic];
-  return typeof stored === 'string' ? stored : null;
-};
 
 /** The stored copy of the stage list, or null for an item from before the key and for a key that is not a list of text. */
 const stageCopyOf = (item: BoardItem): readonly string[] | null => {
@@ -310,7 +351,7 @@ const stageCopyOf = (item: BoardItem): readonly string[] | null => {
  */
 const docsOf = (item: BoardItem, guards: GuardValues): readonly string[] => {
   const stored = item.record[boardKeys.docs];
-  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string' && docPathIssue(entry, guards) === null) : [];
+  return Array.isArray(stored) ? stored.filter((entry): entry is string => typeof entry === 'string' && docEntryOf(entry, guards).ok) : [];
 };
 
 const itemJson = (action: Subcommand, item: BoardItem, guards: GuardValues): JsonDoc => ({
@@ -325,25 +366,31 @@ const itemJson = (action: Subcommand, item: BoardItem, guards: GuardValues): Jso
     epic: epicOf(item),
     stages: stageCopyOf(item),
     docs: docsOf(item, guards),
+    ...itemDataOf(item),
   },
 });
 
-const listRowOf = (item: BoardItem, declared: readonly BoardField[]) => ({
+const listRowOf = (item: BoardItem, declared: readonly BoardField[], guards: GuardValues) => ({
   id: item.id,
   ...displayOf(item),
   epic: epicOf(item),
   track: item.track,
   fields: storedFieldsOf(item, declared),
+  docs: docsOf(item, guards),
+  ...itemDataOf(item),
 });
 
 const itemAnswer = (verb: string, action: Subcommand, item: BoardItem, guards: GuardValues): CommandOutput =>
   answer(`${verb} ${displayLine(item.id)}: ${titleText(item)}`, itemJson(action, item, guards));
 
 /** The line of a doc link: the item as for any write, or one line that says the item held the path already. */
-const linkAnswer = (path: string, linked: DocLinked, guards: GuardValues): CommandOutput =>
-  linked.changed
+const linkAnswer = (path: string, linked: DocLinked, guards: GuardValues): CommandOutput => {
+  const output = linked.changed
     ? itemAnswer('Linked', itemCommands.doc, linked.item, guards)
     : answer(`Already linked ${displayLine(path)} to ${displayLine(linked.item.id)}.`, itemJson(itemCommands.doc, linked.item, guards));
+  if (linked.realPath === undefined) return output;
+  return { ...output, lines: [...output.lines, textLine(`File: ${visibleLine(linked.realPath)}`)] };
+};
 
 /** The one line of a move: the id, the part that moved, and its old and new value. A move to the same value says that nothing changed. */
 const moveAnswer = (config: FactoryConfig, move: ItemMove, moved: ItemMoved): CommandOutput => {
@@ -370,10 +417,14 @@ const rankAnswer = (ranked: ItemRanked): CommandOutput => {
 };
 
 /** The list: the whole board by track, or the items of one track. It reads the local files and takes no lock. */
-const listAnswer = async (connector: BoardConnector, config: FactoryConfig, query: ItemQuery, json: boolean): Promise<CliResult<CommandOutput>> => {
+const listAnswer = async (
+  connector: BoardConnector, config: FactoryConfig, query: ItemQuery, jsonGuards: GuardValues | undefined,
+): Promise<CliResult<CommandOutput>> => {
+  const json = jsonGuards !== undefined;
   const items = await connector.listItems(query);
   if (!items.ok) return items;
-  const tracks = json && query.track === undefined ? ok([]) : await connector.listTracks();
+  const filtered = query.epic !== undefined || query.parent !== undefined;
+  const tracks = query.track === undefined && (json || filtered) ? ok([]) : await connector.listTracks();
   if (!tracks.ok) return tracks;
   const track = query.track === undefined ? undefined : tracks.value.find((candidate) => candidate.id === query.track);
   // The track can disappear between the two reads.
@@ -381,13 +432,16 @@ const listAnswer = async (connector: BoardConnector, config: FactoryConfig, quer
   const declared = declaredFields(config.core.board, itemTarget);
   if (json) {
     // Include all matching items of the 1 MiB board file. Read at most 20 fields per row.
-    const rows = items.value.map((item) => listRowOf(item, declared));
+    const rows = items.value.map((item) => listRowOf(item, declared, jsonGuards));
     return ok({
-      lines: [], json: { schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows }, warnings: [], failed: false,
+      lines: [], json: {
+        schema: schemaIds.itemList, all: query.all, track: query.track ?? null, items: rows,
+        epic: query.epic === undefined ? null : hideTokenKey(query.epic), parent: query.parent ?? null,
+      }, warnings: [], failed: false,
     });
   }
   const view = { items: items.value, tracks: tracks.value, board: config.entry.board, fields: declared, all: query.all };
-  const lines = track === undefined ? boardView(view) : trackView({ ...view, track });
+  const lines = filtered || track !== undefined ? trackView({ ...view, track: filtered ? undefined : track }) : boardView(view);
   return ok({ lines, json: { schema: schemaIds.itemList }, warnings: [], failed: false });
 };
 
@@ -457,8 +511,20 @@ const noteTextFor = async (
   if (!local.ok) return local;
   const checked = checkNoteText(what, text);
   if (!checked.ok) return checked;
-  const { prefix, display } = board.config.core.owner;
-  return hasOwnerPrefix(text, prefix, display) ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : checked;
+  const owner = checkOwnerText(board.config, what, [text]);
+  return owner.ok ? checked : owner;
+};
+
+const checkOwnerText = (config: FactoryConfig, what: string, texts: readonly string[]): CliResult<void> => {
+  const { prefix, display } = config.core.owner;
+  return texts.some((text) => hasOwnerPrefixInText(text, prefix, display))
+    ? needsUsage(`the ${what} must not include the ${roles.owner} prefix`) : ok(undefined);
+};
+
+const checkItemOwner = async (deps: Deps, board: OpenBoard, what: string, texts: readonly string[]): Promise<CliResult<void>> => {
+  if (texts.length === 0) return ok(undefined);
+  const local = requireLocalKind(board.config.core.tracker.kind, commands.item, await guardValuesFor(deps, board.home));
+  return local.ok ? checkOwnerText(board.config, what, texts) : local;
 };
 
 const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<CliResult<CommandOutput>> => {
@@ -467,10 +533,14 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
   const guards = (): Promise<GuardValues> => guardValuesFor(deps, board.home);
   switch (action.kind) {
     case itemCommands.add: {
+      const owner = await checkItemOwner(deps, board, itemWords.issueRef, action.input.issues ?? []);
+      if (!owner.ok) return owner;
       const added = await connector.addItem(action.input);
       return added.ok ? ok(itemAnswer('Added', action.kind, added.value, await guards())) : added;
     }
     case itemCommands.update: {
+      const owner = await checkItemOwner(deps, board, itemWords.issueRef, [...(action.patch.issues ?? []), ...(action.patch.removeIssues ?? [])]);
+      if (!owner.ok) return owner;
       const saved = await connector.updateItem(action.id, action.patch);
       return saved.ok ? ok(itemAnswer('Saved', action.kind, saved.value, await guards())) : saved;
     }
@@ -485,12 +555,17 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
         if (!checked.ok) return checked;
         reason = checked.value;
       }
-      const closed = await connector.closeItem(action.id, reason);
+      if (action.result !== undefined) {
+        const texts = Object.values(action.result).filter((text) => text !== undefined);
+        const owner = await checkItemOwner(deps, board, itemWords.result, texts);
+        if (!owner.ok) return owner;
+      }
+      const closed = await connector.closeItem(action.id, reason, action.result);
       return closed.ok ? ok(itemAnswer('Closed', action.kind, closed.value, await guards())) : closed;
     }
     case itemCommands.list: {
-      if (!action.follow) return listAnswer(connector, config, action.query, action.json);
-      const ended = await followBoard(deps, { layout: layoutOf(board.home), draw: () => listAnswer(connector, config, action.query, false) });
+      if (!action.follow) return listAnswer(connector, config, action.query, action.json ? await guards() : undefined);
+      const ended = await followBoard(deps, { layout: layoutOf(board.home), draw: () => listAnswer(connector, config, action.query, undefined) });
       return ended.ok ? ok(followed()) : ended;
     }
     case itemCommands.record:
@@ -498,8 +573,17 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
     case itemCommands.unassign:
       return unassign(deps, board, action.id);
     case itemCommands.doc: {
-      const linked = await connector.linkDoc({ id: action.id, path: action.path });
-      return linked.ok ? ok(linkAnswer(action.path, linked.value, await guards())) : linked;
+      if (!action.remove) {
+        const owner = await checkItemOwner(deps, board, 'doc entry', [action.path]);
+        if (!owner.ok) return owner;
+      }
+      const linked = await connector.linkDoc({ id: action.id, path: action.path, remove: action.remove });
+      if (!linked.ok) return linked;
+      const values = await guards();
+      if (!action.remove) return ok(linkAnswer(action.path, linked.value, values));
+      const { item, changed } = linked.value;
+      return ok(changed ? itemAnswer('Removed doc from', action.kind, item, values)
+        : answer('No change.', itemJson(action.kind, item, values)));
     }
     case itemCommands.note: {
       const checked = await noteTextFor(deps, board, action.id, itemWords.note, action.text);

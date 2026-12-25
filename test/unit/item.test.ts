@@ -12,7 +12,7 @@ import { recordDelegation } from '../../src/core/owner-record.js';
 import { ok } from '../../src/core/result.js';
 import { toolNames } from '../../src/core/tools.js';
 import { guardsFor } from '../../src/guards/registry.js';
-import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, maxFileBytes, program, stateLock } from '../../src/names.js';
+import { approvalOptions, boardKeys, boardTextLimits, commandLines, commands, commandText, env, files as fileNames, guardIds, program, stateLock } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import type { CheckedRecord, RecipeRegistry, RecordCheck, RecordCheckInput } from '../../src/recipes/entry.js';
 import { softwareBoard } from '../../src/recipes/software/board.js';
@@ -164,6 +164,123 @@ describe('item: each write is one state commit of the local files', () => {
     const repo = await boardNode({ board: BOARD });
     expect((await run(repo, overrides)).ok).toBe(true);
     expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+  });
+});
+
+describe('item add with a chosen number', () => {
+  const board = boardText([itemRecord('B-1'), itemRecord('B-3')]);
+  const add = ['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME];
+
+  it('uses a higher number and assigns the number after it on the next plain add', async () => {
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli([...add, '--id', 'B-999999'], repo.deps, sink)).toBe(0);
+    expect(sink.out.join('')).toContain('Added B-999999: New');
+    expect(await runCli(add, repo.deps, sink)).toBe(0);
+    expect(sink.out.join('')).toContain('Added B-1000000: New');
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board], [fileNames.board]]);
+  });
+
+  it.each([
+    ['B-3', 'higher than the highest item ID, B-3'],
+    ['B-2', 'higher than the highest item ID, B-3'],
+    ['B-04', 'B-1 to B-999999 with no leading zero'],
+    ['B-1000000', 'B-1 to B-999999 with no leading zero'],
+  ])('refuses the chosen ID %s without a write', async (id, reason) => {
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli([...add, '--id', id], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain(reason);
+    expectUntouched(repo, board);
+  });
+});
+
+describe('item update in one edit', () => {
+  const before = '2030-01-01T00:00:00.000Z';
+  const board = boardText([itemRecord('B-1', { stage: 'plan-review', stage_at: before, epic: 'Delivery', track: 'core', type: 'bug' })], TRACKS);
+
+  it('clears optional keys in one commit and leaves the bytes on a repeat', async () => {
+    const repo = await boardNode({ board });
+    const args = ['item', 'update', 'B-1', '--clear', 'epic', '--clear', 'track', '--clear', 'type', '--home', HOME];
+    expect(await runCli(args, repo.deps, captureSink())).toBe(0);
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('epic');
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('track');
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('type');
+    const saved = repo.textOf(fileNames.board);
+    expect(await runCli(args, repo.deps, captureSink())).toBe(0);
+    expect(repo.textOf(fileNames.board)).toBe(saved);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+  });
+
+  it.each([
+    ['priority', [], 'required field priority'],
+    ['stage_at', [], 'not an optional item field'],
+    ['missing', [], 'not an optional item field'],
+    ['epic', ['--epic', 'Support'], 'can not clear and set'],
+    ['type', ['--field', 'type=chore'], 'can not clear and set'],
+  ] as const)('refuses a clear of %s with no write', async (name, extra, reason) => {
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', '--clear', name, ...extra, '--home', HOME], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain(reason);
+    expectUntouched(repo, board);
+  });
+
+  it.each([
+    [board, ['--stage', 'plan-approved'], 4, 'needs the stage time pin'],
+    [board, ['--stage', 'plan-approved', '--since', before], 2, '--since is not for factory item update'],
+    [boardText([itemRecord('B-1', { stage: 'planning' })]), ['--stage', 'building'], 4, 'can not skip plan-review'],
+    [board, ['--stage', 'merged'], 2, 'is set only by'],
+  ] as const)('keeps the title when a move is refused', async (start, args, code, reason) => {
+    const repo = await boardNode({ board: start });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', '--title', 'New', ...args, '--home', HOME], repo.deps, sink)).toBe(code);
+    expect(sink.errors.join('')).toContain(reason);
+    expectUntouched(repo, start);
+  });
+
+  it('adds an item in a declared state and refuses an undeclared state', async () => {
+    const repo = await boardNode({ board });
+    const add = ['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME, '--state'];
+    const sink = captureSink();
+    expect(await runCli([...add, 'other'], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('unknown state "other"');
+    expectUntouched(repo, board);
+    expect(await runCli([...add, 'blocked'], repo.deps, captureSink())).toBe(0);
+    expect(itemIn(repo, 'B-2')).toMatchObject({ status: 'blocked' });
+    expect(repo.commits).toHaveLength(1);
+  });
+});
+
+describe('item: the parent field', () => {
+  const board = boardText([itemRecord('B-1'), itemRecord('B-2')]);
+  const setup = sampleBoard();
+  const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', target: 'item', kind: 'item', required: false }] });
+
+  it('sets the declared field by either flag and permits a cycle', async () => {
+    const repo = await boardNode({ board, config });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', '--field', 'part-of=B-2', '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(await runCli(['item', 'update', 'B-2', '--parent', 'B-1', '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(itemIn(repo, 'B-1')).toMatchObject({ 'part-of': 'B-2' });
+    expect(itemIn(repo, 'B-2')).toMatchObject({ 'part-of': 'B-1' });
+    expect(await runCli(['item', 'add', '--title', 'New', '--field', 'priority=P1', '--parent', 'B-1', '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(itemIn(repo, 'B-3')).toMatchObject({ 'part-of': 'B-1' });
+    expect(repo.commits).toHaveLength(3);
+  });
+
+  it.each([
+    [config, '--parent', 'B-7', 'has no item "B-7"'],
+    [config, '--parent', 'B-1', 'must not name the item itself'],
+    [config, '--field', 'part-of=B-7', 'has no item "B-7"'],
+    [config, '--field', 'part-of=other', 'takes an item id'],
+    [sampleConfigWithBoard(), '--parent', 'B-2', 'declares no parent field'],
+  ] as const)('refuses an invalid parent without a write', async (setupConfig, flag, value, reason) => {
+    const repo = await boardNode({ board, config: setupConfig });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', flag, value, '--home', HOME], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain(reason);
+    expectUntouched(repo, board);
   });
 });
 
@@ -469,13 +586,12 @@ describe('item: the words and the flags are checked before the node is read (exi
     ['record with no id', { words: ['record'], ref: '12' }, 'the id of an item'],
     ['record with no reference', { words: ['record', 'B-1'] }, 'needs --ref'],
     ['record with a flag of another subcommand', { words: ['record', 'B-1'], ref: '12', title: 'x' }, '--title is not for'],
-    ['close with the reference flag', { words: ['close', 'B-1'], ref: '12' }, '--ref is not for'],
+    ['list with the reference flag', { words: ['list'], ref: '12' }, '--ref is not for'],
     ['update with the project flag', { words: ['update', 'B-1'], title: 'x', project: 'web' }, '--project is not for'],
     ['unassign with no id', { words: ['unassign'] }, 'the id of an item'],
     ['unassign with a flag of another subcommand', { words: ['unassign', 'B-1'], ref: '12' }, '--ref is not for'],
     ['move with the epic flag', { words: ['move', 'B-1'], stage: 'building', epic: 'Launch' }, '--epic is not for'],
     ['close with the epic flag', { words: ['close', 'B-1'], epic: 'Launch' }, '--epic is not for'],
-    ['list with the epic flag', { words: ['list'], epic: 'Launch' }, '--epic is not for'],
     ['record with the epic flag', { words: ['record', 'B-1'], ref: '12', epic: 'Launch' }, '--epic is not for'],
     ['unassign with the epic flag', { words: ['unassign', 'B-1'], epic: 'Launch' }, '--epic is not for'],
     ['doc with the epic flag', { words: ['doc', 'B-1', 'docs/design.md'], epic: 'Launch' }, '--epic is not for'],
@@ -671,6 +787,31 @@ describe('item rank: the order of the items on the board', () => {
 
 describe('item add and update with an epic', () => {
   const EPIC = 'Launch week';
+  const withRecord = (label = EPIC) => `${boardText([itemRecord('B-1', { epic: label })]).trimEnd().slice(0, -2)},\n  "epics": [{"id":"E-1","title":"Launch"}]\n}\n`;
+
+  it('needs a known epic id on add or update when the board has epic records', async () => {
+    const board = withRecord();
+    const repo = await boardNode({ board });
+    for (const options of [{ words: ['add'], title: 'New', fields: ['priority=P1'] }, { words: ['update', 'B-1'] }]) {
+      const error = errorOf(await run(repo, { ...options, epic: 'E-9' }));
+      expect(exitCodeOf[error.kind]).toBe(2);
+      expect(error.message).toContain('the epics are: E-1');
+    }
+    expectUntouched(repo, board);
+    const saved = valueOf(await run(repo, { words: ['update', 'B-1'], epic: 'E-1' }));
+    expect(saved.json).toMatchObject({ item: { epic: 'E-1' } });
+    const added = valueOf(await run(repo, { words: ['add'], title: 'New', fields: ['priority=P1'] }));
+    expect(added.json).toMatchObject({ item: { epic: null } });
+  });
+
+  it('keeps the exact stored legacy label even if it exceeds the write limit', async () => {
+    const epic = ` ${'x'.repeat(61)} `;
+    const board = withRecord(epic);
+    const repo = await boardNode({ board });
+    const output = valueOf(await run(repo, { words: ['update', 'B-1'], epic }));
+    expect(output.json).toMatchObject({ item: { epic } });
+    expectUntouched(repo, board);
+  });
 
   it('stores the epic on add, shows it in the JSON, and makes one commit', async () => {
     const repo = await boardNode({ board: START });
@@ -731,6 +872,35 @@ describe('item doc: link a file to an item', () => {
     expect(repo.textOf(fileNames.board)).toContain(DOC);
   });
 
+  it('prints the full local doc path on one line and keeps it out of item JSON', async () => {
+    const sample = sampleConfigWithBoard();
+    const path = `/exports/${'guide-'.repeat(30)}\tteam`;
+    const config = { ...sample, core: { ...sample.core, doc_folders: { guides: path } } };
+    const repo = await boardNode({ board: START, config, env: { PATH: '/bin', HOME: '/person' } });
+    repo.deps.seed(`${path}/plan.md`, 'Plan');
+    const sink = captureSink();
+    const args = ['item', '--home', HOME, 'doc', 'B-1', 'guides:plan.md'];
+    expect(await runCli(args, repo.deps, sink)).toBe(0);
+    expect(sink.out.join('')).toContain(`File: /exports/${'guide-'.repeat(30)}\\tteam/plan.md\n`);
+    const json = captureSink();
+    expect(await runCli([...args, '--json'], repo.deps, json)).toBe(0);
+    expect(JSON.parse(json.out.join(''))).toMatchObject({ item: { docs: ['guides:plan.md'] } });
+    expect(json.out.join('')).not.toContain('/exports/');
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('stores a web address as typed and shows it in the item', async () => {
+    const url = 'https://Example.test/Design?lang=en#Overview';
+    const repo = await withDoc();
+    const output = valueOf(await run(repo, { words: ['doc', 'B-1', url] }));
+    expect(output.json).toMatchObject({ action: 'doc', item: { docs: [url] } });
+    expect(repo.textOf(fileNames.board)).toContain(url);
+    expect(repo.commits).toHaveLength(1);
+    expect(plainText(valueOf(await run(repo, { words: ['doc', 'B-1', url], remove: true }))).trimEnd()).toBe('Removed doc from B-1: Item B-1');
+    expect(plainText(valueOf(await run(repo, { words: ['doc', 'B-1', url], remove: true }))).trimEnd()).toBe('No change.');
+    expect(repo.commits).toHaveLength(2);
+  });
+
   it('makes no second commit for a path that the item holds already, says so, and exits 0', async () => {
     const repo = await withDoc();
     const first = valueOf(await run(repo, { words: ['doc', 'B-1', DOC] }));
@@ -775,7 +945,7 @@ describe('item doc: link a file to an item', () => {
     ['a file over the size limit', 'docs/big.md'],
   ])('refuses %s with exit 2 and changes no file', async (_name, path) => {
     const repo = await withDoc();
-    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(maxFileBytes + 1));
+    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
     expect(exitOf(await run(repo, { words: ['doc', 'B-1', path] }))).toBe(2);
     expectUntouched(repo, START);
   });
@@ -816,6 +986,7 @@ describe('item note and close with a reason', () => {
     expect(result).toMatchObject({ ok: true, value: { lines: [{ text: 'Noted B-1: Item B-1' }] } });
     expect(valueOf(result).json).toEqual({ schema: 'factory.item/v1', action: 'note', item: {
       id: 'B-1', title: 'Item B-1', status, stage: null, track: null, epic: null, stages: null, docs: [],
+      issues: [], result: null, unreadable: [],
     }, note });
     expect(itemIn(repo, 'B-1')['notes']).toEqual([prior, note]);
     expect(repo.commits).toEqual([{ message: 'chore: note item B-1: Work can continue', staged: [fileNames.board] }]);
@@ -919,6 +1090,86 @@ describe('item note and close with a reason', () => {
   });
 });
 
+describe('item close with a result', () => {
+  it('shows both plain close and a close with result flags in the help', async () => {
+    const sink = captureSink();
+    expect(await runCli(['item', '--help'], (await boardNode()).deps, sink)).toBe(0);
+    const help = sink.out.join('');
+    expect(help).toContain('factory item close ID [--reason TEXT] [--home DIR]');
+    expect(help).toContain('[--result KIND] [--ref REF] [--result-version V] [--at TIME] [--text TEXT]');
+  });
+
+  const close = (repo: BoardRepo, ...args: string[]) => {
+    const sink = captureSink();
+    return runCli(['item', '--home', HOME, 'close', 'B-1', ...args], repo.deps, sink).then((code) => ({ code, err: sink.errors.join('') }));
+  };
+
+  it('stores all result parts and the reason in one commit, then replaces only the version', async () => {
+    const repo = await boardNode({ board: START });
+    const first = await close(repo, '--result', 'shipped', '--ref', 'work-42', '--result-version', 'v1',
+      '--at', '2030-01-01T00:00:00Z', '--text', 'Published docs', '--reason', 'Work is complete');
+    expect(first).toEqual({ code: 0, err: '' });
+    const expected = { kind: 'shipped', ref: 'work-42', version: 'v1', at: '2030-01-01T00:00:00.000Z', text: 'Published docs' };
+    const saved = itemIn(repo, 'B-1');
+    expect(saved).toMatchObject({ status: 'done', result: expected, notes: [{ text: 'Work is complete' }] });
+    expect(Object.keys(z.record(z.string(), z.unknown()).parse(saved['result']))).toEqual(['kind', 'ref', 'version', 'at', 'text']);
+    expect(repo.commits).toEqual([{ message: 'chore: close item B-1', staged: ['board.json'] }]);
+    expect(await close(repo, '--result-version', 'v2')).toEqual({ code: 0, err: '' });
+    expect(itemIn(repo, 'B-1')['result']).toEqual({ ...expected, version: 'v2' });
+    expect(repo.commits).toHaveLength(2);
+  });
+
+  it.each([
+    ['--result', 'two kinds', 'the result kind must be a token'],
+    ['--at', '2030-01-01T00:00:00+00:00', 'the result time must be a UTC time with Z'],
+    ['--text', 'x'.repeat(501), 'the result text is longer than 500 characters'],
+  ])('refuses a bad %s without a write', async (flag, value, message) => {
+    const repo = await boardNode({ board: START });
+    const args = flag === '--result' ? [flag, value] : ['--result', 'shipped', flag, value];
+    const result = await close(repo, ...args);
+    expect(result.code).toBe(2);
+    expect(result.err).toContain(message);
+    expectUntouched(repo, START);
+  });
+
+  it('requires a kind on the first result of a closed item, and still refuses a reason', async () => {
+    const board = boardText([itemRecord('B-1', { status: 'done' })]);
+    const repo = await boardNode({ board });
+    expect(await close(repo, '--result-version', 'v1')).toMatchObject({ code: 2, err: expect.stringContaining('needs --result KIND') });
+    expect(await close(repo, '--reason', 'Work is complete')).toMatchObject({ code: 2, err: expect.stringContaining('is closed already') });
+    expectUntouched(repo, board);
+  });
+});
+
+describe('item issue flags', () => {
+  it('stores repeated issue flags in order on add and update', async () => {
+    const repo = await boardNode({ board: START });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'add', '--title', 'New', '--field', 'priority=P1', '--issue', '#12', '--issue', '.repo#2'], repo.deps, sink)).toBe(0);
+    expect(itemIn(repo, 'B-2')['issues']).toEqual(['#12', '.repo#2']);
+    expect(await runCli(['item', '--home', HOME, 'update', 'B-2', '--remove-issue', '#12', '--issue', 'Org/Repo#3', '--issue', '#4'], repo.deps, sink)).toBe(0);
+    expect(itemIn(repo, 'B-2')['issues']).toEqual(['.repo#2', 'Org/Repo#3', '#4']);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json'], ['board.json']]);
+  });
+
+  it.each(['#01', '#1234567890', 'Repo12', '..#12', `${'a'.repeat(40)}/Repo#12`])('refuses the bad issue form %s', async (ref) => {
+    const repo = await boardNode({ board: START });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--issue', ref], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('an issue reference must look like');
+    expectUntouched(repo, START);
+  });
+
+  it('refuses a new issue on a full list', async () => {
+    const board = boardText([itemRecord('B-1', { issues: Array.from({ length: 20 }, (_, i) => `#${i + 1}`) })]);
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli(['item', '--home', HOME, 'update', 'B-1', '--issue', '#21'], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('an item can hold at most 20 issues');
+    expectUntouched(repo, board);
+  });
+});
+
 describe('item: the keys of the item in the JSON', () => {
   const STAGES = ['ticket', 'review'];
 
@@ -937,7 +1188,7 @@ describe('item: the keys of the item in the JSON', () => {
   it('adds the epic, the stage copy and the docs after the old keys, and keeps the old keys as they were', async () => {
     const repo = await boardNode({ board: START });
     const item = itemIn(valueOf(await run(repo, { words: ['add'], title: 'New', fields: ['priority=P1'] })));
-    expect(Object.keys(item)).toEqual(['id', 'title', 'status', 'stage', 'track', 'epic', 'stages', 'docs']);
+    expect(Object.keys(item)).toEqual(['id', 'title', 'status', 'stage', 'track', 'epic', 'stages', 'docs', 'issues', 'result', 'unreadable']);
     expect(item).toMatchObject({ id: 'B-2', title: 'New', status: 'open', stage: softwareBoard.stages?.[0], track: null });
     expect(item['epic']).toBeNull();
     expect(item['stages']).toEqual(softwareBoard.stages);
@@ -945,7 +1196,10 @@ describe('item: the keys of the item in the JSON', () => {
   });
 
   it('gives no epic, no stage copy and no docs for an item from before the keys', async () => {
-    expect(await jsonItemOf({})).toMatchObject({ epic: null, stages: null, docs: [] });
+    expect(await jsonItemOf({})).toMatchObject({ epic: null, stages: null, docs: [], issues: [], result: null, unreadable: [] });
+    expect(await jsonItemOf({ issues: 'bad list', result: ['bad result'] })).toMatchObject({
+      issues: [], result: null, unreadable: ['issues', 'result'],
+    });
   });
 
   it('gives the stored epic, the stored stage copy and the stored docs', async () => {
@@ -974,7 +1228,7 @@ describe('item list: the JSON', () => {
     valueOf(await run(repo, { words: ['list'], json: true, ...query })).json;
 
   it('gives an empty list document for an empty board', async () => {
-    expect(await listJson(await boardNode())).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [] });
+    expect(await listJson(await boardNode())).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [], epic: null, parent: null });
   });
 
   it('gives only the list keys and the declared item fields, in order', async () => {
@@ -989,18 +1243,18 @@ describe('item list: the JSON', () => {
     ], TRACKS);
     const repo = await boardNode({ board });
     const json = await listJson(repo);
-    expect(Object.keys(json)).toEqual(['schema', 'all', 'track', 'items']);
+    expect(Object.keys(json)).toEqual(['schema', 'all', 'track', 'items', 'epic', 'parent']);
     expect(json).toEqual({
       schema: 'factory.item-list/v1', all: false, track: null,
       items: [
-        { id: 'B-1', title: 'Item B-1', stage: 'ticket', stageAt, status: 'open', epic: 'Launch', track: 'core', fields: { priority: 'P1', lane: false } },
-        { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: { type: 'bug' } },
-        { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {} },
-      ],
+        { id: 'B-1', title: 'Item B-1', stage: 'ticket', stageAt, status: 'open', epic: 'Launch', track: 'core', fields: { priority: 'P1', lane: false }, docs: [], issues: [], result: null, unreadable: [] },
+        { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: { type: 'bug' }, docs: [], issues: [], result: null, unreadable: [] },
+        { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {}, docs: ['docs/plan.md'], issues: [], result: null, unreadable: [] },
+      ], epic: null, parent: null,
     });
     const rows = json['items'];
     if (!Array.isArray(rows)) throw new Error('expected an array of items');
-    for (const row of rows) expect(Object.keys(row)).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields']);
+    for (const row of rows) expect(Object.keys(row)).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields', 'docs', 'issues', 'result', 'unreadable']);
   });
 
   it('keeps every item and gives empty fields when the setup has no board block', async () => {
@@ -1015,9 +1269,9 @@ describe('item list: the JSON', () => {
     const json = await listJson(repo);
     expect(json['all']).toBe(false);
     expect(json['items']).toEqual([
-      { id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'missing', fields: {} },
-      { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {} },
-      { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'done', epic: null, track: null, fields: {} },
+      { id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'missing', fields: {}, docs: [], issues: [], result: null, unreadable: [] },
+      { id: 'B-2', title: 'Item B-2', stage: null, stageAt: null, status: 'open', epic: null, track: null, fields: {}, docs: [], issues: [], result: null, unreadable: [] },
+      { id: 'B-3', title: 'Item B-3', stage: null, stageAt: null, status: 'done', epic: null, track: null, fields: {}, docs: [], issues: [], result: null, unreadable: [] },
     ]);
   });
 
@@ -1269,7 +1523,8 @@ describe('item record with the software recipe: the record of a merge', () => {
   it('prints the document for the JSON flag', async () => {
     const world = await mergeWorld();
     const output = valueOf(await runMerge(world, { json: true }));
-    expect(output.json).toMatchObject({
+    expect(output.json).toEqual({
+      schema: 'factory.item/v1',
       action: 'record',
       id: 'B-1',
       stage: 'merged',
@@ -1278,6 +1533,21 @@ describe('item record with the software recipe: the record of a merge', () => {
       summary: `PR 12, merge commit ${MERGE_SHA}`,
       changed: true,
     });
+  });
+
+  it('keeps the record JSON form when the item has issues and a result', async () => {
+    const issues = ['#12', '.repo#2'];
+    const result = { kind: 'shipped', version: 'v1' };
+    const world = await mergeWorld();
+    const items = itemsOf(world.repo).map((item) => item.id === 'B-1' ? { ...item, issues, result } : item);
+    const board = boardText(items, TRACKS, [{ name: 'Alone', items: ['B-1'] }, { name: 'Pair', items: ['B-1', 'B-2'] }]);
+    world.repo.deps.seed(BOARD_PATH, board);
+    expect(valueOf(await runMerge(world, { json: true })).json).toEqual({
+      schema: 'factory.item/v1', action: 'record', id: 'B-1', stage: 'merged', ref: '12', head: HEAD_SHA,
+      summary: `PR 12, merge commit ${MERGE_SHA}`, changed: true,
+    });
+    expect(itemIn(world.repo, 'B-1')).toMatchObject({ issues, result });
+    expect(world.repo.commits).toHaveLength(1);
   });
 });
 

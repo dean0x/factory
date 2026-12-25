@@ -1,4 +1,9 @@
+import { isAbsolute } from 'node:path';
+import { projectFolderKey } from '../core/project-path.js';
+import { docFolderLimits } from '../names.js';
+
 import { z } from 'zod';
+import { visibleLine } from '../cli/output.js';
 import { checkFileAddress } from '../comms/address.js';
 import { guardsFor, retiredGuardIds } from '../guards/registry.js';
 import type { Guard, GuardValues } from '../guards/types.js';
@@ -32,6 +37,7 @@ import {
   type RecipeRegistry,
 } from '../recipes/index.js';
 import { parseProxyUrl } from '../safety/proxy.js';
+import { hideTokenKey } from '../safety/secrets.js';
 import { durationMinutes, folderKey, githubLogin, slug, uniqueIds } from './primitives.js';
 
 /** The version of the shared file, `factory.yaml`. */
@@ -165,6 +171,23 @@ const sourcesSchema = z
   .refine((sources) => Object.keys(sources).length <= MAX_SOURCES, { error: 'has too many entries' })
   .default({});
 
+const docFoldersSchema = z.record(z.string(), z.string()).superRefine((folders, ctx) => {
+  const names = Object.keys(folders);
+  const { maxCount, name, reserved } = docFolderLimits;
+  const issue = (message: string, key?: string): void => {
+    ctx.addIssue({ code: 'custom', message, path: key === undefined ? [] : [visibleLine(hideTokenKey(key))] });
+  };
+  if (names.length > maxCount) return issue(`has more than ${maxCount} entries`);
+  if (names.length === 0) return issue('must hold at least one folder');
+  if (new Set(names.map(projectFolderKey)).size !== names.length) return issue('has names that match in another form');
+  const badName = names.find((key) => !name.test(key));
+  if (badName !== undefined) return issue('must use a lower case folder name', badName);
+  const reservedName = names.find((key) => reserved.some((word) => word === key));
+  if (reservedName !== undefined) return issue('is a reserved folder name', reservedName);
+  const relative = Object.entries(folders).find(([, path]) => !isAbsolute(path));
+  if (relative !== undefined) return issue('must hold an absolute path', relative[0]);
+}).optional();
+
 const trackerText = z.string().min(1).max(MAX_TRACKER_TEXT);
 
 /** The local tracker keeps its items in the state folder, so it takes no other key. */
@@ -199,7 +222,7 @@ const boardFieldName = boardToken.refine((name) => !reservedFieldNames.includes(
 });
 
 const [itemTarget] = values.boardTargets;
-const [valuesKind, flagKind, tokenKind] = values.boardKinds;
+const [valuesKind, flagKind, tokenKind, itemKind] = values.boardKinds;
 
 const boardFieldBase = {
   [keys.boardField.name]: boardFieldName,
@@ -218,6 +241,12 @@ const boardFieldSchema = z.discriminatedUnion(
     }),
     z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(flagKind) }),
     z.strictObject({ ...boardFieldBase, [keys.boardField.kind]: z.literal(tokenKind) }),
+    z.strictObject({
+      ...boardFieldBase,
+      [keys.boardField.kind]: z.literal(itemKind),
+      [keys.boardField.target]: z.literal(itemTarget),
+      [keys.boardField.required]: z.literal(false),
+    }),
   ],
   { error: `must be one of: ${values.boardKinds.join(', ')}` },
 );
@@ -244,6 +273,9 @@ const boardSchema = z
       }
     }
     uniqueIds(ctx, [keys.board.fields], keys.boardField.name, fields.map((field) => ({ id: field.name })));
+    if (fields.filter((field) => field.kind === itemKind).length > 1) {
+      ctx.addIssue({ code: 'custom', message: 'can declare only one parent field', path: [keys.board.fields] });
+    }
     const worker = board.worker_field;
     if (worker === undefined) return;
     const declared = fields.find((field) => field.name === worker);
@@ -251,6 +283,8 @@ const boardSchema = z
       ctx.addIssue({ code: 'custom', message: `names a field that is not in ${keys.board.fields}`, path: [keys.board.workerField] });
     } else if (declared.target !== itemTarget) {
       ctx.addIssue({ code: 'custom', message: `must name a field of an ${itemTarget}`, path: [keys.board.workerField] });
+    } else if (declared.kind === itemKind) {
+      ctx.addIssue({ code: 'custom', message: 'must not name the parent field', path: [keys.board.workerField] });
     }
   });
 
@@ -305,6 +339,8 @@ const localFileSchema = z
     [keys.root.parent]: linkSchema.nullable().default(null),
     [keys.root.children]: z.array(linkSchema).max(MAX_CHILDREN).default([]),
     [keys.root.sources]: sourcesSchema,
+    [keys.root.docFolders]: docFoldersSchema,
+
   })
   .superRefine((config, ctx) => {
     uniqueIds(ctx, [keys.root.proxies], keys.proxy.id, config.proxies);
@@ -393,6 +429,8 @@ const LOCAL_ROOT_KEYS: readonly string[] = [
   keys.root.parent,
   keys.root.children,
   keys.root.sources,
+  keys.root.docFolders,
+
   keys.root.state,
 ];
 
@@ -624,7 +662,7 @@ export const sharedOf = (config: FactoryConfig): SharedConfig => {
 
 /** The parts of a combined config that belong in the local file. */
 export const localOf = (config: FactoryConfig): LocalConfig => {
-  const { owner, session, proxies, workers, approval, parent, children, sources, guards } = config.core;
+  const { owner, session, proxies, workers, approval, parent, children, sources, doc_folders, guards } = config.core;
   return {
     [guardKeys.local]: guards,
     owner,
@@ -635,6 +673,8 @@ export const localOf = (config: FactoryConfig): LocalConfig => {
     parent,
     children,
     sources,
+    ...(doc_folders === undefined ? {} : { [keys.root.docFolders]: doc_folders }),
+
   };
 };
 

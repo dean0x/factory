@@ -191,14 +191,18 @@ const secretRows: readonly GuardRow[] = [
   codeRow({
     id: 'task-file-token',
     guard: guardIds.secrets,
-    name: 'The check refuses a task file, assignment, item doc, note or close reason that looks like a token. The output omits the value.',
-    applies: `${commandLines.nodeSend}, ${commandLines.workerNew} with an assignment, ${commandLines.itemDoc}, ${commandLines.itemNote}, and ${commandLines.itemClose} with a reason`,
+    name: 'The check refuses task, assignment and board text that looks like a token. The output omits the value.',
+    applies: `${commandLines.nodeSend}, ${commandLines.workerNew} with an assignment, ${commandLines.itemDoc}, ${commandLines.itemNote}, ` +
+      `${commandLines.itemClose} with a reason or result, issue and parent flags of ${commandLines.itemAdd} and ${commandLines.itemUpdate}, ` +
+      `chosen IDs, state, stage and clear flags of those edits, parent filter of ${commandLines.itemList}, ` +
+      `title, project and priority of ${commandLines.epicAdd} and ${commandLines.epicUpdate}, and ${commandLines.trackUpdate}`,
     harm: true,
     sites: [
       ...at('src/safety/secrets.ts', 'checkFileTokens'),
+      ...at('src/board/doc-entry.ts', 'checkDocEntryTokens'),
       ...at('src/commands/node.ts', 'checkedTask'),
       ...at('src/commands/worker.ts', 'runNew'),
-      ...at('src/board/local.ts', 'checkDocTokens', 'checkNoteTokens'),
+      ...at('src/board/local.ts', 'checkDocTokens', 'checkItemTokens'),
     ],
   }),
   alwaysOnRow({
@@ -209,6 +213,7 @@ const secretRows: readonly GuardRow[] = [
     harm: true,
     sites: [
       ...at('src/safety/secrets.ts', 'hideTokenKey'),
+      ...at('src/board/text.ts', 'shown'),
       ...at('src/core/zod.ts', 'describeIssues', 'joinPath'),
       ...at('src/comms/report-schema.ts', 'parseReport'),
     ],

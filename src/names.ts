@@ -62,6 +62,7 @@ export const commands = {
   worker: 'worker',
   item: 'item',
   track: 'track',
+  epic: 'epic',
   request: 'request',
   decide: 'decide',
   queue: 'queue',
@@ -154,8 +155,10 @@ export const itemCommands = {
   rank: 'rank',
 } as const;
 
-/** The subcommands of `track`. The command has no remove subcommand. */
-export const trackCommands = { add: 'add', list: 'list' } as const;
+/** The subcommands of `track`. */
+export const trackCommands = { add: 'add', list: 'list', update: 'update', remove: 'remove' } as const;
+
+export const epicCommands = { add: 'add', update: 'update', list: 'list', remove: 'remove' } as const;
 
 /**
  * The subcommands of `request`. `log` records a decision that no request asked for. The command has no subcommand that changes the
@@ -164,7 +167,7 @@ export const trackCommands = { add: 'add', list: 'list' } as const;
 export const requestCommands = { add: 'add', list: 'list', close: 'close', log: 'log', doc: 'doc' } as const;
 
 /** The subcommands of `queue`. */
-export const queueCommands = { set: 'set', show: 'show' } as const;
+export const queueCommands = { set: 'set', show: 'show', remove: 'remove' } as const;
 
 /** The subcommands of `lock`. */
 export const lockCommands = { run: 'run' } as const;
@@ -206,6 +209,12 @@ export const commandLines = {
   itemRank: `${commands.item} ${itemCommands.rank}`,
   trackAdd: `${commands.track} ${trackCommands.add}`,
   trackList: `${commands.track} ${trackCommands.list}`,
+  trackUpdate: `${commands.track} ${trackCommands.update}`,
+  trackRemove: `${commands.track} ${trackCommands.remove}`,
+  epicAdd: `${commands.epic} ${epicCommands.add}`,
+  epicUpdate: `${commands.epic} ${epicCommands.update}`,
+  epicList: `${commands.epic} ${epicCommands.list}`,
+  epicRemove: `${commands.epic} ${epicCommands.remove}`,
   requestAdd: `${commands.request} ${requestCommands.add}`,
   requestList: `${commands.request} ${requestCommands.list}`,
   requestClose: `${commands.request} ${requestCommands.close}`,
@@ -213,6 +222,7 @@ export const commandLines = {
   requestDoc: `${commands.request} ${requestCommands.doc}`,
   queueSet: `${commands.queue} ${queueCommands.set}`,
   queueShow: `${commands.queue} ${queueCommands.show}`,
+  queueRemove: `${commands.queue} ${queueCommands.remove}`,
   lockRun: `${commands.lock} ${lockCommands.run}`,
   selfReset: `${commands.self} ${selfCommands.reset}`,
   stateGuard: `${commands.state} ${stateCommands.guard}`,
@@ -284,9 +294,17 @@ export const flags = {
   last: 'last',
   priority: 'priority',
   epic: 'epic',
+  parent: 'parent',
+  id: 'id',
+  fromLabel: 'from-label',
+  issue: 'issue',
+  remove: 'remove',
+  removeIssue: 'remove-issue',
   releaseGroup: 'release-group',
   dryRun: 'dry-run',
   result: 'result',
+  resultVersion: 'result-version',
+  at: 'at',
   cancel: 'cancel',
   runner: 'runner',
   overwrite: 'overwrite',
@@ -568,6 +586,8 @@ export const env = {
   /** The folder of the per-user state. The home index lives below it. */
   stateHome: 'XDG_STATE_HOME',
   userHome: 'HOME',
+  /** The folder of the settings and of the login of Claude Code, when the user moved it. */
+  claudeConfigDir: 'CLAUDE_CONFIG_DIR',
   /** The token of the heavy lock. `lock run` sets it for its child only. A run whose value equals the lock file runs inside that lock. */
   heavyLockToken: 'FACTORY_HEAVY_LOCK_TOKEN',
 } as const;
@@ -595,7 +615,7 @@ export const env = {
 export const claudeEnvStrip = {
   prefix: 'CLAUDE',
   kept: [
-    'CLAUDE_CONFIG_DIR',
+    env.claudeConfigDir,
     'CLAUDE_CODE_USE_BEDROCK',
     'CLAUDE_CODE_USE_VERTEX',
     'CLAUDE_CODE_USE_FOUNDRY',
@@ -642,6 +662,12 @@ export const stateEnvNames = [env.stateHome, env.userHome] as const;
 
 /** The most bytes that factory reads from one config, state or index file. A larger file is refused. */
 export const maxFileBytes = 1_048_576;
+
+/** The most bytes in a file linked as a doc. */
+export const maxDocBytes = 10_485_760;
+
+export const docFolderLimits = { maxCount: 10, name: /^[a-z][a-z0-9-]{0,31}$/, reserved: ["http", "https", "file"] } as const;
+
 
 /** The share of `maxFileBytes`, in percent, at which `doctor` warns about the board, the waiting file or the decision log. */
 export const boardWarnPercent = 80;
@@ -729,12 +755,15 @@ export const boardKeys = {
   title: 'title',
   status: 'status',
   tracks: 'tracks',
+  epics: 'epics',
   track: 'track',
   stage: 'stage',
   name: 'name',
   roadmap: 'roadmap',
   text: 'text',
   docs: 'docs',
+  issues: 'issues',
+  result: 'result',
   note: 'note',
   /** The list of notes on an item. The `note` key holds one line on a queue row. */
   notes: 'notes',
@@ -811,9 +840,11 @@ export const requestDeciders = { coordinator: roles.coordinator, delegate: 'dele
  */
 export const boardIds = {
   item: /^B-[0-9]{1,9}$/,
+  chosenItem: /^B-[1-9][0-9]{0,5}$/,
   request: /^D-[0-9]{1,9}$/,
   canonicalRequest: /^D-[1-9][0-9]{0,8}$/,
   requestAtStart: /^D-[0-9]{1,9}(?![0-9A-Za-z_-])/,
+  epic: /^E-[1-9][0-9]{0,5}$/,
 } as const;
 
 /**
@@ -821,6 +852,21 @@ export const boardIds = {
  * A name is one line of at most `maxNameChars` characters. A factory has at most `maxTracks` tracks.
  */
 export const trackLimits = { idPattern: /^[a-z][a-z0-9-]*$/, maxIdChars: 32, maxNameChars: 60, maxTracks: 30 } as const;
+
+export const epicKeys = { project: 'project', priority: 'priority' } as const;
+export const epicLimits = { prefix: 'E-', maxNumber: 999_999, maxRecords: 100, maxTitleChars: 100, priorities: ['P0', 'P1', 'P2'] } as const;
+
+export const issueLimits = {
+  pattern: /^(?:(?:[A-Za-z0-9][A-Za-z0-9._-]{0,38}\/)?([A-Za-z0-9._-]{1,100}))?#[1-9][0-9]{0,8}$/,
+  maxIssues: 20,
+} as const;
+
+export const resultKeys = { kind: 'kind', ref: 'ref', version: 'version', at: 'at', text: 'text' } as const;
+
+export const resultLimits = {
+  maxRefChars: 200, maxVersionChars: 60, maxTextChars: 500,
+  timePattern: /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,3}))?Z$/,
+} as const;
 
 /**
  * The most track lines that `item list` prints. The output holds at most 20 lines (`MAX_OUTPUT_LINES` in
@@ -849,6 +895,11 @@ export const itemWords = {
   note: 'note',
   reason: 'reason',
   noteToken: 'the note or close reason looks like a token',
+  issueRef: 'issue reference',
+  issueForm: 'an issue reference must look like "#12", "repo#12" or "owner/repo#12"',
+  issueToken: 'the issue reference looks like a token',
+  result: 'item result',
+  resultToken: 'the item result looks like a token',
   track: 'track',
   tracks: 'tracks',
   columns: { id: 'ID', stage: 'STAGE', status: 'STATUS', title: 'TITLE' },
@@ -1121,6 +1172,7 @@ export const boardTextLimits = {
   maxNoteChars: 500,
   maxOptions: 9,
   maxDocPathChars: 200,
+  maxDocWebChars: 300,
   /** The most characters of the epic of an item. */
   maxEpicChars: 60,
   /** The most characters of the release group of a queue row. */
@@ -1412,6 +1464,8 @@ export const keys = {
     parent: 'parent',
     children: 'children',
     sources: 'sources',
+    docFolders: 'doc_folders',
+
     state: 'state',
     board: 'board',
   },
@@ -2369,8 +2423,8 @@ export const values = {
   trackerHosted: ['github', 'jira', 'linear'],
   /** Where an owner field lives: on an item, or on a queue row. */
   boardTargets: ['item', 'row'],
-  /** What an owner field holds: one value of a list, a flag, or one free token. */
-  boardKinds: ['values', 'flag', 'token'],
+  /** What an owner field holds: one value of a list, a flag, a free token or a parent item id. */
+  boardKinds: ['values', 'flag', 'token', 'item'],
   defaultWatchInterval: '5m',
   /** A worker at its prompt with no event for this time is idle. */
   defaultIdleAfter: '2h',
@@ -2527,6 +2581,8 @@ export const checkIds = {
   stateGuard: 'state-guard',
   /** The size of the board, the waiting file and the decision log against the read cap: a warning from `boardWarnPercent` on. */
   boardSize: 'board-size',
+  docFolders: 'doc-folders',
+
   /** The lessons file of the coordinator against its limits: a plain file, at most `lessonLimits.maxBytes` bytes and `lessonLimits.maxEntries` entries. */
   lessons: 'lessons',
   projects: 'projects',
@@ -2598,6 +2654,7 @@ export const mergeLimits = {
 
 export const applyRecords = {
   schema: `${program}.apply-records/v1`,
+  atKey: 'at',
   maxRecords: 200,
   maxBytes: maxFileBytes,
   idBytes: 16,
@@ -2763,6 +2820,7 @@ export const schemaIds = {
   itemList: `${program}.item-list/v1`,
   track: `${program}.track/v1`,
   trackList: `${program}.track-list/v1`,
+  epic: `${program}.${commands.epic}/v1`,
   request: `${program}.${commands.request}/v1`,
   requestList: `${program}.${commands.request}-list/v1`,
   decide: `${program}.${commands.decide}/v1`,

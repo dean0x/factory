@@ -1001,6 +1001,19 @@ describe('the item and track commands in the command line', () => {
     }
   });
 
+  it('shows one usage line for each form of epic', async () => {
+    const result = await run(['epic', '--help']);
+    expect(result.code).toBe(0);
+    const usage = result.out.split('\n').map((line) => line.trim().replace(/^Usage: /, ''));
+    expect(usage.filter((line) => line.startsWith('factory epic '))).toEqual([
+      'factory epic add --title TEXT [--project ID] [--priority P0|P1|P2] [--home DIR]',
+      'factory epic add --from-label TEXT [--title TEXT] [--home DIR]',
+      'factory epic update ID [--title TEXT] [--project ID] [--priority P0|P1|P2] [--home DIR]',
+      'factory epic list [--home DIR]',
+      'factory epic remove ID [--home DIR]',
+    ]);
+  });
+
   it('lists item and track in the help, and shows the flags of item in its help', async () => {
     const listed = await run(['help']);
     expect(listed.out).toMatch(/\n {2}item {2,}\S/);
@@ -1011,7 +1024,7 @@ describe('the item and track commands in the command line', () => {
     expect(result.out).toContain('factory item move ID --stage plan-approved --since STAMP [--home DIR]');
     expect(result.out).toMatch(/--since STAMP\s+With move: the exact stored stage time for the owner gate move\./);
     expect(result.out).toContain('Run outside a factory session. This relays an owner move and does not prove it.');
-    expect(result.out).toContain('factory item list [--all] [--track ID] [--follow] [--home DIR]');
+    expect(result.out).toContain('factory item list [--all] [--track ID] [--epic TEXT] [--parent ID] [--follow] [--home DIR]');
     expect(result.out).toMatch(/--follow\s+With list: draw the list again at each change of the board, until the terminal goes/);
     expect(result.out).toMatch(/--field NAME=VALUE\s+With add and update: set a field of the owner on the item/);
   });
@@ -1019,7 +1032,7 @@ describe('the item and track commands in the command line', () => {
   it('shows the doc subcommand and the epic flag in the help of item', async () => {
     const result = await run(['item', '--help']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain('factory item doc ID PATH [--home DIR]');
+    expect(result.out).toContain('factory item doc ID PATH|NAME:PATH|https://... [--home DIR]');
     expect(result.out).toContain('[--epic TEXT]');
     expect(result.out).toMatch(/--epic TEXT\s+With add and update: the epic of the item\./);
   });
@@ -1422,6 +1435,10 @@ describe('the item and track commands in the command line', () => {
         epic: null,
         stages: ['ticket', 'planning', 'plan-review', 'plan-approved', 'building', 'review', 'fixes', 'merged', 'released'],
         docs: [],
+        issues: [],
+        result: null,
+        unreadable: [],
+
       },
     });
   });

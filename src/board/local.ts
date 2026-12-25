@@ -6,7 +6,7 @@ import type { Deps } from '../core/deps.js';
 import { inFactorySession } from '../core/factory-session.js';
 import { decisionIdsOf, decisionPlaceOf, readDecisionProof, readDecisionStore, readScopedDecisions, type DecisionPlace, type DecisionWrite } from '../core/owner-record.js';
 import { err, ok, type Err, type Result } from '../core/result.js';
-import { LINK_REMEDY, requireNoLinks } from '../core/root-paths.js';
+import { LINK_REMEDY, maxPathParts, requireNoLinks } from '../core/root-paths.js';
 import { allOn, guardValuesFor, isGuardOn } from '../guards/effective.js';
 import type { GuardValues } from '../guards/types.js';
 import {
@@ -15,6 +15,7 @@ import {
   commandText,
   dirs,
   env,
+  epicLimits,
   files,
   flags,
   flagText,
@@ -22,6 +23,7 @@ import {
   hostedBoardLine,
   itemWords,
   maxEchoChars,
+  maxDocBytes,
   maxFileBytes,
   places,
   program,
@@ -32,7 +34,10 @@ import {
   type CommandText,
 } from '../names.js';
 import type { RecipeBoard } from '../recipes/entry.js';
+import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { checkFileTokens } from '../safety/secrets.js';
+import { addEpicIn, checkEpicInput, epicOf, findEpic, listEpicsIn, removeEpicIn, updateEpicIn } from './epics.js';
+import { shown, visibleLineIssue } from './text.js';
 import { commitBoardChange, readBoardFiles, type BoardCommitError, type BoardTexts } from '../state/board-commit.js';
 import { requireGuardOn } from '../state/guard.js';
 import { stateRel, type Layout } from '../state/layout.js';
@@ -43,6 +48,7 @@ import type {
   DecisionRecordCall,
   DecisionRequestRead,
   DocLinked,
+  EpicInput,
   ItemMoved,
   ItemNote,
   ItemNoted,
@@ -57,6 +63,9 @@ import {
   requireLogRoom, requireOpen, strictRequestOf, type ApprovalCheck, type RequestState,
 } from './decide.js';
 import { buildDecisionRecord, decisionRecordPath } from './decision-record.js';
+import { checkDocEntryTokens, docEntryOf, type DocEntry } from './doc-entry.js';
+import { DOC_FOLDER_LINK_REMEDY, DOC_FOLDER_REMEDY, docFolderOf, factoryDocExists } from './doc-folders.js';
+
 import {
   addItemIn,
   addTrackIn,
@@ -76,13 +85,16 @@ import {
   checkQueueRow,
   checkRankPlace,
   checkRecorded,
+  checkTrackName,
   checkRequestId,
   checkRequestClose,
   checkSettlement,
   checkWorkerField,
   closeItemIn,
   closeRequestIn,
+  hasItemMove,
   hasMovePin,
+  itemAt,
   linkDocIn,
   linkRequestDocIn,
   logDecisionIn,
@@ -92,17 +104,21 @@ import {
   recordCheckedIn,
   recordMessage,
   requireTrack,
+  removeRowIn,
+  removeTrackIn,
+  updateTrackIn,
   setRowIn,
   settleRequestIn,
-  shown,
   unassignIn,
   type BoardSetup,
   type Edit,
 } from './edit.js';
+import { parentFieldOf, parentIdOf } from './fields.js';
 import { parseBoard, parseDecisionLog, parseWaiting, readBoard, readWaiting, type BoardDoc, type DecisionLogDoc, type WaitingDoc } from './files.js';
 import { boardJsonText } from './json.js';
 import { queueRowsOf } from './queue.js';
 import { requestsOf, type RequestLinkRules } from './requests.js';
+import { checkResultPatch } from './item-data.js';
 import { trackTaskWindows } from './task-windows.js';
 
 /**
@@ -134,6 +150,10 @@ export interface LocalBoardOptions {
   /** The id of the node: `core.node.id` of the config. The owner decision file keeps the node id of each answer. */
   readonly node: string;
   readonly requestLinkRules?: RequestLinkRules | undefined;
+  readonly docFolders?: Readonly<Record<string, string>> | undefined;
+  readonly projects?: readonly string[];
+  readonly owner?: { readonly prefix: string; readonly display: string };
+
   readonly afterTaskCommit?: (() => Promise<void>) | undefined;
 }
 
@@ -145,7 +165,7 @@ const commitMessages = {
   rankItem: (id: string): string => `chore: rank item ${id}`,
   noteItem: (id: string, text: string): string => `chore: note item ${id}: ${text}`,
   closeItem: (id: string, reason?: string): string => `chore: close item ${id}${reason === undefined ? '' : `: ${reason}`}`,
-  linkDoc: (id: string): string => `chore: link a file to item ${id}`,
+  linkDoc: (id: string): string => `chore: link a doc to item ${id}`,
   addTrack: (id: string): string => `chore: add track ${id}`,
   unassignItem: (id: string): string => `chore: take the ${roles.worker} off item ${id}`,
   askDecision: 'chore: add a decision to the board',
@@ -213,41 +233,89 @@ export const requireLocalKind = (kind: string, command: CommandName, guards: Gua
 /** True while a record of an item needs its approval check: the owner-go guard is on in `guards`. */
 const recordNeedsApproval = (guards: GuardValues): boolean => isGuardOn(guards, guardIds.ownerGo);
 
+/** The errors of the file calls hold the path of the machine. A link refusal names only a path below the root, so it stays. */
+const withoutMachinePath = <T>(result: CliResult<T>, path: string): CliResult<T> =>
+  result.ok || result.error.kind === 'safety'
+    ? result
+    : failure(`cannot read ${shown(path)}`, `Make sure that you can read the file. Then run "${commandText(commandLines.itemDoc)}" again.`);
+
 /**
- * The file checks of a doc link, after the name check: the file must be a plain file of the factory folder, with no link on the
- * way (a link is a security stop, exit 4), and it holds at most `maxFileBytes` bytes (exit 2). One look at the file itself gives
- * its kind and its size, and follows no link. A look that fails stops the link, so the check fails closed. The checks run with every
- * guard value, because they keep a doc link inside the factory folder and bound the size of the file.
+ * Each file link needs a plain file below the chosen root. Refuse a link on the way (exit 4) or a file over `maxDocBytes`
+ * (exit 2). The root and size rules hold with every guard value.
  */
-const requireDocFile = async (deps: Deps, layout: Layout, path: string): Promise<CliResult<void>> => {
-  const full = join(layout.home, path);
-  const linked = await requireNoLinks(deps, layout.home, [full]);
+const requireDocFile = async (deps: Deps, root: string, path: string, folderName?: string): Promise<CliResult<void>> => {
+  const remedy = folderName === undefined ? LINK_REMEDY : DOC_FOLDER_LINK_REMEDY;
+  if (path.split('/').length > maxPathParts) return usageError(`the doc path has more than ${maxPathParts} parts`);
+  const full = join(root, path);
+  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path);
   if (!linked.ok) return linked;
   const info = await deps.fs.lstatInfo(full);
-  if (!info.ok) return info;
-  const shownPath = JSON.stringify(displayLine(path, maxEchoChars));
-  if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of the ${places.folder}`);
-  return info.value.size > maxFileBytes ? usageError(`${shownPath} is larger than ${maxFileBytes} bytes`) : ok(undefined);
+  if (!info.ok) return withoutMachinePath(info, path);
+  const shownPath = shown(path);
+  const place = folderName === undefined ? `the ${places.folder}` : `doc folder ${folderName}`;
+  if (info.value === null || info.value.kind !== 'file') return usageError(`${shownPath} is not a file of ${place}`);
+  return info.value.size > maxDocBytes ? usageError(`${shownPath} is larger than ${maxDocBytes} bytes`) : ok(undefined);
 };
 
 /** Read only for the token check. The open refuses a link at the file and checks the cap on the handle. */
-const checkDocTokens = async (deps: Deps, layout: Layout, path: string, guards: GuardValues): Promise<CliResult<void>> => {
+const checkDocTokens = async (deps: Deps, root: string, path: string, guards: GuardValues, remedy = LINK_REMEDY): Promise<CliResult<void>> => {
   if (!isGuardOn(guards, guardIds.secrets)) return ok(undefined);
-  const full = join(layout.home, path);
-  const read = await deps.fs.openChecked(full, { uid: null, maxBytes: maxFileBytes, access: 'content' });
-  if (!read.ok) return read;
+  const full = join(root, path);
+  const read = await deps.fs.openChecked(full, { uid: null, maxBytes: maxDocBytes, access: 'content' });
+  if (!read.ok) return withoutMachinePath(read, path);
   const { value } = read;
   const shownPath = shown(path);
-  if (value.state === 'link') return safetyRefusal(`${shownPath} is a link, so ${program} does not use it`, LINK_REMEDY);
-  if (value.state === 'refused' && value.fault === 'size') return usageError(`${shownPath} is larger than ${maxFileBytes} bytes`);
+  if (value.state === 'link') return safetyRefusal(`${shownPath} is a link, so ${program} does not use it`, remedy);
+  if (value.state === 'refused' && value.fault === 'size') return usageError(`${shownPath} is larger than ${maxDocBytes} bytes`);
   if (value.state !== 'opened' || value.text === null) return failure(`cannot read ${shownPath}`);
-  const linked = await requireNoLinks(deps, layout.home, [full]);
+  const linked = withoutMachinePath(await requireNoLinks(deps, root, [full], remedy), path);
   if (!linked.ok) return linked;
   return checkFileTokens(value.text, guards, `Remove the token from the doc file. Then run "${commandText(commandLines.itemDoc)}" again.`);
 };
 
-const checkNoteTokens = (text: string, guards: GuardValues, again: string): CliResult<void> =>
-  checkFileTokens(text, guards, `Remove the token from the text. Then run "${again}" again.`, itemWords.noteToken);
+const checkFolderDoc = async (
+  deps: Deps, factory: string, folders: Readonly<Record<string, string>>, entry: Extract<DocEntry, { kind: 'folder' }>, guards: GuardValues,
+): Promise<CliResult<string>> => {
+  const token = checkDocEntryTokens(entry, guards);
+  if (!token.ok) return token;
+  const legacy = await factoryDocExists(deps, factory, entry.text);
+  if (!legacy.ok) return legacy;
+  const declared = Object.hasOwn(folders, entry.name) ? folders[entry.name] : undefined;
+  if (legacy.value) {
+    const reason = declared === undefined ? `the ${program} file name has the form of a doc folder link`
+      : `the doc entry is not clear: it names a ${program} file and a doc folder`;
+    return usageError(reason, `Rename the ${program} file. Then run "${commandText(commandLines.itemDoc)} ID PATH" with the new path.`);
+  }
+  if (declared === undefined) return usageError(`folder ${entry.name} is not set here`);
+  const folder = await docFolderOf(deps, factory, entry.name, declared);
+  if (!folder.ok) return folder;
+  if (folder.value.kind === 'missing') return safetyRefusal(`folder ${entry.name} is missing`, DOC_FOLDER_REMEDY);
+  const { real } = folder.value;
+  const file = await requireDocFile(deps, real, entry.path, entry.name);
+  if (!file.ok) return file;
+  const tokens = await checkDocTokens(deps, real, entry.path, guards, DOC_FOLDER_LINK_REMEDY);
+  if (!tokens.ok) return tokens;
+  // The link walk starts below the root. A new link at the root must also stop this edit.
+  const after = await docFolderOf(deps, factory, entry.name, declared);
+  if (!after.ok) return after;
+  if (after.value.kind !== 'resolved' || after.value.real !== real) return safetyRefusal(`folder ${entry.name} changed`, DOC_FOLDER_REMEDY);
+  return ok(join(real, entry.path));
+};
+
+const checkItemTokens = (text: string, guards: GuardValues, again: string | undefined, reason: string): CliResult<void> => {
+  const remedy = again === undefined
+    ? `Run "${commandText(commands.item)} ${flagText(flags.help)}" to see the options.`
+    : `Then run "${again}" again.`;
+  return checkFileTokens(text, guards, `Remove the token from the text. ${remedy}`, reason);
+};
+
+const checkIssueTokens = (refs: readonly string[], guards: GuardValues, again: string): CliResult<void> => {
+  for (const ref of refs) {
+    const checked = checkItemTokens(ref, guards, again, itemWords.issueToken);
+    if (!checked.ok) return checked;
+  }
+  return ok(undefined);
+};
 
 export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoardOptions): LocalBoard => {
   const { queueKey } = options;
@@ -551,31 +619,116 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
   const checkedNoteText = async (what: string, text: string, again: string): Promise<CliResult<string>> => {
     const checked = checkNoteText(what, text);
     if (!checked.ok) return checked;
-    const tokens = checkNoteTokens(checked.value, await nodeGuards(), again);
+    const tokens = checkItemTokens(checked.value, await nodeGuards(), again, itemWords.noteToken);
     return tokens.ok ? checked : tokens;
   };
 
-  const closePlainItem = (id: string, closed: string): Promise<CliResult<BoardItem>> =>
-    itemWrite(commitMessages.closeItem(id), (doc) => closeItemIn(doc, id, closed), 'task-edit');
+  const checkBoardText = (what: string, text: string, guards: GuardValues, command: CommandText): CliResult<void> => {
+    const issue = visibleLineIssue(text);
+    if (issue !== null) return usageError(`the ${what} ${issue}`);
+    const owner = options.owner;
+    if (owner !== undefined && hasOwnerPrefixInText(text, owner.prefix, owner.display)) {
+      return usageError(`the ${what} must not include the ${roles.owner} prefix`);
+    }
+    return checkItemTokens(text, guards, commandText(command), `the ${what} looks like a token`);
+  };
 
-  const closeItemWithReason = async (id: string, closed: string, reason: string): Promise<CliResult<BoardItem>> => {
-    const again = `${commandText(commandLines.itemClose)} ${id} ${flagText(flags.reason)} TEXT`;
-    const checked = await checkedNoteText(itemWords.reason, reason, again);
-    if (!checked.ok) return checked;
-    const message = commitMessages.closeItem(id, checked.value);
-    const line = checkMessageLine(message);
-    if (!line.ok) return line;
-    return itemWrite(message, (doc) => closeItemIn(doc, id, closed, { text: checked.value, at: deps.now().toISOString() }), 'task-edit');
+  const checkParentText = async (
+    input: { readonly parent?: string | undefined; readonly fields?: Readonly<Record<string, unknown>> }, command: CommandText,
+  ) => {
+    const field = parentIdOf(setup.config, input.fields);
+    for (const text of [input.parent, field]) {
+      if (text === undefined) continue;
+      const checked = checkBoardText('parent ID', text, await nodeGuards(), command);
+      if (!checked.ok) return checked;
+    }
+    return ok(undefined);
+  };
+
+  const checkedEpic = async (input: EpicInput, command: CommandText) => {
+    const guards = await nodeGuards();
+    for (const [what, text] of [['epic title', input.title], ['epic project', input.project], ['epic priority', input.priority]] as const) {
+      if (text === undefined) continue;
+      const safe = checkBoardText(what, text, guards, command);
+      if (!safe.ok) return safe;
+    }
+    return checkEpicInput(input, options.projects ?? []);
   };
 
   return {
     kind: options.tracker,
 
+    async addEpic(input) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const { fromLabel, project, priority } = input;
+      if (input.title === undefined && fromLabel !== undefined && fromLabel.length > epicLimits.maxTitleChars) {
+        return usageError(`the label is longer than ${epicLimits.maxTitleChars} characters; use ${flagText(flags.title)} TEXT`);
+      }
+      const labelIssue = input.title === undefined && fromLabel !== undefined ? visibleLineIssue(fromLabel) : null;
+      if (labelIssue !== null) return usageError(`the label ${labelIssue}; use ${flagText(flags.title)} TEXT`);
+      const title = input.title ?? fromLabel;
+      if (title === undefined) return usageError(`epic add needs ${flagText(flags.title)} TEXT`);
+      const patch = await checkedEpic(
+        { title, ...(project === undefined ? {} : { project }), ...(priority === undefined ? {} : { priority }) },
+        commandLines.epicAdd,
+      );
+      if (!patch.ok) return patch;
+      return boardWrite({
+        message: 'chore: add an epic',
+        edit: (doc) => addEpicIn(doc, { ...patch.value, title }, fromLabel),
+        resultOf: (_doc, added) => ok(added),
+      });
+    },
+
+    async updateEpic(id, input) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      if (input.title === undefined && input.project === undefined && input.priority === undefined) return usageError('epic update needs a title, project or priority');
+      const patch = await checkedEpic(input, commandLines.epicUpdate);
+      if (!patch.ok) return patch;
+      return boardWrite({
+        message: 'chore: update an epic',
+        edit: (doc) => {
+          const edit = updateEpicIn(doc, id, patch.value);
+          return edit.ok ? ok({ top: edit.value.top, value: { epic: edit.value.value, changed: edit.value.top !== null } }) : edit;
+        },
+        resultOf: (_doc, result) => ok(result),
+      });
+    },
+
+    async removeEpic(id) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      return boardWrite({
+        message: 'chore: remove an epic',
+        edit: (doc) => removeEpicIn(doc, id),
+        resultOf: (doc, removed) => ok({ id: removed, freeText: doc.epics.length === 0 }),
+      });
+    },
+
+    async listEpics() {
+      const doc = await readBoard(deps, layout, queueKey);
+      return doc.ok ? ok(listEpicsIn(doc.value)) : doc;
+    },
+
     async addItem(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
+      const parent = await checkParentText(input, commandLines.itemAdd);
+      if (!parent.ok) return parent;
+      for (const [what, text] of [['item ID', input.id], [flags.state, input.state]] as const) {
+        if (text === undefined) continue;
+        const safe = checkBoardText(what, text, await nodeGuards(), commandLines.itemAdd);
+        if (!safe.ok) return safe;
+      }
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
+      if (checked.value.issues.add.length > 0) {
+        const again = `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT ${flagText(flags.issue)} REF`;
+        const safe = checkIssueTokens(checked.value.issues.add, await nodeGuards(), again);
+        if (!safe.ok) return safe;
+      }
       return itemWrite(commitMessages.addItem, (doc) => addItemIn(doc, checked.value, deps.now().toISOString()), 'task-edit');
     },
 
@@ -584,10 +737,19 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
-      const changes = checkPatch(setup, patch);
-      if (!changes.ok) return changes;
+      const parent = await checkParentText(patch, commandLines.itemUpdate);
+      if (!parent.ok) return parent;
       const guards = await nodeGuards();
-      return itemWrite(commitMessages.updateItem(id), (doc) => changeItemIn(doc, id, changes.value, setup.config?.worker_field, guards), 'worker-edit');
+      const changes = checkPatch(setup, id, patch, (what, text) => checkBoardText(what, text, guards, commandLines.itemUpdate));
+      if (!changes.ok) return changes;
+      const update = `${commandText(commandLines.itemUpdate)} ${id}`;
+      const added = checkIssueTokens(changes.value.issues.add, guards, `${update} ${flagText(flags.issue)} REF`);
+      if (!added.ok) return added;
+      const removed = checkIssueTokens(patch.removeIssues ?? [], guards, `${update} ${flagText(flags.removeIssue)} REF`);
+      if (!removed.ok) return removed;
+      const taskChange = hasItemMove(changes.value) ? 'task-edit' : 'worker-edit';
+      return itemWrite(commitMessages.updateItem(id),
+        (doc) => changeItemIn(doc, id, changes.value, setup, deps.now().toISOString(), guards), taskChange);
     },
 
     async checkApproval(id, approval, ref) {
@@ -708,14 +870,30 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       });
     },
 
-    async closeItem(id, reason) {
+    async closeItem(id, reason, result) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
       const valid = checkItemId(id);
       if (!valid.ok) return valid;
       const closed = checkClose(setup);
       if (!closed.ok) return closed;
-      return reason === undefined ? closePlainItem(id, closed.value) : closeItemWithReason(id, closed.value, reason);
+      const close = `${commandText(commandLines.itemClose)} ${id}`;
+      const note = reason === undefined ? ok(undefined) : await checkedNoteText(itemWords.reason, reason, `${close} ${flagText(flags.reason)} TEXT`);
+      if (!note.ok) return note;
+      const texts = result === undefined ? [] : Object.values(result).filter((text) => text !== undefined);
+      const guards = texts.length === 0 ? allOn : await nodeGuards();
+      if (texts.length > 0) {
+        const tokens = checkItemTokens(texts.join('\n'), guards, undefined, itemWords.resultToken);
+        if (!tokens.ok) return tokens;
+      }
+      const patch = result === undefined || texts.length === 0 ? ok(undefined) : checkResultPatch(setup.recipe, result, guards);
+      if (!patch.ok) return patch;
+      const message = commitMessages.closeItem(id, patch.value === undefined ? note.value : undefined);
+      const line = checkMessageLine(message);
+      if (!line.ok) return line;
+      return itemWrite(message, (doc) => closeItemIn(doc, id, {
+        closed: closed.value, reason: note.value, result: patch.value, at: deps.now().toISOString(), recipe: setup.recipe, guards,
+      }), 'task-edit');
     },
 
     async listItems(query) {
@@ -725,12 +903,24 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
         const track = requireTrack(doc.value, query.track);
         if (!track.ok) return track;
       }
+      if (query.epic !== undefined && doc.value.epics.length > 0) {
+        const epic = findEpic(doc.value, query.epic);
+        if (!epic.ok) return epic;
+      }
+      if (query.parent !== undefined) {
+        if (parentFieldOf(setup.config) === undefined) return usageError('the setup declares no parent field');
+        const safe = await checkParentText(query, commandLines.itemList);
+        if (!safe.ok) return safe;
+        const parent = itemAt(doc.value, query.parent);
+        if (!parent.ok) return parent;
+      }
       const closed = options.config?.closed;
-      return ok(
-        doc.value.items.filter(
-          (item) => (query.all || item.status !== closed) && (query.track === undefined || item.track === query.track),
-        ),
-      );
+      return ok(doc.value.items.filter((item) =>
+        (query.all || item.status !== closed) &&
+        (query.track === undefined || item.track === query.track) &&
+        (query.epic === undefined || epicOf(item) === query.epic) &&
+        (query.parent === undefined || parentIdOf(setup.config, item.record) === query.parent),
+      ));
     },
 
     async addTrack(input) {
@@ -748,6 +938,30 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       });
     },
 
+    async updateTrack(id, name) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      const safe = checkBoardText('track name', name, await nodeGuards(), commandLines.trackUpdate);
+      if (!safe.ok) return safe;
+      const checked = checkTrackName(name);
+      if (!checked.ok) return checked;
+      return boardWrite({
+        message: 'chore: update a track',
+        edit: (doc) => updateTrackIn(doc, id, name),
+        resultOf: (_doc, updated) => ok(updated),
+      });
+    },
+
+    async removeTrack(id) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      return boardWrite({
+        message: 'chore: remove a track',
+        edit: (doc) => removeTrackIn(doc, id, setup.config?.closed),
+        resultOf: (_doc, removed) => ok(removed),
+      });
+    },
+
     async listTracks() {
       const doc = await readBoard(deps, layout, queueKey);
       return doc.ok ? ok(doc.value.tracks) : doc;
@@ -759,7 +973,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       const checked = checkDecision(input);
       if (!checked.ok) return checked;
       for (const path of checked.value.docs) {
-        const file = await requireDocFile(deps, layout, path);
+        const file = await requireDocFile(deps, layout.home, path);
         if (!file.ok) return file;
       }
       const place = await decisionPlaceOf(deps, layout.home, options.node);
@@ -784,7 +998,7 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       const path = checkDocPath(input.path, commandLines.requestDoc);
       if (!path.ok) return path;
-      const file = await requireDocFile(deps, layout, path.value);
+      const file = await requireDocFile(deps, layout.home, path.value);
       if (!file.ok) return file;
       const place = await decisionPlaceOf(deps, layout.home, options.node);
       if (!place.ok) return place;
@@ -873,6 +1087,16 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       return doc.ok ? ok(queueRowsOf(doc.value)) : doc;
     },
 
+    async removeQueueRow(name) {
+      const local = await requireLocalTracker();
+      if (!local.ok) return local;
+      return boardWrite({
+        message: 'chore: remove a queue row',
+        edit: (doc) => removeRowIn(doc, name),
+        resultOf: (_doc, removed) => ok(removed),
+      });
+    },
+
     async setQueueRow(input) {
       const local = await requireLocalTracker();
       if (!local.ok) return local;
@@ -890,19 +1114,31 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const valid = checkItemId(input.id);
       if (!valid.ok) return valid;
-      const guards = await nodeGuards();
-      const path = checkDocPath(input.path, commandLines.itemDoc, guards);
-      if (!path.ok) return path;
-      const file = await requireDocFile(deps, layout, path.value);
-      if (!file.ok) return file;
-      const tokens = await checkDocTokens(deps, layout, path.value, guards);
-      if (!tokens.ok) return tokens;
+      let realPath: string | undefined;
+      if (!input.remove) {
+        const guards = await nodeGuards();
+        const entry = docEntryOf(input.path, guards);
+        if (!entry.ok) return entry;
+        if (entry.value.kind === 'web') {
+          const tokens = checkDocEntryTokens(entry.value, guards);
+          if (!tokens.ok) return tokens;
+        } else if (entry.value.kind === 'folder') {
+          const file = await checkFolderDoc(deps, layout.home, options.docFolders ?? {}, entry.value, guards);
+          if (!file.ok) return file;
+          realPath = file.value;
+        } else {
+          const file = await requireDocFile(deps, layout.home, entry.value.text);
+          if (!file.ok) return file;
+          const tokens = await checkDocTokens(deps, layout.home, entry.value.text, guards);
+          if (!tokens.ok) return tokens;
+        }
+      }
       return boardWrite<boolean, DocLinked>({
-        message: commitMessages.linkDoc(input.id),
-        edit: (doc) => linkDocIn(doc, input.id, path.value),
+        message: input.remove ? `chore: remove a doc from item ${input.id}` : commitMessages.linkDoc(input.id),
+        edit: (doc) => linkDocIn(doc, input.id, input.path, input.remove),
         resultOf: (doc, changed) => {
           const item = itemIn(doc, input.id);
-          return item.ok ? ok({ item: item.value, changed }) : item;
+          return item.ok ? ok({ item: item.value, changed, ...(realPath === undefined ? {} : { realPath }) }) : item;
         },
       });
     },

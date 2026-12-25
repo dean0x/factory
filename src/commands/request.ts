@@ -34,7 +34,7 @@ import {
   schemaIds,
 } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
-import { hasOwnerPrefix } from '../safety/owner-prefix.js';
+import { hasOwnerPrefixInText } from '../safety/owner-prefix.js';
 import { checkCoordinatorCaller, requireCoordinatorCaller } from '../workers/panes.js';
 import { openBoard, recordApprovalMode, type OpenBoard } from './board-open.js';
 import { shown, usageFor } from './board-words.js';
@@ -389,7 +389,7 @@ const execute = async (deps: Deps, board: OpenBoard, action: Action): Promise<Cl
         const relayer = await requireRelayer(deps, board, action.id);
         if (!relayer.ok) return relayer;
         const { prefix, display } = board.config.core.owner;
-        if (hasOwnerPrefix(action.settlement.decision, prefix, display)) {
+        if (hasOwnerPrefixInText(action.settlement.decision, prefix, display)) {
           return needsUsage(`the relayed decision must not include the ${roles.owner} prefix`);
         }
       }

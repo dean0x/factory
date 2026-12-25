@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createNodeDeps } from '../../src/core/node-deps.js';
 import { checkProxyHealth, healthUrl, isLoopbackProxy, parseProxyUrl, proxyLabel } from '../../src/safety/proxy.js';
-import { findTokenPaths, looksLikeToken, textHasToken } from '../../src/safety/secrets.js';
+import { findTokenPaths, looksLikeToken, pathHasToken, textHasToken } from '../../src/safety/secrets.js';
 import { FAKE_GITHUB_OAUTH_TOKEN, FAKE_GITHUB_TOKEN, FAKE_GOOGLE_API_KEY } from '../helpers/fake-secret.js';
 
 describe('looksLikeToken', () => {
@@ -54,6 +54,7 @@ describe('textHasToken', () => {
     ['a token on the last line of many', `${'a line of text\n'.repeat(200)}${FAKE_GOOGLE_API_KEY}`],
     ['a base64 secret with one slash and no plus sign', 'secret: wJalrXUtnFEMI/K7MDENGbPxRfiCYEXAMPLEKEY12'],
     ['a base64 secret with two slashes and no plus sign', 'secret = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'],
+    ['a base64 secret with text after it', 'secret: wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY12\nmore text'],
   ])('is true for %s', (_name, text) => {
     expect(textHasToken(text)).toBe(true);
   });
@@ -68,6 +69,32 @@ describe('textHasToken', () => {
     ['an empty text', ''],
   ])('is false for %s', (_name, text) => {
     expect(textHasToken(text)).toBe(false);
+  });
+});
+
+describe('pathHasToken', () => {
+  const random = 'k7Qz2Lm9Xw4Rt8Vb3Nc6Hj1Pf5Gd0Ys7Ua2Ke9Wq4Zx1';
+
+  it.each([
+    ['a random part after a part with a hyphen', `team-share/links/${random}`],
+    ['a random part with a hyphen and an underscore', `links/${random.slice(0, 20)}-${random.slice(20, 34)}_${random.slice(34)}/show`],
+    ['a random part before the file type', `keys/${random}.txt`],
+    ['a known prefix', `docs/${FAKE_GITHUB_TOKEN}/plan.md`],
+    ['a hex run', `docs/${'a1b2c3d4e5'.repeat(4)}.md`],
+  ])('is true for %s', (_name, path) => {
+    expect(pathHasToken(path)).toBe(true);
+  });
+
+  it.each([
+    ['a long path with mixed names', 'Documents/Reports/2025/Quarter4/FinalVersion/summary.md'],
+    ['a long path with a hyphen', 'Work-Files/Project2024/DesignNotes2/PlanForReview.md'],
+    ['a long title with hyphens', 'notes/Design-Notes-For-The-2025-Release-Of-The-Platform.md'],
+    ['a long name of joined words', 'notes/QuarterlyFinancialReportForTheYear2025Final.md'],
+    ['joined words between underscores', 'notes/MeetingNotes_ProductReview2025Q4Planning_Final.md'],
+    ['a title with a page ID', 'Team-Meeting-Notes-0a1b2c3d4e5f60718293a4b5c6d7e8f9'],
+    ['a random part below the length', `links/${random.slice(0, 39)}`],
+  ])('is false for %s', (_name, path) => {
+    expect(pathHasToken(path)).toBe(false);
   });
 });
 
@@ -123,6 +150,16 @@ describe('findTokenPaths', () => {
         }),
       ).toEqual(['sources.../web.nested', 'recipe.projects.0.path', 'recipe.projects.0.repo', 'recipe.url', 'url']);
     });
+  });
+
+  it('checks doc folder paths for known prefixes and hex runs only', () => {
+    const folder = '/Users/example/Work/Project2024/DesignNotes2';
+    const hex = 'a1b2c3d4e5'.repeat(4);
+    expect(looksLikeToken(folder)).toBe(true);
+    expect(findTokenPaths({
+      doc_folders: { guides: folder, reference: `/docs/${FAKE_GITHUB_TOKEN}`, reports: `/docs/${hex}` },
+      recipe: { doc_folders: { guides: folder } },
+    })).toEqual(['doc_folders.reference', 'doc_folders.reports', 'recipe.doc_folders.guides']);
   });
 
   describe('the address of a node link', () => {

@@ -789,6 +789,13 @@ describe('doctor: secrets', () => {
     expect(checkSecrets(await inspectConfig(deps, HOME))).toMatchObject({ id: 'secrets', level: 'ok' });
   });
 
+  it('is ok for a long mixed-case doc folder path with digits', async () => {
+    const deps = await initialized();
+    const local = `${HOME}/factory.local.yaml`;
+    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /Users/example/Work/Project2024/DesignNotes2 }\n`);
+    expect(checkSecrets(await inspectConfig(deps, HOME))).toMatchObject({ id: 'secrets', level: 'ok' });
+  });
+
   it('fails and names the key, never the value', async () => {
     const deps = await initialized();
     const sample = sampleConfig();
@@ -2786,6 +2793,73 @@ describe('doctor: the command', () => {
       'project-urls',
     ]);
     expect(output.lines.at(-1)?.text).toBe('33 ok, 1 warnings, 0 failures');
+  });
+
+  it.each([
+    ['guides:archive/plan.md', 'has a refused doc path'],
+    ['guides:.private/plan.md', 'has a refused doc path'],
+    ['guides:notes/Factory.Local.yaml', 'has a refused doc path'],
+    ['guides:plan.md', 'is not clear'],
+  ])('checks each stored path below a doc folder without a file read: %s', async (text, reason) => {
+    const deps = await initialized({ env: { HOME: '/person' }, links: { '/exports/guides/archive': '/archive' } });
+    const local = `${HOME}/factory.local.yaml`;
+    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: { guides: /exports/guides }\n`);
+    deps.seed('/exports/guides/notes.md', 'Notes');
+    deps.seed('/exports/guides/plan.md', 'Plan');
+    deps.seed(`${HOME}/guides:plan.md`, 'Legacy plan');
+    const docs = ['guides:notes.md', text];
+    deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs }] }));
+    const opened: string[] = [];
+    const output = await doctor(withFsWatch(deps, (method, path) => {
+      if (method === 'openChecked' && path.startsWith('/exports/')) opened.push(path);
+    }));
+    const row = (output.json['checks'] as CheckResult[]).find(({ id }) => id === 'doc-folders');
+    expect(row).toMatchObject({ level: 'fail', text: expect.stringContaining(reason) });
+    expect(row?.text).not.toContain('is ready');
+    expect(opened).toEqual([]);
+    expect(JSON.stringify(output.json)).not.toContain('/exports/');
+  });
+
+  it.each([
+    { name: 'a missing folder', folders: { guides: '/exports/guides' }, docs: [], ready: false, unreadable: false, text: 'folder guides is missing' },
+    { name: 'an unset folder name', folders: null, docs: ['remote:plan.md'], ready: false, unreadable: false, text: 'folder remote is not set here' },
+    { name: 'an unreadable board', folders: { guides: '/exports/guides' }, docs: [], ready: true, unreadable: true, text: 'cannot check the doc entries of the board' },
+  ])('warns about $name in the doc folder check', async ({ folders, docs, ready, unreadable, text }) => {
+    const deps = await initialized({ env: { HOME: '/person' } });
+    const local = `${HOME}/factory.local.yaml`;
+    if (folders !== null) deps.seed(local, `${deps.files.get(local)}\ndoc_folders: ${JSON.stringify(folders)}\n`);
+    if (ready) deps.seedDir('/exports/guides');
+    const board = { merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs }] };
+    deps.seed(`${HOME}/.factory/board.json`, unreadable ? 'not JSON' : JSON.stringify(board));
+    const output = await doctor(deps);
+    expect(output.json['checks']).toContainEqual({ id: 'doc-folders', level: 'warn', text });
+  });
+
+  it('prints paths for ready, missing and refused doc folders only in text', async () => {
+    const paths = { guides: '/exports/guides', gone: '/exports/gone\nfolder', refused: '/exports/linked\tfolder' };
+    const target = '/exports/real\nfolder';
+    const deps = await initialized({ env: { HOME: '/person', XDG_STATE_HOME: '/local/state' }, links: { [paths.refused]: target } });
+    const local = `${HOME}/factory.local.yaml`;
+    deps.seedDir(paths.guides);
+    deps.seedDir(paths.refused);
+    deps.seedDir(target);
+    deps.seed(local, `${deps.files.get(local)}\ndoc_folders: ${JSON.stringify(paths)}\n`);
+    deps.seed(`${HOME}/.factory/board.json`, JSON.stringify({ merge: [], items: [{ id: 'B-1', title: 'Plan', status: 'open', docs: ['remote:plan.md'] }] }));
+    const output = await doctor(deps);
+    const checks = output.json['checks'] as CheckResult[];
+    expect(checks).toHaveLength(35);
+    const row = checks.find(({ id }) => id === 'doc-folders');
+    expect(row).toMatchObject({ level: 'fail' });
+    expect(row?.text).toContain('folder guides is ready');
+    expect(row?.text).toContain('folder gone is missing');
+    expect(row?.text).toContain('folder refused is not a plain folder');
+    expect(row?.text).toContain('folder remote is not set here');
+    expect(output.lines.map((line) => line.text)).toEqual(expect.arrayContaining([
+      'guides: /exports/guides',
+      'gone: /exports/gone\\nfolder',
+      'refused: /exports/linked\\tfolder (real path: /exports/real\\nfolder)',
+    ]));
+    expect(JSON.stringify(output.json)).not.toContain('/exports/');
   });
 
   it('is failed when one check fails, and not failed for warnings only', async () => {

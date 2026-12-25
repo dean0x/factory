@@ -18,12 +18,15 @@ const BASE64_RUN = /[A-Za-z0-9+/_-]{40,}/g;
 const MAX_DEPTH = 16;
 const MAX_NODES = 5000;
 const HIDDEN_KEY = '<key>';
+const PART_RUN = /[A-Za-z0-9+_-]{40,}/g;
+const MIN_RANDOM_CHARS = 16;
+const MIN_CHANGE_SHARE = 0.4;
 
 /** A long run that mixes lower case, upper case and digits looks like random data. */
 const isRandomLooking = (run: string): boolean => /[a-z]/.test(run) && /[A-Z]/.test(run) && /[0-9]/.test(run);
 
 /** True when the text holds a known token prefix or a hex run of 40 characters or more. */
-const hasKnownTokenShape = (text: string): boolean =>
+export const hasKnownTokenShape = (text: string): boolean =>
   TOKEN_PREFIXES.some((pattern) => pattern.test(text)) || HEX_RUN.test(text);
 
 /**
@@ -39,8 +42,8 @@ export const looksLikeToken = (text: string): boolean =>
  * second slash, which is an absolute path. A base64 secret with a slash and no plus sign has neither sign, so it is no path.
  */
 const isPathLike = (run: string): boolean => {
-  const slashes = run.split('/').length - 1;
-  return slashes > 0 && !run.includes('+') && (/[-_]/.test(run) || (run.startsWith('/') && slashes > 1));
+  const slash = run.indexOf('/');
+  return slash >= 0 && !run.includes('+') && (/[-_]/.test(run) || (slash === 0 && run.includes('/', 1)));
 };
 
 /**
@@ -48,8 +51,47 @@ const isPathLike = (run: string): boolean => {
  * A text holds paths and URLs, and a long path with mixed letters and digits looks like random data, so a run that is a
  * path (see `isPathLike`) is not a token.
  */
-export const textHasToken = (text: string): boolean =>
-  hasKnownTokenShape(text) || (text.match(BASE64_RUN) ?? []).some((run) => !isPathLike(run) && isRandomLooking(run));
+export const textHasToken = (text: string): boolean => {
+  if (hasKnownTokenShape(text)) return true;
+  // Find the edges of each run. A single run can fill a whole doc file.
+  const edges = /[^A-Za-z0-9+/_-]/g;
+  let start = 0;
+  for (const edge of text.matchAll(edges)) {
+    if (edge.index - start >= 40) {
+      const run = text.slice(start, edge.index);
+      if (!isPathLike(run) && isRandomLooking(run)) return true;
+    }
+    start = edge.index + 1;
+  }
+  if (text.length - start < 40) return false;
+  const run = text.slice(start);
+  return !isPathLike(run) && isRandomLooking(run);
+};
+
+/** The class of a character: lower case, upper case, digit, or another sign. */
+const classOf = (char: string): number => [/[a-z]/, /[A-Z]/, /[0-9]/].findIndex((pattern) => pattern.test(char));
+
+/**
+ * Random data changes between lower case, upper case and digits at most characters. A name of joined words changes only at
+ * the start of a word or a number. Only the pieces between hyphens and underscores that mix all three classes count, so a
+ * long title with hyphens is no random data.
+ */
+const isRandomPart = (run: string): boolean => {
+  const pieces = run.split(/[-_]/).filter(isRandomLooking);
+  const chars = pieces.reduce((sum, piece) => sum + piece.length, 0);
+  const changes = pieces.reduce(
+    (sum, piece) => sum + [...piece].filter((char, index, all) => index > 0 && classOf(char) !== classOf(all[index - 1] ?? '')).length,
+    0,
+  );
+  return chars >= MIN_RANDOM_CHARS && changes / (chars - pieces.length) >= MIN_CHANGE_SHARE;
+};
+
+/**
+ * The token rule for a path and for a web address: a known prefix, a hex run of 40 characters or more, or one part with a run
+ * of 40 characters or more that is random data. Each part counts alone, so a long path of ordinary names is not a token.
+ */
+export const pathHasToken = (path: string): boolean =>
+  hasKnownTokenShape(path) || (path.match(PART_RUN) ?? []).some(isRandomPart);
 
 /** Check a file, a note or a close reason for tokens. The message never repeats the input text. */
 export const checkFileTokens = (text: string, guards: GuardValues, hint: string, reason: string = nodeSendReasons.token): CliResult<void> =>
@@ -64,8 +106,9 @@ const isLinkAddressPath = (path: readonly string[]): boolean => {
   return first === keys.root.children && rest.length === 2 && ITEM_INDEX.test(rest[0] ?? '') && rest[1] === keys.link.address;
 };
 
-/** The key path of the local source of a project: `sources.<project path>`. */
-const isSourcePath = (path: readonly string[]): boolean => path.length === 2 && path[0] === keys.root.sources;
+/** The key path of a local source or doc folder: `sources.<project path>` or `doc_folders.<name>`. */
+const isLocalPath = (path: readonly string[]): boolean =>
+  path.length === 2 && (path[0] === keys.root.sources || path[0] === keys.root.docFolders);
 
 /** The key path of the clone URL of a project: `recipe.projects.<n>.url`. */
 const isCloneUrlPath = (path: readonly string[]): boolean => {
@@ -80,13 +123,12 @@ const isCloneUrlPath = (path: readonly string[]): boolean => {
 };
 
 /**
- * A file address of a node link, the local source of a project and the clone URL of a project are long paths, and a
- * path holds `/` like base64 does. The schema checks the user and the secret part of the last two. So these values get
- * the tests of the known prefix and of the hex run only. Any other value gets all the tests.
+ * File addresses, local sources, clone URLs and doc folder paths can look like base64. The schema checks the
+ * user and secret parts of sources and clone URLs. For these paths, check only known prefixes and hex runs.
  */
 const looksLikeTokenAt = (path: readonly string[], text: string): boolean => {
   const isPathValue =
-    (isLinkAddressPath(path) && text.startsWith(address.scheme)) || isSourcePath(path) || isCloneUrlPath(path);
+    (isLinkAddressPath(path) && text.startsWith(address.scheme)) || isLocalPath(path) || isCloneUrlPath(path);
   return isPathValue ? hasKnownTokenShape(text) : looksLikeToken(text);
 };
 

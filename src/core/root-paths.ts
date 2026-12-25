@@ -19,7 +19,7 @@ import { ok } from './result.js';
 import { visiblePath } from './setup-acceptance.js';
 
 /** The most parts that one path below the factory folder can have. A longer path is not one of ours. */
-const MAX_PARTS = 32;
+export const maxPathParts = 32;
 
 /** The remedy line of a link in `setup/`, in `coordinator/` or in the backup of a block. */
 export const LINK_REMEDY = `Replace the link with a plain file inside the ${places.folder}, then run "${commandText(commands.doctor)}".`;
@@ -29,7 +29,7 @@ const partsBelow = (root: string, path: string): readonly string[] | null => {
   const rest = relative(root, path);
   if (isAbsolute(rest) || rest === '..' || rest.startsWith(`..${sep}`)) return null;
   const parts = rest.split(sep).filter((part) => part !== '');
-  return parts.length <= MAX_PARTS ? parts : null;
+  return parts.length <= maxPathParts ? parts : null;
 };
 
 /**

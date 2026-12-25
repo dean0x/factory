@@ -795,6 +795,15 @@ describe('upgrade: file limits', () => {
   });
 });
 
+describe('upgrade: local doc folders', () => {
+  it('keeps a folder map when it updates the local config', async () => {
+    const { deps } = await makeNode();
+    deps.seed(LOCAL, `${text(deps, LOCAL)}\ndoc_folders:\n  guides: "/srv/Team Guides"\n`);
+    expect((await upgrade(deps)).ok).toBe(true);
+    expect(parseYamlText(text(deps, LOCAL))).toMatchObject({ ok: true, value: { doc_folders: { guides: '/srv/Team Guides' } } });
+  });
+});
+
 describe('upgrade: when nothing changes', () => {
   it('changes no file and runs no git command when all is current', async () => {
     const { deps, gitSince } = await makeNode();
@@ -5949,7 +5958,7 @@ describe('upgrade: older role and safety blocks', () => {
   };
 
   const changes = [
-    'block coordinator: version 11 to 12',
+    'block coordinator: version 11 to 13',
     'block safety: version 2 to 3',
     'block context: add version 1',
     'block worker: version 7 to 8',
@@ -5980,7 +5989,7 @@ describe('upgrade: older role and safety blocks', () => {
       level: 'ok', text: '8 managed blocks are intact',
     });
     const state = parseJsonText(text(deps, NODE_JSON));
-    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 12, safety: 3, context: 1, worker: 8, 'worker-context': 1 } });
+    expect(state.ok && state.value).toMatchObject({ blocks: { coordinator: 13, safety: 3, context: 1, worker: 8, 'worker-context': 1 } });
     expect(success(await upgrade(deps)).lines.at(-1)?.text).toBe('Nothing to upgrade.');
   });
 

@@ -619,6 +619,19 @@ describe('the local connector: the contract suite', () => {
   });
 });
 
+describe('the local connector: a board from 0.7.0', () => {
+  it.each([['the original', ''], ['an extra final line', '\n']])('keeps every byte on a read and on updates with equal values: %s', async (_format, suffix) => {
+    const board = readFileSync(join(__dirname, '..', 'fixtures', 'board-0.7.0.json'), 'utf8') + suffix;
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    expect(valueOf(await connector.listItems({ all: true })).map((entry) => entry.id)).toEqual(['B-1', 'B-2']);
+    expectUntouched(repo, board);
+    valueOf(await connector.updateItem('B-1', { title: 'One', text: 'Some text', epic: 'Launch', track: 'core', fields: { priority: 'P1' } }));
+    valueOf(await connector.updateItem('B-2', { title: 'Two', fields: { priority: 'P2', type: 'bug' } }));
+    expectUntouched(repo, board);
+  });
+});
+
 describe('the local connector: changes read', () => {
   it('reads no changes: an empty list and no cursor, with a cursor or without', async () => {
     const connector = connectorOf(await repoWith(EMPTY_BOARD));
@@ -653,6 +666,175 @@ describe('the local connector: each write is one state commit of the local files
     expect(done.ok).toBe(true);
     expect(repo.commits.map((commit) => commit.staged)).toEqual([staged]);
     expect(repo.deps.warned).toEqual([]);
+  });
+});
+
+describe('the local connector: a chosen item ID', () => {
+  it('checks the highest number after another item arrives before the lock', async () => {
+    const repo = await repoWith(boardWith([item('B-1')]));
+    const concurrent = boardWith([item('B-1'), item('B-4')]);
+    let arrived = false;
+    const deps = withFsWatch(repo.deps, (_method, path) => {
+      if (path !== LOCK_FILE || arrived) return;
+      repo.deps.seed(BOARD_PATH, concurrent);
+      arrived = true;
+    });
+    const result = await connectorOf({ ...repo, deps }).addItem({ title: 'New', fields: PRIORITY, id: 'B-3' });
+    expect(exitOf(result)).toBe(2);
+    expect(errorOf(result).message).toContain('higher than the highest item ID, B-4');
+    expectUntouched(repo, concurrent);
+  });
+});
+
+describe('the local connector: one item edit', () => {
+  it('changes title, field, state and stage in one commit, then leaves the stage time on a repeat', async () => {
+    const repo = await repoWith(boardWith([item('B-1', { stage: 'building', stage_at: '2030-01-01T00:00:00.000Z', priority: 'P1' })]));
+    const connector = connectorOf(repo);
+    const patch = { title: 'New title', fields: { priority: 'P2' }, state: 'doing', stage: 'review' };
+    const changed = valueOf(await connector.updateItem('B-1', patch));
+    expect(changed.record).toMatchObject({ title: 'New title', priority: 'P2', status: 'doing', stage: 'review', stage_at: repo.deps.now().toISOString() });
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+    const saved = repo.textOf(fileNames.board);
+    repo.deps.advance(1_000);
+    valueOf(await connector.updateItem('B-1', patch));
+    expect(repo.textOf(fileNames.board)).toBe(saved);
+    expect(repo.commits).toHaveLength(1);
+  });
+});
+
+describe('the local connector: the parent field', () => {
+  it('refuses a parent that is not on the board when it adds an item', async () => {
+    const board = boardWith([item('B-1')]);
+    const repo = await repoWith(board);
+    const setup = sampleBoard();
+    const config = { ...setup, fields: [...(setup.fields ?? []), { name: 'parent', kind: 'item', target: 'item', required: false } as const] };
+    const added = await connectorOf(repo, { config }).addItem({ title: 'New', fields: PRIORITY, parent: 'B-3' });
+    expect(exitOf(added)).toBe(2);
+    expect(errorOf(added).message).toContain('has no item "B-3"');
+    expectUntouched(repo, board);
+  });
+});
+
+describe('the local connector: item results', () => {
+  it('checks the result from the locked board before it changes the state or adds a note', async () => {
+    const repo = await repoWith(boardWith([item('B-1')]));
+    const concurrent = boardWith([item('B-1', { result: { kind: 'merged', ref: '45' } })]);
+    let arrived = false;
+    const deps = withFsWatch(repo.deps, (_method, path) => {
+      if (path !== LOCK_FILE || arrived) return;
+      arrived = true;
+      repo.deps.seed(BOARD_PATH, concurrent);
+    });
+    const result = await connectorOf({ ...repo, deps }).closeItem('B-1', 'Finished work', { kind: 'shipped' });
+    expect(errorOf(result)).toMatchObject({ kind: 'usage', message: 'the result of B-1 takes only --result-version and --text' });
+    expectUntouched(repo, concurrent);
+  });
+
+  it('checks the full length of a stored result line before a change', async () => {
+    const board = boardWith([item('B-1', { result: { kind: 'done', version: `${'x'.repeat(60)} ` } })]);
+    const repo = await repoWith(board);
+    const result = await connectorOf(repo).closeItem('B-1', undefined, { version: 'v2' });
+    expect(errorOf(result)).toMatchObject({ kind: 'failure', message: 'board.json: the "result" of B-1 has the wrong form' });
+    expectUntouched(repo, board);
+  });
+
+  it('refuses to change a result with an unknown key', async () => {
+    const board = boardWith([item('B-1', { result: { kind: 'shipped', extra: 'keep' } })]);
+    const repo = await repoWith(board);
+    const result = await connectorOf(repo).closeItem('B-1', undefined, { version: 'v1' });
+    expect(result).toMatchObject({ ok: false, error: { kind: 'failure', message: 'board.json: the "result" of B-1 has the wrong form' } });
+    expectUntouched(repo, board);
+  });
+
+  it('uses the clock on a first result, then keeps its time, status and bytes on a repeat', async () => {
+    const repo = await repoWith(boardWith([item('B-1')]));
+    const connector = connectorOf(repo);
+    const added = valueOf(await connector.closeItem('B-1', undefined, { kind: 'shipped' }));
+    expect(added.record['result']).toEqual({ kind: 'shipped', at: '2030-01-02T03:04:05.678Z' });
+    const after = repo.textOf('board.json');
+    const later = connectorOf({ ...repo, deps: { ...repo.deps, now: () => new Date('2030-01-03T00:00:00.000Z') } });
+    expect((await later.closeItem('B-1', undefined, { kind: 'shipped' })).ok).toBe(true);
+    expect(repo.textOf('board.json')).toBe(after);
+    expect(repo.commits).toHaveLength(1);
+    const reopened = await connector.moveItem('B-1', { state: 'open' });
+    expect(reopened.ok).toBe(true);
+    expect(valueOf(await connector.listItems({ all: true }))[0]?.record['result']).toEqual(added.record['result']);
+  });
+
+  it('refuses a change of an unreadable result without changing the item', async () => {
+    const board = boardWith([item('B-1', { result: ['bad result'] })]);
+    const repo = await repoWith(board);
+    const done = await connectorOf(repo).closeItem('B-1', undefined, { kind: 'shipped' });
+    expect(done).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('the "result" of B-1') } });
+    expectUntouched(repo, board);
+  });
+
+  it('does not store a result or close an item when its note list is full', async () => {
+    const notes = Array.from({ length: 30 }, () => ({ text: 'Work started', at: '2030-01-02T00:00:00.000Z' }));
+    const board = boardWith([item('B-1', { notes })]);
+    const repo = await repoWith(board);
+    const done = await connectorOf(repo).closeItem('B-1', 'Work is complete', { kind: 'shipped' });
+    expect(done).toMatchObject({ ok: false, error: { kind: 'usage', message: expect.stringContaining('takes no more') } });
+    expectUntouched(repo, board);
+  });
+});
+
+describe('the local connector: issue edits', () => {
+  it('keeps the first form and does not commit a repeat or an absent removal', async () => {
+    const board = boardWith([item('B-1', { issues: ['Org/Repo#12'] })]);
+    const repo = await repoWith(board);
+    const saved = valueOf(await connectorOf(repo).updateItem('B-1', { issues: ['org/repo#12'], removeIssues: ['#9'] }));
+    expect(saved.record['issues']).toEqual(['Org/Repo#12']);
+    expectUntouched(repo, board);
+  });
+
+  it('refuses the same issue in both flags', async () => {
+    const board = boardWith([item('B-1', { issues: ['Org/Repo#12'] })]);
+    const repo = await repoWith(board);
+    const done = await connectorOf(repo).updateItem('B-1', { issues: ['org/repo#12'], removeIssues: ['Org/Repo#12'] });
+    expect(done).toMatchObject({ ok: false, error: { kind: 'usage', message: 'the same issue can not be added and removed' } });
+    expectUntouched(repo, board);
+  });
+
+  it.each([
+    [['Repo#12', 'repo#12']],
+    [['Repo#12', 1]],
+    [['Repo#12', '#01']],
+  ])('refuses a combined edit on a malformed stored issue list', async (issues) => {
+    const board = boardWith([item('B-1', { issues })]);
+    const repo = await repoWith(board);
+    const result = await connectorOf(repo).updateItem('B-1', { title: 'Changed', removeIssues: ['Repo#12'] });
+    expect(errorOf(result)).toMatchObject({
+      kind: 'failure',
+      message: 'board.json: the "issues" of B-1 has the wrong form',
+      hint: 'Check the item in board.json. Run "factory item list --all --json" to see which fields are unreadable.',
+    });
+    expectUntouched(repo, board);
+  });
+
+  it('removes issues from a list over the cap and deletes the last key', async () => {
+    const issues = Array.from({ length: 21 }, (_, i) => `#${i + 1}`);
+    const board = boardWith([item('B-1', { issues }), item('B-2', { title: 'Other item', extra: ['keep', 2] })]);
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    const first = valueOf(await connector.updateItem('B-1', { removeIssues: ['#21'] }));
+    expect(first.record['issues']).toEqual(issues.slice(0, 20));
+    expect(repo.textOf('board.json')).toBe(boardWith([item('B-1', { issues: issues.slice(0, 20) }), item('B-2', { title: 'Other item', extra: ['keep', 2] })]));
+    const last = valueOf(await connector.updateItem('B-1', { removeIssues: issues }));
+    expect(last.record).not.toHaveProperty('issues');
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json'], ['board.json']]);
+  });
+
+  it('leaves unreadable item data in place unless the change edits its key', async () => {
+    const board = boardWith([item('B-1', { issues: 'bad list', result: ['bad result'] })]);
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    const refused = await connector.updateItem('B-1', { issues: ['#1'] });
+    expect(refused).toMatchObject({ ok: false, error: { kind: 'failure', message: expect.stringContaining('the "issues" of B-1') } });
+    expectUntouched(repo, board);
+    const saved = valueOf(await connector.updateItem('B-1', { title: 'Changed' }));
+    expect(saved.record).toMatchObject({ issues: 'bad list', result: ['bad result'] });
+    expect(repo.commits).toHaveLength(1);
   });
 });
 
@@ -707,7 +889,10 @@ describe('the local connector: item notes', () => {
     expectUntouched(repo, board);
   });
 
-  describe.each(['note', 'close'] as const)('%s preserves a bad stored note', (action) => {
+  describe.each([
+    ['note', 'Check the item in board.json, then run "factory item note B-1 TEXT" again.'],
+    ['close', 'Check the item in board.json, then run "factory item close B-1 --reason TEXT" again.'],
+  ] as const)('%s preserves a bad stored note', (action, hint) => {
     const old = { text: 'Earlier note', at: '2030-01-01T00:00:00.000Z' };
     it.each([
       ['not an object', null],
@@ -718,7 +903,7 @@ describe('the local connector: item notes', () => {
       const repo = await repoWith(board);
       const done = await writeNote(connectorOf(repo), action, 'New note');
       expect(done).toMatchObject({ ok: false, error: {
-        kind: 'failure', message: expect.stringContaining('board.json: the "notes" of B-1'), hint: expect.stringContaining('Check the item in board.json'),
+        kind: 'failure', message: expect.stringContaining('board.json: the "notes" of B-1'), hint,
       } });
       expectUntouched(repo, board);
     });
@@ -794,7 +979,17 @@ describe('the local connector: item notes', () => {
 });
 
 describe('the local connector: the text of the board file', () => {
-  it('writes the board of the fixture back byte for byte when nothing changes', () => {
+  it('keeps the old board bytes after a read and an update with the same value', async () => {
+    const board = SAMPLE.replace('"count": 3', '"count" : 3');
+    const repo = await repoWith(board);
+    const connector = connectorOf(repo);
+    expect(valueOf(await connector.listItems({ all: true })).length).toBeGreaterThan(0);
+    expectUntouched(repo, board);
+    valueOf(await connector.updateItem('B-3', { title: 'Local board connector' }));
+    expectUntouched(repo, board);
+  });
+
+  it('serializes the fixture byte for byte', () => {
     const doc = valueOf(parseBoard(SAMPLE, QUEUE));
     expect(valueOf(boardJsonText(doc.top))).toBe(SAMPLE);
   });
@@ -1496,12 +1691,41 @@ describe('the local connector: a link to a file of the factory (doc link)', () =
   it('refuses a file over the size limit with exit 2, and takes a file of exactly the limit', async () => {
     const board = boardWith([item('B-1')]);
     const repo = await repoWith(board);
-    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(maxFileBytes + 1));
-    repo.deps.seed(join(HOME, 'docs/edge.md'), 'x'.repeat(maxFileBytes));
-    expect(exitOf(await link(repo, 'docs/big.md'))).toBe(2);
+    repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
+    repo.deps.seed(join(HOME, 'docs/edge.md'), 'x'.repeat(10_485_760));
+    expect(errorOf(await link(repo, 'docs/big.md'))).toMatchObject({ kind: 'usage', message: '"docs/big.md" is larger than 10485760 bytes' });
     expectUntouched(repo, board);
     valueOf(await link(repo, 'docs/edge.md'));
     expect(repo.commits).toHaveLength(1);
+  });
+
+  it('removes exact stored text from an overfull list without opening a doc', async () => {
+    const rest = Array.from({ length: 11 }, (_, at) => `docs/d${at}.md`);
+    const bad = 'bad\\path';
+    const gone = 'docs/gone.md';
+    const repo = await repoWith(boardWith([item('B-1', { docs: [bad, gone, ...rest] })]));
+    const connector = connectorOf(repo);
+    for (const path of [bad, gone]) expect(valueOf(await connector.linkDoc({ id: 'B-1', path, remove: true })).changed).toBe(true);
+    expect(valueOf(parseBoard(repo.textOf(fileNames.board) ?? '', QUEUE)).items[0]?.record['docs']).toEqual(rest);
+    const stored = repo.textOf(fileNames.board);
+    expect(valueOf(await connector.linkDoc({ id: 'B-1', path: gone, remove: true })).changed).toBe(false);
+    expect(repo.textOf(fileNames.board)).toBe(stored);
+    expect(repo.commits).toHaveLength(2);
+  });
+
+  it('drops the docs key when the last exact match is removed', async () => {
+    const repo = await repoWith(boardWith([item('B-1', { docs: [DOC_PATH] })]));
+    expect(valueOf(await connectorOf(repo).linkDoc({ id: 'B-1', path: DOC_PATH, remove: true })).item.record).not.toHaveProperty('docs');
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('still refuses a board file over one MiB', async () => {
+    const board = boardWith([item('B-1')]).padEnd(1_048_577, ' ');
+    const repo = await repoWith(board);
+    const error = errorOf(await link(repo, DOC_PATH));
+    expect(error.message).toContain('1048576');
+    expect(repo.textOf(fileNames.board) === board).toBe(true);
+    expect(repo.commits).toEqual([]);
   });
 
   const DIR_INFO: LinkInfo = { kind: 'dir', uid: 0, mode: 0o755, dev: 1, ino: 1, mtimeMs: 0, size: 0 };
@@ -1708,10 +1932,10 @@ describe('the local connector: request doc links', () => {
     const repo = await repoWith(EMPTY_BOARD, { waiting: waitingWithDocs() });
     const connector = connectorOf(repo);
     const write = (): Promise<CliResult<unknown>> => operation === 'add' ? connector.askDecision({ ...DECISION, docs: [DOC_PATH] }) : link(connector);
-    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(maxFileBytes + 1));
+    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(10_485_761));
     expect(exitOf(await write())).toBe(2);
     expect(repo.commits).toEqual([]);
-    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(maxFileBytes));
+    repo.deps.seed(join(HOME, DOC_PATH), 'x'.repeat(10_485_760));
     expect((await write()).ok).toBe(true);
     expect(repo.commits).toHaveLength(1);
   });
@@ -3249,7 +3473,10 @@ describe('the local connector: record a passed check', () => {
     expect(done.changed).toBe(true);
     expect(done.item.status).toBe('done');
     expect(done.item.stage).toBe('merged');
-    expect(itemAfter(repo, 'B-1')).toEqual({ ...workItem({ zeta: 1 }), status: 'done', stage: 'merged', merged_pr_head: PR_HEAD, [boardKeys.stageAt]: at });
+    expect(itemAfter(repo, 'B-1')).toEqual({
+      ...workItem({ zeta: 1 }), status: 'done', stage: 'merged', merged_pr_head: PR_HEAD, [boardKeys.stageAt]: at,
+      result: { kind: 'merged', ref: '12', at: '2030-01-02T03:04:05.678Z' },
+    });
     expect(repo.textOf(fileNames.board)).not.toContain(MERGE_COMMIT);
   });
 
@@ -3305,7 +3532,25 @@ describe('the local connector: record a passed check', () => {
       { name: 'Other', items: ['B-2'] },
       { name: 'Empty', items: [] },
     ]);
-    expect(itemAfter(repo, 'B-1')).toEqual(recorded);
+    expect(itemAfter(repo, 'B-1')).toEqual({ ...recorded, result: { kind: 'merged', ref: '12', at: '2030-01-02T03:04:05.678Z' } });
+  });
+
+  it('does not add a result to an old recorded item when nothing else changes', async () => {
+    const board = boardWith([workItem({ status: 'done', stage: 'merged', merged_pr_head: PR_HEAD })]);
+    const repo = await repoWith(board);
+    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    expect(done.changed).toBe(false);
+    expect(done.item.record).not.toHaveProperty('result');
+    expectUntouched(repo, board);
+  });
+
+  it.each([['readable', { kind: 'shipped', ref: 'older' }], ['unreadable', ['bad result']]] as const)('keeps a %s result when the record changes the board', async (_form, result) => {
+    const saved = workItem({ result });
+    const repo = await repoWith(boardWith([saved]));
+    const done = valueOf(await connectorOf(repo).recordChecked('B-1', checkedRecord(), 'w1', DELEGATED_CHECK));
+    expect(done.changed).toBe(true);
+    expect(itemAfter(repo, 'B-1')['result']).toEqual(result);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([['board.json']]);
   });
 
   it('exits 1 and writes nothing when the item records another PR head', async () => {
@@ -3575,9 +3820,11 @@ describe('the local connector: the worker field of an item that has a worker', (
 
   it('checks the record that the lock read, so a worker that arrived after the first look still stops the patch', () => {
     const doc = valueOf(parseBoard(boardWith([workItem()]), QUEUE));
-    const changes = valueOf(checkPatch({ recipe: softwareBoard, config: sampleBoard() }, { fields: { lane: 'w2' } }));
-    expect(exitOf(changeItemIn(doc, 'B-1', changes, 'lane'))).toBe(2);
-    expect(valueOf(changeItemIn(doc, 'B-1', changes, undefined)).top).not.toBeNull();
+    const setup = { recipe: softwareBoard, config: sampleBoard() };
+    const at = '2030-01-01T00:00:00.000Z';
+    const changes = valueOf(checkPatch(setup, 'B-1', { fields: { lane: 'w2' } }, () => ok(undefined)));
+    expect(exitOf(changeItemIn(doc, 'B-1', changes, setup, at))).toBe(2);
+    expect(valueOf(changeItemIn(doc, 'B-1', changes, { ...setup, config: undefined }, at)).top).not.toBeNull();
   });
 });
 

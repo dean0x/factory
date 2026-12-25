@@ -10,6 +10,7 @@ import { describeIssues } from '../../src/core/zod.js';
 import { boardKeys, boardLimits, files, guardConfigWords, guardIds, reservedFieldNames, values } from '../../src/names.js';
 import { recipes } from '../../src/recipes/index.js';
 import { parseProxyUrl } from '../../src/safety/proxy.js';
+import { FAKE_GITHUB_TOKEN } from '../helpers/fake-secret.js';
 import { parseConfig, sharedConfigSchema } from '../helpers/package-registry.js';
 import { parseMixed, sampleBoard, sampleConfig, sampleFiles, sampleObject } from '../helpers/sample-config.js';
 
@@ -35,6 +36,63 @@ const parsedOf = (raw: Raw) => {
 const hosted = (raw: Raw, extra: Raw = {}): void => {
   raw['tracker'] = { kind: 'github', items: 'acme/web', decisions: 'acme/decisions', ...extra };
 };
+
+describe('the parent field', () => {
+  const parent = { name: 'part-of', kind: 'item', target: 'item', required: false };
+
+  it('loads and renders one optional parent field', () => {
+    const raw = sampleObject();
+    raw['board'] = { fields: [parent] };
+    const config = parsedOf(raw);
+    expect(config.core.board?.fields).toEqual([parent]);
+    expect(renderConfig(config).shared).toContain('      target: item\n      kind: item\n      required: false\n');
+  });
+
+  it('keeps the parent ID separate from a worker assignment', () => {
+    const message = check((raw) => { raw['board'] = { fields: [parent], worker_field: 'part-of' }; });
+    expect(message).toContain('board.worker_field: must not name the parent field');
+  });
+
+  it.each([
+    [[parent, { ...parent, name: 'other' }], 'only one parent field'],
+    [[{ ...parent, required: true }], 'required'],
+    [[{ ...parent, target: 'row' }], 'target'],
+  ] as const)('refuses a parent declaration with %j', (fields, reason) => {
+    const message = check((raw) => { raw['board'] = { fields }; });
+    expect(message).not.toBeNull();
+    expect(message).toContain(reason);
+  });
+});
+
+describe('doc folder config', () => {
+  const path = '/srv/docs/example';
+  const mapOf = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`docs-${at}`, path]));
+
+  it.each([1, 10])('loads %s absolute doc folder paths without a file check', (count) => {
+    const { shared, local } = sampleFiles();
+    expect(parseConfig(shared, { ...local, doc_folders: mapOf(count) })).toMatchObject({ success: true, data: { core: { doc_folders: mapOf(count) } } });
+  });
+
+  it.each([
+    [mapOf(11), 'doc_folders: has more than 10 entries'],
+    [{ guide: 'private/example' }, 'doc_folders.guide: must hold an absolute path'],
+    [{ 'bad_name': path }, 'doc_folders.bad_name: must use a lower case folder name'],
+    [{ 'bad\nname\t': path }, 'doc_folders.bad\\nname\\t: must use a lower case folder name'],
+    [{ [FAKE_GITHUB_TOKEN]: path }, 'doc_folders.<key>: must use a lower case folder name'],
+    [{ 'https': path }, 'doc_folders.https: is a reserved folder name'],
+    [{ 'guide': path, 'Guide': path }, 'doc_folders: has names that match in another form'],
+  ])('refuses a wrong map and names no path', (doc_folders, message) => {
+    const { shared, local } = sampleFiles();
+    const checked = parseConfig(shared, { ...local, doc_folders });
+    expect(checked.success).toBe(false);
+    if (checked.success) return;
+    const reason = describeIssues(checked.error);
+    expect(reason).toBe(message);
+    expect(reason).not.toContain(path);
+    expect(reason).not.toContain('private/example');
+    expect(reason).not.toContain(FAKE_GITHUB_TOKEN);
+  });
+});
 
 describe('guard config values', () => {
   const guards = guardsFor(recipes[0]);

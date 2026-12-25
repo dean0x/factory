@@ -593,6 +593,14 @@ describe('renderConfig', () => {
     return checked.data;
   };
 
+  it('omits an absent doc folder map and round-trips a declared map', () => {
+    const base = sampleConfig();
+    expect(renderConfig(base).local).not.toContain('doc_folders:');
+    const config: FactoryConfig = { ...base, core: { ...base.core, doc_folders: { guides: '/srv/Team Guides' } } };
+    expect(renderConfig(config).shared).not.toContain('doc_folders:');
+    expect(roundTrip(config).core.doc_folders).toEqual({ guides: '/srv/Team Guides' });
+  });
+
   const full = (): FactoryConfig => {
     const base = sampleConfig();
     const [firstPoint] = Object.keys(base.core.approval);

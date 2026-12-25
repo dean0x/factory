@@ -1,9 +1,9 @@
-import type { BoardConnector, BoardTrack, TrackAddInput } from '../board/contract.js';
+import type { BoardTrack, LocalBoard, TrackAddInput } from '../board/contract.js';
 import type { CliResult } from '../cli/errors.js';
 import { displayLine, tableLines, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
 import type { Deps } from '../core/deps.js';
 import { ok } from '../core/result.js';
-import { commandLines, commands, commandText, flags, flagText, itemWords, schemaIds, trackCommands } from '../names.js';
+import { commands, commandText, flags, flagText, itemWords, schemaIds, trackCommands } from '../names.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { openBoard } from './board-open.js';
 import { shown, usageFor } from './board-words.js';
@@ -26,15 +26,15 @@ const subcommandOf = (word: string): Subcommand | undefined => Object.values(tra
 
 const textLine = (line: string): OutLine => ({ level: 'text', text: line });
 
-const trackJson = (track: BoardTrack): JsonDoc => ({
+const trackJson = (track: BoardTrack, action: typeof trackCommands.add | typeof trackCommands.update): JsonDoc => ({
   schema: schemaIds.track,
-  action: trackCommands.add,
+  action,
   track: { id: track.id, name: track.name, roadmap: track.roadmap },
 });
 
 const addAnswer = (track: BoardTrack): CommandOutput => ({
   lines: [textLine(`Added the track ${displayLine(track.id)}: ${displayLine(track.name, itemWords.maxCellChars)}${track.roadmap ? ' (roadmap)' : ''}`)],
-  json: trackJson(track),
+  json: trackJson(track, trackCommands.add),
   warnings: [],
   failed: false,
 });
@@ -53,14 +53,20 @@ const listAnswer = (tracks: readonly BoardTrack[]): CommandOutput => {
   };
 };
 
-type Action = { readonly kind: typeof trackCommands.add; readonly input: TrackAddInput } | { readonly kind: typeof trackCommands.list };
+type Action =
+  | { readonly kind: typeof trackCommands.add; readonly input: TrackAddInput }
+  | { readonly kind: typeof trackCommands.list }
+  | { readonly kind: typeof trackCommands.update; readonly id: string; readonly name: string }
+  | { readonly kind: typeof trackCommands.remove; readonly id: string };
 
-/** The flags that `list` does not take are usage errors, so a flag that a person mistypes never goes unnoticed. */
-const refuseStrayFlags = (options: TrackOptions): CliResult<void> => {
-  const [stray] = [...(options.name === undefined ? [] : [flags.name]), ...(options.roadmap ? [flags.roadmap] : [])];
-  return stray === undefined
-    ? ok(undefined)
-    : needsUsage(`the flag ${flagText(stray)} is not for ${commandText(commandLines.trackList)}`);
+const refuseStrayFlags = (subcommand: Subcommand, options: TrackOptions): CliResult<void> => {
+  const command = commandText(`${commands.track} ${subcommand}`);
+  if (options.name !== undefined && (subcommand === trackCommands.list || subcommand === trackCommands.remove)) {
+    return needsUsage(`the flag ${flagText(flags.name)} is not for ${command}`);
+  }
+  return options.roadmap && subcommand !== trackCommands.add
+    ? needsUsage(`the flag ${flagText(flags.roadmap)} is not for ${command}`)
+    : ok(undefined);
 };
 
 /** Check the words and the flags. A usage error (exit 2) from here comes before the node is found and before any lock. */
@@ -69,30 +75,61 @@ const parseAction = (options: TrackOptions): CliResult<Action> => {
   if (word === undefined) return needsUsage(`${commandText(commands.track)} needs a subcommand: ${SUBCOMMANDS}`);
   const subcommand = subcommandOf(word);
   if (subcommand === undefined) return needsUsage(`unknown subcommand ${shown(word)}. The subcommands are: ${SUBCOMMANDS}`);
+  const stray = refuseStrayFlags(subcommand, options);
+  if (!stray.ok) return stray;
   if (subcommand === trackCommands.list) {
-    if (args.length > 0) return needsUsage(`${subcommand} takes no argument`);
-    const stray = refuseStrayFlags(options);
-    return stray.ok ? ok({ kind: subcommand }) : stray;
+    return args.length > 0 ? needsUsage(`${subcommand} takes no argument`) : ok({ kind: subcommand });
   }
   const [id, ...rest] = args;
   if (id === undefined || rest.length > 0) return needsUsage(`${subcommand} takes one argument: the id of the track`);
-  if (options.name === undefined) return needsUsage(`${subcommand} needs ${flagText(flags.name)} TEXT`);
-  return ok({ kind: subcommand, input: { id, name: options.name, roadmap: options.roadmap } });
+  switch (subcommand) {
+    case trackCommands.remove:
+      return ok({ kind: subcommand, id });
+    case trackCommands.update:
+      return options.name === undefined ? needsUsage(`${subcommand} needs ${flagText(flags.name)} TEXT`) : ok({ kind: subcommand, id, name: options.name });
+    case trackCommands.add:
+      return options.name === undefined ? needsUsage(`${subcommand} needs ${flagText(flags.name)} TEXT`) : ok({ kind: subcommand, input: { id, name: options.name, roadmap: options.roadmap } });
+    default: {
+      const unreachable: never = subcommand;
+      return unreachable;
+    }
+  }
 };
 
-const execute = async (connector: BoardConnector, action: Action): Promise<CliResult<CommandOutput>> => {
-  if (action.kind === trackCommands.list) {
-    const tracks = await connector.listTracks();
-    return tracks.ok ? ok(listAnswer(tracks.value)) : tracks;
+const execute = async (connector: LocalBoard, action: Action): Promise<CliResult<CommandOutput>> => {
+  switch (action.kind) {
+    case trackCommands.list: {
+      const tracks = await connector.listTracks();
+      return tracks.ok ? ok(listAnswer(tracks.value)) : tracks;
+    }
+    case trackCommands.add: {
+      const added = await connector.addTrack(action.input);
+      return added.ok ? ok(addAnswer(added.value)) : added;
+    }
+    case trackCommands.update: {
+      const updated = await connector.updateTrack(action.id, action.name);
+      if (!updated.ok) return updated;
+      const { track, changed } = updated.value;
+      const name = displayLine(track.name, itemWords.maxCellChars);
+      const text = changed ? `Saved the track ${track.id}: ${name}` : `Track ${track.id}: ${name} (no change)`;
+      return ok({ lines: [textLine(text)], json: { ...trackJson(track, action.kind), changed }, warnings: [], failed: false });
+    }
+    case trackCommands.remove: {
+      const removed = await connector.removeTrack(action.id);
+      if (!removed.ok) return removed;
+      const id = removed.value;
+      return ok({ lines: [textLine(`Removed the track ${id}.`)], json: { schema: schemaIds.track, action: action.kind, id }, warnings: [], failed: false });
+    }
+    default: {
+      const unreachable: never = action;
+      return unreachable;
+    }
   }
-  const added = await connector.addTrack(action.input);
-  return added.ok ? ok(addAnswer(added.value)) : added;
 };
 
 /**
- * `track`: add a track to the board, or list the tracks. There is no remove subcommand. The words and the flags are checked first
- * (exit 2), then the node is found. An add is one state commit through the connector, and the connector refuses it for a hosted
- * tracker kind. The connector checks the id and the name of a new track.
+ * `track`: add, change, remove or list tracks. Check the words and flags before the node lookup.
+ * The connector commits a change once and checks the tracker kind first.
  */
 export const runTrack = async (deps: Deps, options: TrackOptions, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
   const action = parseAction(options);

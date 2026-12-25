@@ -1,7 +1,10 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { runCli } from '../../src/cli/run.js';
 import { parseConfig, splitConfigValue } from '../../src/config/schema.js';
+import { layoutOf } from '../../src/state/layout.js';
+import { STATE_GITIGNORE } from '../../src/state/files.js';
 import { glossary } from '../../src/glossary.js';
 import { isRecord } from '../../src/migrate/inspect.js';
 import { recipes } from '../../src/recipes/index.js';
@@ -15,11 +18,17 @@ import { allOn } from '../../src/guards/effective.js';
 import { fillTemplate } from '../../src/templates/fill.js';
 import { blockNames, commandLines, guardIds, guardKeys, guardKinds, guardValues, keys, roleText } from '../../src/names.js';
 import { blockTemplatesFor, fileTemplates } from '../../src/templates/index.js';
-import { blockInput, softwareOwnerModes, softwareRecipe } from '../helpers/blocks.js';
+import { blockInput, claudeFileText, noSetupTexts, softwareOwnerModes, softwareRecipe, workerFileText } from '../helpers/blocks.js';
+import { createFakeDeps } from '../helpers/fake-deps.js';
+import { gitHandler } from '../helpers/git-fake.js';
+import { GUARDED_HOME, guardedNode } from '../helpers/guarded-node.js';
+import { seedOwnHooks } from '../helpers/role-delivery.js';
+import { captureSink } from '../helpers/sink.js';
+import { tmuxHandler } from '../helpers/tmux-fake.js';
 import { oldWordsIn } from '../helpers/old-words.js';
 import { jargonIn } from '../helpers/plain-words.js';
 import { publishRecipe } from '../helpers/publish-recipe.js';
-import { sampleObject } from '../helpers/sample-config.js';
+import { sampleConfig, sampleObject } from '../helpers/sample-config.js';
 import * as sourceScan from '../helpers/source-scan.js';
 import { allSourceFiles, importPathsOf, topLevelNamesOf } from '../helpers/source-scan.js';
 
@@ -57,6 +66,7 @@ const recordDeps: Readonly<Record<string, RowSite>> = {
 const proofReason = 'The proof loads the config with every guard on; its local file checks always run.';
 
 const recordExceptions = [
+  { path: 'src/cli/output.ts', symbol: 'visibleText', reason: 'Escapes a doc folder name in a config error with no guard read.' },
   { path: 'src/core/home.ts', symbol: 'locateHome', reason: 'Finds the registered config home, not the guard store.' },
   { path: 'src/core/home.ts', symbol: 'chosenHome', reason: 'Chooses the config home, not the guard store.' },
   { path: 'src/core/home.ts', symbol: 'envHome', reason: 'Checks the home from the environment against the home index, not the guard store.' },
@@ -153,6 +163,8 @@ const unreadSiteExceptions: readonly { readonly row: string; readonly path: stri
   { row: 'delegation-owner-channel', path: 'src/core/owner-record.ts', symbol: 'putRecord', reason: 'The one writer of owner records, which the release scope records share; recordApprovals reads the value and writes no record for an off point.' },
   { row: 'delegation-warning', path: 'src/commands/root-content.ts', symbol: 'delegationFindings', reason: 'Lists the unmatched points of delegationReport, which reads the value and gives none when the guard is off.' },
   { row: 'board-flow-stages', path: 'src/board/edit.ts', symbol: 'checkMove', reason: boardValuesReason('requireSettableStage') },
+  { row: 'board-flow-stages', path: 'src/board/edit.ts', symbol: 'changeItemIn', reason: boardValuesReason('checkMove') },
+  { row: 'board-hosted-refusal', path: 'src/commands/epic.ts', symbol: 'execute', reason: localWriteReason },
   { row: 'board-hosted-refusal', path: 'src/commands/track.ts', symbol: 'execute', reason: localWriteReason },
   { row: 'board-hosted-refusal', path: 'src/commands/queue.ts', symbol: 'execute', reason: localWriteReason },
   { row: 'board-doc-place', path: 'src/board/edit.ts', symbol: 'checkDocPath', reason: boardValuesReason('docPathIssue') },
@@ -178,7 +190,7 @@ const unreadSiteExceptions: readonly { readonly row: string; readonly path: stri
   { row: 'token-config-values', path: 'src/safety/secrets.ts', symbol: 'looksLikeTokenAt', reason: 'A pure helper of findTokenPaths; checkSecrets reads the value and does not search while the guard is off.' },
   { row: 'task-file-token', path: 'src/commands/node.ts', symbol: 'checkedTask', reason: 'Passes the guard values to checkFileTokens.' },
   { row: 'task-file-token', path: 'src/commands/worker.ts', symbol: 'runNew', reason: 'Passes the guard values to checkFileTokens.' },
-  { row: 'task-file-token', path: 'src/board/local.ts', symbol: 'checkNoteTokens', reason: 'Passes the guard values to checkFileTokens.' },
+  { row: 'task-file-token', path: 'src/board/local.ts', symbol: 'checkItemTokens', reason: 'Passes the guard values to checkFileTokens.' },
   { row: 'child-inbox-ignored', path: 'src/comms/deliver.ts', symbol: 'requireIgnored', reason: 'The check of the ignore rule; deliverToHome reads the value and does not call it while the guard is off.' },
   { row: 'assignment-dot-place', path: 'src/core/place-rule.ts', symbol: 'dotRuleReason', reason: 'The shared place rule, which the board doc check also uses; placeOf reads the value and does not call it while the guard is off.' },
   { row: 'settings-env-program', path: 'src/safety/settings.ts', symbol: 'analyzeSettings', reason: analyzerReason },
@@ -320,6 +332,63 @@ describe('the guards of a recipe', () => {
     expect(duplicatesOf(ids)).toEqual([]);
     expect(ids.slice(0, 28)).toEqual(Object.values(guardIds));
     expect(ids.slice(28).sort()).toEqual(['admin-merge', 'approval-merge', 'approval-release', 'merge-quality', 'pr-rules']);
+  });
+
+  const initForGuardExample = async (terminal: boolean, ownSetup = false) => {
+    const deps = createFakeDeps({ run: gitHandler().handler, env: { XDG_STATE_HOME: '/state' }, stdinIsTTY: terminal, stdoutIsTTY: terminal });
+    if (ownSetup) deps.seed(join(GUARDED_HOME, 'setup/coordinator.md'), 'Use the project guide.\n');
+    const sink = captureSink(terminal);
+    expect(await runCli(['init', '--yes', '--home', GUARDED_HOME, '--name', 'demo', '--owner-name', 'Test Owner'], deps, sink), sink.errors.join('')).toBe(0);
+    return { deps, out: sink.out.join('') };
+  };
+
+  it('documents the counts that init prints when it records off values', async () => {
+    const allOff = await initForGuardExample(true);
+    const setupOn = await initForGuardExample(true, true);
+    const allSummary = 'Guards: 30 off; 29 with H (see "factory guard list"). Run "factory guard set <id> on" to turn one on.';
+    expect(allOff.out).toContain(allSummary);
+    expect(setupOn.out).toContain('Guards: 29 off; 28 with H (see "factory guard list").');
+    const readme = readFileSync(join(REPO, 'README.md'), 'utf8');
+    expect(readme.includes(`\n${allSummary}\n`), 'README init example').toBe(true);
+    expect(readme.includes('If only `setup-text` stays on, the line shows `29 off; 28 with H`.'), 'README setup-text count').toBe(true);
+  });
+
+  it('documents the count that doctor prints when init records no off values', async () => {
+    const { deps } = await initForGuardExample(false);
+    const sink = captureSink();
+    const example = '30 off values do not take effect. Run "factory guard set --all off" to turn the guards off.';
+    await runCli(['doctor', '--home', GUARDED_HOME], deps, sink);
+    expect(sink.out.join('')).toContain(example);
+    const readme = readFileSync(join(REPO, 'README.md'), 'utf8');
+    expect(readme.includes('When all 30 local values are `off` with no matching records,'), 'README doctor count').toBe(true);
+    expect(readme.includes(`\n${example}\n`), 'README doctor example').toBe(true);
+  });
+
+  it('documents the counts that start prints with all settable guards off', async () => {
+    const config = sampleConfig();
+    const layout = layoutOf(GUARDED_HOME);
+    const git = gitHandler({ saves: { [layout.stateDir]: {} } }).handler;
+    const tmux = tmuxHandler().handler;
+    const off = idsOf(software.guards.filter((guard) => !guard.fixed));
+    const deps = guardedNode({ env: { PATH: '/bin' }, run: (call) => call.command === 'git' ? git(call) : tmux(call) }, { config, off });
+    for (const tool of ['tmux', 'claude']) deps.seed(`/bin/${tool}`, '');
+    deps.seedDir(join(layout.stateDir, '.git'));
+    deps.seed(layout.homeTrustFile, '0\n');
+    deps.seed(layout.stateGitignoreFile, STATE_GITIGNORE);
+    deps.seed(layout.claudeMd, claudeFileText(config));
+    deps.seed(layout.workerMd, workerFileText(config, noSetupTexts));
+    seedOwnHooks(deps, layout.coordinatorDir, GUARDED_HOME);
+    const sink = captureSink();
+    const notice = 'Rendered the role blocks again after a guard change or a package change: 30 guards off.';
+    const summary = 'Guards: 30 off; 29 with H';
+
+    expect(await runCli(['start', '--home', GUARDED_HOME], deps, sink), sink.errors.join('')).toBe(0);
+    expect(deps.warned).toContain(notice);
+    expect(sink.out.join('').split('\n').find((line) => line.startsWith('Guards: '))?.split('; owner prefix')[0]).toBe(summary);
+
+    const readme = readFileSync(join(REPO, 'README.md'), 'utf8');
+    expect(readme.split('\n').find((line) => line.startsWith('The first `factory start`'))).toContain('When all 30 settable guards are off,');
+    expect(readme).toContain(`\nwarning: ${notice}\n${summary}\n`);
   });
 
   it('lists only the core guards for a recipe that names no guard', () => {
@@ -616,6 +685,7 @@ describe('the rows of the registry', () => {
       'merge-quality': ['merge-head-text'],
       'board-edits': [
         'board-flow-stages',
+        'board-result-flow-only',
         'board-owner-gate',
         'board-worker-field',
         'board-former-worker-mark',
@@ -624,6 +694,10 @@ describe('the rows of the registry', () => {
         'board-file-links',
         'board-doc-place',
         'board-doc-local-config',
+        'board-doc-web-link',
+        'board-doc-folder-place',
+
+
         'board-doc-view',
         'board-commit-paths',
         'active-machine-mark',
@@ -1013,7 +1087,7 @@ describe('the rows of the registry', () => {
       sites: [
         { path: 'src/board/stages.ts', symbol: 'checkGateMove' },
         { path: 'src/board/stages.ts', symbol: 'checkGateHeld' },
-        { path: 'src/board/edit.ts', symbol: 'moveItemIn' },
+        { path: 'src/board/edit.ts', symbol: 'moveItemRecord' },
         { path: 'src/board/edit.ts', symbol: 'recordCheckedIn' },
       ],
     });
@@ -1062,7 +1136,7 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the split between core rows and recipe rows', () => {
-    expect(guardRowsFor(publishRecipe)).toHaveLength(247);
+    expect(guardRowsFor(publishRecipe)).toHaveLength(250);
     expect(softwareRecipe.guardRows).toHaveLength(106);
   });
 
@@ -1079,14 +1153,14 @@ describe('the rows of the registry', () => {
   });
 
   it('pins the rows that are always on: rows of the data form, the safe write, the config parse, the home and a new folder, and their texts', () => {
-    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(187);
+    expect(software.rows.filter((row) => row.alwaysOn)).toHaveLength(189);
     const pinned = Object.fromEntries(
       software.guards
         .map((guard) => [guard.id, rowsOf(guard).filter((row) => row.alwaysOn).map((row) => row.id)] as const)
         .filter(([, ids]) => ids.length > 0),
     );
     expect(pinned).toEqual({
-      'board-edits': ['board-owner-gate', 'board-former-worker-mark', 'board-reserved-names', 'board-file-links', 'board-doc-local-config', 'board-commit-paths', 'board-reserved-names-text'],
+      'board-edits': ['board-owner-gate', 'board-former-worker-mark', 'board-reserved-names', 'board-file-links', 'board-doc-local-config', 'board-doc-web-link', 'board-doc-folder-place', 'board-commit-paths', 'board-reserved-names-text'],
       'clone-rules': [
         'clone-source', 'clone-option-end', 'clone-inside-folder', 'clone-missing-folder', 'clone-received-local', 'clone-url',
         'clone-project-path', 'clone-unique-targets',
@@ -1324,7 +1398,12 @@ describe('the rows of the registry', () => {
     expect(row?.applies).toContain(commandLines.itemDoc);
     expect(row?.applies).toContain(commandLines.itemNote);
     expect(row?.applies).toContain(`${commandLines.itemClose} with a reason`);
-    expect(row?.sites).toContainEqual({ path: 'src/board/local.ts', symbol: 'checkNoteTokens' });
+    for (const command of ['epic add', 'epic update', 'track update']) {
+      expect(row?.applies).toContain(command);
+    }
+    expect(row?.applies).toContain('parent filter of item list');
+    expect(row?.applies).not.toContain('queue remove');
+    expect(row?.sites).toContainEqual({ path: 'src/board/local.ts', symbol: 'checkItemTokens' });
   });
 
   it('cites the shared place rule for assignment files', () => {

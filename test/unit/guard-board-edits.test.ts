@@ -53,6 +53,72 @@ const runOn = async (deps: Deps, words: readonly string[]): Promise<{ readonly c
 /** The docs of the item in the JSON output of an item command. */
 const docsIn = (out: string): unknown => (JSON.parse(out) as { readonly item: { readonly docs: unknown } }).item.docs;
 
+describe('flow-only item results', () => {
+  const close = ['item', 'close', 'B-1'];
+
+  it.each(guardStatesOf(guardIds.boardEdits))('sets a flow-only kind by hand only when the guard is off: %s', async (_state, setup, on) => {
+    const repo = await nodeOf(setup, FOLDER_ORIGINS[0][1]);
+    const result = await runOn(repo.deps, [...close, '--result', 'merged']);
+    expect(result.code, result.err).toBe(on ? 2 : 0);
+    expect(repo.commits).toHaveLength(on ? 0 : 1);
+    if (on) {
+      expect(result.err).toContain('the result kind merged is set only by');
+      expect(repo.textOf('board.json')).toBe(START);
+    } else {
+      expect(repo.textOf('board.json')).toContain('"kind": "merged"');
+    }
+  });
+
+  it.each([['a recorded head', { merged_pr_head: 'abcdef1', result: { kind: 'shipped', ref: '12' } }],
+    ['a flow-only kind', { result: { kind: 'merged', ref: '12' } }]] as const)('allows only version and text on an item with %s', async (_name, stored) => {
+    const board = boardText([itemRecord('B-1', { status: 'done', ...stored })]);
+    const repo = await nodeOf({}, FOLDER_ORIGINS[0][1], board);
+    for (const [flag, value] of [['--result', 'shipped'], ['--ref', '13'], ['--at', '2030-01-01T00:00:00Z']] as const) {
+      const result = await runOn(repo.deps, [...close, flag, value]);
+      expect(result.code).toBe(2);
+      expect(result.err).toContain('takes only --result-version and --text');
+      expect(repo.textOf('board.json')).toBe(board);
+      expect(repo.commits).toEqual([]);
+    }
+    const result = await runOn(repo.deps, [...close, '--result-version', 'v1', '--text', 'Released', '--json']);
+    expect(result.code, result.err).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ item: { result: { ...stored.result, version: 'v1', text: 'Released' } } });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('refuses each result flag on an old recorded item and leaves plain close alone', async () => {
+    const board = boardText([itemRecord('B-1', { status: 'done', merged_pr_head: 'abcdef1' })]);
+    const repo = await nodeOf({}, FOLDER_ORIGINS[0][1], board);
+    for (const [flag, value] of [['--result', 'shipped'], ['--ref', '12'], ['--result-version', 'v1'], ['--at', '2030-01-01T00:00:00Z'], ['--text', 'Released']] as const) {
+      const result = await runOn(repo.deps, [...close, flag, value]);
+      expect(result.code).toBe(2);
+      expect(result.err).toContain('records a head but has no result');
+      expect(repo.textOf('board.json')).toBe(board);
+      expect(repo.commits).toEqual([]);
+    }
+    expect((await runOn(repo.deps, close)).code).toBe(0);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
+describe('item update with the board guard on or off', () => {
+  it.each(guardStatesOf(guardIds.boardEdits))('refuses the owner stage move and a worker clear: %s', async (_state, setup) => {
+    const board = boardText([itemRecord('B-1', { stage: 'plan-review', stage_at: '2030-01-01T00:00:00.000Z', lane: WORKER })]);
+    const repo = await nodeOf(setup, FOLDER_ORIGINS[0][1], board);
+    const move = await runOn(repo.deps, ['item', 'update', 'B-1', '--stage', 'plan-approved']);
+    expect(move.code).toBe(4);
+    expect(move.err).toContain('needs the stage time pin');
+    expect(repo.textOf(files.board)).toBe(board);
+    expect(repo.commits).toEqual([]);
+    const clear = await runOn(repo.deps, ['item', 'update', 'B-1', '--clear', 'lane']);
+    expect(clear.code).toBe(2);
+    expect(clear.err).toContain('factory item unassign B-1');
+    expect(repo.textOf(files.board)).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('the guard of board edits', () => {
   describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
     it.each(guardStatesOf(guardIds.boardEdits))('item move to a stage that only a flow sets stops with exit 2 and no commit only while the guard counts as on: %s', async (_state, setup, on) => {
@@ -135,10 +201,24 @@ describe('the guard of board edits', () => {
       ['a file over the size limit', 'docs/big.md'],
     ])('item doc still refuses %s with exit 2, because the doc link keeps its form and its size bound', async (_name, path) => {
       const repo = await nodeOf(OFF, origin);
-      repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(maxFileBytes + 1));
+      repo.deps.seed(join(HOME, 'docs/big.md'), 'x'.repeat(10_485_761));
       const result = await runOn(repo.deps, ['item', 'doc', 'B-1', path]);
       expect(result.code, result.err).toBe(2);
       expect(repo.commits).toEqual([]);
+    });
+
+    it('still refuses local config names and dot parts in a doc folder', async () => {
+      const base = sampleConfigWithBoard();
+      const config = { ...base, core: { ...base.core, doc_folders: { guides: '/exports/guides' } } };
+      const repo = await nodeOf(OFF, origin, START, config);
+      for (const path of ['docs/FACTORY.LOCAL.YAML', '.private/notes.md', 'Factory.Local.yaml', 'docs/.private/notes.md']) {
+        repo.deps.seed(`/exports/guides/${path}`, '# Notes');
+        const result = await runOn(repo.deps, ['item', 'doc', 'B-1', `guides:${path}`]);
+        expect(result.code, path).toBe(4);
+        expect(result.err).toContain('the doc folder path has a refused part');
+        expect(repo.textOf(files.board)).toBe(START);
+        expect(repo.commits).toEqual([]);
+      }
     });
 
     it('item doc still stops with exit 4 for a doc in a linked folder, because a doc link stays in the factory folder', async () => {

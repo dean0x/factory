@@ -15,10 +15,11 @@ import {
 import type { ApprovalMode, CheckedRecord, RecordCheck, RecordCheckInput } from '../recipes/entry.js';
 import { branchOf, readWorkerRecord, type WorkerRecord } from '../workers/registry.js';
 import type { BoardItem, ItemRecorded, LocalBoard } from './contract.js';
-import { checkItemId, checkRecordSetup, formerWorkersOf, shown } from './edit.js';
+import { checkItemId, checkRecordSetup, formerWorkersOf } from './edit.js';
 import type { DecisionLogDoc, WaitingDoc } from './files.js';
 import { requireLocalKind } from './local.js';
 import { approvalLinkRemedy, storedLinkOf, type RequestLinkRules } from './requests.js';
+import { shown } from './text.js';
 
 export interface BranchRemedy {
   readonly command: string;

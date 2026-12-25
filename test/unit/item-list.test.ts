@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { exitCodeOf, failure, type CliError, type CliResult } from '../../src/cli/errors.js';
+import { runCli } from '../../src/cli/run.js';
+import { captureSink } from '../helpers/sink.js';
 import type { CommandOutput } from '../../src/cli/output.js';
 import { runItem, type ItemOptions } from '../../src/commands/item.js';
 import type { Deps } from '../../src/core/deps.js';
@@ -11,6 +13,7 @@ import { BOARD_PATH, LAYOUT, type BoardRepo } from '../helpers/board-repo.js';
 import { withFsWatch, type FakeDeps } from '../helpers/fake-deps.js';
 import { HOME } from '../helpers/guard-fixture.js';
 import { expectShortOutput, plainText } from '../helpers/short-output.js';
+import { sampleBoard, sampleConfigWithBoard } from '../helpers/sample-config.js';
 
 const BASE: ItemOptions = {
   home: HOME,
@@ -57,6 +60,116 @@ const track = (id: string, name = id, roadmap = false): Record<string, unknown> 
 const tracksOf = (count: number): Record<string, unknown>[] => Array.from({ length: count }, (_, at) => track(`track${at + 1}`));
 
 const CORE = [track('core', 'Core', true), track('docs', 'Docs')];
+
+describe('item list and new item data', () => {
+  it('appends the new JSON keys without a change to text or board JSON', async () => {
+    const original = itemRecord('B-1', { track: 'core' });
+    const result = { kind: 'shipped', ref: '12', at: '2030-01-02T00:00:00.000Z' };
+    const board = boardText([{ ...original, docs: ['docs/plan.md'], issues: ['#12'], result }], CORE);
+    const repo = await boardNode({ board });
+    const oldRepo = await boardNode({ board: boardText([original], CORE) });
+    expect(await linesOf(repo)).toEqual(await linesOf(oldRepo));
+    expect(await linesOf(repo, { track: 'core' })).toEqual(await linesOf(oldRepo, { track: 'core' }));
+    const json = valueOf(await list(repo, { json: true })).json;
+    expect(json).toEqual({ schema: 'factory.item-list/v1', all: false, track: null, items: [{
+      id: 'B-1', title: 'Item B-1', stage: null, stageAt: null, status: 'open', epic: null, track: 'core', fields: {},
+      docs: ['docs/plan.md'], issues: ['#12'], result, unreadable: [],
+    }], epic: null, parent: null });
+    const rows = json['items'];
+    if (!Array.isArray(rows)) throw new Error('expected items');
+    expect(Object.keys(rows[0])).toEqual(['id', 'title', 'stage', 'stageAt', 'status', 'epic', 'track', 'fields', 'docs', 'issues', 'result', 'unreadable']);
+    const next = captureSink();
+    const old = captureSink();
+    expect(await runCli(['board', '--home', HOME, '--json'], repo.deps, next)).toBe(0);
+    expect(await runCli(['board', '--home', HOME, '--json'], oldRepo.deps, old)).toBe(0);
+    expect(next.out).toEqual(old.out);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
+describe('item list filters', () => {
+  const setup = sampleBoard();
+  const config = sampleConfigWithBoard({ ...setup, fields: [...(setup.fields ?? []), { name: 'part-of', kind: 'item', target: 'item', required: false }] });
+  const board = JSON.stringify({
+    merge: [], tracks: CORE, epics: [{ id: 'E-1', title: 'Delivery' }, { id: 'E-2', title: 'Docs' }],
+    items: [
+      itemRecord('B-1'), itemRecord('B-2'),
+      itemRecord('B-3', { track: 'core', epic: 'E-1', 'part-of': 'B-1' }),
+      itemRecord('B-4', { track: 'docs', epic: 'E-1', 'part-of': 'B-1' }),
+      itemRecord('B-5', { track: 'core', epic: 'E-2', 'part-of': 'B-1' }),
+      itemRecord('B-6', { track: 'core', epic: 'E-1', 'part-of': 'B-2' }),
+    ],
+  });
+
+  it('requires all three matches and appends the filter keys to JSON', async () => {
+    const repo = await boardNode({ board, config });
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--json', '--track', 'core', '--epic', 'E-1', '--parent', 'B-1', '--home', HOME], repo.deps, sink)).toBe(0);
+    const json: unknown = JSON.parse(sink.out.join(''));
+    expect(json).toMatchObject({ schema: 'factory.item-list/v1', all: false, track: 'core', items: [{ id: 'B-3' }], epic: 'E-1', parent: 'B-1' });
+    if (json === null || typeof json !== 'object') throw new Error('expected a list document');
+    expect(Object.keys(json)).toEqual(['schema', 'all', 'track', 'items', 'epic', 'parent']);
+  });
+
+  it.each([
+    [{ epic: 'E-9', parent: 'B-1', track: 'core' }, 'unknown epic id; the epics are: E-1, E-2'],
+    [{ epic: 'E-1', parent: 'B-9', track: 'core' }, 'has no item "B-9"'],
+  ] as const)('refuses an unknown filter', async (query, reason) => {
+    const repo = await boardNode({ board, config });
+    const error = errorOf(await list(repo, query));
+    expect(exitCodeOf[error.kind]).toBe(2);
+    expect(error.message).toContain(reason);
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('refuses a parent filter when the setup declares no parent field', async () => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1')]) });
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--parent', 'B-1', '--home', HOME], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('the setup declares no parent field');
+  });
+
+  it('compares a legacy epic filter with hidden characters as exact text', async () => {
+    const board = boardText([itemRecord('B-1', { epic: 'Delivery' }), itemRecord('B-2', { epic: 'Delivery\u200b' })]);
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--epic', 'Delivery\u200b', '--json', '--home', HOME], repo.deps, sink)).toBe(0);
+    expect(JSON.parse(sink.out.join(''))).toMatchObject({ items: [{ id: 'B-2' }] });
+    expect(repo.textOf('board.json')).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it.each(['no match', 'one match'] as const)('masks a token-like epic filter in JSON with %s', async (match) => {
+    const token = `ghp_${'a'.repeat(36)}`;
+    const stored = boardText([itemRecord('B-1', { epic: 'Delivery' }), itemRecord('B-2', { epic: token })]);
+    const repo = await boardNode({ board: stored });
+    const query = match === 'one match' ? token : `ghp_${'b'.repeat(36)}`;
+    const sink = captureSink();
+    expect(await runCli(['item', 'list', '--epic', query, '--json', '--home', HOME], repo.deps, sink)).toBe(0);
+    const output = sink.out.join('');
+    const json: unknown = JSON.parse(output);
+    expect(json).toMatchObject({ epic: '<key>', items: match === 'one match' ? [{ id: 'B-2', epic: token }] : [] });
+    if (match === 'no match') expect(`${output}${sink.errors.join('')}`).not.toContain(query);
+    expect(repo.textOf('board.json')).toBe(stored);
+    expect(repo.commits).toEqual([]);
+  });
+
+  it('uses an exact legacy label and caps the neutral view at 20 lines', async () => {
+    const matching = Array.from({ length: 21 }, (_, index) => itemRecord(`B-${index + 1}`, { track: 'core', epic: 'Delivery' }));
+    const repo = await boardNode({ board: boardText([itemRecord('B-22', { track: 'core', epic: 'delivery' }), ...matching], CORE) });
+    const lines = await linesOf(repo, { epic: 'Delivery', track: 'core' });
+    expect(lines[0]).toBe('21 items. Closed items are hidden. Use --all to show them.');
+    expect(lines).toHaveLength(20);
+    expect(lines.join('\n')).toContain('B-17');
+    expect(lines.join('\n')).not.toContain('B-18');
+    expect(lines.join('\n')).not.toContain('B-22');
+    expect(lines.at(-1)).toBe('4 more items.');
+    const allTracks = valueOf(await list(repo, { epic: 'Delivery', json: true })).json;
+    expect(allTracks['items']).toHaveLength(21);
+  });
+});
 
 describe('item list hides closed items, and --all shows them', () => {
   const BOARD = boardText(

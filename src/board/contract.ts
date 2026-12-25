@@ -1,5 +1,5 @@
 import type { CliResult } from '../cli/errors.js';
-import type { flags, requestDeciders, requestGroups, requestKinds } from '../names.js';
+import type { epicLimits, flags, requestDeciders, requestGroups, requestKinds } from '../names.js';
 import type { ApprovalMode, CheckedRecord } from '../recipes/entry.js';
 import type { ApprovalProofResult, DecideRequest, RequestProof } from './decide.js';
 
@@ -43,23 +43,70 @@ export interface BoardTrack {
   readonly roadmap: boolean;
 }
 
+export type EpicPriority = (typeof epicLimits.priorities)[number];
+
+export interface BoardEpic {
+  readonly id: string;
+  readonly title: string;
+  readonly project?: string;
+  readonly priority?: EpicPriority;
+}
+
+export interface EpicInput {
+  readonly title?: string;
+  readonly project?: string;
+  readonly priority?: string;
+}
+
+export type EpicAddInput = EpicInput & ({ readonly title: string; readonly fromLabel?: never } | { readonly fromLabel: string });
+
+export interface EpicAdded {
+  readonly epic: BoardEpic;
+  readonly moved: number;
+}
+
+export interface EpicList {
+  readonly epics: readonly BoardEpic[];
+  readonly unmatchedItems: number;
+}
+
 export interface ItemAddInput {
+  readonly id?: string | undefined;
   readonly title: string;
   readonly text?: string;
   readonly track?: string;
   /** One line of at most `boardTextLimits.maxEpicChars` characters. A view groups items by it. */
   readonly epic?: string;
+  readonly issues?: readonly string[];
   readonly fields?: FieldValues;
+  readonly parent?: string | undefined;
+  readonly state?: string | undefined;
 }
 
-/** The parts of an item that `update` can change. A part that is left out stays as it is. An epic can be set and replaced, never cleared. */
+/** The parts of an item that `update` can change. A part that is left out stays as it is. */
 export interface ItemPatch {
   readonly title?: string;
   readonly text?: string;
   readonly track?: string;
   readonly epic?: string;
+  readonly issues?: readonly string[];
+  readonly removeIssues?: readonly string[];
   readonly fields?: FieldValues;
+  readonly parent?: string | undefined;
+  readonly state?: string | undefined;
+  readonly stage?: string | undefined;
+  readonly clear?: readonly string[];
 }
+
+export type ItemResult = {
+  readonly kind: string;
+  readonly ref?: string | undefined;
+  readonly version?: string | undefined;
+  readonly at?: string | undefined;
+  readonly text?: string | undefined;
+};
+
+export type ItemResultPatch = Partial<ItemResult>;
 
 /** A move sets the state of an item, or its stage. A stage move can carry the exact stored stage time. */
 export type ItemMove = { readonly state: string } | { readonly stage: string; readonly since?: string | undefined };
@@ -90,6 +137,8 @@ export interface ItemRanked {
 export interface ItemQuery {
   /** Only the items of this track. */
   readonly track?: string;
+  readonly epic?: string | undefined;
+  readonly parent?: string | undefined;
   /** True: the list holds the closed items too. */
   readonly all: boolean;
 }
@@ -150,11 +199,18 @@ export interface DocLinkInput {
   readonly path: string;
 }
 
-/** What a doc link did: the item with its docs, and whether the board changed. */
+/** A doc edit on an item. A remove compares the stored text as it is. */
+export interface ItemDocInput extends DocLinkInput {
+  readonly remove?: boolean;
+}
+
+/** What a doc edit did: the item with its docs, and whether the board changed. */
 export interface DocLinked {
   readonly item: BoardItem;
-  /** False when the item held the path already: the board stays as it is. */
+  /** False when the edit changes no docs: the board stays as it is. */
   readonly changed: boolean;
+  /** The resolved file name of a doc folder link. Keep it out of item JSON. */
+  readonly realPath?: string;
 }
 
 /** An event on the board since a cursor, with its author. A connector with no events gives none. */
@@ -303,16 +359,17 @@ export interface BoardConnector {
   noteItem(id: string, text: string): Promise<CliResult<ItemNoted>>;
   /**
    * Set the closed state. With a reason, refuse a closed item and add the note in the same commit.
-   * With any guard value, the caller must refuse a reason that contains the configured owner prefix in the original, untrimmed text.
+   * With any guard value, the caller must refuse the configured owner prefix in the reason and all result parts.
+   * A result can also update a closed item. Parts not supplied stay as they are.
    */
-  closeItem(id: string, reason?: string): Promise<CliResult<BoardItem>>;
+  closeItem(id: string, reason?: string, result?: ItemResultPatch): Promise<CliResult<BoardItem>>;
   /** The items in board order: the order of `items` in board.json. */
   listItems(query: ItemQuery): Promise<CliResult<readonly BoardItem[]>>;
   addTrack(input: TrackAddInput): Promise<CliResult<BoardTrack>>;
   listTracks(): Promise<CliResult<readonly BoardTrack[]>>;
   /** Add a decision item. The value is its id. */
   askDecision(input: DecisionAskInput): Promise<CliResult<string>>;
-  linkDoc(input: DocLinkInput): Promise<CliResult<DocLinked>>;
+  linkDoc(input: ItemDocInput): Promise<CliResult<DocLinked>>;
   /** The local connector has no changes: it gives an empty list. */
   readChanges(cursor: string | null): Promise<CliResult<ChangesRead>>;
 }
@@ -404,6 +461,13 @@ export interface DecisionRecorded {
  * does.
  */
 export interface LocalBoard extends BoardConnector {
+  addEpic(input: EpicAddInput): Promise<CliResult<EpicAdded>>;
+  updateEpic(id: string, patch: EpicInput): Promise<CliResult<{ readonly epic: BoardEpic; readonly changed: boolean }>>;
+  removeEpic(id: string): Promise<CliResult<{ readonly id: string; readonly freeText: boolean }>>;
+  listEpics(): Promise<CliResult<EpicList>>;
+  updateTrack(id: string, name: string): Promise<CliResult<{ readonly track: BoardTrack; readonly changed: boolean }>>;
+  removeTrack(id: string): Promise<CliResult<string>>;
+  removeQueueRow(name: string): Promise<CliResult<string>>;
   /** The requests of the waiting file, in file order. */
   listRequests(): Promise<CliResult<readonly BoardRequest[]>>;
   /** Add a doc path before the owner answers. True means a new path; false means no change and no commit. */

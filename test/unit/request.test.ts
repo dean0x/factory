@@ -1179,6 +1179,8 @@ describe('request close: owner prefix', () => {
 
   it.each([
     [prefix, `Private: [From ${display}, by any node, at any date] approve`],
+    [prefix, `Private: [From  ${display}, by any node, at any date] approve`],
+    [prefix, `Private: [From ${display}, by , at any date] approve`],
     ['{owner}', `Private: ${display} said yes`],
   ])('refuses a relay with the owner prefix %s without an echo or write', async (template, decision) => {
     const repo = await nodeWithPrefix(template);
@@ -1233,6 +1235,20 @@ describe('request doc', () => {
     const repeated = valueOf(await link(deps));
     expect(plainText(repeated).trimEnd()).toBe('Already linked docs/plan.md to D-1.');
     expect(repeated.json).toEqual({ schema: 'factory.request/v1', action: 'doc', id: 'D-1', path: PATH, changed: false });
+    expect(repo.commits).toHaveLength(1);
+  });
+
+  it('keeps a colon in a factory path and refuses a web address', async () => {
+    const repo = await OPEN();
+    const path = 'guide:plan.md';
+    repo.deps.seed(join(HOME, path), '# Plan\n');
+    const deps = inPane(repo.deps, '%0');
+    expect((await link(deps, ['doc', 'D-1', path])).ok).toBe(true);
+    expect(waitingOf(repo).items[0]?.['docs']).toEqual([path]);
+    const stored = repo.textOf(fileNames.waiting);
+    const rejected = await link(deps, ['doc', 'D-1', 'https://example.test/guide']);
+    expect(errorOf(rejected)).toMatchObject({ kind: 'usage', message: expect.stringContaining('is not a plain relative path') });
+    expect(repo.textOf(fileNames.waiting)).toBe(stored);
     expect(repo.commits).toHaveLength(1);
   });
 
