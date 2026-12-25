@@ -194,21 +194,32 @@ describe('upgrade --tree', () => {
     expect(text.stdout.split('\n')).toContain(reason);
     expect(deps.files.get(file)).toBe('state/\r\nmerge/\r\n!merge/local-only\r\n');
   });
-  it('returns one tree document and a fixed refusal with no result for a linked child', async () => {
+  it('returns one tree document and a fixed refusal with no result for a child with no config', async () => {
     const deps = await setup();
-    const lstatInfo: FakeDeps['fs']['lstatInfo'] = async (path) => path === BRANCH ? ok({ kind: 'link' }) : deps.fs.lstatInfo(path);
-    const reads: string[] = [];
-    const linked = withFsWatch({ ...deps, fs: { ...deps.fs, lstatInfo } }, (method, path) => { if (readsText(method)) reads.push(path); });
-    const { doc, exitCode } = await documentOf(linked);
+    deps.files.delete(layoutOf(BRANCH).configFile);
+    const { doc, exitCode } = await documentOf(deps);
     expect(exitCode).toBe(4);
     expect(doc).toMatchObject({ schema: 'factory.upgrade-tree/v1', home: ROOT, ok: false, machine: [], omitted: 0 });
     expect(doc.nodes).toMatchObject([
       { id: 'root', layer: 3, home: ROOT, depth: 0, exitCode: 0, reason: null, result: { schema: 'factory.upgrade/v1' } },
-      { id: 'branch', layer: 2, home: null, depth: 1, exitCode: 4, state: 'refused', result: null, reason: treeReasons.targetLink },
+      { id: 'branch', layer: 2, home: null, depth: 1, exitCode: 4, state: 'refused', result: null, reason: treeReasons.targetUnreadable },
       { id: 'branch', depth: 2, state: 'not reached', reason: treeReasons.notReached },
       { id: 'sibling', result: { schema: 'factory.upgrade/v1' } },
     ]);
-    expect(reads).not.toContain(layoutOf(BRANCH).configFile);
+  });
+
+  it('ends the walk at a node that lists a node above it', async () => {
+    const deps = await setup();
+    await patchNode(deps, BRANCH, (core) => ({ ...core, children: [LEAF_LINK, link('root', ROOT)] }));
+    await patchNode(deps, LEAF, (core) => ({ ...core, children: [link('branch', BRANCH)] }));
+    const { doc, exitCode } = await documentOf(deps, '--dry-run');
+    expect(exitCode).toBe(4);
+    expect(doc.nodes).toMatchObject([
+      { id: 'root', state: 'unchanged' }, { id: 'branch', state: 'unchanged' }, { id: 'leaf', state: 'unchanged' },
+      { id: 'branch', depth: 3, state: 'refused', reason: treeReasons.cycle }, { id: 'branch', state: 'not reached' },
+      { id: 'root', depth: 2, state: 'refused', reason: treeReasons.rootOverlap }, { id: 'root', state: 'not reached' },
+      { id: 'sibling', state: 'unchanged' },
+    ]);
   });
 
   it('never selects a node listed only in a child report', async () => {
@@ -237,14 +248,14 @@ describe('upgrade --tree', () => {
 
   it('keeps a refused child intact and upgrades its sibling', async () => {
     const deps = await setup();
-    deps.modes.set(layoutOf(BRANCH).stateDir, 0o770);
+    await patchNode(deps, BRANCH, (core) => ({ ...core, node: { ...core.node, layer: 1 } }));
     stateOld(deps, BRANCH);
     stateOld(deps, SIBLING);
     const before = snapshot(deps, BRANCH);
     const { doc, exitCode } = await documentOf(deps, '--yes');
     expect(exitCode).toBe(4);
     expect(doc.nodes).toMatchObject([
-      { id: 'root' }, { id: 'branch', state: 'refused', reason: treeReasons.targetWritable },
+      { id: 'root' }, { id: 'branch', state: 'refused', reason: treeReasons.otherLayer },
       { id: 'branch', state: 'not reached' }, { id: 'sibling', state: 'changed' },
     ]);
     expect(snapshot(deps, BRANCH)).toEqual(before);
@@ -302,26 +313,14 @@ describe('upgrade --tree', () => {
     expect(writes).toEqual(configs);
   });
 
-  it.each([false, true])('refuses an old child with a different owner before any write (dry run: %s)', async (dryRun) => {
+  it('upgrades an old child whose owner has another name', async () => {
     const deps = legacyTree('Other owner');
-    // A dry run cannot use a migrated root's links. Use its current config to reach the old child.
-    if (dryRun) {
-      const root = await runUpgrade(deps, { home: ROOT, dryRun: false, overwrite: [], yes: true }, specWithMigratedChild());
-      expect(root.ok).toBe(true);
-    }
-    const prefix = dryRun ? '' : LEAF;
-    const before = snapshot(deps, prefix);
-    const result = await runUpgrade(deps, { home: ROOT, tree: true, dryRun, overwrite: [], yes: true }, specWithMigratedChild());
+    const result = await runUpgrade(deps, { home: ROOT, tree: true, dryRun: false, overwrite: [], yes: true }, specWithMigratedChild());
     if (!result.ok) throw new Error(result.error.message);
-    expect(result.value.exitCode).toBe(4);
     expect(result.value.json).toMatchObject({
-      nodes: [
-        { id: 'root' },
-        { id: 'leaf', state: 'refused', reason: treeReasons.otherOwner, exitCode: 4 },
-        { id: 'leaf', state: 'not reached' },
-      ],
+      ok: true, nodes: [{ id: 'root', state: 'changed' }, { id: 'leaf', state: 'changed' }, { id: 'descendant', state: 'changed' }],
     });
-    expect(snapshot(deps, prefix)).toEqual(before);
+    expect(await inspectConfig(deps, LEAF)).toMatchObject({ kind: 'valid', value: { core: { owner: { display: 'Other owner' } } } });
   });
 
   it('skips the subtree of an old child in a dry run', async () => {
@@ -558,17 +557,14 @@ describe('upgrade --tree', () => {
     expect(deps.modes.get(local)).toBe(0o640);
   });
 
-  it('checks a current child owner before any settings, list or file write', async () => {
+  it('upgrades a current child whose owner has another name', async () => {
     const deps = await setup({ os: 'darwin' });
-    const config = await inspectConfig(deps, BRANCH);
-    if (config.kind !== 'valid') throw new Error('Expected a valid fixture');
-    seedConfig(deps, BRANCH, { ...config.value, core: { ...config.value.core, owner: { ...config.value.core.owner, display: 'Other owner' } } });
-    oldSettings(deps, `${BRANCH}/coordinator${SETTINGS}`);
-    const before = snapshot(deps);
+    await patchNode(deps, BRANCH, (core) => ({ ...core, owner: { ...core.owner, display: 'Other owner' } }));
+    stateOld(deps, BRANCH);
     const { doc, exitCode } = await documentOf(deps, '--yes');
-    expect(exitCode).toBe(4);
-    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ reason: treeReasons.otherOwner, state: 'refused', result: null });
-    expect(snapshot(deps)).toEqual(before);
+    expect(exitCode).toBe(0);
+    expect(doc.nodes.find(({ id }) => id === 'branch')).toMatchObject({ state: 'changed', reason: null });
+    expect(deps.files.get(layoutOf(BRANCH).stateGitignoreFile)).toContain('inbox/');
   });
 
   it('does not copy a child failure into an error or hint and keeps the sibling row', async () => {

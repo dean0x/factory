@@ -20,7 +20,7 @@ import { exitCodeOf, type CliError, type CliResult } from '../cli/errors.js';
 import { visibleLine, type CommandOutput, type OutLine } from '../cli/output.js';
 import { probeChildren } from '../comms/children.js';
 import { fileTransport, pingFileHome, type Transport } from '../comms/transport.js';
-import { agreeWithLister, trustTreeTarget } from '../comms/tree-target.js';
+import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
 import { ignoredKeysLine } from '../config/ignored.js';
 import { inspectConfig, localFileAccess, readNodeIdentity, wideModeNote } from '../config/load.js';
 import { folderKey } from '../config/primitives.js';
@@ -1272,10 +1272,10 @@ const doctorNode = async (
 /** The child probe and the walk share one path resolution for each link. */
 const treeProbes = (deps: Deps, rootHome: string, registry: RecipeRegistry) => {
   const targets = new WeakMap<LinkConfig, Promise<Result<string, TreeFault>>>();
-  const trust = (link: LinkConfig): Promise<Result<string, TreeFault>> => {
+  const locate = (link: LinkConfig): Promise<Result<string, TreeFault>> => {
     const prior = targets.get(link);
     if (prior !== undefined) return prior;
-    const pending = trustTreeTarget(deps, link, rootHome)
+    const pending = locateTreeTarget(deps, link, rootHome)
       .catch(() => err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure }));
     targets.set(link, pending);
     return pending;
@@ -1285,17 +1285,17 @@ const treeProbes = (deps: Deps, rootHome: string, registry: RecipeRegistry) => {
     return async (address) => {
       const link = links.get(address);
       if (link === undefined) return { kind: 'unknown', reason: treeReasons.addressInvalid };
-      const trusted = await trust(link);
-      if (!trusted.ok) return { kind: 'unknown', reason: trusted.error.reason };
+      const located = await locate(link);
+      if (!located.ok) return { kind: 'unknown', reason: located.error.reason };
       try {
-        const answer = await pingFileHome(deps, trusted.value, registry);
+        const answer = await pingFileHome(deps, located.value, registry);
         return answer.kind === 'known' ? answer : { kind: 'unknown', reason: treeReasons.configInvalid };
       } catch {
         return { kind: 'unknown', reason: treeReasons.unexpectedFailure };
       }
     };
   };
-  return { trust, pingFor };
+  return { locate, pingFor };
 };
 
 const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegistry): Promise<CliResult<CommandOutput>> => {
@@ -1303,11 +1303,11 @@ const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegis
   const rootConfig = await inspectConfig(deps, rootHome, registry).catch(() => null);
   const rootCore = rootConfig?.kind === 'valid' ? rootConfig.value.core : null;
   const machine = machineChecks(deps);
-  const { trust, pingFor } = treeProbes(deps, rootHome, registry);
+  const { locate, pingFor } = treeProbes(deps, rootHome, registry);
   return ok(await runActionTree(deps, {
     schema: schemaIds.doctorTree,
     root: { home: rootHome, node: rootCore?.node ?? null },
-    trust,
+    locate,
     machine: machine.report,
     run: async (target) => {
       const { home: targetHome, lister } = target;
@@ -1319,8 +1319,8 @@ const runTreeDoctor = async (base: Deps, rootHome: string, registry: RecipeRegis
       }
       if (config === null) return err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure });
       if (config.kind !== 'valid') return err(treeConfigFault(config));
-      if (lister !== null && rootCore !== null) {
-        const agreement = await agreeWithLister(deps, config.value.core, lister, rootCore);
+      if (lister !== null) {
+        const agreement = agreeWithLister(config.value.core, lister);
         if (!agreement.ok) return agreement;
       }
       return ok(await doctorNode(deps, target, registry, machine, config, pingFor(config.value.core.children)));

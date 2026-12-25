@@ -1,12 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { failure } from '../../src/cli/errors.js';
 import { runCli } from '../../src/cli/run.js';
-import { agreeWithLister, trustTreeTarget } from '../../src/comms/tree-target.js';
+import { agreeWithLister, locateTreeTarget } from '../../src/comms/tree-target.js';
 import { err, ok } from '../../src/core/result.js';
-import { address, guardIds, treeReasons } from '../../src/names.js';
+import { address, treeReasons } from '../../src/names.js';
 import { layoutOf } from '../../src/state/layout.js';
-import { FOLDER_ORIGINS, createFakeDeps as fakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
-import { withChecksOff } from '../helpers/checks-off.js';
+import { FOLDER_ORIGINS, createFakeDeps, registerRoot, withFsWatch, type FakeDeps, type FakeOptions } from '../helpers/fake-deps.js';
 import { seedConfig } from '../helpers/sample-config.js';
 import { BRANCH, LEAF, ROOT, SIBLING, link, patchNode, setup } from '../helpers/tree.js';
 
@@ -14,13 +13,12 @@ const CHILD = '/nodes/child';
 const layout = layoutOf(CHILD);
 const linkTo = (id: string, path: string) => ({ id, address: `${address.scheme}${path}` });
 const entry = linkTo('child', CHILD);
-const owner = { display: 'Alex', github: 'alex' };
-const child = { node: { id: entry.id, layer: 1 }, owner, parent: null };
-const lister = { home: ROOT, layer: 2, listedId: entry.id };
+const child = { node: { id: entry.id, layer: 1 } };
+const lister = { layer: 2, listedId: entry.id };
 const refused = (reason: string) => err({ reason, exitCode: 4 });
 
 const depsWithTarget = (options?: FakeOptions) => {
-  const deps = fakeDeps(options);
+  const deps = createFakeDeps(options);
   deps.seed(layout.configFile, 'shared');
   deps.seed(layout.localConfigFile, 'local');
   deps.seedDir(layout.stateDir);
@@ -38,16 +36,14 @@ const contentReads = (deps: ReturnType<typeof depsWithTarget>) => {
   ];
 };
 
-describe.each([
-  { name: 'with every check', off: [] }, { name: 'without the other checks', off: Object.values(guardIds) },
-])('tree target trust $name', ({ off }) => {
+describe('tree target paths', () => {
   it('returns the real home with one resolve and no text reads', async () => {
     const deps = depsWithTarget({ links: { '/alias': '/nodes' } });
     deps.seedDir('/alias/child');
     const realpath = vi.spyOn(deps.fs, 'realpath');
     const reads = contentReads(deps);
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), linkTo('child', '/alias/child'), ROOT)).toEqual(ok(CHILD));
+    expect(await locateTreeTarget(deps, linkTo('child', '/alias/child'), ROOT)).toEqual(ok(CHILD));
     expect(realpath.mock.calls).toEqual([['/alias/child']]);
     expect(reads()).toEqual([]);
   });
@@ -57,9 +53,9 @@ describe.each([
     const deps = depsWithTarget({ env: { HOME: '/user' }, links: { '/alias': '/user/.claude' } });
     deps.seedDir('/alias/node');
     const touched: string[] = [];
-    const watched = withFsWatch(withChecksOff(deps, off), (_method, path) => { touched.push(path); });
+    const watched = withFsWatch(deps, (_method, path) => { touched.push(path); });
     for (const path of [hidden, '/alias/node']) {
-      expect(await trustTreeTarget(watched, linkTo('child', path), ROOT)).toEqual(refused(treeReasons.registrationRefused));
+      expect(await locateTreeTarget(watched, linkTo('child', path), ROOT)).toEqual(refused(treeReasons.registrationRefused));
     }
     expect(touched.filter((path) => path.startsWith('/user/.claude'))).toEqual([]);
   });
@@ -68,15 +64,15 @@ describe.each([
     const deps = depsWithTarget();
     deps.files.delete(layout.localConfigFile);
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(ok(CHILD));
+    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(ok(CHILD));
   });
 
   it.each(['/nodes/../nodes/child', '/nodes/%child'])('refuses the address %s before it checks any path', async (path) => {
     const deps = depsWithTarget();
-    const lstatInfo = vi.spyOn(deps.fs, 'lstatInfo');
+    const lstat = vi.spyOn(deps.fs, 'lstat');
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), linkTo('child', path), ROOT)).toEqual(refused(treeReasons.addressInvalid));
-    expect(lstatInfo).not.toHaveBeenCalled();
+    expect(await locateTreeTarget(deps, linkTo('child', path), ROOT)).toEqual(refused(treeReasons.addressInvalid));
+    expect(lstat).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -84,20 +80,34 @@ describe.each([
     { name: 'shared file', path: layout.configFile },
     { name: 'local file', path: layout.localConfigFile },
     { name: 'state folder', path: layout.stateDir },
-  ])('refuses a link at the $name without a text read', async ({ path }) => {
-    const deps = depsWithTarget({ links: { [path]: '/other' } });
-    const reads = contentReads(deps);
+  ])('accepts another owner and a group write bit at the $name', async ({ path }) => {
+    const deps = depsWithTarget({ uid: 1000 });
+    deps.owners.set(path, 1001);
+    deps.modes.set(path, 0o770);
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetLink));
-    expect(reads()).toEqual([]);
+    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(ok(CHILD));
   });
 
-  it.each(['/', '/.'])('refuses a link at the home with the suffix %s', async (suffix) => {
-    const deps = depsWithTarget({ links: { [CHILD]: '/other' } });
-    const realpath = vi.spyOn(deps.fs, 'realpath');
+  it.each([layout.configFile, layout.localConfigFile, layout.stateDir])('accepts a link at %s', async (path) => {
+    expect(await locateTreeTarget(depsWithTarget({ links: { [path]: '/other' } }), entry, ROOT)).toEqual(ok(CHILD));
+  });
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), linkTo('child', CHILD + suffix), ROOT)).toEqual(refused(treeReasons.targetLink));
-    expect(realpath).not.toHaveBeenCalled();
+  it.each(['', '/', '/.'])('gives the real home for a link at the home with the suffix "%s"', async (suffix) => {
+    const deps = depsWithTarget({ links: { '/alias': CHILD } });
+    deps.seedDir('/alias');
+
+    expect(await locateTreeTarget(deps, linkTo('child', `/alias${suffix}`), ROOT)).toEqual(ok(CHILD));
+  });
+
+  it.each([
+    { name: 'home', remove: CHILD },
+    { name: 'shared file', remove: layout.configFile },
+    { name: 'state folder', remove: layout.stateDir },
+  ])('refuses a missing $name', async ({ remove }) => {
+    const deps = depsWithTarget();
+    expect((await deps.fs.remove(remove)).ok).toBe(true);
+
+    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
   });
 
   it('refuses a shared config that is not a regular file', async () => {
@@ -105,42 +115,21 @@ describe.each([
     deps.files.delete(layout.configFile);
     deps.seedDir(layout.configFile);
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetWrongKind));
+    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.targetWrongKind));
   });
 
-  it('refuses a local file of another account', async () => {
-    const deps = depsWithTarget({ uid: 1000 });
-    deps.owners.set(layout.localConfigFile, 1001);
-
-    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetOtherOwner));
-  });
-
-  it.each([0o720, 0o702])('refuses a state folder with unsafe mode %i', async (mode) => {
+  it.each(['lstat', 'stat'] as const)('refuses a fault of %s with a fixed reason', async (method) => {
     const deps = depsWithTarget();
-    deps.modes.set(layout.stateDir, mode);
+    vi.spyOn(deps.fs, method).mockResolvedValueOnce(failure(`cannot check ${CHILD}`));
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetWritable));
-  });
-
-  it('refuses a metadata fault with a fixed reason', async () => {
-    const deps = depsWithTarget();
-    vi.spyOn(deps.fs, 'lstatInfo').mockResolvedValueOnce(failure(`cannot check ${CHILD}`));
-
-    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
-  });
-
-  it('refuses a shared file that cannot be opened', async () => {
-    const deps = depsWithTarget();
-    vi.spyOn(deps.fs, 'openChecked').mockResolvedValueOnce(failure(`cannot open ${layout.configFile}`));
-
-    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
+    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.targetUnreadable));
   });
 
   it('refuses a real path fault with a fixed reason', async () => {
     const deps = depsWithTarget();
     vi.spyOn(deps.fs, 'realpath').mockResolvedValueOnce(failure(`cannot resolve ${CHILD}`));
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), entry, ROOT)).toEqual(refused(treeReasons.realpathFailed));
+    expect(await locateTreeTarget(deps, entry, ROOT)).toEqual(refused(treeReasons.realpathFailed));
   });
 
   it.each([
@@ -152,45 +141,20 @@ describe.each([
     const deps = depsWithTarget({ os, links: { '/alias': '/nodes' } });
     deps.seedDir('/alias/child');
 
-    expect(await trustTreeTarget(withChecksOff(deps, off), linkTo('child', '/alias/child'), rootReal)).toEqual(refused(treeReasons.rootOverlap));
+    expect(await locateTreeTarget(deps, linkTo('child', '/alias/child'), rootReal)).toEqual(refused(treeReasons.rootOverlap));
   });
 });
 
 describe('tree lister agreement', () => {
-  it('accepts an unset parent link', async () => {
-    expect(await agreeWithLister(fakeDeps(), child, lister, { owner })).toEqual(ok(undefined));
-  });
-
-  it('accepts a parent link that resolves to the real home of the lister', async () => {
-    const deps = fakeDeps({ links: { '/parent': ROOT } });
-    deps.seedDir('/parent');
-    const linked = { ...child, parent: linkTo('root', '/parent') };
-
-    expect(await agreeWithLister(deps, linked, lister, { owner })).toEqual(ok(undefined));
+  it('accepts the listed id on the layer below', () => {
+    expect(agreeWithLister(child, lister)).toEqual(ok(undefined));
   });
 
   it.each([
-    { name: 'listed id', config: { ...child, node: { ...child.node, id: 'other' } }, reason: treeReasons.otherId },
-    { name: 'layer', config: { ...child, node: { ...child.node, layer: lister.layer } }, reason: treeReasons.otherLayer },
-    { name: 'owner display name', config: { ...child, owner: { ...owner, display: 'alex' } }, reason: treeReasons.otherOwner },
-    { name: 'owner GitHub login', config: { ...child, owner: { ...owner, github: 'Alex' } }, reason: treeReasons.otherOwner },
-  ])('refuses a mismatch of the $name', async ({ config, reason }) => {
-    expect(await agreeWithLister(fakeDeps(), config, lister, { owner })).toEqual(refused(reason));
-  });
-
-  it('refuses a parent link that resolves to a different folder', async () => {
-    const deps = fakeDeps();
-    deps.seedDir(CHILD);
-    const linked = { ...child, parent: linkTo('root', CHILD) };
-
-    expect(await agreeWithLister(deps, linked, lister, { owner })).toEqual(refused(treeReasons.otherParent));
-  });
-
-  it('refuses an unresolved parent link even when it names the lister', async () => {
-    const deps = fakeDeps();
-    const linked = { ...child, parent: linkTo('root', ROOT) };
-
-    expect(await agreeWithLister(deps, linked, lister, { owner })).toEqual(refused(treeReasons.otherParent));
+    { name: 'listed id', node: { ...child.node, id: 'other' }, reason: treeReasons.otherId },
+    { name: 'layer', node: { ...child.node, layer: lister.layer }, reason: treeReasons.otherLayer },
+  ])('refuses a mismatch of the $name', ({ node, reason }) => {
+    expect(agreeWithLister({ node }, lister)).toEqual(refused(reason));
   });
 });
 
@@ -218,20 +182,17 @@ const expectRefusal = async (deps: FakeDeps, reason: string, id = 'branch') => {
 };
 
 describe.each(FOLDER_ORIGINS)('tree target checks from %s', (_label, origin) => {
-  it('keeps the path checks active, also without the other checks', async () => {
-    const deps = withChecksOff(await setup(), Object.values(guardIds));
+  it('walks a child whose folders have another owner and can be written by a group', async () => {
+    const deps = await setup();
     registerRoot(deps, ROOT, 'root', [], origin);
-    expect((await checkTree(deps)).exit).toBe(0);
     const paths = layoutOf(BRANCH);
-    for (const path of [BRANCH, paths.configFile, paths.localConfigFile, paths.stateDir]) {
-      const lstatInfo: FakeDeps['fs']['lstatInfo'] = async (name) => name === path ? ok({ kind: 'link' }) : deps.fs.lstatInfo(name);
-      await expectRefusal({ ...deps, fs: { ...deps.fs, lstatInfo } }, treeReasons.targetLink);
+    for (const path of [BRANCH, paths.configFile, paths.stateDir]) {
+      deps.owners.set(path, 1001);
+      deps.modes.set(path, 0o770);
     }
-    deps.owners.set(paths.localConfigFile, 1001);
-    await expectRefusal(deps, treeReasons.targetOtherOwner);
-    deps.owners.delete(paths.localConfigFile);
-    deps.modes.set(paths.stateDir, 0o770);
-    await expectRefusal(deps, treeReasons.targetWritable);
+    const { exit, doc } = await checkTree(deps);
+    expect(exit).toBe(0);
+    expect(doc).toMatchObject({ nodes: [{ id: 'root' }, { id: 'branch' }, { id: 'leaf' }, { id: 'sibling' }] });
   });
 
   it('refuses each overlap with the root before it can read a child config', async () => {
@@ -252,19 +213,16 @@ describe.each(FOLDER_ORIGINS)('tree target checks from %s', (_label, origin) => 
     await expectRefusal(deps, treeReasons.otherId, 'wrong');
   });
 
-  it('checks the layer, owner and set parent, but accepts a null parent', async () => {
+  it('checks the layer, and accepts another owner name and any parent', async () => {
     const deps = await setup();
     registerRoot(deps, ROOT, 'root', [], origin);
     const valid = await patchNode(deps, BRANCH, (core) => ({ ...core, parent: null }));
-    expect((await checkTree(deps)).exit).toBe(0);
     const { node, owner } = valid.core;
-    for (const [change, reason] of [
-      [{ node: { ...node, layer: 3 } }, treeReasons.otherLayer],
-      [{ owner: { ...owner, display: 'Other' } }, treeReasons.otherOwner],
-      [{ parent: link('root', SIBLING) }, treeReasons.otherParent],
-    ] as const) {
+    for (const change of [{}, { owner: { ...owner, display: 'Other' } }, { parent: link('root', SIBLING) }]) {
       seedConfig(deps, BRANCH, { ...valid, core: { ...valid.core, ...change } });
-      await expectRefusal(deps, reason);
+      expect((await checkTree(deps)).exit).toBe(0);
     }
+    seedConfig(deps, BRANCH, { ...valid, core: { ...valid.core, node: { ...node, layer: 3 } } });
+    await expectRefusal(deps, treeReasons.otherLayer);
   });
 });

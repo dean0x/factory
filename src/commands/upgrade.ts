@@ -10,16 +10,15 @@ import {
 } from '../blocks/status.js';
 import { exitCodeFor, exitCodeOf, failure, usageError, withErrorFacts, type CliError, type CliResult } from '../cli/errors.js';
 import { printable, type CommandOutput, type JsonDoc, type OutLine } from '../cli/output.js';
-import { agreeWithLister, agreeWithOwner, trustTreeTarget } from '../comms/tree-target.js';
+import { agreeWithLister, locateTreeTarget } from '../comms/tree-target.js';
 import { ACCEPT_ANSWER, type Deps } from '../core/deps.js';
 import { inspectConfig, loadConfig, parseConfigTexts, readNodeIdentity, settleLocalMode } from '../config/load.js';
 import { ignoredKeysLine } from '../config/ignored.js';
-import { ownerSchema, type CoreConfig, type FactoryConfig } from '../config/schema.js';
+import type { FactoryConfig } from '../config/schema.js';
 import { GIT_ENTRY, requireStateConfigSafe, requireStateRepoCommit } from '../core/git.js';
 import { locateHomeFolder, type LocatedHome, type NodeIdReader } from '../core/home.js';
 import type { RecipeRegistry } from '../recipes/index.js';
 import { indexPathOf, recordNode } from '../core/home-index.js';
-import { isRecord } from '../migrate/inspect.js';
 import { err, ok } from '../core/result.js';
 import { isSameOrInside } from '../core/paths.js';
 import { requireNoRootLinks } from '../core/root-paths.js';
@@ -914,12 +913,11 @@ const upgradeRow = (
   ],
 });
 
-/** Check current children before the upgrade. For older children, check id and owner first, then full agreement after migration. */
+/** Check current children before the upgrade. For older children, check the id first, then full agreement after migration. */
 const upgradeNode = async (
   deps: Deps,
   target: TreeTarget,
   located: LocatedHome,
-  root: Pick<CoreConfig, typeof keys.root.owner> | null,
   options: UpgradeOptions,
   registry: RecipeRegistry,
   upgrade: UpgradeSpec,
@@ -930,19 +928,11 @@ const upgradeNode = async (
   if (lister !== null && identity.value.id !== lister.listedId) {
     return err({ reason: treeReasons.otherId, exitCode: exitCodeOf.safety });
   }
-  if (lister !== null && root === null) return err({ reason: treeReasons.unexpectedFailure, exitCode: exitCodeOf.failure });
   const before = await inspectConfig(deps, home, registry);
   if (before.kind !== 'valid' && before.kind !== 'older') return err(treeConfigFault(before));
-  if (lister !== null && root !== null) {
-    if (before.kind === 'valid') {
-      const agreement = await agreeWithLister(deps, before.value.core, lister, root);
-      if (!agreement.ok) return agreement;
-    } else {
-      const owner = ownerSchema.safeParse(isRecord(before.raw) ? before.raw[keys.root.owner] : undefined);
-      if (!owner.success) return err({ reason: treeReasons.configInvalid, exitCode: exitCodeOf.failure });
-      const agreement = agreeWithOwner(owner.data, root.owner);
-      if (!agreement.ok) return agreement;
-    }
+  if (lister !== null && before.kind === 'valid') {
+    const agreement = agreeWithLister(before.value.core, lister);
+    if (!agreement.ok) return agreement;
   }
 
   const notices: OutLine[] = [];
@@ -956,23 +946,20 @@ const upgradeNode = async (
   const node = before.kind === 'valid' ? before.value.core.node : { id: identity.value.id, layer: null };
   const action = upgradeRow(upgraded.value, node, options.dryRun, notices);
   const stopped = ({ reason, exitCode: code }: TreeFault) => ok({
-    action: {
-      ...action, reason, exitCode: code,
-      state: code === exitCodeOf.safety ? actionTreeStates.refused : actionTreeStates.fail,
-    },
-    core: null,
+    ...action, reason, exitCode: code,
+    state: code === exitCodeOf.safety ? actionTreeStates.refused : actionTreeStates.fail,
   });
   if (exitCode !== undefined) return stopped({ reason: upgraded.value.part === true ? treeReasons.upgradePart : treeReasons.upgradeFailed, exitCode });
-  if (options.dryRun && before.kind === 'older') return ok({ action, core: null });
+  if (options.dryRun && before.kind === 'older') return ok(action);
 
   const after = await loadConfig(deps, home, registry);
   if (!after.ok) return stopped(treeFaultOf(after.error, treeReasons.configInvalid));
   const { core } = after.value;
-  if (before.kind === 'older' && lister !== null && root !== null) {
-    const agreement = await agreeWithLister(deps, core, lister, root);
+  if (before.kind === 'older' && lister !== null) {
+    const agreement = agreeWithLister(core, lister);
     if (!agreement.ok) return stopped(agreement.error);
   }
-  return ok({ action: { ...action, node: core.node, children: core.children }, core });
+  return ok({ ...action, node: core.node, children: core.children });
 };
 
 const runTreeUpgrade = async (
@@ -984,18 +971,14 @@ const runTreeUpgrade = async (
   if (!start.ok) return start;
   const { home } = start.value;
   const identity = await readNodeIdentity(deps, home, registry).catch(() => null);
-  let root: Pick<CoreConfig, typeof keys.root.owner> | null = null;
   return ok(await runActionTree(deps, {
     schema: schemaIds.upgradeTree,
     root: { home, node: identity?.ok === true ? { id: identity.value.id, layer: null } : null },
-    trust: (link) => trustTreeTarget(deps, link, home),
+    locate: (link) => locateTreeTarget(deps, link, home),
     run: async (target) => {
       const found = target.lister === null ? start : await upgradeHome(deps, target.home, registry, true, true);
       if (!found.ok) return err(registrationFault(found.error));
-      const upgraded = await upgradeNode(deps, target, found.value, root, options, registry, upgrade);
-      if (!upgraded.ok) return upgraded;
-      if (target.lister === null) root = upgraded.value.core;
-      return ok(upgraded.value.action);
+      return upgradeNode(deps, target, found.value, options, registry, upgrade);
     },
   }));
 };

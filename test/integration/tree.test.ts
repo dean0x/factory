@@ -1,4 +1,4 @@
-import { chmod, lstat, readFile, readdir, readlink, realpath, writeFile } from 'node:fs/promises';
+import { chmod, lstat, readFile, readdir, readlink, realpath, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { treeReasons } from '../../src/names.js';
@@ -83,6 +83,20 @@ describe('read-only tree commands (built binary)', () => {
       expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [{ id: 'parent' }, { id: 'child', state }] });
       expect((await lstat(local)).mode & 0o777).toBe(mode);
     }
+  });
+
+  it('upgrades a child behind a link whose owner has another name', async () => {
+    const alias = join(box.root, 'alias');
+    await symlink(child, alias);
+    const local = layoutOf(root).localConfigFile;
+    await writeFile(local, (await readFile(local, 'utf8')).replace(`file://${child}`, `file://${alias}`));
+    const childLocal = layoutOf(child).localConfigFile;
+    await writeFile(childLocal, (await readFile(childLocal, 'utf8')).replace('Test Owner', 'Other Owner'));
+    await writeFile(layoutOf(child).stateGitignoreFile, 'state/\nlocks/\nbackups/\n');
+    const result = await box.run(['upgrade', '--tree', '--home', root, '--json']);
+    expect(result.code, result.stdout).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ nodes: [{ id: 'parent' }, { id: 'child', home: child, state: 'changed', reason: null }] });
+    expect(await readFile(layoutOf(child).stateGitignoreFile, 'utf8')).toContain('inbox/\n');
   });
 
   it('leaves both old nodes, the factory list and the guard store intact during a dry run', async () => {

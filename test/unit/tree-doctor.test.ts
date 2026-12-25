@@ -266,24 +266,13 @@ describe('doctor --tree', () => {
     expect(doc.nodes.find(({ id }) => id === 'leaf')).toMatchObject({ exitCode: 2, reason: treeReasons.configInvalid });
   });
 
-  it('refuses a child before its config is read when its state folder has a group write bit', async () => {
+  it('checks a child with another owner name and a state folder that a group can write, and the node below it', async () => {
     const deps = await setup();
-    const path = layoutOf(BRANCH);
-    deps.modes.set(path.stateDir, 0o770);
-    const reads: string[] = [];
-    const { doc, exitCode } = await documentOf(withFsWatch(deps, (method, name) => { if (readsText(method)) reads.push(name); }));
-    expect(doc.nodes.find((row) => row.id === 'branch')).toMatchObject({ state: 'refused', reason: treeReasons.targetWritable });
-    expect(exitCode).toBe(4);
-    expect(reads).not.toContain(path.configFile);
-  });
-
-  it('refuses a child whose owner does not match the root', async () => {
-    const deps = await setup();
+    deps.modes.set(layoutOf(BRANCH).stateDir, 0o770);
     await patchNode(deps, BRANCH, (core) => ({ ...core, owner: { ...core.owner, display: 'Sam' } }));
     const { doc, exitCode } = await documentOf(deps);
-    expect(doc.nodes.find((row) => row.id === 'branch')).toMatchObject({ state: 'refused', reason: treeReasons.otherOwner });
-    expect(doc.nodes.some((row) => row.id === 'leaf')).toBe(false);
-    expect(exitCode).toBe(4);
+    expect(doc.nodes.map(({ id }) => id)).toEqual(['root', 'branch', 'leaf', 'sibling']);
+    expect(exitCode).toBe(0);
   });
 
   it('caps the displayed lines and includes a cut line in the cap', async () => {
@@ -291,7 +280,7 @@ describe('doctor --tree', () => {
     const output = await runActionTree(createFakeDeps(), {
       schema: 'factory.doctor-tree/v1',
       root: { home: ROOT, node },
-      trust: async () => ok(ROOT),
+      locate: async () => ok(ROOT),
       run: async () => ok({
         node, children: [], state: 'warn', exitCode: 0, result: {}, counts: '0 ok, 1 warn, 0 fail',
         lines: Array.from({ length: treeLimits.maxLines }, () => ({ level: 'warn', text: 'A check failed.' })),
@@ -306,7 +295,7 @@ describe('doctor --tree', () => {
     const links = Array.from({ length: treeLimits.maxLines }, (_, index) => link(`child-${index}`, BRANCH));
     const output = await runActionTree(createFakeDeps(), {
       schema: 'factory.doctor-tree/v1', root: { home: ROOT, node },
-      trust: async () => ({ ok: false, error: { reason: treeReasons.targetLink, exitCode: 4 } }),
+      locate: async () => ({ ok: false, error: { reason: treeReasons.targetUnreadable, exitCode: 4 } }),
       run: async () => ok({ node, children: links, state: 'ok', exitCode: 0, result: {}, counts: '', lines: [] }),
     });
     const rows = 1 + 2 * links.length;
@@ -359,7 +348,7 @@ describe('runActionTree: incomplete runs with successful nodes', () => {
     runActionTree(createFakeDeps(), {
       schema: 'factory.doctor-tree/v1',
       root: { home: ROOT, node: { id: 'root', layer: 2 } },
-      trust: async () => ok(BRANCH),
+      locate: async () => ok(BRANCH),
       run: async ({ home }) => ok({
         ...(home === ROOT
           ? { node: { id: 'root', layer: 2 }, children: [link('branch', BRANCH)] }
