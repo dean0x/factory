@@ -79,6 +79,7 @@ export interface ItemAddInput {
   readonly issues?: readonly string[];
   readonly fields?: FieldValues;
   readonly parent?: string | undefined;
+  readonly state?: string | undefined;
 }
 
 /** The parts of an item that `update` can change. A part that is left out stays as it is. */
@@ -91,6 +92,9 @@ export interface ItemPatch {
   readonly removeIssues?: readonly string[];
   readonly fields?: FieldValues;
   readonly parent?: string | undefined;
+  readonly state?: string | undefined;
+  readonly stage?: string | undefined;
+  readonly clear?: readonly string[];
 }
 
 export type ItemResult = {

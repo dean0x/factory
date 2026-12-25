@@ -2,13 +2,17 @@ import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import type { CliResult } from '../../src/cli/errors.js';
+import { runCli } from '../../src/cli/run.js';
 import type { RunOptions, RunOutput } from '../../src/core/deps.js';
 import { ok } from '../../src/core/result.js';
 import { files } from '../../src/names.js';
 import { homeTagFileOf, layoutOf } from '../../src/state/layout.js';
 import { BOARD_HOME, boardCommand, boardFixture } from '../helpers/board-fixture.js';
-import { boardText, itemRecord } from '../helpers/board-node.js';
+import { boardNode, boardText, itemRecord } from '../helpers/board-node.js';
+import type { BoardRepo } from '../helpers/board-repo.js';
 import { exited } from '../helpers/fake-deps.js';
+import { HOME } from '../helpers/guard-fixture.js';
+import { captureSink } from '../helpers/sink.js';
 import { currentTokenmeterRun, tokenmeterRun, tokenmeterSyncRun } from '../helpers/tokenmeter-fake.js';
 
 const meterRoot = '/opt/meter';
@@ -34,11 +38,12 @@ interface MeterCall {
 }
 type Reply = (call: MeterCall) => CliResult<RunOutput> | Promise<CliResult<RunOutput>>;
 
-const setup = async (replies: { readonly tasks?: Reply; readonly collect?: Reply; readonly status?: Reply } = {}) => {
-  const base = await boardFixture();
+const setup = async (replies: { readonly tasks?: Reply; readonly collect?: Reply; readonly status?: Reply } = {}, repo?: BoardRepo) => {
+  const base = repo?.deps ?? await boardFixture();
   const calls: MeterCall[] = [];
   const deps = {
     ...base,
+    platform: { ...base.platform, os: 'darwin' as const },
     run: async (command: string, args: readonly string[], options?: RunOptions) => {
       const call = { args, options };
       if (command === program) {
@@ -48,6 +53,7 @@ const setup = async (replies: { readonly tasks?: Reply; readonly collect?: Reply
         return replies.status?.(call) ?? ok(currentTokenmeterRun());
       }
       if (command === 'ps') return exited(0, 'Wed Jan  2 03:04:05 2030\n');
+      if (repo !== undefined) return base.run(command, args, options);
       const committed = base.files.get(boardPath) ?? '';
       if (args.includes('ls-tree')) return exited(0, `100644 blob ${'a'.repeat(40)} ${Buffer.byteLength(committed)}\t${files.board}\0`);
       if (args.includes('--git-dir')) return exited(0, '.git\n');
@@ -61,7 +67,7 @@ const setup = async (replies: { readonly tasks?: Reply; readonly collect?: Reply
   version('0.11.0');
   deps.seed(program, '');
   deps.modes.set(program, 0o755);
-  deps.seed(homeTagFileOf(layout), `${homeTag}\n`);
+  deps.seed(homeTagFileOf(repo === undefined ? layout : layoutOf(HOME)), `${homeTag}\n`);
   return { deps, calls, version };
 };
 
@@ -72,6 +78,21 @@ const hold = () => {
 };
 
 const argsOf = (calls: readonly MeterCall[]) => calls.map((call) => call.args);
+
+describe('usage after an item update', () => {
+  it.each([['--state', 'doing'], ['--stage', 'review']])('syncs once after an update with only %s', async (flag, value) => {
+    const repo = await boardNode({ board: boardText([itemRecord('B-1', { stage: 'building' })]) });
+    const commitCounts: number[] = [];
+    const { deps, calls } = await setup({ tasks: () => {
+      commitCounts.push(repo.commits.length);
+      return tokenmeterSyncRun();
+    } }, repo);
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', flag, value, ...target, '--home', HOME], deps, sink), sink.errors.join('')).toBe(0);
+    expect(commitCounts, deps.warned.join('\n')).toEqual([1]);
+    expect(argsOf(calls)).toEqual([syncArgs]);
+  });
+});
 
 describe('usage refresh', () => {
   it('shows the refresh form and its target options in help', async () => {

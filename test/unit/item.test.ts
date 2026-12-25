@@ -167,6 +167,63 @@ describe('item: each write is one state commit of the local files', () => {
   });
 });
 
+describe('item update in one edit', () => {
+  const before = '2030-01-01T00:00:00.000Z';
+  const board = boardText([itemRecord('B-1', { stage: 'plan-review', stage_at: before, epic: 'Delivery', track: 'core', type: 'bug' })], TRACKS);
+
+  it('clears optional keys in one commit and leaves the bytes on a repeat', async () => {
+    const repo = await boardNode({ board });
+    const args = ['item', 'update', 'B-1', '--clear', 'epic', '--clear', 'track', '--clear', 'type', '--home', HOME];
+    expect(await runCli(args, repo.deps, captureSink())).toBe(0);
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('epic');
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('track');
+    expect(itemIn(repo, 'B-1')).not.toHaveProperty('type');
+    const saved = repo.textOf(fileNames.board);
+    expect(await runCli(args, repo.deps, captureSink())).toBe(0);
+    expect(repo.textOf(fileNames.board)).toBe(saved);
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+  });
+
+  it.each([
+    ['priority', [], 'required field priority'],
+    ['stage_at', [], 'not an optional item field'],
+    ['missing', [], 'not an optional item field'],
+    ['epic', ['--epic', 'Support'], 'can not clear and set'],
+    ['type', ['--field', 'type=chore'], 'can not clear and set'],
+  ] as const)('refuses a clear of %s with no write', async (name, extra, reason) => {
+    const repo = await boardNode({ board });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', '--clear', name, ...extra, '--home', HOME], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain(reason);
+    expectUntouched(repo, board);
+  });
+
+  it.each([
+    [board, ['--stage', 'plan-approved'], 4, 'needs the stage time pin'],
+    [board, ['--stage', 'plan-approved', '--since', before], 2, '--since is not for factory item update'],
+    [boardText([itemRecord('B-1', { stage: 'planning' })]), ['--stage', 'building'], 4, 'can not skip plan-review'],
+    [board, ['--stage', 'merged'], 2, 'is set only by'],
+  ] as const)('keeps the title when a move is refused', async (start, args, code, reason) => {
+    const repo = await boardNode({ board: start });
+    const sink = captureSink();
+    expect(await runCli(['item', 'update', 'B-1', '--title', 'New', ...args, '--home', HOME], repo.deps, sink)).toBe(code);
+    expect(sink.errors.join('')).toContain(reason);
+    expectUntouched(repo, start);
+  });
+
+  it('adds an item in a declared state and refuses an undeclared state', async () => {
+    const repo = await boardNode({ board });
+    const add = ['item', 'add', '--title', 'New', '--field', 'priority=P1', '--home', HOME, '--state'];
+    const sink = captureSink();
+    expect(await runCli([...add, 'other'], repo.deps, sink)).toBe(2);
+    expect(sink.errors.join('')).toContain('unknown state "other"');
+    expectUntouched(repo, board);
+    expect(await runCli([...add, 'blocked'], repo.deps, captureSink())).toBe(0);
+    expect(itemIn(repo, 'B-2')).toMatchObject({ status: 'blocked' });
+    expect(repo.commits).toHaveLength(1);
+  });
+});
+
 describe('item: the parent field', () => {
   const board = boardText([itemRecord('B-1'), itemRecord('B-2')]);
   const setup = sampleBoard();

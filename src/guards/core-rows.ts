@@ -69,10 +69,10 @@ const boardEditRows: readonly GuardRow[] = [
   codeRow({
     id: 'board-flow-stages',
     guard: guardIds.boardEdits,
-    name: 'An item moves into a stage that only a flow sets through that flow alone',
-    applies: 'Item move and every change of a stage',
+    name: 'Item move and item update refuse stages that only a flow sets',
+    applies: 'Item move and item update with a stage',
     harm: false,
-    sites: [...at('src/board/stages.ts', 'requireSettableStage'), ...at('src/board/edit.ts', 'checkMove')],
+    sites: [...at('src/board/stages.ts', 'requireSettableStage'), ...at('src/board/edit.ts', 'checkMove', 'changeItemIn')],
   }),
   codeRow({
     id: 'board-result-flow-only',
@@ -86,9 +86,9 @@ const boardEditRows: readonly GuardRow[] = [
     id: 'board-owner-gate',
     guard: guardIds.boardEdits,
     name: `The ${owner} gate limits stage moves and refuses a check-in while it holds an item`,
-    applies: 'Item move and check-in',
+    applies: 'Item move, item update with a stage and check-in',
     harm: true,
-    sites: [...at('src/board/stages.ts', 'checkGateMove', 'checkGateHeld'), ...at('src/board/edit.ts', 'moveItemIn', 'recordCheckedIn')],
+    sites: [...at('src/board/stages.ts', 'checkGateMove', 'checkGateHeld'), ...at('src/board/edit.ts', 'moveItemRecord', 'recordCheckedIn')],
   }),
   codeRow({
     id: 'board-worker-field',
@@ -96,7 +96,7 @@ const boardEditRows: readonly GuardRow[] = [
     name: `The ${worker} of an item changes only through the unassign command, and a check-in keeps it`,
     applies: 'Item update, item unassign and check-in',
     harm: false,
-    sites: at('src/board/edit.ts', 'changeItemIn'),
+    sites: at('src/board/edit.ts', 'changeItemFields'),
   }),
   alwaysOnRow({
     id: 'board-former-worker-mark',

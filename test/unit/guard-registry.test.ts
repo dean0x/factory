@@ -153,6 +153,7 @@ const unreadSiteExceptions: readonly { readonly row: string; readonly path: stri
   { row: 'delegation-owner-channel', path: 'src/core/owner-record.ts', symbol: 'putRecord', reason: 'The one writer of owner records, which the release scope records share; recordApprovals reads the value and writes no record for an off point.' },
   { row: 'delegation-warning', path: 'src/commands/root-content.ts', symbol: 'delegationFindings', reason: 'Lists the unmatched points of delegationReport, which reads the value and gives none when the guard is off.' },
   { row: 'board-flow-stages', path: 'src/board/edit.ts', symbol: 'checkMove', reason: boardValuesReason('requireSettableStage') },
+  { row: 'board-flow-stages', path: 'src/board/edit.ts', symbol: 'changeItemIn', reason: boardValuesReason('checkMove') },
   { row: 'board-hosted-refusal', path: 'src/commands/track.ts', symbol: 'execute', reason: localWriteReason },
   { row: 'board-hosted-refusal', path: 'src/commands/queue.ts', symbol: 'execute', reason: localWriteReason },
   { row: 'board-doc-place', path: 'src/board/edit.ts', symbol: 'checkDocPath', reason: boardValuesReason('docPathIssue') },
@@ -1018,7 +1019,7 @@ describe('the rows of the registry', () => {
       sites: [
         { path: 'src/board/stages.ts', symbol: 'checkGateMove' },
         { path: 'src/board/stages.ts', symbol: 'checkGateHeld' },
-        { path: 'src/board/edit.ts', symbol: 'moveItemIn' },
+        { path: 'src/board/edit.ts', symbol: 'moveItemRecord' },
         { path: 'src/board/edit.ts', symbol: 'recordCheckedIn' },
       ],
     });

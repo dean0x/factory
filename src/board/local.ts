@@ -700,6 +700,10 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!local.ok) return local;
       const parent = await checkParentText(input);
       if (!parent.ok) return parent;
+      if (input.state !== undefined) {
+        const safe = checkBoardText('state', input.state, await nodeGuards());
+        if (!safe.ok) return safe;
+      }
       const checked = checkNewItem(setup, input);
       if (!checked.ok) return checked;
       if (checked.value.issues.add.length > 0) {
@@ -717,15 +721,17 @@ export const createLocalBoard = (deps: Deps, layout: Layout, options: LocalBoard
       if (!valid.ok) return valid;
       const parent = await checkParentText(patch);
       if (!parent.ok) return parent;
-      const changes = checkPatch(setup, patch);
-      if (!changes.ok) return changes;
       const guards = await nodeGuards();
+      const changes = checkPatch(setup, id, patch, (what, text) => checkBoardText(what, text, guards));
+      if (!changes.ok) return changes;
       const update = `${commandText(commandLines.itemUpdate)} ${id}`;
       const added = checkIssueTokens(changes.value.issues.add, guards, `${update} ${flagText(flags.issue)} REF`);
       if (!added.ok) return added;
       const removed = checkIssueTokens(patch.removeIssues ?? [], guards, `${update} ${flagText(flags.removeIssue)} REF`);
       if (!removed.ok) return removed;
-      return itemWrite(commitMessages.updateItem(id), (doc) => changeItemIn(doc, id, changes.value, setup.config?.worker_field, guards), 'worker-edit');
+      const taskChange = patch.state !== undefined || patch.stage !== undefined ? 'task-edit' : 'worker-edit';
+      return itemWrite(commitMessages.updateItem(id),
+        (doc) => changeItemIn(doc, id, changes.value, setup, deps.now().toISOString(), guards), taskChange);
     },
 
     async checkApproval(id, approval, ref) {

@@ -712,8 +712,8 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
     name: commands.item,
     summary: recordHelpOf(registry).summary,
     usage: [
-      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
-      `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemAdd)} ${flagText(flags.title)} TEXT [${flagText(flags.state)} STATE] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
+      `${commandText(commandLines.itemUpdate)} ID [${flagText(flags.state)} STATE] [${flagText(flags.stage)} STAGE] [${flagText(flags.clear)} NAME]... [${flagText(flags.title)} TEXT] [${flagText(flags.text)} TEXT] [${flagText(flags.track)} ID] [${flagText(flags.epic)} TEXT] [${flagText(flags.parent)} ID] [${flagText(flags.issue)} "REF"]... [${flagText(flags.removeIssue)} "REF"]... [${flagText(flags.field)} NAME=VALUE]... [${flagText(flags.home)} DIR]`,
       `${commandText(commandLines.itemMove)} ID ${flagText(flags.state)} STATE|${flagText(flags.stage)} STAGE [${flagText(flags.home)} DIR]`,
       ...registry.flatMap(({ board }) => board.ownerGate === undefined ? [] : [
         `${commandText(commandLines.itemMove)} ID ${flagText(flags.stage)} ${board.ownerGate.next} ${flagText(flags.since)} STAMP [${flagText(flags.home)} DIR]`,
@@ -760,6 +760,12 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
         description:
           `With ${itemCommands.add} and ${itemCommands.update}: the epic of the item. Use an id from ${commandText(commandLines.epicList)} when the board has epic records. ` +
           `With no epic records, use one line of at most ${boardTextLimits.maxEpicChars} characters. With ${itemCommands.list}: show items with this exact epic value.`,
+      },
+      [flags.clear]: {
+        type: 'string',
+        multiple: true,
+        placeholder: 'NAME',
+        description: `With ${itemCommands.update}: remove an epic, a track or an optional item field. Repeat for more fields.`,
       },
       [flags.parent]: {
         type: 'string',
@@ -822,14 +828,14 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
       [flags.state]: {
         type: 'string',
         placeholder: 'STATE',
-        description: `With ${itemCommands.move}: set the state of the item. The setup declares the states.`,
+        description: `With ${itemCommands.add}, ${itemCommands.update} and ${itemCommands.move}: set the state of the item. The setup declares the states.`,
       },
       [flags.stage]: {
         type: 'string',
         placeholder: 'STAGE',
         description:
-          `With ${itemCommands.move}: set the stage of the item. The ${roles.recipe} lists the stages. The item keeps its state. ` +
-          'A stage that only a flow sets is refused.',
+          `With ${itemCommands.move} and ${itemCommands.update}: set the stage of the item. The ${roles.recipe} lists the stages. ` +
+          `A stage that only a flow sets is refused. Use ${itemCommands.move} for the ${roles.owner} gate move.`,
       },
       [flags.since]: {
         type: 'string',
@@ -874,6 +880,7 @@ const coreCommandsFor = (registry: RecipeRegistry): readonly Command[] => [
           track: given.string(flags.track),
           epic: given.string(flags.epic),
           parent: given.string(flags.parent),
+          clear: given.strings(flags.clear),
           issues: given.strings(flags.issue),
           removeIssues: given.strings(flags.removeIssue),
           remove: given.bool(flags.remove),

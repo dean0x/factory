@@ -656,6 +656,22 @@ describe('the local connector: each write is one state commit of the local files
   });
 });
 
+describe('the local connector: one item edit', () => {
+  it('changes title, field, state and stage in one commit, then leaves the stage time on a repeat', async () => {
+    const repo = await repoWith(boardWith([item('B-1', { stage: 'building', stage_at: '2030-01-01T00:00:00.000Z', priority: 'P1' })]));
+    const connector = connectorOf(repo);
+    const patch = { title: 'New title', fields: { priority: 'P2' }, state: 'doing', stage: 'review' };
+    const changed = valueOf(await connector.updateItem('B-1', patch));
+    expect(changed.record).toMatchObject({ title: 'New title', priority: 'P2', status: 'doing', stage: 'review', stage_at: repo.deps.now().toISOString() });
+    expect(repo.commits.map((commit) => commit.staged)).toEqual([[fileNames.board]]);
+    const saved = repo.textOf(fileNames.board);
+    repo.deps.advance(1_000);
+    valueOf(await connector.updateItem('B-1', patch));
+    expect(repo.textOf(fileNames.board)).toBe(saved);
+    expect(repo.commits).toHaveLength(1);
+  });
+});
+
 describe('the local connector: the parent field', () => {
   it('refuses a parent that is not on the board when it adds an item', async () => {
     const board = boardWith([item('B-1')]);
@@ -3725,9 +3741,11 @@ describe('the local connector: the worker field of an item that has a worker', (
 
   it('checks the record that the lock read, so a worker that arrived after the first look still stops the patch', () => {
     const doc = valueOf(parseBoard(boardWith([workItem()]), QUEUE));
-    const changes = valueOf(checkPatch({ recipe: softwareBoard, config: sampleBoard() }, { fields: { lane: 'w2' } }));
-    expect(exitOf(changeItemIn(doc, 'B-1', changes, 'lane'))).toBe(2);
-    expect(valueOf(changeItemIn(doc, 'B-1', changes, undefined)).top).not.toBeNull();
+    const setup = { recipe: softwareBoard, config: sampleBoard() };
+    const at = '2030-01-01T00:00:00.000Z';
+    const changes = valueOf(checkPatch(setup, 'B-1', { fields: { lane: 'w2' } }, () => ok(undefined)));
+    expect(exitOf(changeItemIn(doc, 'B-1', changes, setup, at))).toBe(2);
+    expect(valueOf(changeItemIn(doc, 'B-1', changes, { ...setup, config: undefined }, at)).top).not.toBeNull();
   });
 });
 

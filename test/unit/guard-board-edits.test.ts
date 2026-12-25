@@ -102,6 +102,23 @@ describe('flow-only item results', () => {
   });
 });
 
+describe('item update with the board guard on or off', () => {
+  it.each(guardStatesOf(guardIds.boardEdits))('refuses the owner stage move and a worker clear: %s', async (_state, setup) => {
+    const board = boardText([itemRecord('B-1', { stage: 'plan-review', stage_at: '2030-01-01T00:00:00.000Z', lane: WORKER })]);
+    const repo = await nodeOf(setup, FOLDER_ORIGINS[0][1], board);
+    const move = await runOn(repo.deps, ['item', 'update', 'B-1', '--stage', 'plan-approved']);
+    expect(move.code).toBe(4);
+    expect(move.err).toContain('needs the stage time pin');
+    expect(repo.textOf(files.board)).toBe(board);
+    expect(repo.commits).toEqual([]);
+    const clear = await runOn(repo.deps, ['item', 'update', 'B-1', '--clear', 'lane']);
+    expect(clear.code).toBe(2);
+    expect(clear.err).toContain('factory item unassign B-1');
+    expect(repo.textOf(files.board)).toBe(board);
+    expect(repo.commits).toEqual([]);
+  });
+});
+
 describe('the guard of board edits', () => {
   describe.each(FOLDER_ORIGINS)('in %s', (_folder, origin) => {
     it.each(guardStatesOf(guardIds.boardEdits))('item move to a stage that only a flow sets stops with exit 2 and no commit only while the guard counts as on: %s', async (_state, setup, on) => {

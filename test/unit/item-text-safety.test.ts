@@ -81,6 +81,34 @@ describe('parent IDs', () => {
   });
 });
 
+describe('text in an atomic item edit', () => {
+  it.each([
+    [['add', '--title', 'New', '--field', 'priority=P1'], 'state', 'open'],
+    [['update', 'B-1'], 'state', 'doing'],
+    [['update', 'B-1'], 'stage', 'building'],
+    [['update', 'B-1'], 'clear', 'type'],
+  ] as const)('refuses unsafe text in --%s', async (args, flag, valid) => {
+    for (const [text, code, reason] of [
+      [`${valid}\u200b`, 2, 'screen does not show'],
+      [`ghp_${'a'.repeat(36)}`, 4, 'looks like a token'],
+      [valid, 2, 'must not include the owner prefix'],
+    ] as const) {
+      const repo = await boardNode({ board: BOARD });
+      if (text === valid) {
+        const config = sampleConfigWithBoard();
+        const owner = { ...config.core.owner, display: valid, prefix: '{owner}' };
+        seedGuardedHome(repo.deps, HOME, { off: ['secrets', 'board-edits'], config: { ...config, core: { ...config.core, owner } } });
+      }
+      const sink = captureSink();
+      expect(await runCli(['item', ...args, `--${flag}`, text, '--home', HOME], repo.deps, sink)).toBe(code);
+      expect(sink.errors.join('')).toContain(reason);
+      expect(sink.errors.join('')).not.toContain(text);
+      expect(repo.textOf('board.json')).toBe(BOARD);
+      expect(repo.commits).toEqual([]);
+    }
+  });
+});
+
 describe('item list filter text', () => {
   it.each(['epic', 'parent'])('refuses unsafe text in the %s filter', async (flag) => {
     for (const [text, code, reason] of [
